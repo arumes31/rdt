@@ -22,5 +22,5 @@ Upload an MP4 through the GitHub editor to obtain a user-attachments URL
 for the README comment. Keep the WebP fallback.
 
 Use the Assets workflow to regenerate a downloadable preview on Linux.
-After the first package push, check Package settings → Change visibility
-and select Public. Set the repository social preview to `.github/social-preview.png`.
+The published GHCR image is public. Recheck its visibility if the
+package is recreated. Set the repository social preview to `.github/social-preview.png`.
