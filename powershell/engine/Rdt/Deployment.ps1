@@ -372,7 +372,7 @@ function Start-RdtDeployment {
     if (-not $Simulate -and -not $TaskSequencePath -and -not (Test-RdtYes $vars 'SkipWizard') -and
         [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
         $choices = Get-RdtWizardChoices -DeployRoot $deployRoot
-        $wizardRan = Invoke-RdtDeploymentWizard -Variables $vars -TaskSequences $choices.TaskSequences -Applications $choices.Applications
+        $wizardRan = Invoke-RdtDeploymentWizard -Variables $vars -TaskSequences $choices.TaskSequences -Applications $choices.Applications -Profiles $choices.Profiles
     }
 
     if (-not $LogPath -and $vars.ContainsKey('LOGPATH') -and $vars['LOGPATH']) {

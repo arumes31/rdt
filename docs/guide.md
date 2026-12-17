@@ -271,6 +271,27 @@ The engine lives in `powershell/engine` and is deployed to `<share>\Engine`
 Native handlers now support partitioning, image apply/capture,
 application install, driver injection, and updates.
 
+### Technician flow and deployment wizard
+
+The technician connects the PC, boots the RDT image (PXE, USB or ISO) and answers the wizard. After that the
+deployment runs unattended: Windows is installed, signs in by itself, installs Windows updates (restarting as
+often as the updates need), then installs the applications. The progress screen comes back after every restart.
+
+| Wizard page | Variable | Default | Hide the page with |
+|---|---|---|---|
+| Operating system | `TaskSequenceID` (listed by the operating system each sequence installs) | first entry | `SkipTaskSequence=YES` |
+| Applications: customer profile | `ApplicationProfile` (GUID of a profile) | no profile | `SkipApplications=YES` |
+| Applications: additional applications | `Applications001`... | none | `SkipApplications=YES` |
+| Updates | `WindowsUpdate` (`YES` or `NO`) | `YES` | `SkipWindowsUpdate=YES` |
+| Drivers | `InstallDrivers` (`YES` or `NO`); the page names the detected vendor and model | `YES` | `SkipDriverSelection=YES` |
+
+A customer profile is an application that only lists other applications. Create one on the Applications page of
+the web UI ("New customer profile") or by posting `dependencies` to `/api/applications`.
+
+The Windows Update step repeats until no update is left. It stops after 8 rounds with a warning, so an update
+that never settles cannot keep a PC restarting. The task sequence needs the "Install updates from Windows Update"
+option, which is on by default for new sequences.
+
 ### Progress screen
 
 `Start-Rdt.ps1` opens a full-screen progress screen (`Show-RdtProgress.ps1`, Windows Forms) in its own process and minimises its console. It lists every task sequence step with its status (done, running, pending, skipped, failed), the current step, step N of M, the phase, the computer and task sequence names. On failure it turns red and shows the failing step and the log path, and the console is restored. The engine writes the state to `RDTProgress.json` (in `%TEMP%`, or next to the log); if the screen cannot start, the deployment continues without it. Set `ProgressUI=NO` (a deployment rule, or the `RDT_PROGRESSUI=NO` environment variable before start) to turn it off; it is never shown with `-Simulate` or without a desktop.

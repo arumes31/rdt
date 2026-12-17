@@ -9,7 +9,8 @@ async function viewApplications() {
   setPage(
     'Applications',
     `${applications.length} application(s) in Control\\Applications.xml`,
-    `<button class="btn btn-primary" data-action="app-new">New application</button>`,
+    `<button class="btn" data-action="profile-new">New customer profile</button>
+     <button class="btn btn-primary" data-action="app-new">New application</button>`,
   );
 
   if (!applications.length) {
@@ -29,11 +30,11 @@ async function viewApplications() {
     <tbody>${applications
       .map(
         (app) => `<tr>
-          <td><strong>${escapeHtml(app.name)}</strong>${(app.comments || '').startsWith('winget:') ? ' ' + badge('winget') : ''}<div class="mono muted">${escapeHtml(app.shortName || app.guid)}</div></td>
+          <td><strong>${escapeHtml(app.name)}</strong>${(app.comments || '').startsWith('winget:') ? ' ' + badge('winget') : ''}${isProfile(app) ? ' ' + badge('Customer profile') : ''}<div class="mono muted">${escapeHtml(app.shortName || app.guid)}</div></td>
           <td>${escapeHtml(app.publisher || '—')}</td>
           <td>${escapeHtml(app.version || '—')}</td>
-          <td class="truncate mono" title="${escapeHtml(app.commandLine)}">${escapeHtml(app.commandLine || '—')}</td>
-          <td>${app.folderExists ? badge('Present', 'ok') : badge('Folder missing', 'warn')}</td>
+          <td class="truncate mono" title="${escapeHtml(app.commandLine)}">${escapeHtml(isProfile(app) ? `${app.dependencies.length} application(s)` : app.commandLine || '—')}</td>
+          <td>${isProfile(app) ? '—' : app.folderExists ? badge('Present', 'ok') : badge('Folder missing', 'warn')}</td>
           <td class="right"><button class="btn btn-sm" data-action="app-edit" data-guid="${escapeHtml(app.guid)}">Edit</button></td>
         </tr>`,
       )
@@ -111,7 +112,54 @@ document.addEventListener('submit', (event) => {
   searchWinget(event.target.q.value);
 });
 
+// A customer profile is an application that only lists other applications (a bundle).
+// The deployment wizard offers profiles in their own list.
+function isProfile(app) {
+  return (app.dependencies || []).length > 0 && !app.commandLine;
+}
+
+function profileForm(profile) {
+  const members = new Set((profile ? profile.dependencies : []).map((guid) => guid.toLowerCase()));
+  const choices = state.apps.filter((app) => !isProfile(app));
+  openModal(
+    profile ? `Edit ${profile.name}` : 'New customer profile',
+    `<form id="profile-form">
+      <div class="field"><label for="profile-name">Name</label><input id="profile-name" name="name" required value="${escapeHtml(profile ? profile.name : '')}" placeholder="Contoso office"></div>
+      <fieldset><legend>Applications in this profile</legend>
+        ${choices.length ? choices.map((app) => `<label class="check"><input type="checkbox" name="member" value="${escapeHtml(app.guid)}" ${members.has(app.guid.toLowerCase()) ? 'checked' : ''}><span>${escapeHtml(app.name)}</span></label>`).join('') : '<span class="hint">Register applications first.</span>'}
+      </fieldset>
+      <span class="hint">The technician picks one profile in the deployment wizard and can add single applications on top.</span>
+      <div class="modal-foot" style="padding-left:0;padding-right:0;background:none;border:0">
+        ${profile ? '<button class="btn btn-danger" type="button" data-action="app-delete" data-guid="' + escapeHtml(profile.guid) + '">Delete</button>' : ''}
+        <button class="btn" type="button" data-action="close-modal">Cancel</button>
+        <button class="btn btn-primary" type="submit">${profile ? 'Save' : 'Create'}</button>
+      </div>
+    </form>`,
+    true,
+  );
+  $('#profile-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const dependencies = $$('input[name="member"]:checked', form).map((input) => input.value);
+    if (!dependencies.length) {
+      toast('Select at least one application', 'error');
+      return;
+    }
+    const payload = { name: form.name.value.trim(), comments: profile ? profile.comments : '', dependencies };
+    try {
+      if (profile) await api(`/api/applications/${enc(profile.guid)}`, { method: 'PUT', body: payload });
+      else await api('/api/applications', { method: 'POST', body: payload });
+      toast('Customer profile saved');
+      closeModal();
+      render();
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+}
+
 function appForm(app) {
+  if (app && isProfile(app)) return profileForm(app);
   const isNew = !app;
   const value = app || {
     guid: '',
@@ -172,6 +220,7 @@ function appForm(app) {
       comments: form.comments.value.trim(),
       reboot: form.reboot.checked,
       platforms: $$('input[name="platform"]:checked', form).map((input) => input.value),
+      dependencies: isNew ? [] : app.dependencies || [],
     };
     try {
       if (isNew) await api('/api/applications', { method: 'POST', body: payload });

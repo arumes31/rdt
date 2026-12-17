@@ -80,55 +80,66 @@ function Invoke-RdtInstallUpdatesOffline {
     }
 }
 
+function Get-RdtWindowsUpdateApi {
+    <# The Windows Update Agent calls Invoke-RdtWindowsUpdate needs; tests pass their own. #>
+    @{
+        RebootPending = { [bool](New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired }
+        Search        = { (New-Object -ComObject Microsoft.Update.Searcher).Search('IsInstalled=0 and IsHidden=0').Updates }
+        Install       = { param($Updates)
+            foreach ($u in $Updates) { if (-not $u.EulaAccepted) { $u.AcceptEula() } }
+            $session = New-Object -ComObject Microsoft.Update.Session
+            $downloader = $session.CreateUpdateDownloader(); $downloader.Updates = $Updates
+            $code = [int]$downloader.Download().ResultCode
+            # 2 = succeeded, 3 = succeeded with errors: install what did download.
+            if ($code -notin 2, 3) { return @{ ResultCode = $code; RebootRequired = $false; Stage = 'download' } }
+            $installer = $session.CreateUpdateInstaller(); $installer.Updates = $Updates
+            $r = $installer.Install()
+            @{ ResultCode = [int]$r.ResultCode; RebootRequired = [bool]$r.RebootRequired; Stage = 'install' }
+        }
+    }
+}
+
 function Invoke-RdtWindowsUpdate {
     <#
-        Runs Windows Update online using COM API or wusa.exe.
-        This is a simplified implementation that searches and installs updates.
+        Installs Windows updates until none are left. When an update needs a
+        restart the step asks for one and runs again afterwards
+        (SMSTSRebootRequested + SMSTSRetryRequested), so the sequence only
+        moves on to the applications when Windows is up to date.
+        WindowsUpdate=NO turns the step off; it is on by default.
+        shortcut: at most 8 rounds (WindowsUpdateRound), then it goes on with a
+        warning, so an update that never settles cannot loop the PC forever.
     #>
-    param([hashtable]$Context)
+    param([hashtable]$Context, [hashtable]$Api)
 
+    $v = $Context.Variables
+    $log = { param($m, $level = 'INFO') Write-RdtLog -Message "windows update: $m" -Level $level -Path $Context.LogPath }
+    if ((Get-RdtVariable $v 'WindowsUpdate') -ieq 'NO') { & $log 'turned off (WindowsUpdate=NO)'; return 0 }
+    if ($Context.Simulate) { & $log 'simulate mode, skipping actual update'; return 0 }
+    $restart = { param($why)
+        & $log "$why, restarting and continuing afterwards"
+        $v['SMSTSRebootRequested'] = 'true'; $v['SMSTSRetryRequested'] = 'true'
+        0 }
     try {
-        Write-RdtLog -Message "windows update: searching for updates..." -Path $Context.LogPath
-
-        if ($Context.Simulate) {
-            Write-RdtLog -Message "windows update: simulate mode, skipping actual update" -Path $Context.LogPath
-            return 0
+        if (-not $Api) { $Api = Get-RdtWindowsUpdateApi }
+        while ($true) {
+            $round = 0; [void][int]::TryParse([string](Get-RdtVariable $v 'WindowsUpdateRound'), [ref]$round)
+            if ($round -ge 8) { & $log 'still not finished after 8 rounds, going on' 'WARN'; return 0 }
+            $v['WindowsUpdateRound'] = [string]($round + 1)
+            if (& $Api.RebootPending) { return & $restart 'a restart is pending' }
+            & $log "searching for updates (round $($round + 1))"
+            $updates = & $Api.Search
+            if (-not $updates -or $updates.Count -eq 0) { & $log 'Windows is up to date'; return 0 }
+            & $log "installing $($updates.Count) update(s)"
+            $r = & $Api.Install $updates
+            if ($r.ResultCode -notin 2, 3) {
+                & $log "$($r.Stage) failed with result code $($r.ResultCode)" 'ERROR'
+                return 1
+            }
+            if ($r.ResultCode -eq 3) { & $log 'some updates failed; they are tried again in the next round' 'WARN' }
+            if ($r.RebootRequired) { return & $restart 'the updates need a restart' }
         }
-
-        # Use COM API for Windows Update
-        $search = New-Object -ComObject Microsoft.Update.Searcher
-        $result = $search.Search("IsInstalled=0")
-
-        if ($result.Updates.Count -eq 0) {
-            Write-RdtLog -Message "windows update: no updates found" -Path $Context.LogPath
-            return 0
-        }
-
-        Write-RdtLog -Message "windows update: found $($result.Updates.Count) updates" -Path $Context.LogPath
-
-        $session = New-Object -ComObject Microsoft.Update.Session
-        $downloader = $session.CreateUpdateDownloader()
-        $downloader.Updates = $result.Updates
-        $downloadResult = $downloader.Download()
-
-        if ($downloadResult.ResultCode -ne 2) {  # 2 = Succeeded
-            Write-RdtLog -Message "windows update: download failed with code $($downloadResult.ResultCode)" -Level ERROR -Path $Context.LogPath
-            return 1
-        }
-
-        $installer = $session.CreateUpdateInstaller()
-        $installer.Updates = $result.Updates
-        $installResult = $installer.Install()
-
-        if ($installResult.ResultCode -ne 2) {  # 2 = Succeeded
-            Write-RdtLog -Message "windows update: install failed with code $($installResult.ResultCode)" -Level ERROR -Path $Context.LogPath
-            return 1
-        }
-
-        Write-RdtLog -Message "windows update: installation completed successfully" -Path $Context.LogPath
-        return 0
     } catch {
-        Write-RdtLog -Message "windows update: $_" -Level ERROR -Path $Context.LogPath
+        & $log "$_" 'ERROR'
         return 1
     }
 }

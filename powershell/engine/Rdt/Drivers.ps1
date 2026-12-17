@@ -299,6 +299,10 @@ function Invoke-RdtInjectDrivers {
     #>
     param([hashtable]$Context)
 
+    if ((Get-RdtVariable $Context.Variables 'InstallDrivers') -ieq 'NO') {
+        Write-RdtLog -Message 'inject drivers: turned off (InstallDrivers=NO)' -Path $Context.LogPath
+        return 0
+    }
     $plan = Get-RdtDriverPlan $Context.Variables
     foreach ($n in $plan.Notes) { Write-RdtLog -Message "inject drivers: $n" -Path $Context.LogPath }
     if ($plan.Pack) {

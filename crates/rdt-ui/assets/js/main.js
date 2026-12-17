@@ -33,6 +33,7 @@ const actions = {
   'close-modal': () => closeModal(),
   retry: () => render(),
   'app-new': () => appForm(null),
+  'profile-new': () => profileForm(null),
   'app-edit': (element) => appForm(state.apps.find((app) => app.guid === element.dataset.guid)),
   'app-delete': (element) => {
     const app = state.apps.find((item) => item.guid === element.dataset.guid);

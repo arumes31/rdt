@@ -12,7 +12,7 @@ function Get-RdtWizardPanes {
             conditions use variables only, not FindTaskSequenceStep lookups
             into the selected sequence; add them if a pane shows needlessly.
     #>
-    param([Parameter(Mandatory)]$Variables, [object[]]$TaskSequences = @(), [object[]]$Applications = @())
+    param([Parameter(Mandatory)]$Variables, [object[]]$TaskSequences = @(), [object[]]$Applications = @(), [object[]]$Profiles = @())
 
     $v = $Variables
     $type = (Get-RdtVariable $v 'DeploymentType').ToUpperInvariant()
@@ -23,7 +23,7 @@ function Get-RdtWizardPanes {
     $add = { param($Id, $Title, $Fields) $f = @($Fields | Where-Object { $_ }); if ($f.Count) { $panes.Add([pscustomobject]@{ Id = $Id; Title = $Title; Fields = $f }) } }
 
     if (-not (Test-RdtYes $v 'SkipTaskSequence')) {
-        & $add 'SelectTaskSequence' 'Task sequence' @(& $field 'TaskSequenceID' 'Task sequence to run' -Choices $TaskSequences)
+        & $add 'SelectTaskSequence' 'Operating system' @(& $field 'TaskSequenceID' 'Operating system and task sequence to install' -Choices $TaskSequences)
     }
     if ($type -notin 'REPLACE', 'CUSTOM', 'STATERESTORE', 'UPGRADE') {
         $fields = @()
@@ -61,8 +61,27 @@ function Get-RdtWizardPanes {
         if (-not (Test-RdtYes $v 'SkipTimeZone')) { $fields += & $field 'TimeZoneName' 'Time zone' }
         & $add 'SelectLanguageUI' 'Locale and time' $fields
     }
-    if ($type -ne 'REPLACE' -and -not (Test-RdtYes $v 'SkipApplications') -and $Applications.Count) {
-        & $add 'ApplicationSelection' 'Applications' @(& $field 'Applications' 'Applications to install' -Choices $Applications -Multi)
+    if ($type -ne 'REPLACE' -and -not (Test-RdtYes $v 'SkipApplications') -and ($Applications.Count -or $Profiles.Count)) {
+        # A customer profile is an application bundle; single applications come on top of it.
+        $none = [pscustomobject]@{ Value = ''; Label = '(no profile)' }
+        & $add 'ApplicationSelection' 'Applications' @(
+            if ($Profiles.Count) { & $field 'ApplicationProfile' 'Customer profile' -Choices (@($none) + @($Profiles)) }
+            if ($Applications.Count) { & $field 'Applications' $(if ($Profiles.Count) { 'Additional applications' } else { 'Applications to install' }) -Choices $Applications -Multi })
+    }
+    if ($type -notin 'REPLACE', 'CUSTOM' -and -not (Test-RdtYes $v 'SkipWindowsUpdate')) {
+        # The first choice is the default: updates are on unless the rules or the technician say NO.
+        & $add 'WindowsUpdate' 'Updates' @(& $field 'WindowsUpdate' 'Windows updates' -Choices @(
+                [pscustomobject]@{ Value = 'YES'; Label = 'Install all Windows updates (restarts as often as needed)' }
+                [pscustomobject]@{ Value = 'NO'; Label = 'Do not install updates' }))
+    }
+    if ($type -notin 'REPLACE', 'CUSTOM' -and -not (Test-RdtYes $v 'SkipDriverSelection')) {
+        $pack = Get-RdtDriverPackKey $v
+        $found = if (-not $pack) { 'model not detected, matching by device ID' }
+        elseif (Test-Path -LiteralPath (Join-Path ([string](Get-RdtVariable $v 'DEPLOYROOT')) "DriverPacks\$($pack.Make)\$($pack.Key)")) { "$($pack.Make) $($pack.Key), driver pack found" }
+        else { "$($pack.Make) $($pack.Key), no driver pack in the share, matching by device ID" }
+        & $add 'Drivers' 'Drivers' @(& $field 'InstallDrivers' 'Drivers for this PC' -Choices @(
+                [pscustomobject]@{ Value = 'YES'; Label = "Automatic ($found)" }
+                [pscustomobject]@{ Value = 'NO'; Label = 'Do not install drivers' }))
     }
     if ($type -ne 'REPLACE' -and -not (Test-RdtYes $v 'SkipAdminPassword')) {
         & $add 'AdministratorPassword' 'Administrator password' @(& $field 'AdminPassword' 'Local Administrator password' -Secret)
@@ -99,6 +118,7 @@ function Invoke-RdtWizard {
         [Parameter(Mandatory)]$Variables,
         [object[]]$TaskSequences = @(),
         [object[]]$Applications = @(),
+        [object[]]$Profiles = @(),
         [scriptblock]$Reader,
         [scriptblock]$Writer = { param($Text) Write-Host $Text }
     )
@@ -109,7 +129,7 @@ function Invoke-RdtWizard {
             $answer = if ($Secret) { Read-Host -Prompt "$Prompt [$shown]" -MaskInput } else { Read-Host -Prompt "$Prompt [$shown]" }
             $answer }
     }
-    $panes = Get-RdtWizardPanes -Variables $Variables -TaskSequences $TaskSequences -Applications $Applications
+    $panes = Get-RdtWizardPanes -Variables $Variables -TaskSequences $TaskSequences -Applications $Applications -Profiles $Profiles
     foreach ($pane in $panes) {
         & $Writer "`n== $($pane.Title) =="
         foreach ($f in $pane.Fields) {
@@ -150,26 +170,46 @@ function Invoke-RdtWizard {
 }
 
 function Get-RdtWizardChoices {
-    <# Enabled task sequences and visible applications of a share as wizard choices. #>
+    <# Enabled task sequences (named after their operating system), applications and customer profiles (bundles) of a share as wizard choices. #>
     param([Parameter(Mandatory)][string]$DeployRoot)
 
     $read = { param($file) $p = Join-Path $DeployRoot "Control\$file"; if (Test-Path -LiteralPath $p) { [xml](Get-Content -LiteralPath $p -Raw) } }
-    $ts = @(); $apps = @()
+    $ts = @(); $apps = @(); $profiles = @()
     $tsDoc = & $read 'TaskSequences.xml'
     if ($tsDoc) {
         $ts = @($tsDoc.SelectNodes('//ts') | Where-Object { $_.GetAttribute('enable') -ne 'False' -and $_.GetAttribute('hide') -ne 'True' } |
-            ForEach-Object { [pscustomobject]@{ Value = $_.SelectSingleNode('ID').InnerText; Label = "$($_.SelectSingleNode('ID').InnerText)  $($_.SelectSingleNode('Name').InnerText)" } })
+            ForEach-Object {
+                $id = $_.SelectSingleNode('ID').InnerText
+                $os = Get-RdtTaskSequenceOsName -DeployRoot $DeployRoot -Id $id
+                [pscustomobject]@{ Value = $id; Label = if ($os) { "$os  -  $($_.SelectSingleNode('Name').InnerText) ($id)" } else { "$id  $($_.SelectSingleNode('Name').InnerText)" } } })
     }
     $appDoc = & $read 'Applications.xml'
     if ($appDoc) {
         # Hidden and disabled applications are listed too, marked, so technicians see their state.
-        $apps = @($appDoc.SelectNodes('//application') |
+        $all = @($appDoc.SelectNodes('//application') |
             ForEach-Object {
                 $c = $_.SelectSingleNode('Comments')
                 [pscustomobject]@{ Value = $_.GetAttribute('guid'); Label = $_.SelectSingleNode('Name').InnerText
-                    Winget = [bool]($c -and $c.InnerText -like 'winget:*'); Hidden = $_.GetAttribute('hide') -eq 'True'; Enabled = $_.GetAttribute('enable') -ne 'False' } })
+                    Winget = [bool]($c -and $c.InnerText -like 'winget:*'); Hidden = $_.GetAttribute('hide') -eq 'True'; Enabled = $_.GetAttribute('enable') -ne 'False'
+                    Bundle = $_.SelectNodes('Dependency').Count -gt 0 } })
+        $apps = @($all | Where-Object { -not $_.Bundle })
+        $profiles = @($all | Where-Object { $_.Bundle -and $_.Enabled })
     }
-    [pscustomobject]@{ TaskSequences = $ts; Applications = $apps }
+    [pscustomobject]@{ TaskSequences = $ts; Applications = $apps; Profiles = $profiles }
+}
+
+function Get-RdtTaskSequenceOsName {
+    <# Name of the operating system a task sequence installs (its OSGUID in OperatingSystems.xml), or ''. #>
+    param([Parameter(Mandatory)][string]$DeployRoot, [Parameter(Mandatory)][string]$Id)
+    $tsPath = Join-Path $DeployRoot "Control\$Id\ts.xml"
+    $osPath = Join-Path $DeployRoot 'Control\OperatingSystems.xml'
+    if (-not (Test-Path -LiteralPath $tsPath) -or -not (Test-Path -LiteralPath $osPath)) { return '' }
+    try {
+        $guid = ([xml](Get-Content -LiteralPath $tsPath -Raw)).SelectSingleNode("//*[@name='OSGUID']")?.InnerText
+        if (-not $guid) { return '' }
+        $os = ([xml](Get-Content -LiteralPath $osPath -Raw)).SelectNodes('//os') | Where-Object { $_.GetAttribute('guid') -ieq $guid.Trim() } | Select-Object -First 1
+        return [string]${os}?.SelectSingleNode('Name')?.InnerText
+    } catch { Write-Verbose "operating system of ${Id}: $_"; return '' }
 }
 
 function Test-RdtWizardValue {
@@ -221,7 +261,8 @@ function Set-RdtWizardAnswers {
         if (-not $Answers.ContainsKey($f.Name)) { continue }
         if ($f.Multi) { Set-RdtListVariable -Variables $Variables -Name $f.Name -Values @($Answers[$f.Name]); continue }
         $a = ([string]$Answers[$f.Name]).Trim()
-        if ($a) { $Variables[$f.Name] = $a }
+        # A choice can be cleared (no profile); free text left empty keeps the current value.
+        if ($a -or $f.Choices) { $Variables[$f.Name] = $a }
     }
     return @()
 }
@@ -274,7 +315,8 @@ function Show-RdtWizardForm {
                     $box = [Windows.Forms.ComboBox]@{ Width = 640; DropDownStyle = 'DropDownList' }
                     $values = @($f.Choices.Value)
                     foreach ($c in $f.Choices) { [void]$box.Items.Add([string]$c.Label) }
-                    $box.SelectedIndex = [array]::IndexOf($values, $f.Current)
+                    # Nothing chosen yet: the first choice is the default.
+                    $box.SelectedIndex = [Math]::Max(0, [array]::IndexOf($values, $f.Current))
                     $read[$f.Name] = { if ($box.SelectedIndex -ge 0) { $values[$box.SelectedIndex] } else { '' } }.GetNewClosure()
                     $flow.Controls.Add($box)
                 }
@@ -313,16 +355,16 @@ function Invoke-RdtDeploymentWizard {
         Graphical wizard when Windows Forms loads and WizardMode is not
         Console, else the console wizard. Returns which one ran.
     #>
-    param([Parameter(Mandatory)]$Variables, [object[]]$TaskSequences = @(), [object[]]$Applications = @())
+    param([Parameter(Mandatory)]$Variables, [object[]]$TaskSequences = @(), [object[]]$Applications = @(), [object[]]$Profiles = @())
     if ((Get-RdtVariable $Variables 'WizardMode') -ine 'Console') {
         $gui = $false
         try { Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop; $gui = [Windows.Forms.SystemInformation]::UserInteractive } catch { Write-Verbose "Windows Forms unavailable: $_" }
         if ($gui) {
-            $panes = Get-RdtWizardPanes -Variables $Variables -TaskSequences $TaskSequences -Applications $Applications
+            $panes = Get-RdtWizardPanes -Variables $Variables -TaskSequences $TaskSequences -Applications $Applications -Profiles $Profiles
             if ($panes) { [void](Show-RdtWizardForm -Variables $Variables -Panes $panes) }
             return 'graphical'
         }
     }
-    [void](Invoke-RdtWizard -Variables $Variables -TaskSequences $TaskSequences -Applications $Applications)
+    [void](Invoke-RdtWizard -Variables $Variables -TaskSequences $TaskSequences -Applications $Applications -Profiles $Profiles)
     return 'console'
 }

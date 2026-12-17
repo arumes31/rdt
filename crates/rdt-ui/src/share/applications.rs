@@ -25,6 +25,7 @@ impl Share {
             comments: element.child_text("Comments"),
             reboot: parse_bool(&element.child_text("Reboot")),
             platforms: element.children_named("SupportedPlatform").map(Element::text).collect(),
+            dependencies: element.children_named("Dependency").map(Element::text).collect(),
             folder_exists,
         }
     }
@@ -55,7 +56,11 @@ impl Share {
             short
         };
 
-        fs::create_dir_all(self.root.join(APPLICATIONS).join(&short))?;
+        let dependencies = checked_dependencies(&doc, &input.dependencies, "")?;
+        // A profile has no payload of its own, so it gets no folder.
+        if dependencies.is_empty() || !input.command_line.trim().is_empty() {
+            fs::create_dir_all(self.root.join(APPLICATIONS).join(&short))?;
+        }
 
         let guid = new_guid();
         let mut element = Element::new("application");
@@ -85,6 +90,7 @@ impl Share {
         push_platforms(&mut element, &input.platforms);
         push_child(&mut element, "UninstallKey", input.uninstall_key.trim());
         push_child(&mut element, "Reboot", bool_text(input.reboot));
+        element.set_child_list("Dependency", &dependencies);
 
         let dto = self.application_dto(&element);
         doc.children.push(Node::Element(element));
@@ -95,6 +101,7 @@ impl Share {
     pub fn update_application(&self, guid: &str, input: &ApplicationInput) -> Result<ApplicationDto> {
         let name = require_text(&input.name, "application name")?;
         let mut doc = self.load_doc("Applications.xml", "applications")?;
+        let dependencies = checked_dependencies(&doc, &input.dependencies, guid)?;
         let element = doc
             .children
             .iter_mut()
@@ -122,6 +129,7 @@ impl Share {
         element.set_child_text("UninstallKey", input.uninstall_key.trim());
         element.set_child_text("Reboot", bool_text(input.reboot));
         set_platforms(element, &input.platforms);
+        element.set_child_list("Dependency", &dependencies);
 
         let dto = self.application_dto(element);
         self.save_doc("Applications.xml", &doc)?;
@@ -141,6 +149,26 @@ impl Share {
         }
         self.save_doc("Applications.xml", &doc)
     }
+}
+
+/// The dependency GUIDs of an application: each must be another application of the catalog.
+fn checked_dependencies(doc: &Element, wanted: &[String], own_guid: &str) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for guid in wanted.iter().map(|g| g.trim()).filter(|g| !g.is_empty()) {
+        if guid.eq_ignore_ascii_case(own_guid) {
+            return Err(Error::Invalid("an application cannot depend on itself".into()));
+        }
+        let known = doc
+            .children_named("application")
+            .any(|a| a.attr("guid").unwrap_or_default().eq_ignore_ascii_case(guid));
+        if !known {
+            return Err(Error::Invalid(format!("application {guid} is not in the catalog")));
+        }
+        if !out.iter().any(|g| g.eq_ignore_ascii_case(guid)) {
+            out.push(guid.to_string());
+        }
+    }
+    Ok(out)
 }
 
 fn unique_short_name(doc: &Element, name: &str) -> String {

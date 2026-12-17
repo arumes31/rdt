@@ -487,6 +487,7 @@ async fn winget_add(
             uninstall_key: String::new(),
             reboot: false,
             platforms: Vec::new(),
+            dependencies: Vec::new(),
         })?);
     }
     Ok(Json(WingetAddResult { added, skipped }))

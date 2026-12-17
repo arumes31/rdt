@@ -2040,7 +2040,7 @@ exit $Code
     Write-Host "`n-- Deployment wizard --"
     $skipAll = @{ DeploymentType = 'NEWCOMPUTER'; SkipTaskSequence = 'YES'; SkipComputerName = 'YES'; SkipDomainMembership = 'YES'
         SkipUserData = 'YES'; SkipProductKey = 'YES'; SkipLocaleSelection = 'YES'; SkipTimeZone = 'YES'; SkipApplications = 'YES'
-        SkipAdminPassword = 'YES'; SkipCapture = 'YES'; SkipBitLocker = 'YES' }
+        SkipAdminPassword = 'YES'; SkipCapture = 'YES'; SkipBitLocker = 'YES'; SkipWindowsUpdate = 'YES'; SkipDriverSelection = 'YES' }
     Assert-Equal 0 @(Get-RdtWizardPanes -Variables $skipAll).Count 'Skip* properties hide every pane'
     $refreshPanes = @(Get-RdtWizardPanes -Variables @{ DeploymentType = 'REFRESH' }).Id
     Assert-True ($refreshPanes -contains 'UserData' -and $refreshPanes -contains 'ComputerBackup') 'refresh asks where user data and backup go'
@@ -2086,6 +2086,28 @@ exit $Code
     Assert-Equal '{b}' $gvars['Applications002'] 'checked applications become the list variable'
     Assert-Equal '' (& $mod { Test-RdtWizardValue 'OSDComputerName' 'PC-%SerialNumber%' }) 'computer names with variables are not checked'
     Assert-Contains (& $mod { Test-RdtWizardValue 'OSDComputerName' '12345' }) 'digits' 'all-digit computer names are refused'
+    # Technician flow: operating system, customer profile plus single applications, updates, drivers.
+    $tvars = @{ DeploymentType = 'NEWCOMPUTER'; Make = 'LENOVO'; Model = '21CBS00000'; DEPLOYROOT = $temp }
+    $tprofiles = @([pscustomobject]@{ Value = '{p}'; Label = 'Contoso office' })
+    $tpanes = @(Get-RdtWizardPanes -Variables $tvars -TaskSequences $tsChoices -Applications $gapps -Profiles $tprofiles)
+    $tfields = @($tpanes | ForEach-Object Fields)
+    Assert-True (@('SelectTaskSequence', 'ApplicationSelection', 'WindowsUpdate', 'Drivers' | Where-Object { $tpanes.Id -notcontains $_ }).Count -eq 0) 'wizard asks for operating system, applications, updates and drivers'
+    Assert-Equal 'YES' ($tfields | Where-Object Name -EQ 'WindowsUpdate').Choices[0].Value 'updates are on by default (first choice)'
+    Assert-Equal '' ($tfields | Where-Object Name -EQ 'ApplicationProfile').Choices[0].Value 'a customer profile is optional'
+    Assert-Contains ($tfields | Where-Object Name -EQ 'InstallDrivers').Choices[0].Label 'Lenovo 21CB' 'the drivers page names the detected vendor and model'
+    [void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ ApplicationProfile = '{p}'; Applications = @('{a}'); WindowsUpdate = 'YES'; InstallDrivers = 'YES' } } $tvars $tpanes)
+    Assert-True ($tvars['ApplicationProfile'] -eq '{p}' -and $tvars['Applications001'] -eq '{a}') 'profile and additional applications are both kept'
+    [void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ ApplicationProfile = '' } } $tvars $tpanes)
+    Assert-Equal '' $tvars['ApplicationProfile'] 'the profile can be cleared again'
+    $wizShare = Join-Path $temp 'wizshare'; New-Item -ItemType Directory -Force -Path (Join-Path $wizShare 'Control\W11') | Out-Null
+    Set-Content -LiteralPath (Join-Path $wizShare 'Control\TaskSequences.xml') -Value '<tss><ts guid="{t}" enable="True"><Name>Standard Client</Name><ID>W11</ID></ts></tss>'
+    Set-Content -LiteralPath (Join-Path $wizShare 'Control\W11\ts.xml') -Value '<sequence><globalVarList><variable name="OSGUID" property="OSGUID">{os}</variable></globalVarList></sequence>'
+    Set-Content -LiteralPath (Join-Path $wizShare 'Control\OperatingSystems.xml') -Value '<oss><os guid="{os}"><Name>Windows 11 Enterprise</Name></os></oss>'
+    Set-Content -LiteralPath (Join-Path $wizShare 'Control\Applications.xml') -Value '<applications><application guid="{a}" enable="True"><Name>A</Name></application><application guid="{p}" enable="True"><Name>Contoso office</Name><Dependency>{a}</Dependency></application></applications>'
+    $wizChoices = & $mod { param($r) Get-RdtWizardChoices -DeployRoot $r } $wizShare
+    Assert-Contains $wizChoices.TaskSequences[0].Label 'Windows 11 Enterprise' 'task sequences are listed by their operating system'
+    Assert-True ($wizChoices.Profiles.Count -eq 1 -and $wizChoices.Profiles[0].Value -eq '{p}' -and $wizChoices.Applications.Count -eq 1) 'bundles are offered as customer profiles, not as single applications'
+
     $forced = @{ WizardMode = 'Console'; SkipSummary = 'YES' } + $skipAll
     Assert-Equal 'console' (& $mod { param($v) Invoke-RdtDeploymentWizard -Variables $v 6>$null } $forced) 'WizardMode=Console forces the console wizard'
 
@@ -2174,6 +2196,29 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     Assert-Equal 2 $q.Skipped.Count 'disabled and unknown applications are skipped'
     $q = & $mod { param($c) Get-RdtApplicationQueue -Variables @{ ApplicationGUID = '{C}'; Applications001 = '{A}' } -Catalog $c } $catalog
     Assert-Equal '{C}' ($q.Queue -join ',') 'a step with ApplicationGUID installs only that application'
+    $q = & $mod { param($c) Get-RdtApplicationQueue -Variables @{ ApplicationProfile = '{BUNDLE}'; Applications001 = '{A}' } -Catalog $c } $catalog
+    Assert-Equal '{C},{BUNDLE},{B},{A}' ($q.Queue -join ',') 'the customer profile installs before the additional applications'
+
+    Write-Host "`n-- Windows Update rounds --"
+    $wuLog = Join-Path $temp 'wu.log'
+    $wuRun = { param($vars, $api) & $mod { param($v, $a, $l) Invoke-RdtWindowsUpdate -Context @{ Variables = $v; LogPath = $l; Simulate = $false } -Api $a } $vars $api $wuLog }
+    $wuState = @{ Left = 2; Installs = 0 }
+    $wuApi = @{ RebootPending = { $false }; Search = { , @(1..$wuState.Left | Where-Object { $wuState.Left -gt 0 }) }
+        Install = { param($u) $wuState.Installs++; $wuState.Left--; @{ ResultCode = 2; RebootRequired = $wuState.Left -eq 1; Stage = 'install' } } }
+    $wuVars = @{}
+    Assert-Equal 0 (& $wuRun $wuVars $wuApi) 'a round that needs a restart succeeds'
+    Assert-True ($wuVars['SMSTSRebootRequested'] -eq 'true' -and $wuVars['SMSTSRetryRequested'] -eq 'true') 'updates that need a restart ask for one and for a second run'
+    $wuVars['SMSTSRebootRequested'] = ''; $wuVars['SMSTSRetryRequested'] = ''
+    Assert-Equal 0 (& $wuRun $wuVars $wuApi) 'the run after the restart finishes'
+    Assert-True ($wuState.Installs -eq 2 -and -not $wuVars['SMSTSRebootRequested']) 'it installs the rest and goes on without another restart'
+    $wuVars = @{}
+    [void](& $wuRun $wuVars @{ RebootPending = { $true } })
+    Assert-Equal 'true' $wuVars['SMSTSRebootRequested'] 'a pending restart is done before searching'
+    $wuOff = @{ WindowsUpdate = 'NO' }
+    Assert-True ((& $wuRun $wuOff @{ Search = { throw 'must not search' } }) -eq 0 -and -not $wuOff['WindowsUpdateRound']) 'WindowsUpdate=NO turns the step off'
+    Assert-Equal 0 (& $wuRun @{ WindowsUpdateRound = '8' } @{ RebootPending = { throw 'must not run' } }) 'after 8 rounds the sequence goes on'
+    Assert-Equal 1 (& $wuRun @{} @{ RebootPending = { $false }; Search = { , @(1) }; Install = { @{ ResultCode = 4; RebootRequired = $false; Stage = 'download' } } }) 'a failed download fails the step'
+    Assert-Equal 0 (& $mod { param($l) Invoke-RdtInjectDrivers -Context @{ Variables = @{ InstallDrivers = 'NO' }; LogPath = $l } } $wuLog) 'InstallDrivers=NO skips driver injection'
 
     Write-Host "`n-- FinishAction (LTICleanup) --"
     Assert-True (& $mod { Test-RdtSecureBootCa -Issuer 'CN=Windows UEFI CA 2023, O=Microsoft Corporation, C=US' -Ca '2023' }) 'CA 2023 signer accepted'

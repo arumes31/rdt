@@ -50,7 +50,8 @@ function Get-RdtApplicationQueue {
 
     $single = Get-RdtVariable $Variables 'ApplicationGUID'
     $wanted = if ($single) { @($single) } else {
-        @(Get-RdtListVariable $Variables 'MandatoryApplications') + @(Get-RdtListVariable $Variables 'Applications')
+        # ApplicationProfile is the customer profile (a bundle) picked in the wizard or set by a rule.
+        @(Get-RdtListVariable $Variables 'MandatoryApplications') + @(Get-RdtVariable $Variables 'ApplicationProfile') + @(Get-RdtListVariable $Variables 'Applications')
     }
     $byGuid = @{}
     foreach ($node in $Catalog.SelectNodes('//application')) { $byGuid[[string]$node.guid] = $node }
@@ -122,7 +123,8 @@ function Install-RdtApplication {
     $cmdLine = $app.SelectSingleNode('CommandLine')?.InnerText
     $workDir = $app.SelectSingleNode('WorkingDirectory')?.InnerText
     if (-not $cmdLine) {
-        Write-RdtLog -Message "install application: no CommandLine for $appGuid" -Level WARN -Path $Context.LogPath
+        # A bundle (customer profile) only lists its applications.
+        Write-RdtLog -Message "install application: no CommandLine for $appGuid" -Level $(if ($app.SelectNodes('Dependency').Count) { 'INFO' } else { 'WARN' }) -Path $Context.LogPath
         return 0
     }
 

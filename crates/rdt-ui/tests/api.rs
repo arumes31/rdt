@@ -468,6 +468,47 @@ fn winget_install_extracts_index_from_msix() {
 }
 
 #[tokio::test]
+async fn customer_profile_is_an_application_with_dependencies() {
+    let dir = temp_share();
+    std::fs::create_dir_all(dir.path().join("Control")).unwrap();
+    let mut app = app(dir.path());
+    let input = serde_json::json!({"name": "7-Zip", "commandLine": "7z.exe /S"});
+    let res = request(&mut app, json_request("POST", "/api/applications", &input)).await;
+    let created: serde_json::Value = json_body(res).await;
+    let member = created["guid"].as_str().unwrap().to_string();
+
+    let profile = serde_json::json!({"name": "Contoso office", "dependencies": [member, member]});
+    let res = request(&mut app, json_request("POST", "/api/applications", &profile)).await;
+    assert_eq!(res.status(), 200);
+    let created: serde_json::Value = json_body(res).await;
+    assert_eq!(
+        created["dependencies"],
+        serde_json::json!([member]),
+        "duplicates are dropped"
+    );
+    assert_eq!(created["folderExists"], false, "a profile has no payload folder");
+    let guid = created["guid"].as_str().unwrap().to_string();
+
+    let res = request(&mut app, empty_request("GET", "/api/applications")).await;
+    let listed: serde_json::Value = json_body(res).await;
+    assert_eq!(
+        listed[1]["dependencies"],
+        serde_json::json!([member]),
+        "read back from Applications.xml"
+    );
+
+    for bad in [serde_json::json!(["{unknown}"]), serde_json::json!([guid])] {
+        let input = serde_json::json!({"name": "Contoso office", "dependencies": bad});
+        let res = request(
+            &mut app,
+            json_request("PUT", &format!("/api/applications/{guid}"), &input),
+        )
+        .await;
+        assert_eq!(res.status(), 400, "unknown and self dependencies are refused");
+    }
+}
+
+#[tokio::test]
 async fn mcp_lists_tools_and_calls_api() {
     use rdt_ui::mcp::handle;
     use serde_json::json;
