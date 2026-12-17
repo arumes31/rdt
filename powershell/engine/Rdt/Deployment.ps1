@@ -543,12 +543,13 @@ Unregister-ScheduledTask -TaskName 'RDT Deployment Progress' -Confirm:`$false
 Unregister-ScheduledTask -TaskPath '\RDT\' -TaskName 'Resume' -Confirm:`$false
 `$service = New-Object -ComObject Schedule.Service; `$service.Connect()
 try { `$service.GetFolder('\').DeleteFolder('RDT', 0) } catch { }
-Unregister-ScheduledTask -TaskName 'RDT Cleanup' -Confirm:`$false
+# A folder that is still in use stays for the next start of the PC.
+if (-not (Test-Path -LiteralPath '$root\RDT')) { Unregister-ScheduledTask -TaskName 'RDT Cleanup' -Confirm:`$false }
 "@
 }
 
 function Register-RdtCleanup {
-    <# Runs Get-RdtCleanupScript as SYSTEM in 20 seconds; a PC that shuts down first runs it at the next start. #>
+    <# Runs Get-RdtCleanupScript as SYSTEM in 20 seconds, and at every start until the RDT folder is gone. #>
     param([Parameter(Mandatory)][string]$TargetRoot)
     try {
         # A desktop exists once a user has signed in: then the first-logon command is done.
@@ -556,7 +557,7 @@ function Register-RdtCleanup {
         $script = Get-RdtCleanupScript -TargetRoot $TargetRoot -RemoveBootstrap:$signedIn
         $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
         $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
-        $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(20)
+        $trigger = @((New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(20)), (New-ScheduledTaskTrigger -AtStartup))
         $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
         Register-ScheduledTask -TaskName 'RDT Cleanup' -Action $action -Trigger $trigger -Settings $settings `
             -Principal (New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -RunLevel Highest) -Force -ErrorAction Stop | Out-Null
