@@ -17,7 +17,7 @@ mod xml;
 use std::path::Path as FsPath;
 use std::sync::Arc;
 
-use axum::extract::{Extension, Path, Query, Request};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -134,6 +134,7 @@ impl IntoResponse for ApiError {
 
 /// Build the application router. Public so integration tests can drive the API.
 pub fn router(state: AppState) -> Router<()> {
+    // The operator selects the share at startup. Request extensions must never supply its root.
     let api = Router::new()
         .route("/state", get(get_state))
         .route("/task-sequences", get(list_task_sequences).post(create_task_sequence))
@@ -174,7 +175,7 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/monitoring", get(list_monitoring))
         .route("/monitoring/{id}", axum::routing::delete(delete_monitoring))
         .fallback(api_fallback)
-        .layer(middleware::from_fn(require_token));
+        .layer(middleware::from_fn_with_state(state.clone(), require_token));
 
     Router::new()
         .route("/", get(index))
@@ -187,13 +188,10 @@ pub fn router(state: AppState) -> Router<()> {
         .fallback(static_fallback)
         .layer(middleware::from_fn(security_headers))
         .layer(middleware::from_fn(server::log_request))
-        .layer(Extension(state))
+        .with_state(state)
 }
 
-async fn post_monitor_event(
-    Extension(state): Extension<AppState>,
-    Query(event): Query<monitor::PostEvent>,
-) -> Response {
+async fn post_monitor_event(State(state): State<AppState>, Query(event): Query<monitor::PostEvent>) -> Response {
     if state.monitor.post(&event) {
         (StatusCode::OK, "OK").into_response()
     } else {
@@ -201,14 +199,11 @@ async fn post_monitor_event(
     }
 }
 
-async fn list_monitoring(Extension(state): Extension<AppState>) -> Json<Vec<monitor::Deployment>> {
+async fn list_monitoring(State(state): State<AppState>) -> Json<Vec<monitor::Deployment>> {
     Json(state.monitor.list())
 }
 
-async fn delete_monitoring(
-    Extension(state): Extension<AppState>,
-    Path(id): Path<String>,
-) -> Result<StatusCode, ApiError> {
+async fn delete_monitoring(State(state): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
     if state.monitor.remove(&id) {
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -219,7 +214,7 @@ async fn delete_monitoring(
     }
 }
 
-async fn require_token(Extension(state): Extension<AppState>, request: Request, next: Next) -> Response {
+async fn require_token(State(state): State<AppState>, request: Request, next: Next) -> Response {
     if let Some(expected) = &state.token {
         let provided = request
             .headers()
@@ -248,7 +243,7 @@ async fn security_headers(request: Request, next: Next) -> Response {
     response
 }
 
-async fn get_state(Extension(state): Extension<AppState>) -> Json<StateDto> {
+async fn get_state(State(state): State<AppState>) -> Json<StateDto> {
     let share = &state.share;
     let counts = Counts {
         task_sequences: share.task_sequences().map(|v| v.len()).unwrap_or(0),
@@ -276,19 +271,19 @@ async fn get_state(Extension(state): Extension<AppState>) -> Json<StateDto> {
 
 // ----- task sequences ---------------------------------------------------
 
-async fn list_task_sequences(Extension(state): Extension<AppState>) -> Result<Json<Vec<TaskSequenceDto>>, ApiError> {
+async fn list_task_sequences(State(state): State<AppState>) -> Result<Json<Vec<TaskSequenceDto>>, ApiError> {
     Ok(Json(state.share.task_sequences()?))
 }
 
 async fn get_task_sequence(
-    Extension(state): Extension<AppState>,
+    State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<TaskSequenceDetail>, ApiError> {
     Ok(Json(state.share.task_sequence(&id)?))
 }
 
 async fn create_task_sequence(
-    Extension(state): Extension<AppState>,
+    State(state): State<AppState>,
     Json(request): Json<TaskSequenceRequest>,
 ) -> Result<Json<TaskSequenceDetail>, ApiError> {
     let _write = state.writable().await?;
@@ -296,7 +291,7 @@ async fn create_task_sequence(
 }
 
 async fn update_task_sequence(
-    Extension(state): Extension<AppState>,
+    State(state): State<AppState>,
     Path(id): Path<String>,
     Json(request): Json<TaskSequenceRequest>,
 ) -> Result<Json<TaskSequenceDetail>, ApiError> {
@@ -305,7 +300,7 @@ async fn update_task_sequence(
 }
 
 async fn save_task_sequence_xml(
-    Extension(state): Extension<AppState>,
+    State(state): State<AppState>,
     Path(id): Path<String>,
     Json(input): Json<TaskSequenceXmlInput>,
 ) -> Result<Json<TaskSequenceDetail>, ApiError> {
@@ -313,10 +308,7 @@ async fn save_task_sequence_xml(
     Ok(Json(state.share.save_task_sequence_xml(&id, &input.xml)?))
 }
 
-async fn delete_task_sequence(
-    Extension(state): Extension<AppState>,
-    Path(id): Path<String>,
-) -> Result<StatusCode, ApiError> {
+async fn delete_task_sequence(State(state): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
     let _write = state.writable().await?;
     state.share.delete_task_sequence(&id)?;
     Ok(StatusCode::NO_CONTENT)
@@ -324,12 +316,12 @@ async fn delete_task_sequence(
 
 // ----- applications -----------------------------------------------------
 
-async fn list_applications(Extension(state): Extension<AppState>) -> Result<Json<Vec<ApplicationDto>>, ApiError> {
+async fn list_applications(State(state): State<AppState>) -> Result<Json<Vec<ApplicationDto>>, ApiError> {
     Ok(Json(state.share.applications()?))
 }
 
 async fn create_application(
-    Extension(state): Extension<AppState>,
+    State(state): State<AppState>,
     Json(input): Json<ApplicationInput>,
 ) -> Result<Json<ApplicationDto>, ApiError> {
     let _write = state.writable().await?;
@@ -337,7 +329,7 @@ async fn create_application(
 }
 
 async fn update_application(
-    Extension(state): Extension<AppState>,
+    State(state): State<AppState>,
     Path(guid): Path<String>,
     Json(input): Json<ApplicationInput>,
 ) -> Result<Json<ApplicationDto>, ApiError> {
@@ -345,10 +337,7 @@ async fn update_application(
     Ok(Json(state.share.update_application(&guid, &input)?))
 }
 
-async fn delete_application(
-    Extension(state): Extension<AppState>,
-    Path(guid): Path<String>,
-) -> Result<StatusCode, ApiError> {
+async fn delete_application(State(state): State<AppState>, Path(guid): Path<String>) -> Result<StatusCode, ApiError> {
     let _write = state.writable().await?;
     state.share.delete_application(&guid)?;
     Ok(StatusCode::NO_CONTENT)
@@ -356,19 +345,16 @@ async fn delete_application(
 
 // ----- machine records --------------------------------------------------
 
-async fn list_machines(Extension(state): Extension<AppState>) -> Result<Json<Vec<MachineDto>>, ApiError> {
+async fn list_machines(State(state): State<AppState>) -> Result<Json<Vec<MachineDto>>, ApiError> {
     Ok(Json(state.share.machines()?))
 }
 
-async fn get_machine(
-    Extension(state): Extension<AppState>,
-    Path(guid): Path<String>,
-) -> Result<Json<MachineDto>, ApiError> {
+async fn get_machine(State(state): State<AppState>, Path(guid): Path<String>) -> Result<Json<MachineDto>, ApiError> {
     Ok(Json(state.share.machine(&guid)?))
 }
 
 async fn create_machine(
-    Extension(state): Extension<AppState>,
+    State(state): State<AppState>,
     Json(input): Json<MachineDto>,
 ) -> Result<Json<MachineDto>, ApiError> {
     let _write = state.writable().await?;
@@ -376,7 +362,7 @@ async fn create_machine(
 }
 
 async fn update_machine(
-    Extension(state): Extension<AppState>,
+    State(state): State<AppState>,
     Path(guid): Path<String>,
     Json(input): Json<MachineDto>,
 ) -> Result<Json<MachineDto>, ApiError> {
@@ -384,10 +370,7 @@ async fn update_machine(
     Ok(Json(state.share.update_machine(&guid, &input)?))
 }
 
-async fn delete_machine(
-    Extension(state): Extension<AppState>,
-    Path(guid): Path<String>,
-) -> Result<StatusCode, ApiError> {
+async fn delete_machine(State(state): State<AppState>, Path(guid): Path<String>) -> Result<StatusCode, ApiError> {
     let _write = state.writable().await?;
     state.share.delete_machine(&guid)?;
     Ok(StatusCode::NO_CONTENT)
@@ -402,11 +385,11 @@ fn winget_error(message: String) -> ApiError {
     ApiError::new(StatusCode::BAD_GATEWAY, message)
 }
 
-async fn winget_info(Extension(state): Extension<AppState>) -> Json<Option<winget::CatalogInfo>> {
+async fn winget_info(State(state): State<AppState>) -> Json<Option<winget::CatalogInfo>> {
     Json(winget::info(state.share.root()))
 }
 
-async fn winget_refresh(Extension(state): Extension<AppState>) -> Result<Json<winget::CatalogInfo>, ApiError> {
+async fn winget_refresh(State(state): State<AppState>) -> Result<Json<winget::CatalogInfo>, ApiError> {
     state.check_writable()?;
     let refresh = state
         .refresh_lock
@@ -437,7 +420,7 @@ struct WingetQuery {
 }
 
 async fn winget_search(
-    Extension(state): Extension<AppState>,
+    State(state): State<AppState>,
     Query(query): Query<WingetQuery>,
 ) -> Result<Json<Vec<winget::Package>>, ApiError> {
     let root = state.share.root().to_path_buf();
@@ -460,7 +443,7 @@ struct WingetAddResult {
 }
 
 async fn winget_add(
-    Extension(state): Extension<AppState>,
+    State(state): State<AppState>,
     Json(input): Json<WingetAdd>,
 ) -> Result<Json<WingetAddResult>, ApiError> {
     let _write = state.writable().await?;
@@ -511,14 +494,12 @@ async fn winget_add(
 
 // ----- operating systems, drivers, packages -----------------------------
 
-async fn list_operating_systems(
-    Extension(state): Extension<AppState>,
-) -> Result<Json<Vec<OperatingSystemDto>>, ApiError> {
+async fn list_operating_systems(State(state): State<AppState>) -> Result<Json<Vec<OperatingSystemDto>>, ApiError> {
     Ok(Json(state.share.operating_systems()?))
 }
 
 async fn create_operating_system(
-    Extension(state): Extension<AppState>,
+    State(state): State<AppState>,
     Json(input): Json<OperatingSystemInput>,
 ) -> Result<Json<OperatingSystemDto>, ApiError> {
     let _write = state.writable().await?;
@@ -526,7 +507,7 @@ async fn create_operating_system(
 }
 
 async fn delete_operating_system(
-    Extension(state): Extension<AppState>,
+    State(state): State<AppState>,
     Path(guid): Path<String>,
 ) -> Result<StatusCode, ApiError> {
     let _write = state.writable().await?;
@@ -534,43 +515,37 @@ async fn delete_operating_system(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn list_drivers(Extension(state): Extension<AppState>) -> Result<Json<Vec<DriverDto>>, ApiError> {
+async fn list_drivers(State(state): State<AppState>) -> Result<Json<Vec<DriverDto>>, ApiError> {
     Ok(Json(state.share.drivers()?))
 }
 
 async fn create_driver(
-    Extension(state): Extension<AppState>,
+    State(state): State<AppState>,
     Json(input): Json<DriverInput>,
 ) -> Result<Json<DriverDto>, ApiError> {
     let _write = state.writable().await?;
     Ok(Json(state.share.add_driver(&input)?))
 }
 
-async fn delete_driver(
-    Extension(state): Extension<AppState>,
-    Path(guid): Path<String>,
-) -> Result<StatusCode, ApiError> {
+async fn delete_driver(State(state): State<AppState>, Path(guid): Path<String>) -> Result<StatusCode, ApiError> {
     let _write = state.writable().await?;
     state.share.delete_driver(&guid)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn list_packages(Extension(state): Extension<AppState>) -> Result<Json<Vec<PackageDto>>, ApiError> {
+async fn list_packages(State(state): State<AppState>) -> Result<Json<Vec<PackageDto>>, ApiError> {
     Ok(Json(state.share.packages()?))
 }
 
 async fn create_package(
-    Extension(state): Extension<AppState>,
+    State(state): State<AppState>,
     Json(input): Json<PackageInput>,
 ) -> Result<Json<PackageDto>, ApiError> {
     let _write = state.writable().await?;
     Ok(Json(state.share.add_package(&input)?))
 }
 
-async fn delete_package(
-    Extension(state): Extension<AppState>,
-    Path(guid): Path<String>,
-) -> Result<StatusCode, ApiError> {
+async fn delete_package(State(state): State<AppState>, Path(guid): Path<String>) -> Result<StatusCode, ApiError> {
     let _write = state.writable().await?;
     state.share.delete_package(&guid)?;
     Ok(StatusCode::NO_CONTENT)
@@ -583,10 +558,7 @@ pub struct SettingsDoc {
     pub content: String,
 }
 
-async fn get_settings(
-    Extension(state): Extension<AppState>,
-    Path(file): Path<String>,
-) -> Result<Json<SettingsDoc>, ApiError> {
+async fn get_settings(State(state): State<AppState>, Path(file): Path<String>) -> Result<Json<SettingsDoc>, ApiError> {
     let file =
         SettingFile::parse(&file).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "unknown settings file"))?;
     Ok(Json(SettingsDoc {
@@ -595,7 +567,7 @@ async fn get_settings(
 }
 
 async fn put_settings(
-    Extension(state): Extension<AppState>,
+    State(state): State<AppState>,
     Path(file): Path<String>,
     Json(doc): Json<SettingsDoc>,
 ) -> Result<StatusCode, ApiError> {
@@ -704,11 +676,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let share = Share::new(dir.path()).unwrap();
         let locked = AppState::new(share.clone(), None, true);
-        let err = winget_refresh(Extension(locked)).await.unwrap_err();
+        let err = winget_refresh(State(locked)).await.unwrap_err();
         assert_eq!(err.status, StatusCode::FORBIDDEN);
         let active = AppState::new(share, None, false);
         let _downloading = active.refresh_lock.lock().await;
-        let err = winget_refresh(Extension(active.clone())).await.unwrap_err();
+        let err = winget_refresh(State(active.clone())).await.unwrap_err();
         assert_eq!(err.status, StatusCode::CONFLICT);
         assert!(active.write_lock.try_lock().is_ok());
     }

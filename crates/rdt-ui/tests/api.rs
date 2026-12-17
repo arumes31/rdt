@@ -564,3 +564,25 @@ async fn every_script_index_html_loads_is_served() {
         404
     );
 }
+
+#[tokio::test]
+async fn request_extensions_cannot_replace_the_configured_share_or_token() {
+    let dir = temp_share();
+    let share = rdt_ui::share::Share::new(dir.path()).unwrap();
+    let mut app = router(AppState::new(share, Some("expected".into()), true));
+    let other = temp_share();
+    let mut req = empty_request("GET", "/api/state");
+    req.extensions_mut().insert(AppState::new(
+        rdt_ui::share::Share::new(other.path()).unwrap(),
+        None,
+        false,
+    ));
+    assert_eq!(request(&mut app, req).await.status(), 401);
+    let mut req = empty_request("GET", "/api/state");
+    req.headers_mut()
+        .insert("authorization", "Bearer expected".parse().unwrap());
+    let response = request(&mut app, req).await;
+    assert_eq!(response.status(), 200);
+    let body: serde_json::Value = json_body(response).await;
+    assert_eq!(body["readOnly"], true);
+}

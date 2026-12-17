@@ -22,7 +22,7 @@ impl Share {
             .join(validate_component(id)?)
             .join("Unattend.xml");
         if template.is_file() && !dest.exists() {
-            fs::write(&dest, modern_oobe(&fs::read_to_string(&template)?))?;
+            write_atomic(&dest, modern_oobe(&fs::read_to_string(&template)?).as_bytes())?;
         }
         Ok(())
     }
