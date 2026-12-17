@@ -185,10 +185,12 @@ pub fn search(share_root: &Path, query: &str, limit: usize) -> Result<Vec<Packag
         .collect();
     let pattern = format!("%{escaped}%");
     let conn = index(share_root)?;
+    // The catalog indexes publisher first. Collect matching row IDs once instead
+    // of rescanning every publisher for each package.
     let sql = format!(
         "{SELECT} WHERE p.id LIKE ?1 ESCAPE '\\' OR p.name LIKE ?1 ESCAPE '\\' \
          OR p.moniker LIKE ?1 ESCAPE '\\' \
-         OR EXISTS (SELECT 1 FROM norm_publishers2 n WHERE n.package = p.rowid AND n.norm_publisher LIKE ?1 ESCAPE '\\') \
+         OR p.rowid IN (SELECT n.package FROM norm_publishers2 n WHERE n.norm_publisher LIKE ?1 ESCAPE '\\') \
          ORDER BY lower(p.id) <> lower(?2), lower(p.moniker) IS NOT lower(?2), lower(p.id) LIMIT ?3"
     );
     let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
