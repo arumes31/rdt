@@ -295,8 +295,9 @@ fn application_step(name: &str, guid: &str) -> Node {
 }
 
 /// Fills in the answer file (computer name, administrator password, automatic
-/// sign-in) and puts it into the applied image. Without it Windows stops at
-/// its first-run questions.
+/// sign-in). It runs before the image is applied, because that step copies
+/// the prepared file into the image. Without it Windows stops at its
+/// first-run questions.
 fn configure_step() -> Node {
     step(
         None,
@@ -426,16 +427,12 @@ pub fn build(req: &TaskSequenceRequest, apps: &[(String, String)]) -> TaskSequen
 /// Sequences built before those existed are recognized without them, and gain
 /// them when saved.
 fn build_sequence(req: &TaskSequenceRequest, apps: &[(String, String)], wizard_steps: bool) -> TaskSequence {
-    let mut nodes = vec![
-        gather_step(),
-        bios_partition_step(),
-        uefi_partition_step(),
-        install_step(&req.os_guid),
-    ];
-
+    let mut nodes = vec![gather_step(), bios_partition_step(), uefi_partition_step()];
     if wizard_steps {
         nodes.push(configure_step());
     }
+    nodes.push(install_step(&req.os_guid));
+
     match req.driver_profile.as_deref().filter(|p| !p.trim().is_empty()) {
         Some(profile) => nodes.push(drivers_step(profile)),
         None if wizard_steps => nodes.push(drivers_step(NO_DRIVER_PROFILE)),
@@ -736,8 +733,8 @@ mod tests {
             .collect();
         let at = |part: &str| actions.iter().position(|a| a.contains(part)).expect(part);
         assert!(
-            at("zticonfigure.wsf") < at("smsboot.exe"),
-            "the answer file is set before the restart"
+            at("zticonfigure.wsf") < at("ltiapply.wsf"),
+            "the answer file is ready when the image is applied"
         );
         assert!(at("smsboot.exe") < at("/post"), "cleanup runs in the installed OS");
         let recovered = analyze(&parse(&write(&ts)).unwrap()).expect("still editable");

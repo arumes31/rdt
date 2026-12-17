@@ -86,13 +86,15 @@ function Get-RdtWindowsUpdateApi {
         RebootPending = { [bool](New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired }
         Search        = { (New-Object -ComObject Microsoft.Update.Searcher).Search('IsInstalled=0 and IsHidden=0').Updates }
         Install       = { param($Updates)
-            foreach ($u in $Updates) { if (-not $u.EulaAccepted) { $u.AcceptEula() } }
+            # PowerShell hands the search result on as a plain array; the agent only takes its own collection.
+            $wanted = New-Object -ComObject Microsoft.Update.UpdateColl
+            foreach ($u in $Updates) { if (-not $u.EulaAccepted) { $u.AcceptEula() }; [void]$wanted.Add($u) }
             $session = New-Object -ComObject Microsoft.Update.Session
-            $downloader = $session.CreateUpdateDownloader(); $downloader.Updates = $Updates
+            $downloader = $session.CreateUpdateDownloader(); $downloader.Updates = $wanted
             $code = [int]$downloader.Download().ResultCode
             # 2 = succeeded, 3 = succeeded with errors: install what did download.
             if ($code -notin 2, 3) { return @{ ResultCode = $code; RebootRequired = $false; Stage = 'download' } }
-            $installer = $session.CreateUpdateInstaller(); $installer.Updates = $Updates
+            $installer = $session.CreateUpdateInstaller(); $installer.Updates = $wanted
             $r = $installer.Install()
             @{ ResultCode = [int]$r.ResultCode; RebootRequired = [bool]$r.RebootRequired; Stage = 'install' }
         }
