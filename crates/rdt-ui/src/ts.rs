@@ -294,6 +294,36 @@ fn application_step(name: &str, guid: &str) -> Node {
     )
 }
 
+/// Fills in the answer file (computer name, administrator password, automatic
+/// sign-in) and puts it into the applied image. Without it Windows stops at
+/// its first-run questions.
+fn configure_step() -> Node {
+    step(
+        None,
+        "Configure",
+        &format!("cscript.exe \"{SCRIPTROOT}\\ZTIConfigure.wsf\""),
+        Vec::new(),
+        None,
+        None,
+        Some(""),
+        &[0, 3010],
+    )
+}
+
+/// Removes the temporary account and the staged driver folder in the installed OS.
+fn post_apply_step() -> Node {
+    step(
+        None,
+        "Post-Apply Cleanup",
+        &format!("cscript.exe \"{SCRIPTROOT}\\LTIApply.wsf\" /post"),
+        Vec::new(),
+        None,
+        None,
+        Some(""),
+        &[0, 3010],
+    )
+}
+
 /// No out-of-box drivers: the driver step then only adds the vendor pack of the detected model.
 const NO_DRIVER_PROFILE: &str = "Nothing";
 
@@ -390,9 +420,11 @@ pub fn build(req: &TaskSequenceRequest, apps: &[(String, String)]) -> TaskSequen
     build_sequence(req, apps, true)
 }
 
-/// `wizard_steps` adds the driver step without a profile and the step for the
-/// applications chosen at deployment time. Sequences built before those
-/// existed are recognized without them, and gain them when saved.
+/// `wizard_steps` adds what an unattended technician deployment needs: the
+/// answer file step, the driver step without a profile, the cleanup in the
+/// installed OS and the step for the applications chosen at deployment time.
+/// Sequences built before those existed are recognized without them, and gain
+/// them when saved.
 fn build_sequence(req: &TaskSequenceRequest, apps: &[(String, String)], wizard_steps: bool) -> TaskSequence {
     let mut nodes = vec![
         gather_step(),
@@ -401,6 +433,9 @@ fn build_sequence(req: &TaskSequenceRequest, apps: &[(String, String)], wizard_s
         install_step(&req.os_guid),
     ];
 
+    if wizard_steps {
+        nodes.push(configure_step());
+    }
     match req.driver_profile.as_deref().filter(|p| !p.trim().is_empty()) {
         Some(profile) => nodes.push(drivers_step(profile)),
         None if wizard_steps => nodes.push(drivers_step(NO_DRIVER_PROFILE)),
@@ -412,6 +447,9 @@ fn build_sequence(req: &TaskSequenceRequest, apps: &[(String, String)], wizard_s
 
     nodes.push(reboot_step());
     nodes.push(gather_step());
+    if wizard_steps {
+        nodes.push(post_apply_step());
+    }
 
     if req.online_updates {
         nodes.push(online_updates_step());
@@ -503,6 +541,8 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
                 applications.push(guid);
             }
             _ if action.contains("ztiwindowsupdate.wsf") => online_updates = true,
+            _ if action.contains("zticonfigure.wsf")
+                || (action.contains("ltiapply.wsf") && action.contains("/post")) => {}
             _ if action.contains("ztibackup.wsf") => capture = true,
             // The build-and-capture tail: sysprep and WinPE staging.
             _ if action.contains("ltisysprep.wsf") || (action.contains("ltiapply.wsf") && action.contains("/pe")) => {}
@@ -686,6 +726,20 @@ mod tests {
         };
         assert!(has("BDD_InjectDrivers", "DriverSelectionProfile", "Nothing"));
         assert!(has("BDD_InstallApplication", "ApplicationGUID", ""));
+        let actions: Vec<String> = ts
+            .nodes
+            .iter()
+            .filter_map(|n| match n {
+                Node::Step(s) => Some(s.action.to_ascii_lowercase()),
+                _ => None,
+            })
+            .collect();
+        let at = |part: &str| actions.iter().position(|a| a.contains(part)).expect(part);
+        assert!(
+            at("zticonfigure.wsf") < at("smsboot.exe"),
+            "the answer file is set before the restart"
+        );
+        assert!(at("smsboot.exe") < at("/post"), "cleanup runs in the installed OS");
         let recovered = analyze(&parse(&write(&ts)).unwrap()).expect("still editable");
         assert!(recovered.driver_profile.is_none() && recovered.applications.is_empty());
 
