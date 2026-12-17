@@ -1,0 +1,368 @@
+//! Minimal XML DOM for deployment control files (`Control\Applications.xml` etc.).
+//!
+//! These documents are flat, workbench-owned lists. Parsing into a DOM and
+//! writing the whole document back preserves unknown elements and attributes,
+//! which is what lets the UI edit a share without dropping fields it does not
+//! know about. Task-sequence *bodies* use the typed `rdt-core` model instead.
+
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::XmlVersion;
+use quick_xml::{Reader, Writer};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Element {
+    pub name: String,
+    pub attrs: Vec<(String, String)>,
+    pub children: Vec<Node>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Node {
+    Element(Element),
+    Text(String),
+}
+
+impl Element {
+    pub fn new(name: &str) -> Self {
+        Element {
+            name: name.to_string(),
+            attrs: Vec::new(),
+            children: Vec::new(),
+        }
+    }
+
+    pub fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+
+    pub fn set_attr(&mut self, name: &str, value: &str) {
+        match self.attrs.iter_mut().find(|(k, _)| k == name) {
+            Some((_, v)) => *v = value.to_string(),
+            None => self.attrs.push((name.to_string(), value.to_string())),
+        }
+    }
+
+    pub fn child(&self, name: &str) -> Option<&Element> {
+        self.children.iter().find_map(|n| match n {
+            Node::Element(e) if e.name == name => Some(e),
+            _ => None,
+        })
+    }
+
+    pub fn child_text(&self, name: &str) -> String {
+        self.child(name).map(Element::text).unwrap_or_default()
+    }
+
+    pub fn children_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Element> + 'a {
+        self.children.iter().filter_map(move |n| match n {
+            Node::Element(e) if e.name == name => Some(e),
+            _ => None,
+        })
+    }
+
+    /// Existing child, or a new empty one appended at the end.
+    pub fn ensure_child(&mut self, name: &str) -> &mut Element {
+        let index = self
+            .children
+            .iter()
+            .position(|n| matches!(n, Node::Element(e) if e.name == name));
+        if let Some(index) = index {
+            return match &mut self.children[index] {
+                Node::Element(e) => e,
+                _ => unreachable!(),
+            };
+        }
+        self.children.push(Node::Element(Element::new(name)));
+        match self.children.last_mut() {
+            Some(Node::Element(e)) => e,
+            _ => unreachable!(),
+        }
+    }
+
+    pub fn text(&self) -> String {
+        let mut out = String::new();
+        for node in &self.children {
+            if let Node::Text(t) = node {
+                out.push_str(t);
+            }
+        }
+        out.trim().to_string()
+    }
+
+    pub fn set_text(&mut self, value: &str) {
+        self.children.retain(|n| matches!(n, Node::Element(_)));
+        if !value.is_empty() {
+            self.children.push(Node::Text(value.to_string()));
+        }
+    }
+
+    pub fn set_child_text(&mut self, name: &str, value: &str) {
+        self.ensure_child(name).set_text(value);
+    }
+
+    pub fn set_child_list(&mut self, name: &str, values: &[String]) {
+        let mut insert_at = None;
+        let mut kept: Vec<Node> = Vec::with_capacity(self.children.len() + values.len());
+        for node in self.children.drain(..) {
+            if matches!(&node, Node::Element(e) if e.name == name) {
+                insert_at.get_or_insert(kept.len());
+                continue;
+            }
+            kept.push(node);
+        }
+        let fallback = kept
+            .iter()
+            .position(|n| matches!(n, Node::Element(e) if e.name == "UninstallKey" || e.name == "Reboot"))
+            .unwrap_or(kept.len());
+        let at = insert_at.unwrap_or(fallback);
+        for (offset, value) in values.iter().enumerate() {
+            let mut element = Element::new(name);
+            element.set_text(value);
+            kept.insert(at + offset, Node::Element(element));
+        }
+        self.children = kept;
+    }
+
+    pub fn write(&self) -> String {
+        let mut writer = Writer::new(Vec::new());
+        writer
+            .write_event(Event::Decl(quick_xml::events::BytesDecl::new(
+                "1.0",
+                Some("utf-8"),
+                None,
+            )))
+            .expect("writing to a Vec cannot fail");
+        write_element(self, 0, &mut writer);
+        let bytes = writer.into_inner();
+        let mut out = String::from_utf8(bytes).expect("XML is UTF-8");
+        out.push('\n');
+        out
+    }
+}
+
+fn write_element(element: &Element, depth: usize, writer: &mut Writer<Vec<u8>>) {
+    let mut start = BytesStart::new(element.name.as_str());
+    for (name, value) in &element.attrs {
+        start.push_attribute((name.as_str(), escape_attr(value).as_str()));
+    }
+
+    if element.children.is_empty() {
+        writer
+            .write_event(Event::Empty(start))
+            .expect("writing to a Vec cannot fail");
+        return;
+    }
+
+    // Leaf elements stay on one line; element containers get indented children.
+    if let [Node::Text(text)] = element.children.as_slice() {
+        writer
+            .write_event(Event::Start(start))
+            .expect("writing to a Vec cannot fail");
+        write_text(text, writer);
+        writer
+            .write_event(Event::End(quick_xml::events::BytesEnd::new(element.name.as_str())))
+            .expect("writing to a Vec cannot fail");
+        return;
+    }
+
+    writer
+        .write_event(Event::Start(start))
+        .expect("writing to a Vec cannot fail");
+    for node in &element.children {
+        match node {
+            Node::Element(child) => {
+                writer.get_mut().push(b'\n');
+                for _ in 0..depth + 1 {
+                    writer.get_mut().extend_from_slice(b"  ");
+                }
+                write_element(child, depth + 1, writer);
+            }
+            Node::Text(text) => write_text(text, writer),
+        }
+    }
+    writer.get_mut().push(b'\n');
+    for _ in 0..depth {
+        writer.get_mut().extend_from_slice(b"  ");
+    }
+    writer
+        .write_event(Event::End(quick_xml::events::BytesEnd::new(element.name.as_str())))
+        .expect("writing to a Vec cannot fail");
+}
+
+fn write_text(text: &str, writer: &mut Writer<Vec<u8>>) {
+    let escaped = escape_text(text);
+    writer
+        .write_event(Event::Text(quick_xml::events::BytesText::from_escaped(escaped)))
+        .expect("writing to a Vec cannot fail");
+}
+
+/// Parse a control document. The root element is not validated here.
+pub fn parse(input: &str) -> Result<Element, String> {
+    let mut reader = Reader::from_str(input);
+    reader.config_mut().trim_text(false);
+
+    let mut stack: Vec<Element> = Vec::new();
+    let mut text = String::new();
+    let mut root: Option<Element> = None;
+
+    loop {
+        match reader
+            .read_event()
+            .map_err(|e| format!("invalid XML at byte {}: {e}", reader.buffer_position()))?
+        {
+            Event::Start(start) => {
+                attach_text(&mut stack, &mut text);
+                stack.push(element_start(&start)?);
+            }
+            Event::Empty(start) => {
+                let element = element_start(&start)?;
+                attach(&mut stack, &mut root, element);
+            }
+            Event::End(_) => {
+                let mut element = stack.pop().ok_or("unexpected closing tag")?;
+                append_text(&mut element, &mut text);
+                attach(&mut stack, &mut root, element);
+            }
+            Event::Text(value) => {
+                let decoded = quick_xml::escape::unescape(value.as_ref()).map_err(|e| format!("invalid text: {e}"))?;
+                text.push_str(&decoded);
+            }
+            Event::CData(value) => {
+                text.push_str(&value);
+            }
+            Event::GeneralRef(reference) => {
+                let name = reference.as_ref();
+                if let Some(decoded) = decode_reference(name) {
+                    text.push(decoded);
+                } else {
+                    text.push('&');
+                    text.push_str(name);
+                    text.push(';');
+                }
+            }
+            Event::Eof => break,
+            _ => {}
+        }
+    }
+
+    root.ok_or_else(|| "empty document".to_string())
+}
+
+fn element_start(start: &BytesStart<'_>) -> Result<Element, String> {
+    let name = start.name().as_ref().to_string();
+    let mut element = Element::new(&name);
+    for attr in start.attributes() {
+        let attr = attr.map_err(|e| format!("invalid attribute: {e}"))?;
+        let key = attr.key.as_ref();
+        let value = attr
+            .normalized_value(XmlVersion::Explicit1_0)
+            .map_err(|e| format!("invalid attribute value: {e}"))?;
+        element.attrs.push((key.to_string(), value.into_owned()));
+    }
+    Ok(element)
+}
+
+fn decode_reference(name: &str) -> Option<char> {
+    let numeric = name.strip_prefix('#')?;
+    let code = match numeric.strip_prefix('x').or_else(|| numeric.strip_prefix('X')) {
+        Some(hex) => u32::from_str_radix(hex, 16).ok()?,
+        None => numeric.parse::<u32>().ok()?,
+    };
+    char::from_u32(code)
+}
+
+fn attach(stack: &mut [Element], root: &mut Option<Element>, element: Element) {
+    match stack.last_mut() {
+        Some(parent) => parent.children.push(Node::Element(element)),
+        None => *root = Some(element),
+    }
+}
+
+fn attach_text(stack: &mut [Element], text: &mut String) {
+    if let Some(parent) = stack.last_mut() {
+        append_text(parent, text);
+    }
+}
+
+fn append_text(element: &mut Element, text: &mut String) {
+    let trimmed = text.trim();
+    if !trimmed.is_empty() {
+        element.children.push(Node::Text(trimmed.to_string()));
+    }
+    text.clear();
+}
+
+fn escape_text(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\r' => out.push_str("&#xD;"),
+            '\n' => out.push_str("&#xA;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+fn escape_attr(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\r' => out.push_str("&#xD;"),
+            '\n' => out.push_str("&#xA;"),
+            '\t' => out.push_str("&#x9;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_tree_and_unknown_attrs() {
+        let xml = r#"<applications version="1"><application guid="{A}" hide="False"><Name>7-Zip</Name><Dependency>{B}</Dependency></application></applications>"#;
+        let doc = parse(xml).unwrap();
+        assert_eq!(doc.name, "applications");
+        assert_eq!(doc.attr("version"), Some("1"));
+        let app = doc.child("application").unwrap();
+        assert_eq!(app.attr("guid"), Some("{A}"));
+        assert_eq!(app.child_text("Name"), "7-Zip");
+
+        let again = parse(&doc.write()).unwrap();
+        assert_eq!(doc, again);
+    }
+
+    #[test]
+    fn preserves_crlf_as_character_references() {
+        let xml = r#"<root><Comments>line1&#xD;&#xA;line2</Comments></root>"#;
+        let doc = parse(xml).unwrap();
+        assert_eq!(doc.child_text("Comments"), "line1\r\nline2");
+        let written = doc.write();
+        assert!(written.contains("&#xD;&#xA;"), "{written}");
+        assert_eq!(parse(&written).unwrap(), doc);
+    }
+
+    #[test]
+    fn empty_elements_and_text_are_supported() {
+        let doc = parse(r#"<a><b /><c> x </c></a>"#).unwrap();
+        assert_eq!(doc.child_text("b"), "");
+        assert_eq!(doc.child_text("c"), "x");
+        assert!(doc.write().contains("<b/>"));
+    }
+
+    #[test]
+    fn rejects_broken_xml() {
+        assert!(parse("<a><b></a>").is_err());
+        assert!(parse("").is_err());
+    }
+}

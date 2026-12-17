@@ -1,0 +1,368 @@
+//! Deployment-share access for the UI: deployment control files, task sequences and
+//! safe share-relative paths. The share on disk stays the only source of truth.
+//!
+//! Every write goes through [`write_atomic`]; unknown XML elements and
+//! attributes are preserved because control documents are edited as a DOM.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use uuid::Uuid;
+
+use crate::model::{
+    ApplicationDto, ApplicationInput, CheckDto, DriverDto, DriverInput, MachineDto, MachineVariable,
+    OperatingSystemDto, OperatingSystemInput, PackageDto, PackageInput, TaskSequenceDetail, TaskSequenceDto,
+    TaskSequenceRequest,
+};
+use crate::ts;
+use crate::xml::{Element, Node};
+
+mod applications;
+mod catalog;
+mod machines;
+mod task_sequences;
+
+const APPLICATIONS: &str = "Applications";
+const MACHINES: &str = "Machines.xml";
+const TS_BODY: &str = "TS.xml";
+const TS_INDEX: &str = "TaskSequences.xml";
+
+#[derive(Debug)]
+pub enum Error {
+    Io(io::Error),
+    Invalid(String),
+    Xml(String),
+    NotFound(String),
+    Conflict(String),
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Io(e) => write!(f, "{e}"),
+            Error::Invalid(m) | Error::Xml(m) | Error::NotFound(m) | Error::Conflict(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<io::Error> for Error {
+    fn from(e: io::Error) -> Self {
+        Error::Io(e)
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// An legacy deployment share rooted at a local directory.
+#[derive(Debug, Clone)]
+pub struct Share {
+    root: PathBuf,
+}
+
+impl Share {
+    pub fn new(root: &Path) -> Result<Self> {
+        let root = root.canonicalize()?;
+        if !root.is_dir() {
+            return Err(Error::Invalid(format!("{} is not a directory", root.display())));
+        }
+        Ok(Share { root })
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// Canonical paths on Windows carry a `\\?\` verbatim prefix; strip it for
+    /// display so the UI shows the path users recognise.
+    pub fn display_root(&self) -> String {
+        let text = self.root.display().to_string();
+        text.strip_prefix(r"\\?\UNC\")
+            .map(|rest| format!(r"\\{rest}"))
+            .unwrap_or_else(|| text.strip_prefix(r"\\?\").unwrap_or(&text).to_string())
+    }
+
+    /// Resolve a share-relative path, rejecting absolute paths, drive letters
+    /// and `..` segments. Backslashes are accepted for legacy-style input.
+    pub fn resolve(&self, relative: &str) -> Result<PathBuf> {
+        let trimmed = relative.trim();
+        if trimmed.is_empty() {
+            return Err(Error::Invalid("path is empty".into()));
+        }
+        if trimmed.starts_with('/') || trimmed.starts_with('\\') || trimmed.contains(':') {
+            return Err(Error::Invalid(format!(
+                "'{trimmed}' must be relative to the share root"
+            )));
+        }
+        let mut path = self.root.clone();
+        let mut segments = 0;
+        for part in trimmed.split(['/', '\\']) {
+            if part.is_empty() || part == "." {
+                continue;
+            }
+            if part == ".." {
+                return Err(Error::Invalid(format!("'{trimmed}' must not leave the share root")));
+            }
+            path.push(part);
+            segments += 1;
+        }
+        if segments == 0 {
+            return Err(Error::Invalid("path is empty".into()));
+        }
+        Ok(path)
+    }
+
+    fn deploy_path(relative: &str) -> String {
+        let normalized = relative.replace('\\', "/");
+        let parts: Vec<&str> = normalized.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+        if parts.is_empty() {
+            ".\\".to_string()
+        } else {
+            format!(".\\{}", parts.join("\\"))
+        }
+    }
+
+    fn control_path(&self, file: &str) -> PathBuf {
+        self.root.join("Control").join(file)
+    }
+
+    fn load_doc(&self, file: &str, root: &str) -> Result<Element> {
+        let path = self.control_path(file);
+        if !path.exists() {
+            return Ok(Element::new(root));
+        }
+        let text = fs::read_to_string(&path)?;
+        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+        let doc = crate::xml::parse(text).map_err(|e| Error::Xml(format!("Control/{file}: {e}")))?;
+        if doc.name != root {
+            return Err(Error::Xml(format!(
+                "Control/{file}: root element is <{}>, expected <{root}>",
+                doc.name
+            )));
+        }
+        Ok(doc)
+    }
+
+    fn save_doc(&self, file: &str, doc: &Element) -> Result<()> {
+        write_atomic(&self.control_path(file), doc.write().as_bytes())?;
+        Ok(())
+    }
+
+    // ----- selection profiles and settings ------------------------------
+
+    pub fn selection_profiles(&self) -> Result<Vec<String>> {
+        let doc = self.load_doc("SelectionProfiles.xml", "selectionProfiles")?;
+        Ok(doc
+            .children_named("selectionProfile")
+            .map(|e| e.child_text("Name"))
+            .filter(|name| !name.is_empty())
+            .collect())
+    }
+
+    pub fn settings(&self, file: SettingFile) -> Result<String> {
+        let path = self.control_path(file.name());
+        if !path.exists() {
+            return Ok(String::new());
+        }
+        let text = fs::read_to_string(path)?;
+        Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
+    }
+
+    pub fn save_settings(&self, file: SettingFile, content: &str) -> Result<()> {
+        if content.len() > 1024 * 1024 {
+            return Err(Error::Invalid("settings file is too large".into()));
+        }
+        let normalized = content.replace("\r\n", "\n").replace('\n', "\r\n");
+        write_atomic(&self.control_path(file.name()), normalized.as_bytes())?;
+        Ok(())
+    }
+
+    // ----- dashboard health ---------------------------------------------
+
+    pub fn checks(&self) -> Vec<CheckDto> {
+        let mut checks = Vec::new();
+        if !self.root.join("Control").is_dir() {
+            checks.push(CheckDto {
+                level: "error",
+                message: "Control folder is missing; this does not look like a deployment share".into(),
+            });
+        }
+        if !self.root.join("Scripts").is_dir() {
+            checks.push(CheckDto {
+                level: "warn",
+                message: "Scripts folder is missing; run `rdt share update` before deploying".into(),
+            });
+        }
+        if !self.root.join("Control").join("CustomSettings.ini").is_file() {
+            checks.push(CheckDto {
+                level: "warn",
+                message: "CustomSettings.ini is missing; default rules will be used".into(),
+            });
+        }
+        match self.operating_systems() {
+            Ok(os) if os.is_empty() => checks.push(CheckDto {
+                level: "warn",
+                message: "No operating systems are registered yet".into(),
+            }),
+            Ok(os) => {
+                let missing = os.iter().filter(|o| !o.exists).count();
+                if missing > 0 {
+                    checks.push(CheckDto {
+                        level: "warn",
+                        message: format!("{missing} operating system image(s) are missing from the share"),
+                    });
+                }
+            }
+            Err(e) => checks.push(CheckDto {
+                level: "warn",
+                message: format!("OperatingSystems.xml: {e}"),
+            }),
+        }
+        match self.task_sequences() {
+            Ok(ts) if ts.is_empty() => checks.push(CheckDto {
+                level: "warn",
+                message: "No task sequences yet; create one to start deploying".into(),
+            }),
+            Ok(ts) => {
+                let broken = ts.iter().filter(|t| !t.exists).count();
+                if broken > 0 {
+                    checks.push(CheckDto {
+                        level: "warn",
+                        message: format!("{broken} task sequence(s) reference a missing TS.xml"),
+                    });
+                }
+            }
+            Err(e) => checks.push(CheckDto {
+                level: "warn",
+                message: format!("TaskSequences.xml: {e}"),
+            }),
+        }
+        if checks.is_empty() {
+            checks.push(CheckDto {
+                level: "ok",
+                message: "Share layout looks healthy".into(),
+            });
+        }
+        checks
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingFile {
+    CustomSettings,
+    Bootstrap,
+}
+
+impl SettingFile {
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "customsettings" => Some(SettingFile::CustomSettings),
+            "bootstrap" => Some(SettingFile::Bootstrap),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            SettingFile::CustomSettings => "CustomSettings.ini",
+            SettingFile::Bootstrap => "Bootstrap.ini",
+        }
+    }
+}
+
+fn new_guid() -> String {
+    format!("{{{}}}", Uuid::new_v4().to_string().to_uppercase())
+}
+
+fn guid_key(value: &str) -> String {
+    value.trim().trim_matches(['{', '}']).to_ascii_uppercase()
+}
+
+fn parse_bool(value: &str) -> bool {
+    matches!(value.trim().to_ascii_lowercase().as_str(), "true" | "yes" | "1")
+}
+
+fn bool_text(value: bool) -> &'static str {
+    if value {
+        "True"
+    } else {
+        "False"
+    }
+}
+
+fn require_text(value: &str, what: &str) -> Result<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Err(Error::Invalid(format!("{what} is required")));
+    }
+    Ok(value.to_string())
+}
+
+/// Validate a single directory-name component used in `Control\<ID>` or
+/// `Applications\<name>`. Rejects traversal, separators and Windows-reserved
+/// names so the UI can never create an unusable or escaping path.
+pub fn validate_component(value: &str) -> Result<String> {
+    let value = require_text(value, "name")?;
+    if value.len() > 80 {
+        return Err(Error::Invalid("name is longer than 80 characters".into()));
+    }
+    if value.ends_with('.') || value.ends_with(' ') {
+        return Err(Error::Invalid("name must not end with a dot or space".into()));
+    }
+    if let Some(bad) = value.chars().find(|c| c.is_control() || "<>:\"/\\|?*".contains(*c)) {
+        return Err(Error::Invalid(format!("name contains an invalid character '{bad}'")));
+    }
+    let stem = value.split('.').next().unwrap_or(&value).to_ascii_uppercase();
+    const RESERVED: &[&str] = &[
+        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1",
+        "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    ];
+    if RESERVED.contains(&stem.as_str()) {
+        return Err(Error::Invalid(format!("'{value}' is a reserved name")));
+    }
+    Ok(value)
+}
+
+fn push_child(parent: &mut Element, name: &str, value: &str) {
+    let mut element = Element::new(name);
+    element.set_text(value);
+    parent.children.push(Node::Element(element));
+}
+
+fn push_platforms(parent: &mut Element, platforms: &[String]) {
+    let values: Vec<String> = if platforms.is_empty() {
+        vec!["x86".into(), "x64".into()]
+    } else {
+        platforms
+            .iter()
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect()
+    };
+    parent.set_child_list("SupportedPlatform", &values);
+}
+
+fn set_platforms(parent: &mut Element, platforms: &[String]) {
+    push_platforms(parent, platforms);
+}
+
+/// Write a file via a sibling temporary file. `fs::rename` replaces an
+/// existing destination (on Windows too), so a failed write keeps the old file.
+pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent directory"))?;
+    fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(".{}.tmp", Uuid::new_v4()));
+    fs::write(&tmp, data)?;
+    match fs::rename(&tmp, path) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            Err(e)
+        }
+    }
+}

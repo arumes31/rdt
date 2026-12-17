@@ -1,0 +1,29 @@
+[package]
+name = "rdt-ui"
+description = "RDT control-plane web UI: task-sequence authoring and deployment share inventory over a local HTTP API."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+rdt-core.workspace = true
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+quick-xml = "0.42.0"
+uuid = { version = "1", features = ["v4"] }
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+ureq = "3"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+hyper = "1"
+bytes = "1"

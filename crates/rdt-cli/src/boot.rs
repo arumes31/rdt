@@ -1,0 +1,270 @@
+//! Boot image commands: `rdt boot base|wim|stage|iso`.
+
+use super::*;
+
+pub(super) fn parse_platform(value: &str) -> Result<Platform, String> {
+    match value.to_ascii_lowercase().as_str() {
+        "x64" | "amd64" => Ok(Platform::X64),
+        "x86" => Ok(Platform::X86),
+        other => Err(format!("unknown platform '{other}' (x86 or x64)")),
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // one parameter per CLI flag
+pub(super) fn boot_wim(
+    share: &str,
+    out: &str,
+    templates: Option<&str>,
+    platform: &str,
+    work: Option<&str>,
+    scratch: Option<&str>,
+    drivers: &[String],
+    powershell: Option<&str>,
+    engine: Option<&str>,
+    base: Option<&str>,
+) -> ExitCode {
+    let Some(templates) = templates else {
+        eprintln!("rdt: --templates <template directory> is required");
+        return ExitCode::FAILURE;
+    };
+    let platform = match parse_platform(platform) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("rdt: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(adk) = Adk::discover(platform) else {
+        eprintln!("rdt: Windows ADK not found; install the Deployment Tools or set RDT_ADK_ROOT");
+        return ExitCode::FAILURE;
+    };
+
+    let share = Path::new(share);
+    let scratch = match scratch {
+        Some(value) => match value.parse::<u32>() {
+            Ok(n) => n,
+            Err(_) => {
+                eprintln!("rdt: --scratch must be a number of megabytes");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => read_scratch_space(share, platform),
+    };
+    let drivers: Vec<PathBuf> = drivers.iter().map(PathBuf::from).collect();
+    let work = work
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("rdt-boot-{}", platform.as_str())));
+    let plan = plan_litertouch_wim(&adk, &work, Path::new(out), &drivers, Some(scratch));
+    let engine_dir = engine.map(PathBuf::from).or_else(|| {
+        let dir = share.join("Engine");
+        dir.is_dir().then_some(dir)
+    });
+    let powershell_dir = powershell.map(PathBuf::from);
+    let content = MountContent {
+        deploy_dir: share,
+        templates: Path::new(templates),
+        platform,
+        engine_dir: engine_dir.as_deref(),
+        powershell_dir: powershell_dir.as_deref(),
+    };
+
+    if let Some(base) = base {
+        if !drivers.is_empty() {
+            eprintln!("rdt: --driver needs the DISM build; drop --base to inject drivers");
+            return ExitCode::FAILURE;
+        }
+        return match build_wim_in_docker(Path::new(base), Path::new(out), &work, content, &ProcessRunner) {
+            Ok(()) => {
+                println!("boot image built: {out} (from {base} with wimlib in Docker, no elevation)");
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("rdt: boot image failed: {e} (is Docker running?)");
+                ExitCode::FAILURE
+            }
+        };
+    }
+
+    match execute_plan(&plan, Some(content), &ProcessRunner) {
+        Ok(()) => {
+            println!(
+                "boot image built: {} ({} WinPE, scratch {} MB, {} driver dir(s))",
+                plan.dest_wim.display(),
+                platform.as_str(),
+                scratch,
+                drivers.len()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("rdt: boot image failed: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+pub(super) fn read_scratch_space(share: &Path, platform: Platform) -> u32 {
+    let path = share.join("Control").join("Settings.xml");
+    rdt_share::settings::read_text(&path)
+        .ok()
+        .and_then(|xml| rdt_share::settings::parse_settings(&xml).ok())
+        .map(|s| s.boot(platform).scratch_space)
+        .unwrap_or(32)
+}
+
+pub(super) fn boot_stage(media: &str, wim: &str, platform: &str) -> ExitCode {
+    let platform = match parse_platform(platform) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("rdt: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(adk) = Adk::discover(platform) else {
+        eprintln!("rdt: Windows ADK not found; install the Deployment Tools or set RDT_ADK_ROOT");
+        return ExitCode::FAILURE;
+    };
+
+    let content = Path::new(media).join("Content");
+    if !content.is_dir() {
+        eprintln!(
+            "rdt: no media Content tree at {}; run `rdt media update` first",
+            content.display()
+        );
+        return ExitCode::FAILURE;
+    }
+    let boot_wim = Path::new(wim);
+    if !boot_wim.is_file() {
+        eprintln!("rdt: boot image not found: {}", boot_wim.display());
+        return ExitCode::FAILURE;
+    }
+    if !adk.media_dir().is_dir() {
+        eprintln!(
+            "rdt: {} missing; install the ADK Windows PE add-on",
+            adk.media_dir().display()
+        );
+        return ExitCode::FAILURE;
+    }
+
+    match stage_media_boot(&adk, boot_wim, &content) {
+        Ok(stats) => {
+            println!(
+                "boot files staged: {} ({} file(s), boot image as sources\\boot.wim)",
+                content.display(),
+                stats.files
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("rdt: boot staging failed: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// The elevated, once-per-ADK half of the boot image: WinPE plus the RDT
+/// packages and scratch space, no share content. `rdt boot wim --base` then
+/// adds the content without elevation.
+pub(super) fn boot_base(out: &str, platform: &str, work: Option<&str>, scratch: Option<&str>) -> ExitCode {
+    let platform = match parse_platform(platform) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("rdt: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let scratch = match scratch.map(str::parse::<u32>).transpose() {
+        Ok(n) => n.unwrap_or(32),
+        Err(_) => {
+            eprintln!("rdt: --scratch must be a number of megabytes");
+            return ExitCode::FAILURE;
+        }
+    };
+    let Some(adk) = Adk::discover(platform) else {
+        eprintln!("rdt: Windows ADK not found; install the Deployment Tools or set RDT_ADK_ROOT");
+        return ExitCode::FAILURE;
+    };
+    let work = work
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("rdt-base-{}", platform.as_str())));
+    let plan = plan_litertouch_wim(&adk, &work, Path::new(out), &[], Some(scratch));
+    match execute_plan(&plan, None, &ProcessRunner) {
+        Ok(()) => {
+            println!(
+                "base image built: {out} ({} WinPE, scratch {scratch} MB)",
+                platform.as_str()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("rdt: base image failed: {e} (run it from an elevated prompt)");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+pub(super) fn boot_iso(
+    media: &str,
+    out: &str,
+    platform: &str,
+    no_prompt: bool,
+    secure_boot_ca: Option<&str>,
+) -> ExitCode {
+    let ca: SecureBootCa = match secure_boot_ca.map(str::parse).transpose() {
+        Ok(ca) => ca.unwrap_or_default(),
+        Err(e) => {
+            eprintln!("rdt: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let platform = match parse_platform(platform) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("rdt: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let media = Path::new(media);
+    let content = media.join("Content");
+    if !content.is_dir() {
+        eprintln!(
+            "rdt: no media Content tree at {}; run `rdt media update` first",
+            content.display()
+        );
+        return ExitCode::FAILURE;
+    }
+
+    let settings = rdt_share::settings::read_text(&content.join("Deploy/Control/Settings.xml"))
+        .ok()
+        .and_then(|xml| rdt_share::settings::parse_settings(&xml).ok());
+    let uefi = settings.as_ref().map(|s| s.boot(platform).support_uefi).unwrap_or(true);
+
+    let bcd = if uefi {
+        content.join("EFI/Microsoft/Boot/bcd")
+    } else {
+        content.join("Boot/bcd")
+    };
+    if !bcd.is_file() {
+        eprintln!(
+            "rdt: {} missing; stage boot files first with `rdt boot stage`",
+            bcd.display()
+        );
+        return ExitCode::FAILURE;
+    }
+
+    let Some(adk) = Adk::discover(platform) else {
+        eprintln!("rdt: Windows ADK not found; install the Deployment Tools or set RDT_ADK_ROOT");
+        return ExitCode::FAILURE;
+    };
+    let invocation = plan_iso(&adk, &content, Path::new(out), uefi, !no_prompt, ca);
+    match ProcessRunner.run(&invocation) {
+        Ok(()) => {
+            println!("ISO built: {out} ({} boot)", if uefi { "UEFI+BIOS" } else { "BIOS" });
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("rdt: ISO build failed: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

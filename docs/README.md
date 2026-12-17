@@ -1,0 +1,11 @@
+# RDT documentation
+
+- [Deployment guide](guide.md) covers share preparation, boot media, device rules and simulation.
+- [Browser and HTTP API](04-WEB-UI.md) covers authorization, endpoints and logging.
+- [Local MCP setup](guide.md#mcp-server) connects a client over standard input and output.
+- [Security policy](../SECURITY.md) explains access boundaries and private reporting.
+
+RDT supplies its own engine. You supply licensed OS images, tools, drivers,
+distribution templates and packages. RDT does not grant redistribution rights
+to those inputs. Platform-specific protocol names, paths and component names
+in the source exist for compatibility. This project is independent.

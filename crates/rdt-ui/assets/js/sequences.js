@@ -1,0 +1,257 @@
+'use strict';
+
+// Task sequence pages.
+// Classic scripts loaded in order by index.html: they share one global scope.
+
+async function viewSequences() {
+  const [sequences, data] = await Promise.all([api('/api/task-sequences'), api('/api/state')]);
+  state.sequences = sequences;
+  state.ui = data;
+  updateRail(data);
+  setPage(
+    'Task Sequences',
+    `${sequences.length} sequence(s) in Control\\TaskSequences.xml`,
+    `<a class="btn btn-primary" href="#/task-sequences/new">New task sequence</a>`,
+  );
+
+  if (!sequences.length) {
+    view.innerHTML = emptyState(
+      'No task sequences yet',
+      'Create a task sequence from an operating system, drivers, updates and applications. The result is a standard TS XML file.',
+      '#/task-sequences/new',
+      'New task sequence',
+    );
+    return;
+  }
+
+  view.innerHTML = `<div class="panel"><div class="table-wrap"><table>
+    <thead><tr><th>Name</th><th>Operating system</th><th class="right">Apps</th><th class="right">Steps</th><th>Mode</th><th class="right"></th></tr></thead>
+    <tbody>${sequences
+      .map((sequence) => {
+        const mode = !sequence.exists
+          ? badge('Missing body', 'error')
+          : sequence.editable
+            ? badge('Guided', 'build')
+            : badge('Raw XML', 'raw');
+        return `<tr>
+          <td><a href="#/task-sequences/${enc(sequence.id)}"><strong>${escapeHtml(sequence.name || sequence.id)}</strong></a><div class="mono muted">${escapeHtml(sequence.id)}</div></td>
+          <td>${escapeHtml(sequence.osName || '—')}</td>
+          <td class="right">${sequence.applicationCount}</td>
+          <td class="right">${sequence.steps.length}</td>
+          <td>${mode}</td>
+          <td class="right"><a class="btn btn-sm" href="#/task-sequences/${enc(sequence.id)}">Open</a></td>
+        </tr>`;
+      })
+      .join('')}</tbody>
+  </table></div></div>`;
+}
+
+function stepsList(steps) {
+  if (!steps || !steps.length) {
+    return '<p class="muted">No steps are exposed for this sequence. Use the XML editor to inspect it.</p>';
+  }
+  return `<ol class="steps">${steps
+    .map((step, index) => {
+      if (step.kind === 'group') {
+        return `<li class="step group"><span class="n"></span><div class="body"><div class="name">${escapeHtml(step.name)}</div></div></li>`;
+      }
+      return `<li class="step">
+        <span class="n">${index + 1}</span>
+        <div class="body"><div class="name">${escapeHtml(step.name)}</div>${step.detail ? `<div class="detail">${escapeHtml(step.detail)}</div>` : ''}</div>
+        ${badge(step.kind)}
+      </li>`;
+    })
+    .join('')}</ol>`;
+}
+
+function checkbox(name, value, checked, label, detail = '') {
+  return `<label class="check"><input type="checkbox" name="${escapeHtml(name)}" value="${escapeHtml(value)}" ${checked ? 'checked' : ''}>
+    <span>${escapeHtml(label)}${detail ? `<small>${escapeHtml(detail)}</small>` : ''}</span></label>`;
+}
+
+async function viewSequenceForm(id) {
+  const [data, systems, applications] = await Promise.all([
+    api('/api/state'),
+    api('/api/operating-systems'),
+    api('/api/applications'),
+  ]);
+  const detail = id ? await api(`/api/task-sequences/${enc(id)}`) : null;
+  state.ui = data;
+  state.os = systems;
+  state.apps = applications;
+  state.seq = detail;
+  updateRail(data);
+
+  if (id && !detail.request) {
+    return viewRawSequence(detail);
+  }
+
+  const isNew = !detail;
+  const request = detail ? detail.request : {
+    name: '',
+    id: '',
+    description: '',
+    osGuid: systems.length ? systems[0].guid : '',
+    applications: [],
+    driverProfile: data.selectionProfiles.includes('All Drivers') ? 'All Drivers' : (data.selectionProfiles[0] || null),
+    offlineUpdates: data.counts.packages > 0,
+    onlineUpdates: true,
+    capture: false,
+  };
+  const selectedApps = new Set(request.applications.map((guid) => guid.toUpperCase()));
+  const profiles = data.selectionProfiles || [];
+
+  setPage(
+    isNew ? 'New task sequence' : detail.name || detail.id,
+    isNew ? 'Guided builder · standard task sequence' : `Control/${detail.id}/TS.xml`,
+    `<a class="btn" href="#/task-sequences">Back to list</a>`,
+  );
+
+  const osOptions = systems.length
+    ? systems
+        .map(
+          (system) => `<option value="${escapeHtml(system.guid)}" ${system.guid.toUpperCase() === String(request.osGuid).toUpperCase() ? 'selected' : ''}>
+            ${escapeHtml(system.name)} · ${escapeHtml(system.platform)} · ${escapeHtml(system.imageIndex || '1')}${system.exists ? '' : ' (missing)'}
+          </option>`,
+        )
+        .join('')
+    : '<option value="">No operating systems registered</option>';
+
+  const profileOptions = [`<option value="">No driver step</option>`]
+    .concat(
+      profiles.map(
+        (profile) => `<option value="${escapeHtml(profile)}" ${String(request.driverProfile || '').toLowerCase() === profile.toLowerCase() ? 'selected' : ''}>${escapeHtml(profile)}</option>`,
+      ),
+    )
+    .join('');
+
+  const appChecks = applications.length
+    ? applications
+        .map((app) =>
+          checkbox('applications', app.guid, selectedApps.has(app.guid.toUpperCase()), app.name, `${app.version ? app.version + ' · ' : ''}${app.shortName || app.guid}`),
+        )
+        .join('')
+    : '<p class="muted">No applications are registered yet. <a href="#/applications">Add one</a>.</p>';
+
+  view.innerHTML = `
+    ${systems.length ? '' : banner('warn', 'Register an operating system before creating a task sequence.')}
+    <div class="panel">
+      <div class="panel-head"><h2>${isNew ? 'Build a task sequence' : 'Sequence settings'}</h2>${isNew ? '' : badge(detail.id, 'raw')}</div>
+      <div class="panel-body">
+        <form id="sequence-form">
+          <div class="form-grid">
+            <div class="field"><label for="ts-name">Name</label>
+              <input id="ts-name" name="name" type="text" required maxlength="120" value="${escapeHtml(request.name)}" placeholder="Windows 11 Standard">
+            </div>
+            <div class="field"><label for="ts-id">Task sequence ID</label>
+              <input id="ts-id" name="id" type="text" ${isNew ? '' : 'disabled'} value="${escapeHtml(detail ? detail.id : request.id)}" placeholder="Generated from the name">
+              <span class="hint">Folder name under Control\\. Leave blank to generate.</span>
+            </div>
+            <div class="field span-2"><label for="ts-description">Description</label>
+              <input id="ts-description" name="description" type="text" maxlength="300" value="${escapeHtml(request.description)}">
+            </div>
+            <div class="field span-2"><label for="ts-os">Operating system</label>
+              <select id="ts-os" name="osGuid" required>${osOptions}</select>
+              <span class="hint">The image is resolved from Control\\OperatingSystems.xml at deployment time.</span>
+            </div>
+          </div>
+
+          <fieldset><legend>Driver injection</legend>
+            <div class="field"><label for="ts-driver">Driver selection profile</label>
+              <select id="ts-driver" name="driverProfile">${profileOptions}</select>
+              <span class="hint">Use a selection profile to limit drivers, or All Drivers for every registered driver.</span>
+            </div>
+          </fieldset>
+
+          <fieldset><legend>Updates</legend>
+            ${checkbox('offlineUpdates', '1', request.offlineUpdates, 'Apply offline update packages', 'Installs packages registered under Packages')}
+            ${checkbox('onlineUpdates', '1', request.onlineUpdates, 'Install updates from Windows Update', 'Runs after the first reboot in the installed OS')}
+          </fieldset>
+
+          <fieldset><legend>Applications</legend>
+            <div class="check-grid">${appChecks}</div>
+          </fieldset>
+
+          <fieldset><legend>After deployment</legend>
+            ${checkbox('capture', '1', request.capture, 'Sysprep and capture an image', 'Adds sysprep, WinPE staging, reboot and capture steps')}
+          </fieldset>
+
+          <div class="inline-actions">
+            <button class="btn btn-primary" type="submit" ${systems.length ? '' : 'disabled'}>${isNew ? 'Create task sequence' : 'Save changes'}</button>
+            <a class="btn" href="#/task-sequences">Cancel</a>
+            ${isNew ? '' : `<button class="btn btn-danger" type="button" data-action="delete-ts" data-id="${escapeHtml(detail.id)}">Delete sequence</button>`}
+          </div>
+        </form>
+      </div>
+    </div>
+
+    ${isNew ? '' : `<div class="panel"><div class="panel-head"><h2>Steps</h2>${badge(`${detail.steps.length} step(s)`)}</div><div class="panel-body">${stepsList(detail.steps)}</div></div>`}
+    ${isNew ? '' : xmlEditor(detail)}`;
+
+  $('#sequence-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const payload = {
+      name: form.name.value.trim(),
+      id: form.id ? form.id.value.trim() : '',
+      description: form.description.value.trim(),
+      osGuid: form.osGuid.value,
+      applications: $$('input[name="applications"]:checked', form).map((input) => input.value),
+      driverProfile: form.driverProfile.value || null,
+      offlineUpdates: form.offlineUpdates ? form.offlineUpdates.checked : false,
+      onlineUpdates: form.onlineUpdates ? form.onlineUpdates.checked : false,
+      capture: form.capture ? form.capture.checked : false,
+    };
+    try {
+      const saved = isNew
+        ? await api('/api/task-sequences', { method: 'POST', body: payload })
+        : await api(`/api/task-sequences/${enc(detail.id)}`, { method: 'PUT', body: payload });
+      toast(isNew ? 'Task sequence created' : 'Task sequence saved');
+      location.hash = `#/task-sequences/${enc(saved.id)}`;
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+}
+
+function xmlEditor(detail) {
+  return `<div class="panel">
+    <div class="panel-head"><h2>Raw XML</h2>${badge(detail.parseable ? 'Standard TS XML' : 'Custom expressions', detail.parseable ? 'ok' : 'warn')}</div>
+    <div class="panel-body">
+      <p class="hint">Editing the XML directly is supported for every sequence. The guided builder is only offered for sequences it can fully represent; imported XML is never rewritten.</p>
+      <textarea id="ts-xml" class="code" spellcheck="false" aria-label="Task sequence XML">${escapeHtml(detail.xml)}</textarea>
+      <div class="inline-actions mt">
+        <button class="btn" type="button" data-action="save-xml" data-id="${escapeHtml(detail.id)}">Save XML</button>
+      </div>
+    </div>
+  </div>`;
+}
+
+async function viewRawSequence(detail) {
+  setPage(
+    detail.name || detail.id,
+    `Control/${detail.id}/TS.xml`,
+    `<a class="btn" href="#/task-sequences">Back to list</a>`,
+  );
+  view.innerHTML = `
+    ${banner('info', 'This sequence was imported or uses elements the guided builder does not model. It is editable as raw XML and will not be rewritten by the builder.')}
+    <div class="panel">
+      <div class="panel-head"><h2>Overview</h2>${badge(detail.parseable ? 'Parsed' : 'Unparsed', detail.parseable ? 'ok' : 'warn')}</div>
+      <div class="panel-body">
+        <div class="form-grid">
+          <div class="field"><span class="label">ID</span><div class="mono">${escapeHtml(detail.id)}</div></div>
+          <div class="field"><span class="label">Operating system</span><div>${escapeHtml(detail.osName || '—')}</div></div>
+          <div class="field"><span class="label">Template</span><div>${escapeHtml(detail.template || '—')}</div></div>
+          <div class="field"><span class="label">Description</span><div>${escapeHtml(detail.description || '—')}</div></div>
+        </div>
+        <div class="inline-actions">
+          <button class="btn btn-danger" type="button" data-action="delete-ts" data-id="${escapeHtml(detail.id)}">Delete sequence</button>
+        </div>
+      </div>
+    </div>
+    <div class="panel"><div class="panel-head"><h2>Steps</h2>${badge(`${detail.steps.length} step(s)`)}</div><div class="panel-body">${stepsList(detail.steps)}</div></div>
+    ${xmlEditor(detail)}`;
+
+  const editor = $('#ts-xml');
+  if (editor && !detail.xml) editor.placeholder = 'The TS.xml body is missing. Paste a sequence document and save to recreate it.';
+}

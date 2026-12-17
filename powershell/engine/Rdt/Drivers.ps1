@@ -1,0 +1,358 @@
+# Driver matching, injection and vendor update tools. Part of the Rdt module: dot-sourced by Rdt.psm1.
+
+function Get-RdtDriverPackKey {
+    <#
+        The DriverPacks\<Make>\<Key> folder of this hardware: Lenovo by machine
+        type (first four characters of the model), Dell by system SKU, HP by
+        baseboard product, anything else by its model.
+    #>
+    param($Variables)
+    $make = [string](Get-RdtVariable $Variables 'Make')
+    $model = [string](Get-RdtVariable $Variables 'Model')
+    $pick = switch -Regex ($make) {
+        '^LENOVO' { if ($model.Length -ge 4) { 'Lenovo', $model.Substring(0, 4) } ; break }
+        '^Dell' { 'Dell', [string](Get-RdtVariable $Variables 'SystemSKU'); break }
+        '^(HP|Hewlett)' { 'HP', [string](Get-RdtVariable $Variables 'Product'); break }
+        '^Microsoft' { 'Microsoft', $model; break }
+        default { $make.Trim(), $model }
+    }
+    if (-not $pick -or -not $pick[0] -or -not $pick[1]) { return $null }
+    # The key becomes a folder name.
+    $key = ($pick[1].Trim().ToUpperInvariant() -replace '[\\/:*?"<>|]', '_')
+    [pscustomobject]@{ Make = $pick[0]; Key = $key }
+}
+
+function Get-RdtInfHardwareIds {
+    <#
+        Hardware IDs of an INF: the models sections named in [Manufacturer]
+        (with any decoration such as .NTamd64.10.0), one "desc = install, id,
+        id..." line per device. %token% IDs resolve through [Strings].
+    #>
+    param([string]$Path)
+    $sections = @{}
+    $current = $null
+    foreach ($raw in (Get-Content -LiteralPath $Path -ErrorAction SilentlyContinue)) {
+        $line = ($raw -replace ';.*$', '').Trim()
+        if (-not $line) { continue }
+        if ($line -match '^\[(.+)\]$') {
+            $current = $Matches[1].Trim().ToLowerInvariant()
+            if (-not $sections.ContainsKey($current)) { $sections[$current] = [System.Collections.Generic.List[string]]::new() }
+        } elseif ($current) { $sections[$current].Add($line) }
+    }
+    $strings = @{}
+    foreach ($l in @($sections['strings'])) { if ($l -match '^([^=]+)=(.*)$') { $strings[$Matches[1].Trim().ToLowerInvariant()] = $Matches[2].Trim().Trim('"') } }
+    $models = @(foreach ($l in @($sections['manufacturer'])) {
+        if ($l -match '=(.*)$') { (($Matches[1] -split ',')[0]).Trim().Trim('"').ToLowerInvariant() }
+    })
+    $ids = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in $sections.Keys) {
+        if (-not ($models | Where-Object { $name -eq $_ -or $name.StartsWith("$_.") })) { continue }
+        foreach ($l in $sections[$name]) {
+            if ($l -notmatch '=(.*)$') { continue }
+            foreach ($id in @($Matches[1] -split ',' | Select-Object -Skip 1)) {
+                $id = $id.Trim().Trim('"')
+                if ($id -match '^%(.+)%$' -and $strings.ContainsKey($Matches[1].ToLowerInvariant())) { $id = $strings[$Matches[1].ToLowerInvariant()] }
+                if ($id) { [void]$ids.Add($id) }
+            }
+        }
+    }
+    @($ids)
+}
+
+function Get-RdtHardwareIds {
+    # The PnP IDs ZTIDrivers matches (PnpEnum: HardwareID and CompatibleID of every device).
+    try {
+        @(Get-CimInstance Win32_PnPEntity -ErrorAction Stop | ForEach-Object { $_.HardwareID; $_.CompatibleID } | Where-Object { $_ } | Sort-Object -Unique)
+    } catch { @() }
+}
+
+function Get-RdtVendorUpdatePlan {
+    <#
+        Vendor update step (RDTVendorUpdate): the vendor's own tool brings drivers,
+        BIOS and firmware to the latest release after setup. Returns the tool, where
+        it lives, its winget package (installed when the tool is missing) and its
+        silent arguments; or Skip with the reason. Makes are matched like
+        Get-RdtDriverPackKey, without needing a model.
+    #>
+    param($Variables, [string]$ProgramFiles = $env:ProgramFiles, [string]$ProgramFilesX86 = ${env:ProgramFiles(x86)}, [string]$SystemDrive = $env:SystemDrive)
+    if ((Get-RdtVariable $Variables 'VendorUpdate') -ine 'YES') { return [pscustomobject]@{ Skip = 'VendorUpdate is not YES' } }
+    if ((Get-RdtVariable $Variables 'IsVM') -ieq 'True') { return [pscustomobject]@{ Skip = 'virtual machine' } }
+    $make = [string](Get-RdtVariable $Variables 'Make')
+    $logDir = [string](Get-RdtVariable $Variables 'LOGPATH')
+    if (-not $logDir) { $logDir = Join-Path $SystemDrive 'MININT\SMSOSD\OSDLOGS' }
+    switch -Regex ($make) {
+        '^LENOVO' {
+            # System Update reads Lenovo's CDN (Thin Installer only reads a repository).
+            # Switches: https://docs.lenovocdrt.com/guides/sus/su_dg/su_dg_ch5/ (5.1). Reboot
+            # type 3 only: types 1, 4 and 5 (most BIOS/firmware) reboot or prompt by themselves.
+            $arguments = @('/CM', '-search', 'A', '-action', 'INSTALL', '-includerebootpackages', '3', '-noreboot', '-noicon', '-nolicense', '-exporttowmi')
+            $repo = [string](Get-RdtVariable $Variables 'VendorUpdateRepository')
+            if ($repo) { $arguments += @('-repository', $repo) }
+            return [pscustomobject]@{
+                Make = 'Lenovo'; Tool = 'Lenovo System Update'; WingetId = 'Lenovo.SystemUpdate'
+                Paths = @((Join-Path $ProgramFilesX86 'Lenovo\System Update\tvsu.exe'), (Join-Path $ProgramFiles 'Lenovo\System Update\tvsu.exe'))
+                Arguments = $arguments
+            }
+        }
+        '^Dell' {
+            # https://www.dell.com/support/manuals/en-us/command-update/dcu_rg/dell-command-update-cli-commands?guid=guid-92619086-5f7c-4a05-bce2-0d560c15e8ed
+            return [pscustomobject]@{
+                Make = 'Dell'; Tool = 'Dell Command | Update'; WingetId = 'Dell.CommandUpdate.Universal'
+                Paths = @((Join-Path $ProgramFiles 'Dell\CommandUpdate\dcu-cli.exe'), (Join-Path $ProgramFilesX86 'Dell\CommandUpdate\dcu-cli.exe'))
+                Arguments = @('/applyUpdates', '-silent', '-reboot=disable', '-autoSuspendBitLocker=enable', "-outputLog=$(Join-Path $logDir 'DellCommandUpdate.log')")
+            }
+        }
+        '^(HP|Hewlett)' {
+            # HP Image Assistant user guide, ch. 6: https://ftp.hp.com/pub/caps-softpaq/cmit/whitepapers/HPIAUserGuide.pdf
+            # (no /Noninteractive: it shows a progress bar over the RDT progress screen).
+            $hpia = Join-Path $SystemDrive 'SWSetup\HPImageAssistant'
+            return [pscustomobject]@{
+                Make = 'HP'; Tool = 'HP Image Assistant'; WingetId = 'HP.ImageAssistant'
+                Paths = @(Join-Path $hpia 'HPImageAssistant.exe')
+                Arguments = @('/Operation:Analyze', '/Category:All', '/Selection:All', '/Action:Install', '/Silent',
+                    "/ReportFolder:$(Join-Path $logDir 'HPIA')", "/SoftPaqDownloadFolder:$(Join-Path $SystemDrive 'SWSetup\HPIA-SoftPaqs')")
+            }
+        }
+    }
+    [pscustomobject]@{ Skip = "no vendor update tool for make '$make'" }
+}
+
+function Get-RdtVendorUpdateResult {
+    <#
+        ok / none / reboot / retry (reboot first, then run again) / fail for a tool's exit code.
+        Lenovo: 3010 per System Update Suite guide 5.2.1 (documented for Thin Installer; System
+          Update publishes no codes, 0 assumed success).
+        Dell: dcu_rg "Command Line Interface Error codes" (0, 1 reboot, 5 reboot pending, 500 none).
+        HP: HPIA user guide table 7-1 (0, 256/257 none, 3010 reboot, 3011 skipped not-auto-installable).
+    #>
+    param([string]$Make, [int]$ExitCode)
+    $map = switch ($Make) {
+        'Lenovo' { @{ 0 = 'ok'; 3010 = 'reboot' } }
+        'Dell' { @{ 0 = 'ok'; 1 = 'reboot'; 5 = 'retry'; 500 = 'none' } }
+        'HP' { @{ 0 = 'ok'; 256 = 'none'; 257 = 'none'; 3010 = 'reboot'; 3011 = 'ok' } }
+        default { @{ 0 = 'ok' } }
+    }
+    if ($map.ContainsKey($ExitCode)) { return $map[$ExitCode] }
+    'fail'
+}
+
+function Invoke-RdtVendorUpdate {
+    <# Runs the vendor update tool; tool errors only WARN unless VendorUpdateRequired=YES. #>
+    param([hashtable]$Context)
+    $vars = $Context.Variables
+    $plan = Get-RdtVendorUpdatePlan -Variables $vars
+    if ($plan.PSObject.Properties['Skip']) {
+        Write-RdtLog -Message "vendor update: skipped ($($plan.Skip))" -Path $Context.LogPath
+        return 0
+    }
+    $failCode = if ((Get-RdtVariable $vars 'VendorUpdateRequired') -ieq 'YES') { 1 } else { 0 }
+    $level = if ($failCode) { 'ERROR' } else { 'WARN' }
+    $exe = $plan.Paths | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+    if ($Context.Simulate) {
+        Write-RdtLog -Message "vendor update: simulate $($plan.Tool): $(if ($exe) { $exe } else { "winget install $($plan.WingetId), then $($plan.Paths[0])" }) $($plan.Arguments -join ' ')" -Path $Context.LogPath
+        return 0
+    }
+    if (-not $exe) {
+        $winget = Resolve-RdtWingetPath
+        if ($winget) {
+            Write-RdtLog -Message "vendor update: installing $($plan.Tool) ($($plan.WingetId)) with winget" -Path $Context.LogPath
+            $oldPath = $env:PATH
+            try {
+                # winget also pulls dependencies (DCU needs the .NET 8 Desktop Runtime).
+                $env:PATH = ((Get-RdtWingetSearchPath -WingetPath $winget) -join ';') + ";$oldPath"
+                $output = & $winget install --id $plan.WingetId -e --source winget --silent --accept-package-agreements --accept-source-agreements 2>&1
+                foreach ($line in @($output)) { if ("$line".Trim()) { Write-RdtLog -Message "[vendor update] $line" -Path $Context.LogPath } }
+            } catch {
+                Write-RdtLog -Message "vendor update: winget failed: $($_.Exception.Message)" -Level WARN -Path $Context.LogPath
+            } finally { $env:PATH = $oldPath }
+            $exe = $plan.Paths | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+        }
+        if (-not $exe) {
+            Write-RdtLog -Message "vendor update: $($plan.Tool) is not installed and could not be installed (winget $(if ($winget) { 'failed' } else { 'missing' }))" -Level $level -Path $Context.LogPath
+            return $failCode
+        }
+    }
+    Write-RdtLog -Message "vendor update: $exe $($plan.Arguments -join ' ')" -Path $Context.LogPath
+    try {
+        $output = & $exe @($plan.Arguments) 2>&1
+        $code = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
+    } catch {
+        Write-RdtLog -Message "vendor update: cannot run $exe`: $($_.Exception.Message)" -Level $level -Path $Context.LogPath
+        return $failCode
+    }
+    foreach ($line in @($output)) { if ("$line".Trim()) { Write-RdtLog -Message "[vendor update] $line" -Path $Context.LogPath } }
+    if ($plan.Make -eq 'Lenovo') {
+        # shortcut: tvsu.exe hands the work to Tvsukernel.exe and may return first; unverified on hardware.
+        Get-Process -Name 'Tvsukernel' -ErrorAction SilentlyContinue | Wait-Process -Timeout 7200 -ErrorAction SilentlyContinue
+    }
+    $result = Get-RdtVendorUpdateResult -Make $plan.Make -ExitCode $code
+    Write-RdtLog -Message "vendor update: $($plan.Tool) exit $code ($result)" -Path $Context.LogPath
+    switch ($result) {
+        'reboot' { $vars['SMSTSRebootRequested'] = 'true' }
+        'retry' {
+            $vars['SMSTSRebootRequested'] = 'true'
+            # Once only: a reboot pending before the run means nothing was installed yet.
+            if ((Get-RdtVariable $vars 'VendorUpdateRetried') -ine 'YES') { $vars['VendorUpdateRetried'] = 'YES'; $vars['SMSTSRetryRequested'] = 'true' }
+        }
+        'fail' {
+            Write-RdtLog -Message "vendor update: $($plan.Tool) failed with exit code $code" -Level $level -Path $Context.LogPath
+            return $failCode
+        }
+    }
+    0
+}
+
+function Get-RdtDriverPlan {
+    <#
+        ZTIDrivers replacement. Sources: the Out-of-Box driver folders of the
+        selection profile and DriverGroup001... (Drivers.xml) and the model's
+        vendor driver pack (DriverPacks\<Make>\<Key>, see rdt drivers). Drivers
+        are added straight from the share: WinPE's X: has no room for copies.
+        DriverInjectionMode Auto (default) keeps only drivers whose PNPIDs (or
+        INF hardware IDs) match this PC; All keeps the whole selection. The
+        pack is always added whole: DISM picks its matching drivers itself.
+    #>
+    param($Variables, [string[]]$HardwareIds)
+
+    $root = [string](Get-RdtVariable $Variables 'DEPLOYROOT')
+    $sources = [System.Collections.Generic.List[string]]::new()
+    $notes = [System.Collections.Generic.List[string]]::new()
+    $driversPath = Join-Path $root 'Control\Drivers.xml'
+    if (Test-Path -LiteralPath $driversPath) {
+        [xml]$drivers = Get-Content -LiteralPath $driversPath -Raw
+        $selected = @($drivers.SelectNodes('//driver') | Where-Object { $_.GetAttribute('enable') -ne 'False' })
+        $selectionName = [string](Get-RdtVariable $Variables 'DriverSelectionProfile')
+        # As ZTIConfigFile: no profile or Everything selects all; otherwise profile plus groups.
+        if ($selectionName -and $selectionName -ne 'Everything') {
+            $keep = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            $profileListed = $false
+            $profilesPath = Join-Path $root 'Control\SelectionProfiles.xml'
+            if (Test-Path -LiteralPath $profilesPath) {
+                [xml]$profiles = Get-Content -LiteralPath $profilesPath -Raw
+                $node = $profiles.SelectNodes('//selectionProfile') | Where-Object { $_.name -eq $selectionName } | Select-Object -First 1
+                $list = ${node}?.SelectSingleNode('Drivers')?.InnerText
+                if ($list) { $profileListed = $true; $list -split ',' | ForEach-Object { [void]$keep.Add($_.Trim()) } }
+            }
+            $groups = @(Get-RdtListVariable $Variables 'DriverGroup')
+            $groupsPath = Join-Path $root 'Control\DriverGroups.xml'
+            if ($groups -and (Test-Path -LiteralPath $groupsPath)) {
+                [xml]$groupXml = Get-Content -LiteralPath $groupsPath -Raw
+                $subfolders = (Get-RdtVariable $Variables 'SkipGroupSubFolders') -ne 'YES'
+                foreach ($g in $groupXml.SelectNodes('//group')) {
+                    $name = [string]$g.SelectSingleNode('Name')?.InnerText
+                    $hit = $groups | Where-Object { $name -ieq $_ -or ($subfolders -and "$name\".StartsWith("$($_.TrimEnd('\'))\", 'OrdinalIgnoreCase')) }
+                    if ($hit) { $g.SelectNodes('Member') | ForEach-Object { [void]$keep.Add($_.InnerText.Trim()) }; $notes.Add("driver group '$name' selected") }
+                }
+            }
+            # A profile without a driver list (and no group) keeps everything, as before.
+            if ($profileListed -or $keep.Count) { $selected = @($selected | Where-Object { $keep.Contains($_.guid) }) }
+        }
+        $arch = [string](Get-RdtVariable $Variables 'Architecture')
+        $all = (Get-RdtVariable $Variables 'DriverInjectionMode') -eq 'ALL'
+        $pnp = $null
+        foreach ($driver in $selected) {
+            $source = [string]$driver.SelectSingleNode('Source')?.InnerText
+            if (-not $source) { continue }
+            if ($source.StartsWith('.\')) { $source = $source.Substring(2) }
+            $full = Join-Path $root $source
+            if (-not (Test-Path -LiteralPath $full) -or $sources.Contains($full)) { continue }
+            $name = [string]$driver.SelectSingleNode('Name')?.InnerText
+            $platforms = @($driver.SelectNodes('Platform') | ForEach-Object { $_.InnerText })
+            # shortcut: legacy skips drivers without <Platform>; RDT imports none, so only a listed mismatch skips.
+            if ($arch -and $platforms -and $platforms -notcontains $arch) { $notes.Add("skipped $name ($($platforms -join ',') != $arch)"); continue }
+            if (-not $all) {
+                if ($null -eq $pnp) {
+                    $pnp = [System.Collections.Generic.HashSet[string]]::new([string[]]@(if ($PSBoundParameters.ContainsKey('HardwareIds')) { $HardwareIds } else { Get-RdtHardwareIds }), [StringComparer]::OrdinalIgnoreCase)
+                }
+                $ids = @($driver.SelectNodes('PNPID') | ForEach-Object { $_.InnerText.Trim() })
+                if (-not $ids) { $ids = @(Get-ChildItem -LiteralPath $full -Filter *.inf -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { Get-RdtInfHardwareIds $_.FullName }) }
+                $match = @($ids | Where-Object { $pnp.Contains($_) }) | Select-Object -First 1
+                if (-not $match) { $notes.Add("no device for $name"); continue }
+                $notes.Add("$name matches $match")
+            }
+            $sources.Add($full)
+        }
+    }
+
+    $pack = Get-RdtDriverPackKey $Variables
+    $packDir = if ($pack) { Join-Path $root "DriverPacks\$($pack.Make)\$($pack.Key)" } else { '' }
+    $hasPack = $packDir -and (Test-Path -LiteralPath $packDir)
+    if ($hasPack) { $sources.Add($packDir) }
+
+    [pscustomobject]@{
+        Sources = @($sources)
+        Notes   = @($notes)
+        Pack    = $pack
+        PackDir = $packDir
+        HasPack = [bool]$hasPack
+        Offline = (Get-RdtVariable $Variables 'OSVersion') -eq 'WinPE'
+        Target  = [string](Get-RdtVariable $Variables 'OSDisk')
+    }
+}
+
+function Invoke-RdtInjectDrivers {
+    <#
+        Adds the planned drivers: with DISM to the applied OS in WinPE, with
+        pnputil in the full OS. A driver that does not install (wrong
+        architecture, unsigned) is a warning, as in ZTIDrivers, not a failed
+        deployment.
+    #>
+    param([hashtable]$Context)
+
+    $plan = Get-RdtDriverPlan $Context.Variables
+    foreach ($n in $plan.Notes) { Write-RdtLog -Message "inject drivers: $n" -Path $Context.LogPath }
+    if ($plan.Pack) {
+        $packNote = if ($plan.HasPack) { "using $($plan.PackDir)" } else { "none in the share ($($plan.PackDir); add it with: rdt drivers)" }
+        Write-RdtLog -Message "inject drivers: driver pack for $($plan.Pack.Make) $($plan.Pack.Key): $packNote" -Level $(if ($plan.HasPack) { 'INFO' } else { 'WARN' }) -Path $Context.LogPath
+    }
+    if ($plan.Pack -and -not $plan.HasPack -and $plan.Pack.Make -in 'Lenovo', 'Dell', 'HP' -and -not $Context['Simulate']) {
+        # Ask for the pack: rdt drivers sync downloads the models listed here.
+        $list = Join-Path (Get-RdtVariable $Context.Variables 'DEPLOYROOT') 'DriverPacks\Models.txt'
+        $line = "$($plan.Pack.Make) $($plan.Pack.Key)"
+        try {
+            $known = if (Test-Path -LiteralPath $list) { @(Get-Content -LiteralPath $list) } else { @() }
+            if ($known -notcontains $line) {
+                New-Item -ItemType Directory -Force -Path (Split-Path $list) -ErrorAction Stop | Out-Null
+                Add-Content -LiteralPath $list -Value $line -ErrorAction Stop
+                Write-RdtLog -Message "inject drivers: requested the pack in $list" -Path $Context.LogPath
+            }
+        } catch {
+            Write-RdtLog -Message "inject drivers: cannot request the pack in $list (read-only share?)" -Path $Context.LogPath
+        }
+    }
+    if (-not $plan.Sources) {
+        Write-RdtLog -Message 'inject drivers: no drivers to inject' -Level WARN -Path $Context.LogPath
+        return 0
+    }
+
+    $target = $plan.Target.TrimEnd('\')
+    if ($plan.Offline -and (-not $target -or -not (Test-Path -LiteralPath "$target\Windows\System32"))) {
+        # The Preinstall step runs before the OS is applied; the Postinstall one injects.
+        Write-RdtLog -Message "inject drivers: no applied OS on '$target' yet, skipped" -Path $Context.LogPath
+        return 0
+    }
+    $commands = @(if ($plan.Offline) {
+        foreach ($source in $plan.Sources) {
+            , @('dism.exe', "/Image:$target\", '/Add-Driver', "/Driver:$source", '/Recurse', "/ScratchDir:$target\Windows\Temp")
+        }
+    } else {
+        foreach ($source in $plan.Sources) { , @('pnputil.exe', '/add-driver', "$source\*.inf", '/subdirs', '/install') }
+    })
+
+    foreach ($command in $commands) {
+        Write-RdtLog -Message "inject drivers: $($command -join ' ')" -Path $Context.LogPath
+        if ($Context.Simulate) { continue }
+        try {
+            $output = & $command[0] @($command[1..($command.Count - 1)]) 2>&1
+            $code = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
+        } catch {
+            Write-RdtLog -Message "inject drivers: cannot run $($command[0]): $($_.Exception.Message)" -Level WARN -Path $Context.LogPath
+            continue
+        }
+        foreach ($line in @($output)) { if ("$line".Trim()) { Write-RdtLog -Message "[inject drivers] $line" -Path $Context.LogPath } }
+        if ($code -notin 0, 3010) {
+            Write-RdtLog -Message "inject drivers: $($command[0]) exited $code; some drivers were not added" -Level WARN -Path $Context.LogPath
+        }
+    }
+    return 0
+}

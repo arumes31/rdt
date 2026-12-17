@@ -1,0 +1,12 @@
+[package]
+name = "rdt-share"
+description = "RDT deployment-share pipeline: share skeleton refresh, selection-profile content replication, offline media layout."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+
+[dependencies]
+rdt-core.workspace = true
+quick-xml = "0.42.0"

@@ -1,0 +1,657 @@
+# Partitioning, wiping, VHDs and BitLocker. Part of the Rdt module: dot-sourced by Rdt.psm1.
+
+function ConvertTo-RdtPartitionSizeMB {
+    <#
+        legacy SizeUnits semantics: MB, GB/TB (decimal), %/PERCENT of remaining
+        space. Returns $null when the partition should consume the remainder.
+    #>
+    param([string]$Size, [string]$Units, [double]$RemainingMB)
+
+    $value = 0.0
+    if (-not [double]::TryParse($Size, [System.Globalization.NumberStyles]::Float,
+            [System.Globalization.CultureInfo]::InvariantCulture, [ref]$value)) {
+        throw "partition size is not numeric: '$Size'"
+    }
+
+    $mb = switch ($Units.ToUpperInvariant()) {
+        'TB' { $value * 1000 * 1000 }
+        'GB' { $value * 1000 }
+        'MB' { $value }
+        '%' { if ($value -ge 100) { return $null }; [math]::Floor($RemainingMB * $value / 100) }
+        'PERCENT' { if ($value -ge 100) { return $null }; [math]::Floor($RemainingMB * $value / 100) }
+        default { throw "unknown partition size units: '$Units'" }
+    }
+
+    if ($mb -le 0 -or $mb -gt $RemainingMB -or ($RemainingMB - $mb) -lt 2) {
+        return $null
+    }
+    return [int64][math]::Floor($mb)
+}
+
+function Get-RdtAvailableDrives {
+    <#
+        the ZTIDiskpart uses C..W, excluding M: and S:. Return only free
+        letters, in ascending order.
+    #>
+    $used = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    try {
+        foreach ($drive in [System.IO.DriveInfo]::GetDrives()) {
+            [void]$used.Add($drive.Name.Substring(0, 2))
+        }
+    } catch {
+        Write-Verbose "available drives: $($_.Exception.Message)"
+    }
+
+    $free = [System.Collections.Generic.List[string]]::new()
+    for ($code = [int][char]'C'; $code -le [int][char]'W'; $code++) {
+        $letter = [string][char]$code
+        if ($letter -in @('M', 'S')) { continue }
+        $root = "${letter}:"
+        if (-not $used.Contains($root)) { [void]$free.Add($root) }
+    }
+    return @($free)
+}
+
+function Get-RdtPartitionPlan {
+    <#
+        Build the diskpart script for SMS_TaskSequence_PartitionDiskAction.
+        `AvailableDrives` is injectable so the plan is testable without disks.
+        Explicit bootable partitions are supported; the automatic hidden
+        boot-partition insertion is not (define it in the TS instead).
+    #>
+    param(
+        $Variables,
+        [double]$DiskSizeMB,
+        [string[]]$AvailableDrives
+    )
+
+    if ($DiskSizeMB -le 0) {
+        throw "disk size must be positive (got $DiskSizeMB MB)"
+    }
+
+    $diskIndex = 0
+    $rawIndex = Get-RdtVariable $Variables 'OSDDiskIndex'
+    if ($rawIndex) {
+        $diskIndex = [int]$rawIndex
+    }
+
+    $count = 0
+    $rawCount = Get-RdtVariable $Variables 'OSDPartitions'
+    if ($rawCount) {
+        $count = [int]$rawCount
+    }
+    if ($count -le 0) {
+        throw 'the partition step defines no partitions (OSDPartitions)'
+    }
+
+    $style = Get-RdtVariable $Variables 'OSDPartitionStyle'
+    if (-not $style) {
+        $style = if ((Get-RdtVariable $Variables 'IsUEFI') -ieq 'TRUE') { 'GPT' } else { 'MBR' }
+    }
+    $style = $style.ToUpperInvariant()
+    if ($style -notin @('MBR', 'GPT')) {
+        throw "unknown partition style '$style'"
+    }
+
+    $free = [System.Collections.Generic.List[string]]::new()
+    $source = if ($AvailableDrives) { $AvailableDrives } else { Get-RdtAvailableDrives }
+    foreach ($letter in @($source)) {
+        $normalized = ([string]$letter).Trim().ToUpperInvariant()
+        if ($normalized -match '^[A-W]:$') { [void]$free.Add($normalized) }
+    }
+    if ($free.Count -lt $count) {
+        throw "not enough free drive letters for $count partition(s): $($free -join ', ')"
+    }
+
+    $lines = [System.Collections.Generic.List[string]]::new()
+    [void]$lines.Add("SELECT DISK $diskIndex")
+    [void]$lines.Add('CLEAN')
+    [void]$lines.Add("CONVERT $style NOERR")
+
+    $assigned = New-RdtOrderedMap
+    $remaining = [math]::Floor($DiskSizeMB)
+    $bootLetter = ''
+
+    for ($i = 0; $i -lt $count; $i++) {
+        $prefix = "OSDPartitions$i"
+        $type = Get-RdtVariable $Variables "${prefix}Type" 'Primary'
+        $size = Get-RdtVariable $Variables "${prefix}Size" '100'
+        $units = Get-RdtVariable $Variables "${prefix}SizeUnits" '%'
+        $sizeMB = ConvertTo-RdtPartitionSizeMB -Size $size -Units $units -RemainingMB $remaining
+        if ($null -ne $sizeMB) { $remaining -= $sizeMB }
+
+        $translated = switch ($type.ToUpperInvariant()) {
+            'RECOVERY' { 'PRIMARY' }
+            'HIDDEN' { 'PRIMARY' }
+            default { $type.ToUpperInvariant() }
+        }
+
+        [void]$lines.Add("REM --------------")
+        [void]$lines.Add("REM Partition $i ($type)")
+        if ($null -eq $sizeMB) {
+            [void]$lines.Add("CREATE PARTITION $translated")
+        } else {
+            [void]$lines.Add("CREATE PARTITION $translated Size=$sizeMB")
+        }
+
+        $isBootable = (Get-RdtVariable $Variables "${prefix}Bootable" 'False') -ieq 'TRUE'
+        $letter = $null
+        if ($isBootable) {
+            $letter = $free[$free.Count - 1]
+            $free.RemoveAt($free.Count - 1)
+            if (-not $bootLetter -and $type -ine 'MSR') { $bootLetter = $letter }
+        } else {
+            $letter = $free[0]
+            $free.RemoveAt(0)
+        }
+
+        $isMsr = $type -ieq 'MSR'
+        $isExtended = $type -ieq 'Extended'
+        if ($isBootable -and $style -eq 'MBR' -and $type -notin @('EFI', 'MSR')) {
+            [void]$lines.Add('ACTIVE')
+        }
+
+        if (-not $isMsr -and -not $isExtended) {
+            [void]$lines.Add("ASSIGN LETTER=$letter")
+            $letterVariable = Get-RdtVariable $Variables "${prefix}VolumeLetterVariable"
+            if ($letterVariable) {
+                $assigned[$letterVariable] = $letter
+            }
+
+            $fileSystem = Get-RdtVariable $Variables "${prefix}FileSystem" $(if ($type -ieq 'EFI') { 'FAT32' } else { 'NTFS' })
+            if ($fileSystem -ine 'NONE') {
+                $label = Get-RdtVariable $Variables "${prefix}VolumeName" 'NewDisk'
+                $maxLabel = if ($fileSystem -ieq 'FAT32') { 11 } else { 32 }
+                if ($label.Length -gt $maxLabel) { $label = $label.Substring(0, $maxLabel) }
+                $quick = if ((Get-RdtVariable $Variables "${prefix}QuickFormat" 'True') -ieq 'FALSE') { '' } else { 'QUICK ' }
+                [void]$lines.Add("FORMAT ${quick}FS=$($fileSystem.ToUpperInvariant()) LABEL=`"$label`"")
+            }
+
+            if ($type -ieq 'Recovery') {
+                if ($style -eq 'GPT') {
+                    [void]$lines.Add('SET ID = de94bba4-06d1-4d40-a16a-bfd50179d6ac')
+                    [void]$lines.Add('GPT ATTRIBUTES = 0x8000000000000000')
+                } else {
+                    [void]$lines.Add('SET ID = 27')
+                }
+            } elseif ($type -ieq 'Hidden') {
+                if ($style -eq 'GPT') {
+                    [void]$lines.Add('GPT ATTRIBUTES = 0x8000000000000000')
+                } else {
+                    [void]$lines.Add('SET ID = 17')
+                }
+            }
+            [void]$lines.Add('DETAIL VOLUME')
+        }
+        [void]$lines.Add('DETAIL PARTITION')
+    }
+
+    [pscustomobject]@{
+        Script            = ($lines -join "`r`n")
+        Lines             = @($lines)
+        AssignedVariables = $assigned
+        BootDrive         = $bootLetter
+        DiskIndex         = $diskIndex
+        PartitionStyle    = $style
+        RemainingMB       = $remaining
+    }
+}
+
+function Wait-RdtVolumes {
+    <# Drives (like 'F:') that are still not ready after the timeout; empty when all are. #>
+    param([string[]]$Drives, [int]$TimeoutSeconds = 180, [int]$PollMilliseconds = 500)
+    $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
+    while ($true) {
+        # .NET, not Test-Path: PowerShell may not have a PSDrive for a new letter yet.
+        $missing = @($Drives | Where-Object { $_ -and -not [System.IO.Directory]::Exists("$($_.Substring(0, 2))\") })
+        if (-not $missing -or [DateTime]::UtcNow -ge $deadline) { return $missing }
+        Start-Sleep -Milliseconds $PollMilliseconds
+    }
+}
+
+function Get-RdtDiskFacts {
+    <# Index, bus and drive letters of every disk, from WMI (works in WinPE without the Storage module). #>
+    try {
+        $letters = @{}
+        foreach ($map in @(Get-CimInstance Win32_LogicalDiskToPartition -ErrorAction Stop)) {
+            if ("$($map.Antecedent.DeviceID)" -match 'Disk #(\d+)') { $letters[[int]$Matches[1]] = @($letters[[int]$Matches[1]]) + "$($map.Dependent.DeviceID)" }
+        }
+        @(Get-CimInstance Win32_DiskDrive -ErrorAction Stop | ForEach-Object {
+                [pscustomobject]@{ Index = [int]$_.Index; Bus = "$($_.InterfaceType)"; Letters = @($letters[[int]$_.Index] | Where-Object { $_ }) } })
+    } catch { @() }
+}
+
+function Test-RdtPartitionTarget {
+    <# Why disk $DiskIndex must not be wiped ('' when it may): it holds the deployment media, or it is a USB disk. #>
+    param([int]$DiskIndex, $Disks, [string]$DeployRoot, [switch]$AllowUsb)
+    $disk = $Disks | Where-Object { $_.Index -eq $DiskIndex } | Select-Object -First 1
+    if (-not $disk) { return '' }
+    if ($DeployRoot -match '^([A-Za-z]:)' -and $disk.Letters -contains $Matches[1].ToUpperInvariant()) {
+        return "disk $DiskIndex holds the deployment media ($($Matches[1]))"
+    }
+    if ($disk.Bus -eq 'USB' -and -not $AllowUsb) { return "disk $DiskIndex is a USB disk (OSDAllowUsbDisk=YES overrides)" }
+    return ''
+}
+
+function Invoke-RdtPartitionDisk {
+    param([hashtable]$Context)
+
+    $variables = $Context.Variables
+    $sizeMB = 0.0
+    $rawSize = Get-RdtVariable $variables 'OSDDiskSizeMB'
+    if (-not ($rawSize -and [double]::TryParse($rawSize,
+                [System.Globalization.NumberStyles]::Float,
+                [System.Globalization.CultureInfo]::InvariantCulture, [ref]$sizeMB))) {
+        try {
+            $index = 0
+            $rawIndex = Get-RdtVariable $variables 'OSDDiskIndex'
+            if ($rawIndex) { $index = [int]$rawIndex }
+            $disk = Get-CimInstance -ClassName Win32_DiskDrive -Filter "Index = $index" -ErrorAction Stop
+            if ($null -eq $disk -or -not $disk.Size) {
+                throw "disk $index not found"
+            }
+            $sizeMB = [double]$disk.Size / 1MB
+        } catch {
+            Write-RdtLog -Message "partition: cannot read disk size: $($_.Exception.Message)" `
+                -Level ERROR -Path $Context.LogPath
+            return 1
+        }
+    }
+
+    try {
+        $plan = Get-RdtPartitionPlan -Variables $variables -DiskSizeMB $sizeMB
+    } catch {
+        Write-RdtLog -Message "partition: $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
+        return 1
+    }
+
+    if ($Context.Simulate) {
+        foreach ($line in $plan.Lines) {
+            Write-RdtLog -Message "diskpart: $line" -Path $Context.LogPath
+        }
+    } else {
+        $refuse = Test-RdtPartitionTarget -DiskIndex $plan.DiskIndex -Disks (Get-RdtDiskFacts) `
+            -DeployRoot (Get-RdtVariable $variables 'DeployRoot') -AllowUsb:((Get-RdtVariable $variables 'OSDAllowUsbDisk') -ieq 'YES')
+        if ($refuse) {
+            Write-RdtLog -Message "partition: refused, $refuse. Set OSDDiskIndex to the internal disk." -Level ERROR -Path $Context.LogPath
+            return 1
+        }
+        $scriptPath = Join-Path ([System.IO.Path]::GetTempPath()) (
+            'rdt-diskpart-' + [guid]::NewGuid().ToString('N') + '.txt')
+        try {
+            Set-Content -LiteralPath $scriptPath -Value $plan.Script -Encoding ascii
+            $commands = @([pscustomobject]@{
+                Program     = 'diskpart.exe'
+                Arguments   = @('/s', $scriptPath)
+                Description = 'partition disk'
+            })
+            $exitCode = Invoke-RdtCommandPlan -Commands $commands -Context $Context -StepName 'Partition'
+            # ZTIDiskpart ignores diskpart's exit code (a DETAIL query on a hidden
+            # recovery volume can fail after everything succeeded) and instead
+            # waits for the new volumes to come up.
+            if ($exitCode -ne 0) {
+                Write-RdtLog -Message "partition: diskpart exited $exitCode, verifying the new volumes" -Level WARN -Path $Context.LogPath
+            }
+            $missing = Wait-RdtVolumes -Drives @($plan.AssignedVariables.Values) -TimeoutSeconds 180
+            if ($missing) {
+                Write-RdtLog -Message "partition: drive(s) $($missing -join ', ') not ready after diskpart" -Level ERROR -Path $Context.LogPath
+                return 7706
+            }
+        } finally {
+            Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    foreach ($name in $plan.AssignedVariables.Keys) {
+        $variables[$name] = [string]$plan.AssignedVariables[$name]
+        Write-RdtLog -Message "partition: $name=$($variables[$name])" -Path $Context.LogPath
+    }
+    if ($plan.BootDrive) {
+        $variables['BootPartitionDrive'] = [string]$plan.BootDrive
+        Write-RdtLog -Message "partition: boot partition $($plan.BootDrive)" -Path $Context.LogPath
+    }
+    return 0
+}
+
+function Get-RdtWipeDiskPlan {
+    <#
+        .SYNOPSIS
+            Pure planner for the ZTIWipeDisk step.
+        .DESCRIPTION
+            ZTIWipeDisk.wsf is bypassed unless the WipeDisk variable is TRUE;
+            when enabled it reformats every local fixed disk (Win32_LogicalDisk
+            DriveType 3) except the WinPE boot volume X:, using
+            "format <drive> /fs:ntfs /p:3 /Y". Returns the drives to reformat
+            so the decision can be unit-tested without touching a disk.
+    #>
+    param(
+        [Parameter(Mandatory)]$Variables,
+        [AllowNull()]$Drives
+    )
+
+    $wipe = Get-RdtVariable $Variables 'WipeDisk'
+    if ($wipe -ine 'TRUE') {
+        $reason = if ($wipe) { "WipeDisk=$wipe" } else { 'WipeDisk not set' }
+        return [pscustomobject]@{ Skipped = $true; SkipReason = $reason; Drives = @() }
+    }
+
+    $targets = @($Drives | Where-Object { $null -ne $_ -and $_.DriveType -eq 3 -and $_.DeviceID -ine 'X:' })
+    return [pscustomobject]@{ Skipped = $false; SkipReason = ''; Drives = $targets }
+}
+
+function Invoke-RdtWipeDisk {
+    <#
+        .SYNOPSIS
+            Reformat local disks like the ZTIWipeDisk step.
+        .DESCRIPTION
+            Planning lives in Get-RdtWipeDiskPlan. Like the original script
+            this always reports success: format errors are logged but never
+            stop the task sequence.
+    #>
+    param(
+        [Parameter(Mandatory)][hashtable]$Context
+    )
+
+    $drives = @()
+    if ($IsWindows) {
+        try {
+            $drives = @(Get-CimInstance -ClassName Win32_LogicalDisk -ErrorAction Stop)
+        }
+        catch {
+            Write-RdtLog -Message "wipe disk: cannot enumerate disks: $($_.Exception.Message)" `
+                -Level ERROR -Path $Context.LogPath
+            return 1
+        }
+    }
+
+    $plan = Get-RdtWipeDiskPlan -Variables $Context.Variables -Drives $drives
+    if ($plan.Skipped) {
+        Write-RdtLog -Message "wipe disk: skipped ($($plan.SkipReason))" -Path $Context.LogPath
+        return 0
+    }
+
+    foreach ($drive in $plan.Drives) {
+        Write-RdtLog -Message "wipe disk: reformatting $($drive.DeviceID) (NTFS, 3 passes)" -Path $Context.LogPath
+        if ($Context.Simulate) { continue }
+        try {
+            & format.exe "$($drive.DeviceID)" /fs:ntfs /p:3 /Y 2>&1 | ForEach-Object {
+                if ("$_") { Write-RdtLog -Message "[wipe disk] $_" -Path $Context.LogPath }
+            }
+            $exit = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
+            if ($exit -ne 0) {
+                Write-RdtLog -Message "wipe disk: format $($drive.DeviceID) exited $exit" `
+                    -Level WARN -Path $Context.LogPath
+            }
+        }
+        catch {
+            Write-RdtLog -Message "wipe disk: $($_.Exception.Message)" -Level WARN -Path $Context.LogPath
+        }
+    }
+
+    # ZTIWipeDisk.wsf always returns SUCCESS; errors are reported, not fatal.
+    return 0
+}
+
+function Get-RdtBitLockerPlan {
+    <#
+        .SYNOPSIS
+            Pure planner for ZTIBde.wsf.
+        .DESCRIPTION
+            Returns Action Skip, PreProvision (manage-bde -on -used in WinPE),
+            InstallFeature (server without BitLocker), EnableOnly (already
+            pre-provisioned elsewhere: just enable protectors) or Encrypt, with
+            the protector mode, startup-key drive, recovery and wait options.
+    #>
+    param(
+        [Parameter(Mandatory)]$Variables,
+        [bool]$InWinPE,
+        [bool]$FeatureInstalled = $true,
+        [string]$SystemDrive = 'C:'
+    )
+
+    $v = { param($n, $d = '') Get-RdtVariable $Variables $n $d }
+    $skip = { param($why) [pscustomobject]@{ Action = 'Skip'; Reason = $why } }
+    $suppress = & $v 'BdeInstallSuppress'
+    if ((& $v 'DeploymentMethod') -eq 'SCCM') { $suppress = 'NO' }
+    if ($suppress -ne 'NO' -and (& $v 'IsBDE') -ine 'TRUE') { return & $skip 'BdeInstallSuppress is not NO' }
+
+    if ($InWinPE) {
+        if ((& $v 'BDEDisablePreProvisioning') -eq 'YES' -or (& $v 'DoNotCreateExtraPartition') -ieq 'TRUE') {
+            return & $skip 'pre-provisioning disabled'
+        }
+        if ((& $v 'IsBDE') -ieq 'TRUE') { return & $skip 'already BitLocker enabled' }
+        $target = & $v 'OSDisk' (& $v 'DestinationOSDriveLetter')
+        if (-not $target) { return & $skip 'no OS target drive' }
+        return [pscustomobject]@{ Action = 'PreProvision'; Reason = ''; Drive = $target.Substring(0, 2) }
+    }
+
+    $drive = & $v 'OSDBitLockerTargetDrive' (& $v 'OSDBdeTargetDriveLetter' $SystemDrive)
+    if ((& $v 'IsBDE') -ieq 'TRUE' -and (& $v 'IsBDEPreProvisioned') -ine 'TRUE') {
+        return [pscustomobject]@{ Action = 'EnableOnly'; Reason = ''; Drive = $drive }
+    }
+    $mode = (& $v 'BdeInstall' (& $v 'OSDBitLockerMode')).ToUpperInvariant()
+    if (-not $mode -and $drive -eq $SystemDrive -and (& $v 'DeploymentMethod') -ne 'SCCM') {
+        return & $skip 'no BdeInstall/OSDBitLockerMode'
+    }
+    if (-not $mode -or $drive -ne $SystemDrive) { $mode = 'KEY' }
+    $recoveryPassword = & $v 'OSDBitLockerRecoveryPassword'
+    if ($recoveryPassword -and $recoveryPassword.Length -lt 48) { return & $skip 'OSDBitLockerRecoveryPassword is malformed' }
+    if ((& $v 'IsServerOS') -ieq 'TRUE' -and -not $FeatureInstalled -and (& $v 'BitlockerInstalled') -ine 'true') {
+        return [pscustomobject]@{ Action = 'InstallFeature'; Reason = '' }
+    }
+    $pin = & $v 'BdePin'
+    if ($mode -eq 'TPMPIN') {
+        $alnum = (& $v 'BDEAllowAlphaNumericPin') -eq 'YES'
+        if ($pin.Length -lt 4 -or $pin.Length -gt 20 -or (-not $alnum -and $pin -notmatch '^\d+$')) {
+            return [pscustomobject]@{ Action = 'Fail'; Reason = 'BdePin must be 4-20 digits'; Code = 6701 }
+        }
+    }
+    if ($mode -notin 'TPM', 'TPMKEY', 'TPMANDKEY', 'TPMPIN', 'KEY') {
+        return [pscustomobject]@{ Action = 'Fail'; Reason = "unknown BitLocker mode $mode"; Code = 6701 }
+    }
+    [pscustomobject]@{
+        Action           = 'Encrypt'
+        Reason           = ''
+        Drive            = $drive
+        Mode             = $mode
+        KeyDrive         = & $v 'BdeKeyLocation' (& $v 'OSDBitLockerStartupKeyDrive' $SystemDrive)
+        Recovery         = & $v 'BdeRecoveryKey' (& $v 'OSDBitLockerCreateRecoveryPassword')
+        RecoveryPassword = $recoveryPassword
+        Pin              = $pin
+        Wait             = (& $v 'BdeWaitForEncryption' (& $v 'OSDBitLockerWaitForEncryption' 'TRUE')) -ieq 'TRUE'
+        DataDrive        = $drive -ne $SystemDrive
+    }
+}
+
+function Invoke-RdtBitLocker {
+    <#
+        ZTIBde.wsf on the BitLocker PowerShell module. shortcut: no BDEDrive
+        partition shrink/creation (current templates partition a system volume
+        up front); add it if MBR single-partition layouts must be supported.
+    #>
+    param([Parameter(Mandatory)][hashtable]$Context)
+
+    $vars = $Context.Variables
+    $inPE = (Get-RdtVariable $vars 'OSVersion') -eq 'WinPE'
+    $feature = $true
+    if (-not $inPE -and -not $Context.Simulate -and (Get-RdtVariable $vars 'IsServerOS') -ieq 'TRUE') {
+        $feature = [bool](Get-Command Enable-BitLocker -ErrorAction SilentlyContinue)
+    }
+    $plan = Get-RdtBitLockerPlan -Variables $vars -InWinPE $inPE -FeatureInstalled $feature `
+        -SystemDrive $(if ($env:SystemDrive) { $env:SystemDrive } else { 'C:' })
+    Write-RdtLog -Message "bitlocker: $(($plan.PSObject.Properties | Where-Object Name -notmatch 'Password|Pin' | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ' ')" -Path $Context.LogPath
+    switch ($plan.Action) {
+        'Skip' { return 0 }
+        'Fail' { Write-RdtLog -Message "bitlocker: $($plan.Reason)" -Level ERROR -Path $Context.LogPath; return $plan.Code }
+        'PreProvision' {
+            $cmd = New-RdtCommand (Join-Path $env:SystemRoot 'system32\manage-bde.exe') @('-on', $plan.Drive, '-used') 'pre-provision BitLocker'
+            [void](Invoke-RdtCommandPlan -Commands @($cmd) -Context $Context -StepName 'BitLocker')
+            $vars['IsBDEPreProvisioned'] = 'True'
+            return 0
+        }
+        'InstallFeature' {
+            $cmd = New-RdtCommand 'dism.exe' @('/online', '/enable-feature', '/featurename:BitLocker', '/all', '/NoRestart') 'install BitLocker feature'
+            $exit = Invoke-RdtCommandPlan -Commands @($cmd) -Context $Context -StepName 'BitLocker'
+            if ($exit -notin 0, 3010) { return $exit }
+            $vars['BitlockerInstalled'] = 'true'; $vars['SMSTSRetryRequested'] = 'true'; $vars['SMSTSRebootRequested'] = 'true'
+            return 0
+        }
+    }
+    if ($Context.Simulate) { return 0 }
+    try {
+        if ($plan.Action -eq 'EnableOnly') {
+            Resume-BitLocker -MountPoint $plan.Drive -ErrorAction Stop | Out-Null
+            return 0
+        }
+        if ($plan.Mode -ne 'TPM') {
+            $fve = 'HKLM:\Software\Policies\Microsoft\FVE'
+            New-Item -Path $fve -Force | Out-Null
+            Set-ItemProperty $fve -Name UseAdvancedStartup -Value 1 -Type DWord
+            Set-ItemProperty $fve -Name EnableBDEWithNoTPM -Value 1 -Type DWord
+        }
+        if ($plan.Mode -ne 'KEY') {
+            $tpm = Get-Tpm -ErrorAction Stop
+            if (-not $tpm.TpmPresent -or -not $tpm.TpmReady) {
+                if (-not $tpm.TpmPresent) { return 6739 }
+                Initialize-Tpm -AllowClear:$false -AllowPhysicalPresence:$false -ErrorAction Stop | Out-Null
+            }
+        }
+        $common = @{ MountPoint = $plan.Drive; UsedSpaceOnly = $true; SkipHardwareTest = $true; ErrorAction = 'Stop' }
+        switch ($plan.Mode) {
+            'TPM' { Enable-BitLocker @common -TpmProtector | Out-Null }
+            'TPMPIN' { Enable-BitLocker @common -TpmAndPinProtector -Pin (ConvertTo-SecureString $plan.Pin -AsPlainText -Force) | Out-Null }
+            { $_ -in 'TPMKEY', 'TPMANDKEY' } { Enable-BitLocker @common -TpmAndStartupKeyProtector -StartupKeyPath $plan.KeyDrive | Out-Null }
+            'KEY' { Enable-BitLocker @common -StartupKeyProtector -StartupKeyPath $plan.KeyDrive | Out-Null }
+        }
+        if ($plan.Recovery -eq 'AD') {
+            $kp = @{ MountPoint = $plan.Drive; RecoveryPasswordProtector = $true; ErrorAction = 'Stop' }
+            if ($plan.RecoveryPassword) { $kp['RecoveryPassword'] = $plan.RecoveryPassword }
+            $volume = Add-BitLockerKeyProtector @kp
+            $protector = @($volume.KeyProtector | Where-Object KeyProtectorType -eq 'RecoveryPassword')[-1]
+            # legacy writes the recovery password in plain text to the key drive.
+            $file = Join-Path $plan.KeyDrive "$(Get-RdtVariable $vars 'OSDComputerName' $env:COMPUTERNAME)-$($protector.KeyProtectorId).txt"
+            Set-Content -LiteralPath $file -Value $protector.RecoveryPassword
+        }
+        if ($plan.Wait) {
+            while ((Get-BitLockerVolume -MountPoint $plan.Drive).VolumeStatus -eq 'EncryptionInProgress') { Start-Sleep -Seconds 5 }
+        }
+    } catch {
+        Write-RdtLog -Message "bitlocker: $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
+        return 6720
+    }
+    $vars['IsBDE'] = 'TRUE'
+    return 0
+}
+
+function Invoke-RdtDisableBdeProtectors {
+    <# ZTIDisableBDEProtectors.wsf: suspend BitLocker protectors so the next reboots need no key. Always succeeds. #>
+    param([Parameter(Mandatory)][hashtable]$Context)
+
+    Write-RdtLog -Message 'bitlocker: suspending protectors on protected volumes' -Path $Context.LogPath
+    if ($Context.Simulate -or -not (Get-Command Get-BitLockerVolume -ErrorAction SilentlyContinue)) { return 0 }
+    try {
+        $protected = @(Get-BitLockerVolume -ErrorAction Stop | Where-Object ProtectionStatus -eq 'On')
+        $Context.Variables['IsBDE'] = if ($protected.Count) { 'TRUE' } else { 'FALSE' }
+        foreach ($volume in $protected) { Suspend-BitLocker -MountPoint $volume.MountPoint -RebootCount 0 -ErrorAction Stop | Out-Null }
+    } catch {
+        Write-RdtLog -Message "bitlocker: $($_.Exception.Message)" -Level WARN -Path $Context.LogPath
+    }
+    return 0
+}
+
+function Invoke-RdtVhdCreate {
+    <# ZTIVHDCreate.wsf: create (and optionally difference) a VHD with diskpart, attach it, report its disk index. #>
+    param([Parameter(Mandatory)][hashtable]$Context)
+
+    $vars = $Context.Variables
+    $inVar = Get-RdtVariable $vars 'VHDInputVariable'
+    $drive = if ($inVar -and (Get-RdtVariable $vars $inVar) -match '^[A-Za-z]:') { (Get-RdtVariable $vars $inVar).Substring(0, 2) } else { $env:SystemDrive }
+    $name = Get-RdtVariable $vars 'VHDCreateFileName'
+    if (-not $name -or $name -eq 'RANDOM') { $name = "\VHD\$(Get-RdtVariable $vars 'TaskSequenceID')$([IO.Path]::GetFileNameWithoutExtension([IO.Path]::GetRandomFileName())).VHD" }
+    elseif ($name -notmatch '\\') { $name = "\VHD\$name" }
+    $file = $drive + ($name -replace '^[A-Za-z]:', '')
+    $type = if ((Get-RdtVariable $vars 'VHDCreateType') -eq 'FIXED') { 'FIXED' } else { 'EXPANDABLE' }
+    $free = if ($Context.Simulate) { 100000 } else { [math]::Floor((Get-PSDrive $drive.Substring(0, 1)).Free / 1MB) }
+    $size = [math]::Floor($free * 0.8)
+    $pct = Get-RdtVariable $vars 'VHDCreateSizePercent'; $max = Get-RdtVariable $vars 'VHDCreateSizeMax'
+    if ($pct -match '^\d+$' -and [int]$pct -le 95) { $size = [math]::Floor($free * [int]$pct / 100) }
+    elseif ($max -match '^\d+$' -and [int]$max -le $free * 0.95) { $size = [int]$max }
+    $src = Get-RdtVariable $vars 'VHDCreateSource'
+    $create = "CREATE VDISK FILE=`"$file`" TYPE=$type MAXIMUM=$size"
+    if ($src) { $create += " SOURCE=`"$src`"" }
+    $lines = @($create)
+    $diff = Get-RdtVariable $vars 'VHDCreateDiffVHD'
+    $attach = $file
+    if ($diff) {
+        if ($diff -eq 'RANDOM') { $diff = "$([IO.Path]::GetFileNameWithoutExtension([IO.Path]::GetRandomFileName())).AVHD"; $vars['VHDCreateDiffVHD'] = $diff }
+        $attach = Join-Path (Split-Path -Parent $file) (Split-Path -Leaf $diff)
+        $lines += "CREATE VDISK FILE=`"$attach`" PARENT=`"$file`""
+    }
+    $lines += "SELECT VDISK FILE=`"$attach`"", 'ATTACH VDISK', 'EXIT'
+    Write-RdtLog -Message "VHD create: $($lines -join ' | ')" -Path $Context.LogPath
+    if ($Context.Simulate) { return 0 }
+
+    New-Item -ItemType Directory -Path (Split-Path -Parent $file) -Force | Out-Null
+    $before = @(Get-CimInstance Win32_DiskDrive | ForEach-Object PNPDeviceID)
+    $script = New-TemporaryFile
+    Set-Content -LiteralPath $script -Value $lines
+    & diskpart.exe /s $script.FullName *> $null
+    Remove-Item -LiteralPath $script -Force
+    if (-not (Test-Path -LiteralPath $attach)) { return $(if ($diff) { 10303 } else { 10302 }) }
+    $new = @(Get-CimInstance Win32_DiskDrive | Where-Object { $_.PNPDeviceID -notin $before })
+    if ($new.Count -ne 1) { return 10310 }
+    $outVar = Get-RdtVariable $vars 'VHDOutputVariable'
+    if ($outVar) { $vars[$outVar] = [string]$new[0].Index }
+    $vars['VHDDisks'] = "$(Get-RdtVariable $vars 'VHDDisks') $($new[0].Index)"
+    return 0
+}
+
+function Get-RdtCleanDrivePlan {
+    <#
+        LTIApply.wsf CleanDrive: top-level folders of the target to delete before
+        applying a new OS in WinPE. Keeps the work folders, the user state
+        store (OSDStateStorePath) and RDT's handoff state.
+    #>
+    param([string[]]$Folders, [string]$StateStorePath)
+
+    $keep = 'minint', 'recycler', 'system volume information', 'deploy', 'drivers',
+        '_smstasksequence', 'smstslog', 'sysprep', 'rdt'
+    $store = if ($StateStorePath.Length -gt 3 -and $StateStorePath[1] -eq ':') { $StateStorePath.Substring(2).TrimEnd('\') + '\' } else { '' }
+    @($Folders | Where-Object {
+            $name = Split-Path -Leaf $_
+            $rel = $_.Substring([Math]::Min(2, $_.Length)).TrimEnd('\') + '\'
+            $name.ToLowerInvariant() -notin $keep -and -not ($store -and $store.StartsWith($rel, [StringComparison]::OrdinalIgnoreCase))
+        })
+}
+
+function Test-RdtCleanDriveTarget {
+    <# Why CleanDrive must not wipe $Drive ('' when it may): empty, X: (WinPE) or the running system drive. #>
+    param([string]$Drive, [string]$SystemDrive = $env:SystemDrive)
+
+    if ($Drive -notmatch '^[A-Za-z]:\\?$') { return "OSDisk '$Drive' is not a drive root" }
+    $letter = $Drive.Substring(0, 2).ToUpperInvariant()
+    if ($letter -eq 'X:') { return 'OSDisk is X: (the WinPE RAM drive)' }
+    if ($SystemDrive -and $letter -eq $SystemDrive.Substring(0, 2).ToUpperInvariant()) { return "OSDisk $letter is the running system drive" }
+    return ''
+}
+
+function Clear-RdtTargetDrive {
+    param([Parameter(Mandatory)][hashtable]$Context)
+
+    $drive = Get-RdtVariable $Context.Variables 'OSDisk'
+    if ($Context.Simulate) { return }
+    $refuse = Test-RdtCleanDriveTarget -Drive $drive
+    if ($refuse) { Write-RdtLog -Message "clean drive: skipped, $refuse" -Level WARN -Path $Context.LogPath; return }
+    $drive = $drive.Substring(0, 2)
+    if (-not (Test-Path -LiteralPath "$drive\")) { return }
+    $folders = @(Get-ChildItem -LiteralPath "$drive\" -Directory -Force | ForEach-Object FullName)
+    foreach ($folder in (Get-RdtCleanDrivePlan -Folders $folders -StateStorePath (Get-RdtVariable $Context.Variables 'OSDStateStorePath'))) {
+        Write-RdtLog -Message "clean drive: deleting $folder" -Path $Context.LogPath
+        & cmd.exe /c rd /s /q "$folder" *> $null
+        if (Test-Path -LiteralPath $folder) {
+            & takeown.exe /F $folder /R /A /D Y *> $null
+            & cmd.exe /c rd /s /q "$folder" *> $null
+        }
+    }
+    Get-ChildItem -LiteralPath "$drive\" -File -Force | Remove-Item -Force -ErrorAction SilentlyContinue
+}

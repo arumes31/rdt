@@ -1,0 +1,287 @@
+//! JSON shapes exchanged with the SPA. Field names are camelCase so the
+//! browser code stays idiomatic; the legacy XML underneath keeps its own names.
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StateDto {
+    pub share: String,
+    pub ok: bool,
+    pub read_only: bool,
+    pub version: String,
+    pub counts: Counts,
+    pub checks: Vec<CheckDto>,
+    pub selection_profiles: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Counts {
+    pub task_sequences: usize,
+    pub applications: usize,
+    pub drivers: usize,
+    pub packages: usize,
+    pub operating_systems: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CheckDto {
+    pub level: &'static str,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplicationDto {
+    pub guid: String,
+    pub name: String,
+    #[serde(default)]
+    pub short_name: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub publisher: String,
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub command_line: String,
+    #[serde(default)]
+    pub working_directory: String,
+    #[serde(default)]
+    pub uninstall_key: String,
+    #[serde(default)]
+    pub comments: String,
+    #[serde(default)]
+    pub reboot: bool,
+    #[serde(default)]
+    pub platforms: Vec<String>,
+    #[serde(default)]
+    pub folder_exists: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplicationInput {
+    pub name: String,
+    #[serde(default)]
+    pub short_name: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub publisher: String,
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub command_line: String,
+    #[serde(default)]
+    pub working_directory: String,
+    #[serde(default)]
+    pub uninstall_key: String,
+    #[serde(default)]
+    pub comments: String,
+    #[serde(default)]
+    pub reboot: bool,
+    #[serde(default)]
+    pub platforms: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperatingSystemDto {
+    pub guid: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub image_file: String,
+    #[serde(default)]
+    pub image_index: String,
+    #[serde(default)]
+    pub image_name: String,
+    #[serde(default)]
+    pub exists: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperatingSystemInput {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub platform: String,
+    pub image_file: String,
+    pub image_index: String,
+    #[serde(default)]
+    pub image_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverDto {
+    pub guid: String,
+    pub name: String,
+    #[serde(default)]
+    pub manufacturer: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub class: String,
+    #[serde(default)]
+    pub date: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub platforms: Vec<String>,
+    #[serde(default)]
+    pub folder_exists: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriverInput {
+    pub name: String,
+    pub folder: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageDto {
+    pub guid: String,
+    pub name: String,
+    #[serde(default)]
+    pub package_type: String,
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub folder_exists: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageInput {
+    pub name: String,
+    pub folder: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub language: String,
+    #[serde(default)]
+    pub package_type: String,
+}
+
+/// Wizard payload. `driverProfile` mirrors legacy: null/empty means no driver
+/// step, `"All Drivers"` means every driver, anything else a selection profile.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskSequenceRequest {
+    pub name: String,
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub description: String,
+    pub os_guid: String,
+    #[serde(default)]
+    pub applications: Vec<String>,
+    #[serde(default)]
+    pub driver_profile: Option<String>,
+    #[serde(default)]
+    pub offline_updates: bool,
+    #[serde(default)]
+    pub online_updates: bool,
+    #[serde(default)]
+    pub capture: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StepDto {
+    pub kind: String,
+    pub name: String,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskSequenceDto {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub template: String,
+    pub path: String,
+    pub exists: bool,
+    pub parseable: bool,
+    pub editable: bool,
+    #[serde(default)]
+    pub os_guid: String,
+    #[serde(default)]
+    pub os_name: String,
+    pub application_count: usize,
+    #[serde(default)]
+    pub driver_profile: Option<String>,
+    pub offline_updates: bool,
+    pub online_updates: bool,
+    pub capture: bool,
+    pub steps: Vec<StepDto>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskSequenceDetail {
+    #[serde(flatten)]
+    pub summary: TaskSequenceDto,
+    pub xml: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub request: Option<TaskSequenceRequest>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskSequenceXmlInput {
+    pub xml: String,
+}
+
+/// A pre-staged machine record (`Control\Machines.xml`). The same shape is
+/// used for input (guid ignored) and output.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MachineDto {
+    #[serde(default)]
+    pub guid: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub serial_number: String,
+    #[serde(default)]
+    pub uuid: String,
+    #[serde(default)]
+    pub asset_tag: String,
+    #[serde(default)]
+    pub mac_addresses: Vec<String>,
+    #[serde(default)]
+    pub variables: Vec<MachineVariable>,
+    #[serde(default)]
+    pub applications: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MachineVariable {
+    pub name: String,
+    #[serde(default)]
+    pub value: String,
+}

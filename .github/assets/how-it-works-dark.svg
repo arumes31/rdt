@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="126" viewBox="0 0 1280 126"><style>text{font-family:system-ui,-apple-system,&quot;Segoe UI&quot;,Roboto,sans-serif}
+@keyframes drift{50%{transform:translate(76px,-16px)}}
+@keyframes rise{from{opacity:0;transform:translateY(12px)}}
+@keyframes ink{from{stroke-dashoffset:480}to{stroke-dashoffset:0}}
+@keyframes fade{from{opacity:0}}
+@keyframes type{from{transform:scaleX(0)}}
+@keyframes cursor{from{transform:translateX(0)}to{transform:translateX(610px)}}
+@keyframes blink{50%{opacity:0}}
+@keyframes breathe{50%{transform:translateY(-4px)}}
+@keyframes pass{to{stroke-dashoffset:-144}}
+@keyframes pulse{0%,30%,100%{opacity:1}15%{opacity:.42;transform:translateY(-3px)}}
+.wash{animation:drift 8s ease-in-out infinite}
+.slow{animation:drift 11s -4s ease-in-out infinite}
+.float{animation:breathe 6s ease-in-out infinite}
+.trace{stroke-dasharray:480;animation:ink 1.5s ease-out both}
+.solid{animation:fade .45s 1.35s both}
+.title{animation:rise .6s .8s both}
+.type{animation:type 2.5s 1.45s steps(46) both}
+.cursor{transform:translateX(610px);animation:cursor 2.5s 1.45s steps(46) both,blink 1.4s 4s 2}
+.route{stroke-dasharray:8 10;animation:pass 8s linear infinite}
+@media (prefers-reduced-motion: reduce){*{animation:none!important}}</style><g transform="translate(2 8)"><path stroke="#59efb9" stroke-width="3" d="M274 55h60" class="route"/><rect width="274" height="108" fill="#142937" stroke="#2b4856" rx="18"/><text x="23" y="39" fill="#59efb9" font-size="19" font-weight="650">01</text><text x="23" y="79" fill="#ecfff8" font-size="27" font-weight="650">Prepare share</text></g><g transform="translate(336 8)"><path stroke="#59efb9" stroke-width="3" d="M274 55h60" class="route"/><rect width="274" height="108" fill="#142937" stroke="#2b4856" rx="18"/><text x="23" y="39" fill="#59efb9" font-size="19" font-weight="650">02</text><text x="23" y="79" fill="#ecfff8" font-size="27" font-weight="650">Build sequence</text></g><g transform="translate(670 8)"><path stroke="#59efb9" stroke-width="3" d="M274 55h60" class="route"/><rect width="274" height="108" fill="#142937" stroke="#2b4856" rx="18"/><text x="23" y="39" fill="#59efb9" font-size="19" font-weight="650">03</text><text x="23" y="79" fill="#ecfff8" font-size="27" font-weight="650">Simulate</text></g><g transform="translate(1004 8)"><rect width="274" height="108" fill="#142937" stroke="#2b4856" rx="18"/><text x="23" y="39" fill="#59efb9" font-size="19" font-weight="650">04</text><text x="23" y="79" fill="#ecfff8" font-size="27" font-weight="650">Deploy</text></g></svg>

@@ -1,0 +1,12 @@
+**
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!crates/
+!crates/**
+!powershell/
+!powershell/**
+**/tests
+**/*.bak
+**/*.log
+**/.env*

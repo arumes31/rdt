@@ -1,0 +1,390 @@
+//! Task sequences (`Control\\TaskSequences.xml` and `Control\\<ID>\\TS.xml`).
+
+use super::*;
+
+impl Share {
+    /// Copy `Templates\Unattend_<platform>.xml` (seeded by `rdt share update`)
+    /// to `Control\<id>\Unattend.xml`, when creating a task
+    /// sequence; ZTIConfigure fills it in at deploy time. Skipped when the
+    /// share has no template or the task sequence already has an answer file.
+    fn seed_unattend(&self, id: &str, os_guid: &str) -> Result<()> {
+        let platform = self
+            .operating_systems()?
+            .into_iter()
+            .find(|o| guid_key(&o.guid) == guid_key(os_guid))
+            .map(|o| o.platform.trim().to_ascii_lowercase())
+            .filter(|p| p == "x86")
+            .unwrap_or_else(|| "x64".to_string());
+        let template = self.root.join("Templates").join(format!("Unattend_{platform}.xml"));
+        let dest = self
+            .root
+            .join("Control")
+            .join(validate_component(id)?)
+            .join("Unattend.xml");
+        if template.is_file() && !dest.exists() {
+            fs::write(&dest, modern_oobe(&fs::read_to_string(&template)?))?;
+        }
+        Ok(())
+    }
+
+    fn ts_body_path(&self, id: &str) -> Result<PathBuf> {
+        let id = validate_component(id)?;
+        Ok(self.root.join("Control").join(id).join(TS_BODY))
+    }
+
+    fn find_ts<'a>(doc: &'a Element, id: &str) -> Option<&'a Element> {
+        doc.children_named("ts")
+            .find(|e| e.child_text("ID").eq_ignore_ascii_case(id))
+    }
+
+    fn find_ts_mut<'a>(doc: &'a mut Element, id: &str) -> Option<&'a mut Element> {
+        doc.children.iter_mut().find_map(|node| match node {
+            Node::Element(e) if e.name == "ts" && e.child_text("ID").eq_ignore_ascii_case(id) => Some(e),
+            _ => None,
+        })
+    }
+
+    fn app_names(&self) -> HashMap<String, String> {
+        self.applications()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|a| (guid_key(&a.guid), a.name))
+            .collect()
+    }
+
+    fn os_names(&self) -> HashMap<String, String> {
+        self.operating_systems()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|o| (guid_key(&o.guid), o.name))
+            .collect()
+    }
+
+    fn ts_summary(
+        &self,
+        entry: &Element,
+        apps: &HashMap<String, String>,
+        os: &HashMap<String, String>,
+    ) -> TaskSequenceDto {
+        let id = entry.child_text("ID");
+        let mut dto = TaskSequenceDto {
+            id: id.clone(),
+            name: entry.child_text("Name"),
+            description: entry.child_text("Comments"),
+            version: entry.child_text("Version"),
+            template: entry.child_text("TaskSequenceTemplate"),
+            path: format!("Control/{id}/{TS_BODY}"),
+            exists: false,
+            parseable: false,
+            editable: false,
+            os_guid: String::new(),
+            os_name: String::new(),
+            application_count: 0,
+            driver_profile: None,
+            offline_updates: false,
+            online_updates: false,
+            capture: false,
+            steps: Vec::new(),
+        };
+
+        let Ok(path) = self.ts_body_path(&id) else {
+            return dto;
+        };
+        if !path.is_file() {
+            return dto;
+        }
+        dto.exists = true;
+        let Ok(xml) = fs::read_to_string(&path) else {
+            return dto;
+        };
+        let xml = xml.strip_prefix('\u{feff}').unwrap_or(&xml);
+        let Ok(ts) = rdt_core::ts::parse(xml) else {
+            return dto;
+        };
+        dto.parseable = true;
+        dto.steps = ts::summarize(&ts, apps);
+        if let Some(request) = ts::analyze(&ts) {
+            dto.editable = true;
+            dto.os_guid = request.os_guid.clone();
+            dto.os_name = os.get(&guid_key(&request.os_guid)).cloned().unwrap_or_default();
+            dto.application_count = request.applications.len();
+            dto.driver_profile = request.driver_profile.clone();
+            dto.offline_updates = request.offline_updates;
+            dto.online_updates = request.online_updates;
+            dto.capture = request.capture;
+        }
+        dto
+    }
+
+    pub fn task_sequences(&self) -> Result<Vec<TaskSequenceDto>> {
+        let doc = self.load_doc(TS_INDEX, "taskSequences")?;
+        let apps = self.app_names();
+        let os = self.os_names();
+        Ok(doc
+            .children_named("ts")
+            .map(|entry| self.ts_summary(entry, &apps, &os))
+            .collect())
+    }
+
+    pub fn task_sequence(&self, id: &str) -> Result<TaskSequenceDetail> {
+        let doc = self.load_doc(TS_INDEX, "taskSequences")?;
+        let entry = Self::find_ts(&doc, id).ok_or_else(|| Error::NotFound(format!("task sequence {id} not found")))?;
+        let canonical = entry.child_text("ID");
+        let summary = self.ts_summary(entry, &self.app_names(), &self.os_names());
+        let xml = if summary.exists {
+            let text = fs::read_to_string(self.ts_body_path(&canonical)?)?;
+            text.strip_prefix('\u{feff}').unwrap_or(&text).to_string()
+        } else {
+            String::new()
+        };
+        let request = rdt_core::ts::parse(&xml).ok().and_then(|ts| ts::analyze(&ts));
+        Ok(TaskSequenceDetail { summary, xml, request })
+    }
+
+    pub fn create_task_sequence(&self, request: &TaskSequenceRequest) -> Result<TaskSequenceDetail> {
+        let (normalized, apps) = self.prepare_request(request)?;
+        let mut doc = self.load_doc(TS_INDEX, "taskSequences")?;
+        let id = if normalized.id.trim().is_empty() {
+            self.auto_ts_id(&doc, &normalized.name)
+        } else {
+            validate_component(&normalized.id)?
+        };
+        if Self::find_ts(&doc, &id).is_some() {
+            return Err(Error::Conflict(format!(
+                "a task sequence with ID '{id}' already exists"
+            )));
+        }
+        let body = self.ts_body_path(&id)?;
+        if body.exists() {
+            return Err(Error::Conflict(format!("Control/{id}/{TS_BODY} already exists")));
+        }
+
+        let mut request = normalized;
+        request.id = id.clone();
+        let xml = rdt_core::ts::write(&ts::build(&request, &apps));
+        write_atomic(&body, xml.as_bytes())?;
+        self.seed_unattend(&id, &request.os_guid)?;
+
+        doc.children.push(Node::Element(new_ts_entry(&id, &request)));
+        self.save_doc(TS_INDEX, &doc)?;
+        self.task_sequence(&id)
+    }
+
+    pub fn update_task_sequence(&self, id: &str, request: &TaskSequenceRequest) -> Result<TaskSequenceDetail> {
+        let existing = self.task_sequence(id)?;
+        if !existing.summary.exists {
+            return Err(Error::NotFound(format!(
+                "Control/{}/{TS_BODY} is missing",
+                existing.summary.id
+            )));
+        }
+        if existing.request.is_none() {
+            return Err(Error::Conflict(
+                "this task sequence was not created by the guided builder; edit its XML instead".into(),
+            ));
+        }
+        let (mut normalized, apps) = self.prepare_request(request)?;
+        normalized.id = existing.summary.id.clone();
+        if normalized.name.is_empty() {
+            normalized.name = existing.summary.name.clone();
+        }
+
+        let body = self.ts_body_path(&normalized.id)?;
+        let xml = rdt_core::ts::write(&ts::build(&normalized, &apps));
+        write_atomic(&body, xml.as_bytes())?;
+
+        let mut doc = self.load_doc(TS_INDEX, "taskSequences")?;
+        if let Some(entry) = Self::find_ts_mut(&mut doc, &normalized.id) {
+            entry.set_child_text("Name", &normalized.name);
+            entry.set_child_text("Comments", normalized.description.trim());
+            self.save_doc(TS_INDEX, &doc)?;
+        }
+        self.task_sequence(&normalized.id)
+    }
+
+    pub fn save_task_sequence_xml(&self, id: &str, xml: &str) -> Result<TaskSequenceDetail> {
+        if xml.len() > 2 * 1024 * 1024 {
+            return Err(Error::Invalid("task sequence XML is too large".into()));
+        }
+        let doc = self.load_doc(TS_INDEX, "taskSequences")?;
+        let canonical = Self::find_ts(&doc, id)
+            .map(|e| e.child_text("ID"))
+            .ok_or_else(|| Error::NotFound(format!("task sequence {id} not found")))?;
+        let parsed = crate::xml::parse(xml).map_err(|e| Error::Invalid(format!("XML: {e}")))?;
+        if parsed.name != "sequence" {
+            return Err(Error::Invalid(
+                "task sequence XML must have a <sequence> root element".into(),
+            ));
+        }
+
+        write_atomic(&self.ts_body_path(&canonical)?, xml.as_bytes())?;
+
+        let mut doc = self.load_doc(TS_INDEX, "taskSequences")?;
+        if let Some(entry) = Self::find_ts_mut(&mut doc, &canonical) {
+            if let Some(name) = parsed.attr("name").filter(|v| !v.trim().is_empty()) {
+                entry.set_child_text("Name", name.trim());
+            }
+            entry.set_child_text("Comments", parsed.attr("description").unwrap_or("").trim());
+            self.save_doc(TS_INDEX, &doc)?;
+        }
+        self.task_sequence(&canonical)
+    }
+
+    pub fn delete_task_sequence(&self, id: &str) -> Result<()> {
+        let mut doc = self.load_doc(TS_INDEX, "taskSequences")?;
+        let canonical = Self::find_ts(&doc, id)
+            .map(|e| e.child_text("ID"))
+            .ok_or_else(|| Error::NotFound(format!("task sequence {id} not found")))?;
+
+        let body = self.ts_body_path(&canonical)?;
+        if body.exists() {
+            fs::remove_file(&body)?;
+        }
+        if let Some(dir) = body.parent() {
+            // create_task_sequence also writes Unattend.xml; anything else is left alone.
+            let unattend = dir.join("Unattend.xml");
+            if unattend.is_file() {
+                fs::remove_file(&unattend)?;
+            }
+            if dir.is_dir() && fs::read_dir(dir)?.next().is_none() {
+                fs::remove_dir(dir)?;
+            }
+        }
+
+        let before = doc.children.len();
+        doc.children.retain(|node| {
+            !matches!(node, Node::Element(e)
+                if e.name == "ts" && e.child_text("ID").eq_ignore_ascii_case(&canonical))
+        });
+        if doc.children.len() == before {
+            return Err(Error::NotFound(format!("task sequence {canonical} not found")));
+        }
+        self.save_doc(TS_INDEX, &doc)
+    }
+
+    fn prepare_request(&self, request: &TaskSequenceRequest) -> Result<(TaskSequenceRequest, Vec<(String, String)>)> {
+        let name = require_text(&request.name, "task sequence name")?;
+        let os_guid = require_text(&request.os_guid, "operating system")?;
+        let systems = self.operating_systems()?;
+        let os = systems
+            .iter()
+            .find(|o| guid_key(&o.guid) == guid_key(&os_guid))
+            .ok_or_else(|| Error::Invalid(format!("operating system {os_guid} is not registered")))?;
+        let applications = self.applications()?;
+        let mut apps = Vec::new();
+        for guid in &request.applications {
+            let app = applications
+                .iter()
+                .find(|a| guid_key(&a.guid) == guid_key(guid))
+                .ok_or_else(|| Error::Invalid(format!("application {guid} is not registered")))?;
+            if apps
+                .iter()
+                .all(|(_, existing): &(String, String)| guid_key(existing) != guid_key(guid))
+            {
+                apps.push((app.name.clone(), app.guid.clone()));
+            }
+        }
+        let profile = match request
+            .driver_profile
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
+            None => None,
+            Some(profile) if profile.eq_ignore_ascii_case("All Drivers") => Some("All Drivers".to_string()),
+            Some(profile) => {
+                let profiles = self.selection_profiles()?;
+                if profiles.iter().any(|p| p.eq_ignore_ascii_case(profile)) {
+                    Some(profile.to_string())
+                } else {
+                    return Err(Error::Invalid(format!("selection profile '{profile}' does not exist")));
+                }
+            }
+        };
+
+        let mut normalized = request.clone();
+        normalized.name = name;
+        normalized.os_guid = os.guid.clone();
+        normalized.description = normalized.description.trim().to_string();
+        normalized.driver_profile = profile;
+        Ok((normalized, apps))
+    }
+
+    fn auto_ts_id(&self, doc: &Element, name: &str) -> String {
+        let base: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() {
+                    c.to_ascii_uppercase()
+                } else {
+                    '-'
+                }
+            })
+            .collect();
+        let base = base
+            .split('-')
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("-");
+        let mut base = if base.is_empty() {
+            "TASK-SEQUENCE".to_string()
+        } else {
+            base
+        };
+        if base.len() > 40 {
+            base.truncate(40);
+            base = base.trim_end_matches('-').to_string();
+        }
+        let mut candidate = base.clone();
+        let mut suffix = 2;
+        while Self::find_ts(doc, &candidate).is_some()
+            || self.ts_body_path(&candidate).map(|p| p.exists()).unwrap_or(false)
+        {
+            candidate = format!("{base}-{suffix}");
+            suffix += 1;
+        }
+        candidate
+    }
+}
+
+fn new_ts_entry(id: &str, request: &TaskSequenceRequest) -> Element {
+    let mut entry = Element::new("ts");
+    entry.set_attr("guid", &new_guid());
+    entry.set_attr("enable", "True");
+    entry.set_attr("hide", "False");
+    push_child(&mut entry, "Name", &request.name);
+    push_child(&mut entry, "Comments", request.description.trim());
+    push_child(&mut entry, "ID", id);
+    push_child(&mut entry, "Version", "1.0");
+    push_child(&mut entry, "TaskSequenceTemplate", "Client.xml");
+    push_child(&mut entry, "SupportedPlatform", "x86");
+    push_child(&mut entry, "SupportedPlatform", "x64");
+    entry
+}
+
+/// Older templates predate Windows 11, whose OOBE stops at the network and
+/// account pages unless told to hide them; older Windows ignores the extra
+/// settings. Templates that already say anything about it are left alone.
+fn modern_oobe(xml: &str) -> String {
+    if xml.contains("HideOnlineAccountScreens") {
+        return xml.to_string();
+    }
+    xml.replacen(
+        "<OOBE>",
+        "<OOBE>\n                <HideLocalAccountScreen>true</HideLocalAccountScreen>\n                <HideOEMRegistrationScreen>true</HideOEMRegistrationScreen>\n                <HideOnlineAccountScreens>true</HideOnlineAccountScreens>\n                <HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>",
+        1,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn modern_oobe_hides_windows_11_network_and_account_pages() {
+        let out = super::modern_oobe("<OOBE>\n<HideEULAPage>true</HideEULAPage>\n</OOBE>");
+        assert!(out.contains("<HideWirelessSetupInOOBE>true</HideWirelessSetupInOOBE>"));
+        assert!(out.contains("<HideOnlineAccountScreens>true</HideOnlineAccountScreens>"));
+        assert!(out.contains("<HideEULAPage>true</HideEULAPage>"));
+        let done = "<OOBE><HideOnlineAccountScreens>false</HideOnlineAccountScreens></OOBE>";
+        assert_eq!(super::modern_oobe(done), done);
+    }
+}

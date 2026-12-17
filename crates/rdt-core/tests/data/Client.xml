@@ -1,0 +1,17 @@
+<sequence name="Studio build" description="Configure an audio workstation" version="3.00">
+  <globalVarList><variable property="Mode" name="Mode">FULL</variable></globalVarList>
+  <group name="Inventory">
+    <step name="Probe" type="BDD_Gather"><action>probe</action></step>
+    <group name="Stage tools">
+      <condition><operator type="or"><expression type="SMS_TaskSequence_VariableConditionExpression"><variable name="Variable">Mode</variable><variable name="Operator">equals</variable><variable name="Value">PREPARE</variable></expression><expression type="SMS_TaskSequence_VariableConditionExpression"><variable name="Variable">Mode</variable><variable name="Operator">equals</variable><variable name="Value">TOOLS</variable></expression></operator></condition>
+      <step name="Next Phase"><action>advance</action></step>
+    </group>
+  </group>
+  <group name="Studio">
+    <step name="Copy presets" type="BDD_InstallOS">
+      <defaultVarList><variable name="Preset" property="Preset">analog</variable></defaultVarList>
+      <condition><expression type="SMS_TaskSequence_VariableConditionExpression"><variable name="Variable">SkipPresets</variable><variable name="Operator">equals</variable><variable name="Value">FALSE</variable></expression></condition>
+      <action>apply-studio-image</action>
+    </step>
+  </group>
+</sequence>

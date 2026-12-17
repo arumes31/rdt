@@ -1,0 +1,212 @@
+'use strict';
+
+// Shared helpers, API client, page shell and router.
+// Classic scripts loaded in order by index.html: they share one global scope.
+
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+
+const view = $('#view');
+const modalRoot = $('#modal');
+const toastRoot = $('#toast');
+
+const state = {
+  token: localStorage.getItem('rdt-token') || '',
+  ui: null,
+  apps: [],
+  os: [],
+  drivers: [],
+  packages: [],
+  sequences: [],
+  machines: [],
+  seq: null,
+};
+
+const escapeHtml = (value) =>
+  String(value ?? '').replace(/[&<>"']/g, (character) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  })[character]);
+
+const enc = encodeURIComponent;
+
+const badge = (text, kind = '') =>
+  `<span class="badge ${kind ? escapeHtml(kind) : ''}">${escapeHtml(text)}</span>`;
+
+const badges = {
+  ok: 'OK',
+  warn: 'Warning',
+  error: 'Error',
+};
+
+async function api(path, options = {}) {
+  const headers = { Accept: 'application/json', ...(options.headers || {}) };
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (state.token) headers.Authorization = `Bearer ${state.token}`;
+
+  const response = await fetch(path, {
+    method: options.method || 'GET',
+    headers,
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+  });
+
+  if (response.status === 401) {
+    promptToken();
+    throw new Error('Authentication required. Enter the server token.');
+  }
+  if (!response.ok) {
+    let message = `${response.status} ${response.statusText}`;
+    try {
+      const data = await response.json();
+      if (data && data.error) message = data.error;
+    } catch {
+      /* body was not JSON */
+    }
+    throw new Error(message);
+  }
+  if (response.status === 204) return null;
+  return response.json();
+}
+
+function setPage(title, subtitle = '', actions = '') {
+  $('#page-title').textContent = title;
+  $('#page-sub').textContent = subtitle;
+  $('#page-actions').innerHTML = actions;
+  document.title = title === 'Dashboard' ? 'RDT · Deployment Toolkit' : `${title} · RDT`;
+}
+
+function setNavigation(section) {
+  $$('.rail nav a').forEach((link) => {
+    link.classList.toggle('active', link.dataset.nav === section);
+  });
+}
+
+function toast(message, kind = 'ok') {
+  const element = document.createElement('div');
+  element.className = `toast ${kind === 'error' ? 'error' : ''}`;
+  element.textContent = message;
+  toastRoot.appendChild(element);
+  setTimeout(() => element.remove(), 4200);
+}
+
+function banner(kind, message) {
+  return `<div class="banner ${escapeHtml(kind)}">${escapeHtml(message)}</div>`;
+}
+
+function emptyState(title, text, href, label) {
+  const action = href && label ? `<a class="btn btn-primary" href="${escapeHtml(href)}">${escapeHtml(label)}</a>` : '';
+  return `<div class="panel"><div class="empty">
+    <h3>${escapeHtml(title)}</h3>
+    <p>${escapeHtml(text)}</p>
+    ${action}
+  </div></div>`;
+}
+
+function openModal(title, html, wide = false) {
+  modalRoot.innerHTML = `<div class="modal-card ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
+    <div class="modal-head"><h2>${escapeHtml(title)}</h2>
+      <button type="button" class="modal-close" data-action="close-modal" aria-label="Close dialog">&times;</button>
+    </div>
+    <div class="modal-body">${html}</div>
+  </div>`;
+  modalRoot.hidden = false;
+  const first = modalRoot.querySelector('.modal-body input, .modal-body select, .modal-body textarea, .modal-body button');
+  if (first) first.focus();
+}
+
+function closeModal() {
+  modalRoot.hidden = true;
+  modalRoot.innerHTML = '';
+}
+
+function promptToken() {
+  if (modalRoot.querySelector('#token-form')) return;
+  closeModal();
+  openModal(
+    'Authentication required',
+    `<form id="token-form">
+      <p class="muted">This server was started with <span class="mono">RDT_TOKEN</span>. Enter the same token to continue.</p>
+      <div class="field"><label for="token-input">Access token</label>
+        <input id="token-input" type="password" name="token" autocomplete="off" value="${escapeHtml(state.token)}" required>
+      </div>
+      <div class="modal-foot plain">
+        <button class="btn btn-primary" type="submit">Unlock</button>
+      </div>
+    </form>`,
+  );
+  $('#token-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    state.token = $('#token-input').value.trim();
+    if (state.token) localStorage.setItem('rdt-token', state.token);
+    closeModal();
+    render();
+  });
+}
+
+function go(hash) {
+  if (location.hash === hash) render();
+  else location.hash = hash;
+}
+
+function updateRail(data) {
+  const parts = String(data.share || '').split(/[\\/]/).filter(Boolean);
+  const name = $('#share-name');
+  name.textContent = parts.length ? parts[parts.length - 1] : data.share;
+  name.title = data.share;
+  $('#version').textContent = `RDT ${data.version}${data.readOnly ? ' · read-only' : ''}`;
+}
+
+function currentRoute() {
+  const raw = location.hash.replace(/^#\/?/, '');
+  const parts = raw.split('/').filter(Boolean).map(decodeURIComponent);
+  return { name: parts[0] || 'dashboard', rest: parts.slice(1) };
+}
+
+async function render() {
+  closeModal();
+  window.scrollTo(0, 0);
+  const route = currentRoute();
+  const section = route.name === 'task-sequences' ? 'task-sequences' : route.name;
+  setNavigation(section);
+  try {
+    switch (route.name) {
+      case 'dashboard':
+        await viewDashboard();
+        break;
+      case 'task-sequences':
+        if (route.rest[0] === 'new') await viewSequenceForm(null);
+        else if (route.rest[0]) await viewSequenceForm(route.rest[0]);
+        else await viewSequences();
+        break;
+      case 'applications':
+        await viewApplications();
+        break;
+      case 'machines':
+        await viewMachines();
+        break;
+      case 'operating-systems':
+        await viewOperatingSystems();
+        break;
+      case 'drivers':
+        await viewDrivers();
+        break;
+      case 'packages':
+        await viewPackages();
+        break;
+      case 'settings':
+        await viewSettings();
+        break;
+      case 'monitoring':
+        await viewMonitoring();
+        break;
+      default:
+        setPage('Not found', location.hash, '');
+        view.innerHTML = `<div class="panel"><div class="empty"><h3>Unknown page</h3><p>Use the navigation on the left.</p><a class="btn" href="#/dashboard">Dashboard</a></div></div>`;
+    }
+  } catch (error) {
+    view.innerHTML = `${banner('error', error.message)}<button class="btn" data-action="retry">Retry</button>`;
+  }
+}

@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+git diff --cached --check
+if ! git diff --quiet -- crates powershell scripts/check.ps1 Cargo.toml Cargo.lock rustfmt.toml; then
+    echo "Stage or stash unstaged source edits so the checks test your commit." >&2
+    exit 1
+fi
+exec pwsh -NoProfile -File scripts/check.ps1

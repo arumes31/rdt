@@ -1,0 +1,13 @@
+[package]
+name = "rdt-core"
+description = "Core types and engines for RDT (Rust Deployment Toolkit): settings engine, task-sequence model, variable store."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+quick-xml = "0.42.0"
+
+[dev-dependencies]

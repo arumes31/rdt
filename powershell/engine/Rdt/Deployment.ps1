@@ -1,0 +1,605 @@
+# Deployment start, share connection, monitoring, completion. Part of the Rdt module: dot-sourced by Rdt.psm1.
+
+function Get-RdtMonitorUri {
+    <# legacy monitoring PostEvent URL for EventService; LTIGUID identifies the deployment across reboots. #>
+    param([Parameter(Mandatory)]$Variables, [int]$MessageId, [int]$Severity = 1, [string]$Message,
+        [string]$StepName, [int]$CurrentStep, [int]$TotalSteps)
+
+    $service = Get-RdtVariable $Variables 'EventService'
+    if (-not $service) { return '' }
+    if (-not (Get-RdtVariable $Variables 'LTIGUID')) { $Variables['LTIGUID'] = [guid]::NewGuid().ToString('B') }
+    $query = [ordered]@{
+        uniqueID     = Get-RdtVariable $Variables 'LTIGUID'
+        computerName = Get-RdtVariable $Variables 'OSDComputerName' (Get-RdtVariable $Variables 'HostName' $env:COMPUTERNAME)
+        messageID    = $MessageId
+        severity     = $Severity
+        stepName     = $StepName
+        currentStep  = $CurrentStep
+        totalSteps   = $TotalSteps
+        message      = $Message
+        macAddress   = Get-RdtVariable $Variables 'MacAddress001' (Get-RdtVariable $Variables 'MacAddress')
+    }
+    $pairs = foreach ($k in $query.Keys) { "$k=$([uri]::EscapeDataString([string]$query[$k]))" }
+    return "$($service.TrimEnd('/'))/MDTMonitorEvent/PostEvent?$($pairs -join '&')"
+}
+
+function Send-RdtMonitorEvent {
+    <# Best effort: monitoring never fails or slows a deployment by more than the timeout. #>
+    param([Parameter(Mandatory)][hashtable]$Context, [int]$MessageId, [int]$Severity = 1, [string]$Message, [string]$StepName)
+
+    $uri = Get-RdtMonitorUri -Variables $Context.Variables -MessageId $MessageId -Severity $Severity -Message $Message `
+        -StepName $StepName -CurrentStep $Context.StepNumber -TotalSteps $Context.TotalSteps
+    if (-not $uri -or $Context.Simulate) { return }
+    try { Invoke-WebRequest -Uri $uri -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop | Out-Null }
+    catch { Write-RdtLog -Message "monitoring: $($_.Exception.Message)" -Level WARN -Path $Context.LogPath }
+}
+
+function Get-RdtNetUsePlan {
+    <#
+        net.exe arguments for connecting DeployRoot with Bootstrap.ini's
+        UserID/UserDomain/UserPassword (legacy semantics), plus a display form
+        with the password masked. Returns $null for a non-UNC root.
+    #>
+    param([string]$Root, $Settings)
+
+    if (-not $Root -or -not $Root.StartsWith('\\')) { return $null }
+    if (-not $Settings) { $Settings = @{} }
+    # net use takes \\server\share, not a path below it.
+    $parts = $Root.TrimStart('\').Split('\', [StringSplitOptions]::RemoveEmptyEntries)
+    $unc = if ($parts.Count -ge 2) { "\\$($parts[0])\$($parts[1])" } else { $Root.TrimEnd('\') }
+    $user = if ($Settings.ContainsKey('UserID')) { [string]$Settings['UserID'] } else { '' }
+    if ($user -and -not $user.Contains('\') -and -not $user.Contains('@') -and $Settings.ContainsKey('UserDomain') -and $Settings['UserDomain']) {
+        $user = "$($Settings['UserDomain'])\$user"
+    }
+    $password = if ($Settings.ContainsKey('UserPassword')) { [string]$Settings['UserPassword'] } else { '' }
+    $netArgs = @('use', $unc)
+    $display = @('use', $unc)
+    if ($user) {
+        if ($password) { $netArgs += $password; $display += '********' }
+        $netArgs += "/user:$user"; $display += "/user:$user"
+    }
+    $netArgs += '/persistent:no'; $display += '/persistent:no'
+    [pscustomobject]@{
+        Server = $unc.TrimStart('\').Split('\')[0]
+        Share = $unc
+        User = $user
+        Arguments = $netArgs
+        Display = "net $($display -join ' ')"
+        # Retry while WinPE's network and the server come up: 12 tries, ~2 minutes.
+        Attempts = 12
+        DelaySeconds = 10
+    }
+}
+
+function Write-RdtStatus {
+    <# Progress screen text before the task sequence has steps (network, share),
+       and the failed state when startup fails, so the screen does not hide the error. #>
+    param([string]$Message, [string]$State = 'running', [string]$LogPath)
+    if (-not $env:RDT_PROGRESS) { return }
+    try {
+        [ordered]@{ TaskSequence = ''; ComputerName = $env:COMPUTERNAME; Phase = Get-RdtCurrentPhase; State = $State; Message = $Message; LogPath = $LogPath; Current = -1; Steps = @() } |
+            ConvertTo-Json | Set-Content -LiteralPath $env:RDT_PROGRESS -Encoding utf8 -ErrorAction Stop
+    } catch {
+        Write-RdtLog -Level WARN -Path $LogPath -Message "cannot write startup progress: $($_.Exception.Message)"
+    }
+}
+
+function Wait-RdtNetwork {
+    <#
+        WinPE's winpeshl starts pwsh directly, so nothing has started the
+        network: wpeutil loads the NIC drivers and starts DHCP (not wpeinit,
+        which would also run X:\Unattend.xml's legacy LiteTouch.wsf), then
+        wait for a routable IPv4 address.
+    #>
+    param([int]$TimeoutSeconds = 120)
+
+    if ((Get-RdtCurrentPhase) -ne 'WinPE') { return $true }
+    if (-not $script:RdtNetworkStarted) {
+        $wpeutil = Join-Path $env:SystemRoot 'System32\wpeutil.exe'
+        if (Test-Path -LiteralPath $wpeutil) {
+            Write-RdtLog -Message 'network: wpeutil InitializeNetwork'
+            Write-RdtStatus 'Starting the network'
+            & $wpeutil InitializeNetwork | Out-Null
+        }
+        $script:RdtNetworkStarted = $true
+    }
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    do {
+        $ips = @(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=TRUE' -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.IPAddress } | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' -and $_ -notmatch '^(169\.254|127)\.' })
+        if ($ips.Count) {
+            Write-RdtLog -Message "network: up ($($ips -join ', '))"
+            return $true
+        }
+        Start-Sleep -Seconds 3
+    } while ((Get-Date) -lt $deadline)
+    Write-RdtLog -Message "network: no IPv4 address after $TimeoutSeconds s (missing NIC driver in the boot image?)" -Level WARN
+    return $false
+}
+
+function Connect-RdtDeployRoot {
+    param([string]$Root, $Settings)
+
+    $plan = Get-RdtNetUsePlan -Root $Root -Settings $Settings
+    if (-not $plan) { return }
+    $online = Wait-RdtNetwork
+    Write-RdtStatus "Connecting to $($plan.Share)"
+    # Already reachable (current session, cached credentials, an earlier phase).
+    if (Test-Path -LiteralPath $Root -ErrorAction SilentlyContinue) {
+        Write-RdtLog -Message "connected to $Root"
+        return
+    }
+    $last = ''
+    for ($i = 1; $i -le $plan.Attempts; $i++) {
+        $output = & net.exe @($plan.Arguments) 2>&1
+        # 1219: a connection with other credentials exists, i.e. already connected.
+        if ($LASTEXITCODE -eq 0 -or ($output -join ' ') -match 'System error 1219') {
+            Write-RdtLog -Message "connected to $($plan.Share) as $(if ($plan.User) { $plan.User } else { 'the current user' })"
+            return
+        }
+        $last = ($output | Where-Object { $_ }) -join ' '
+        if ($Settings -and $Settings.ContainsKey('UserPassword') -and $Settings['UserPassword']) {
+            $last = $last.Replace([string]$Settings['UserPassword'], '********')
+        }
+        Write-RdtStatus "Connecting to $($plan.Share): attempt $i of $($plan.Attempts) failed, retrying"
+        Write-RdtLog -Message "share: attempt $i/$($plan.Attempts) failed: $($plan.Display): $last" -Level WARN
+        if ($i -lt $plan.Attempts) { Start-Sleep -Seconds $plan.DelaySeconds }
+    }
+    $hint = if (-not $online) { 'no network address: check the NIC driver in the boot image and DHCP' }
+    else { "check that $($plan.Server) is reachable on TCP 445, the share exists and UserID/UserPassword in Bootstrap.ini are valid" }
+    throw "cannot connect to the deployment share $($plan.Share) after $($plan.Attempts) attempts ($last); $hint"
+}
+
+function Get-RdtMachineRecord {
+    <#
+        Find the pre-staged record for this PC in Control\Machines.xml (the
+        legacy database's ComputerIdentity, kept as a share file so media carry
+        it). Matches SerialNumber, UUID or any gathered MAC address.
+        Returns $null when the file or a matching record is missing.
+    #>
+    param(
+        [Parameter(Mandatory)]$Variables,
+        [string]$ControlRoot
+    )
+
+    if (-not $ControlRoot) { return $null }
+    $path = Join-Path $ControlRoot 'Machines.xml'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    [xml]$doc = Get-Content -LiteralPath $path -Raw
+
+    $norm = { param($mac) ([string]$mac -replace '[^0-9A-Fa-f]', '').ToUpperInvariant() }
+    $serial = ([string](Get-RdtVariable $Variables 'SerialNumber')).Trim()
+    $uuid = ([string](Get-RdtVariable $Variables 'UUID')).Trim()
+    $macs = @(@(Get-RdtVariable $Variables 'MacAddress') + @(Get-RdtListVariable -Variables $Variables -Name 'MacAddress') |
+        ForEach-Object { & $norm $_ } | Where-Object { $_ })
+
+    foreach ($machine in @($doc.SelectNodes('/machines/machine'))) {
+        $text = { param($name) ([string]$machine.SelectSingleNode($name)?.InnerText).Trim() }
+        $matched = if ($serial -and (& $text 'SerialNumber') -eq $serial) { "serial number $serial" }
+        elseif ($uuid -and (& $text 'UUID') -eq $uuid) { "UUID $uuid" }
+        else {
+            $hit = @($machine.SelectNodes('MACAddress') | ForEach-Object { & $norm $_.InnerText } | Where-Object { $_ -and $macs -contains $_ })
+            if ($hit.Count) { "MAC address $($hit[0])" }
+        }
+        if (-not $matched) { continue }
+        $variables = [ordered]@{}
+        foreach ($v in @($machine.SelectNodes('variables/variable'))) {
+            $name = $v.GetAttribute('name')
+            if ($name) { $variables[$name] = $v.InnerText }
+        }
+        return [pscustomobject]@{
+            Guid = $machine.GetAttribute('guid')
+            Description = & $text 'Description'
+            MatchedBy = $matched
+            Variables = $variables
+            Applications = @($machine.SelectNodes('applications/application') | ForEach-Object { $_.InnerText.Trim() } | Where-Object { $_ })
+        }
+    }
+    return $null
+}
+
+function Merge-RdtMachineRecord {
+    <#
+        Apply a machine record over the resolved CustomSettings values: its
+        variables win (legacy database rules usually follow Default), and its
+        applications are added to the Applications001... list the wizard and
+        install step use.
+    #>
+    param(
+        [Parameter(Mandatory)]$Variables,
+        $Record
+    )
+
+    if (-not $Record) { return }
+    foreach ($name in $Record.Variables.Keys) { $Variables[$name] = [string]$Record.Variables[$name] }
+    if ($Record.Applications.Count) {
+        $apps = [System.Collections.Generic.List[string]]::new()
+        foreach ($app in @(Get-RdtListVariable -Variables $Variables -Name 'Applications') + $Record.Applications) {
+            if (-not ($apps | Where-Object { $_ -eq $app })) { $apps.Add($app) }
+        }
+        Set-RdtListVariable -Variables $Variables -Name 'Applications' -Values @($apps)
+    }
+}
+
+function Start-RdtDeployment {
+    <#
+        Resolve bootstrap rules, gather local data, resolve CustomSettings
+        rules and run a task sequence. `-Share` may be a deployment share or
+        offline media root; when omitted, the share is implied by the engine
+        location and Bootstrap.ini.
+    #>
+    param(
+        [string]$Share,
+        [string]$TaskSequenceId,
+        [string]$TaskSequencePath,
+        [string]$Phase,
+        [switch]$Simulate,
+        [switch]$SkipGather,
+        [string]$LogPath,
+        [string]$TargetRoot
+    )
+
+    # Launched from a running OS this must not mean PREINSTALL/bare metal.
+    if (-not $Phase) { $Phase = Get-RdtCurrentPhase }
+
+    $controlRoot = $null
+    $deployRoot = $Share
+    if ($Share) {
+        foreach ($candidate in @(
+            (Join-Path $Share 'Control'),
+            (Join-Path $Share 'Content\Deploy\Control')
+        )) {
+            if (Test-Path -LiteralPath $candidate) {
+                $controlRoot = $candidate
+                # The deployment root is the parent of Control, so a media
+                # root passed as -Share resolves to its Content\Deploy tree.
+                $deployRoot = Split-Path -Parent $candidate
+                break
+            }
+        }
+        if (-not $controlRoot) { $controlRoot = Join-Path $Share 'Control' }
+    } else {
+        $candidate = Join-Path (Split-Path -Parent $script:RdtEngineRoot) 'Control'
+        if (Test-Path -LiteralPath $candidate) { $controlRoot = $candidate }
+    }
+
+    # Bootstrap.ini belongs to the launch media/share; its DeployRoot decides
+    # where CustomSettings.ini and content live (blank for offline media).
+    $bootstrap = $null
+    if ($controlRoot -and (Test-Path -LiteralPath (Join-Path $controlRoot 'Bootstrap.ini'))) {
+        $bootstrap = Resolve-RdtSettings -Ini (Read-RdtIni (Join-Path $controlRoot 'Bootstrap.ini')) `
+            -IncludeEnvironment `
+            -ScriptRoot (Join-Path (Split-Path -Parent $controlRoot) 'Scripts')
+        if ($bootstrap.ContainsKey('DeployRoot') -and $bootstrap['DeployRoot']) {
+            $deployRoot = [string]$bootstrap['DeployRoot']
+        }
+        if ($deployRoot) {
+            Connect-RdtDeployRoot -Root $deployRoot -Settings $bootstrap
+        }
+        if ($deployRoot) {
+            $candidate = Join-Path $deployRoot 'Control'
+            if (Test-Path -LiteralPath $candidate) { $controlRoot = $candidate }
+        }
+    }
+    # LiteTouch.wsf: offline media is the drive holding Deploy\Scripts\Media.tag.
+    # It is used when the launch folder has no rules of its own (WinPE's X:\Deploy).
+    $mediaRoot = ''
+    if (-not ($controlRoot -and (Test-Path -LiteralPath (Join-Path $controlRoot 'CustomSettings.ini')))) {
+        $mediaRoot = Find-RdtMediaRoot
+        if ($mediaRoot) {
+            $deployRoot = $mediaRoot
+            $controlRoot = Join-Path $mediaRoot 'Control'
+        }
+    }
+    if (-not $deployRoot) {
+        throw 'no deployment share: pass -Share or set DeployRoot in Bootstrap.ini'
+    }
+    if (-not $controlRoot) { $controlRoot = Join-Path $deployRoot 'Control' }
+
+    if (-not $LogPath) {
+        if ($env:SystemDrive -eq 'X:') {
+            $LogPath = 'X:\MININT\SMSOSD\OSDLOGS\RDT.log'
+        } else {
+            $LogPath = Join-Path $env:TEMP 'RDT\rdt.log'
+        }
+    }
+
+    # Bootstrap values seed the bag first-wins (ZTIGather applies Bootstrap.ini
+    # before gathered data), so Bootstrap-declared hooks are visible below.
+    $gather = New-RdtVariableTable
+    if ($bootstrap) {
+        foreach ($key in $bootstrap.Keys) {
+            if (-not $gather.ContainsKey([string]$key)) {
+                $gather[[string]$key] = [string]$bootstrap[[string]$key]
+            }
+        }
+    }
+    $gather['DEPLOYROOT'] = $deployRoot
+    $gather['DEPLOYSHARE'] = $deployRoot
+    $gather['SCRIPTROOT'] = Join-Path $deployRoot 'Scripts'
+    $gather['ENGINEROOT'] = Join-Path $deployRoot 'Engine'
+    $gather['TOOLROOT'] = Join-Path $deployRoot 'Tools'
+    if ($mediaRoot) {
+        $gather['DeploymentMethod'] = 'MEDIA'
+        $gather['ResourceRoot'] = $mediaRoot
+    }
+    # ZTIGather reports OSVersion=WinPE inside PE; PHASE is the deployment
+    # phase (VALIDATION..STATERESTORE), set below like LiteTouch.wsf does.
+    if ($Phase -eq 'WinPE') { $gather['OSVersion'] = 'WinPE' }
+
+    # Hook point Gather/Before: scripts may seed or override properties before
+    # CIM data is collected; first-wins merge keeps hook-set values.
+    if (Invoke-RdtHook -Name Gather -Phase Before -Variables $gather -ScriptRoot $gather['SCRIPTROOT']) {
+        if (-not $SkipGather) {
+            $data = Get-RdtGatherData
+            foreach ($key in $data.Keys) {
+                if (-not $gather.ContainsKey([string]$key)) {
+                    $gather[[string]$key] = [string]$data[[string]$key]
+                }
+            }
+        }
+    }
+
+    # Hook point Gather/After.
+    [void](Invoke-RdtHook -Name Gather -Phase After -Variables $gather -ScriptRoot $gather['SCRIPTROOT'])
+
+    $vars = $gather
+    $customPath = if ($controlRoot) { Join-Path $controlRoot 'CustomSettings.ini' } else { '' }
+    if ($customPath -and (Test-Path -LiteralPath $customPath)) {
+        $vars = Resolve-RdtSettings -Ini (Read-RdtIni $customPath) -Variables $gather -IncludeEnvironment `
+        -ScriptRoot $gather['SCRIPTROOT']
+    }
+
+    # Pre-staged machine record (Control\Machines.xml) wins over CustomSettings.
+    $machine = Get-RdtMachineRecord -Variables $vars -ControlRoot $controlRoot
+    Merge-RdtMachineRecord -Variables $vars -Record $machine
+
+    # LiteTouch.wsf: a fresh start in PE begins at PREINSTALL (bare metal),
+    # in a full OS at VALIDATION (refresh/upgrade).
+    if (-not $vars['PHASE']) {
+        if ($Phase -eq 'WinPE') {
+            $vars['PHASE'] = 'PREINSTALL'
+            if (-not $vars['DeploymentType']) { $vars['DeploymentType'] = 'NEWCOMPUTER' }
+        } else {
+            $vars['PHASE'] = 'VALIDATION'
+            if ($vars['IsOSUpgrade'] -eq '1') { $vars['DeploymentType'] = 'UPGRADE' }
+            elseif (-not $vars['DeploymentType']) { $vars['DeploymentType'] = 'REFRESH' }
+        }
+    }
+
+    $wizardRan = ''
+    # Deployment Wizard: ask for whatever the rules left open, unless told not to.
+    if (-not $Simulate -and -not $TaskSequencePath -and -not (Test-RdtYes $vars 'SkipWizard') -and
+        [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
+        $choices = Get-RdtWizardChoices -DeployRoot $deployRoot
+        $wizardRan = Invoke-RdtDeploymentWizard -Variables $vars -TaskSequences $choices.TaskSequences -Applications $choices.Applications
+    }
+
+    if (-not $LogPath -and $vars.ContainsKey('LOGPATH') -and $vars['LOGPATH']) {
+        $LogPath = Join-Path $vars['LOGPATH'] 'RDT.log'
+    }
+    $vars['LOGPATH'] = Split-Path -Parent $LogPath
+    Write-RdtLog -Message "engine $script:RdtVersion, deploy root $deployRoot" -Path $LogPath
+    if ($wizardRan) { Write-RdtLog -Message "deployment wizard: $wizardRan" -Path $LogPath }
+    $machineNote = if ($machine) { "machine record $($machine.Guid) $($machine.Description) matched by $($machine.MatchedBy)" } else { "no machine record matches this computer" }
+    Write-RdtLog -Message $machineNote -Path $LogPath
+
+    if (-not $TaskSequencePath) {
+        $id = if ($TaskSequenceId) { $TaskSequenceId } elseif ($vars.ContainsKey('TaskSequenceID')) { $vars['TaskSequenceID'] } else { '' }
+        if (-not $id) {
+            throw 'no task sequence: pass -TaskSequenceId/-TaskSequencePath or set TaskSequenceID in CustomSettings.ini'
+        }
+        # RDT keeps each sequence at Control\<ID>\TS.xml.
+        $sequencePath = Join-Path (Join-Path $controlRoot $id) 'TS.xml'
+        $tsRoot = Join-Path $deployRoot 'Task Sequences'
+        $dir = Join-Path $tsRoot $id
+        if (Test-Path -LiteralPath $sequencePath -PathType Leaf) {
+            $TaskSequencePath = $sequencePath
+        } elseif (Test-Path -LiteralPath $dir) {
+            $found = Get-ChildItem -LiteralPath $dir -Filter '*.xml' -File |
+                Select-Object -First 1
+            if ($found) { $TaskSequencePath = $found.FullName }
+        } else {
+            foreach ($candidate in @((Join-Path $tsRoot "$id.xml"), (Join-Path $tsRoot $id))) {
+                if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                    $TaskSequencePath = $candidate
+                    break
+                }
+            }
+        }
+        if (-not $TaskSequencePath) {
+            throw "task sequence '$id' not found under $tsRoot"
+        }
+    }
+
+    $statePath = Join-Path (Split-Path -Parent $LogPath) 'RDT-state.json'
+    $result = Invoke-RdtTaskSequence -Path $TaskSequencePath -Variables $vars `
+        -LogPath $LogPath -StatePath $statePath -Phase $Phase -Simulate:$Simulate
+
+    # Hook point PostApply/After: post-deployment tasks run once the sequence
+    # completes without a pending reboot (a reboot resumes in the next phase).
+    $handoff = $null
+    if (-not $result.RebootRequired) {
+        $postRoot = if ($result.Variables.ContainsKey('SCRIPTROOT') -and $result.Variables['SCRIPTROOT']) {
+            [string]$result.Variables['SCRIPTROOT']
+        } else {
+            Join-Path $deployRoot 'Scripts'
+        }
+        [void](Invoke-RdtHook -Name PostApply -Phase After -Variables $result.Variables -ScriptRoot $postRoot)
+    }
+    $handoff = Complete-RdtPhase -Result $result -Phase $Phase -TaskSequence $TaskSequencePath `
+        -DeployRoot $deployRoot -TargetRoot $TargetRoot -Simulate:$Simulate
+
+    [pscustomobject]@{
+        ExitCode         = $result.ExitCode
+        RebootRequired   = $result.RebootRequired
+        DeployRoot       = $deployRoot
+        LogPath          = $LogPath
+        StatePath        = $statePath
+        TaskSequencePath = $TaskSequencePath
+        Variables        = $result.Variables
+        Completed        = $result.Completed
+        Handoff          = $handoff
+    }
+}
+
+function Complete-RdtPhase {
+    <#
+        .SYNOPSIS
+            Reboot boundary / end of deployment, for fresh and resumed runs.
+        .DESCRIPTION
+            On a pending reboot, snapshots state onto the volume that survives
+            it (the applied OSDisk from WinPE, the system drive in the full OS)
+            and plants the resume triggers; in the full OS the boot-time resume
+            task is registered. When the sequence finishes, the task and the
+            handoff state are removed (LTICleanup's job in legacy).
+    #>
+    param(
+        [Parameter(Mandatory)]$Result,
+        [string]$Phase,
+        [string]$TaskSequence,
+        [string]$DeployRoot,
+        [string]$TargetRoot,
+        [switch]$Simulate
+    )
+
+    $vars = $Result.Variables
+    $sysDrive = if ($env:SystemDrive) { $env:SystemDrive } else { 'C:' }
+    if (-not $TargetRoot) {
+        $TargetRoot = if ($Phase -eq 'WinPE') { Get-RdtVariable $vars 'OSDisk' } else { $sysDrive }
+    }
+    if (-not $TargetRoot) { return $null }
+    # The resume task belongs to the running OS, so only touch it for that volume.
+    $isHostOs = $TargetRoot.TrimEnd('\') -eq $sysDrive.TrimEnd('\')
+    if (-not $Result.RebootRequired) {
+        if ($Result.ExitCode -eq 0 -and $Phase -ne 'WinPE' -and -not $Simulate) {
+            if ($isHostOs) { & schtasks.exe /Delete /TN 'RDT\Resume' /F *> $null }
+            Remove-Item -LiteralPath (Get-RdtHandoffPaths -TargetRoot $TargetRoot).StateDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        # Finished or failed: shred the key (a failed deployment restarts from scratch, it cannot resume with secrets).
+        if (-not $Simulate) { Remove-RdtStateSecrets -Dirs @((Get-RdtHandoffPaths -TargetRoot $TargetRoot).StateDir) }
+        return $null
+    }
+    $engineRoot = Get-RdtVariable $vars 'ENGINEROOT' (Join-Path $DeployRoot 'Engine')
+    # WinPE resumes in the applied OS; a full OS only reboots into WinPE when
+    # LTIApply /PE staged it (BootPE), otherwise it restarts into itself.
+    $nextPhase = if ($Phase -eq 'WinPE' -or (Get-RdtVariable $vars 'BootPE') -ne 'True') { 'FullOS' } else { 'WinPE' }
+    $handoff = Start-RdtPhaseHandoff -TargetRoot $TargetRoot -TaskSequence $TaskSequence `
+        -DeployRoot $DeployRoot -EngineRoot $engineRoot -Phase $Phase -NextPhase $nextPhase `
+        -Variables $vars -Completed $Result.Completed -Simulate:$Simulate
+    if ($Phase -ne 'WinPE' -and -not $Simulate -and $isHostOs) {
+        # SetupComplete.cmd only fires after OS setup; later full-OS reboots need the task.
+        & schtasks.exe /Create /XML $handoff.ResumeTaskFile /TN 'RDT\Resume' /F *> $null
+    }
+    return $handoff
+}
+
+function Find-RdtMediaRoot {
+    <# The Deploy folder of offline media: the first drive with Deploy\Scripts\Media.tag (LiteTouch.wsf). #>
+    param([string[]]$Roots)
+
+    if (-not $Roots) {
+        # X: is WinPE's RAM disk; its Deploy copy carries the tag but no content.
+        $Roots = @(Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue |
+            Where-Object { $_.Root -notmatch '^X:' } | ForEach-Object Root)
+    }
+    foreach ($root in $Roots) {
+        $deploy = Join-Path $root 'Deploy'
+        if (Test-Path -LiteralPath (Join-Path $deploy 'Scripts\Media.tag') -PathType Leaf) { return $deploy }
+    }
+    return ''
+}
+
+function Get-RdtFinishCommand {
+    <# LTICleanup's FinishAction as a shutdown.exe argument list; empty for none or LOGOFF (no session to log off when running as SYSTEM). #>
+    param([string]$FinishAction)
+    switch ($FinishAction.Trim().ToUpperInvariant()) {
+        'SHUTDOWN' { return @('/s', '/t', '30', '/c', 'RDT deployment complete') }
+        { $_ -in 'REBOOT', 'RESTART' } { return @('/r', '/t', '30', '/c', 'RDT deployment complete') }
+        default { return @() }
+    }
+}
+
+function Complete-RdtDeployment {
+    <#
+        LTICleanup at the end of a successful deployment in the new OS: keep
+        the logs in %WINDIR%\Temp\DeploymentLogs, remove the local MININT
+        folder, then apply FinishAction. Returns the kept log path.
+    #>
+    param([Parameter(Mandatory)][string]$LogPath, $Variables = @{}, [string]$TargetRoot = $env:SystemDrive)
+    $kept = Join-Path $env:windir 'Temp\DeploymentLogs'
+    New-Item -ItemType Directory -Path $kept -Force | Out-Null
+    $logDir = Split-Path -Parent $LogPath
+    # The kept logs get neither the state (encrypted secrets) nor its key.
+    if (Test-Path -LiteralPath $logDir) { Copy-Item -Path (Join-Path $logDir '*') -Destination $kept -Recurse -Force -Exclude 'rdt.key*', 'RDT-state.json' }
+    Remove-RdtStateSecrets -Dirs @($logDir, (Get-RdtHandoffPaths -TargetRoot $TargetRoot).StateDir)
+    Remove-Item -LiteralPath "$($TargetRoot.TrimEnd('\'))\MININT" -Recurse -Force -ErrorAction SilentlyContinue
+    Clear-RdtUnattendSecrets -TargetRoot $TargetRoot
+    # LTICleanup: the deployment's autologon (and its plain-text password) ends here.
+    $winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+    Set-ItemProperty -Path $winlogon -Name AutoAdminLogon -Value '0' -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path $winlogon -Name DefaultPassword, AutoLogonCount -ErrorAction SilentlyContinue
+    # Finishing during setup beats the answer file's first-logon LTIBootstrap.vbs: leave one that only removes itself.
+    Set-Content -LiteralPath "$($TargetRoot.TrimEnd('\'))\LTIBootstrap.vbs" -Encoding ascii `
+        -Value 'CreateObject("Scripting.FileSystemObject").DeleteFile WScript.ScriptFullName' -ErrorAction SilentlyContinue
+    $finish = Get-RdtFinishCommand -FinishAction ([string](Get-RdtVariable $Variables 'FinishAction'))
+    if ($finish) { & shutdown.exe @finish }
+    Join-Path $kept (Split-Path -Leaf $LogPath)
+}
+
+function Resume-RdtDeployment {
+    <#
+        .SYNOPSIS
+            Continues a deployment after the WinPE -> FullOS reboot by
+            reloading the handoff state and re-running the task sequence; steps
+            recorded as completed are skipped.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$StatePath,
+        [string]$Phase,
+        [string]$LogPath,
+        [switch]$Simulate
+    )
+
+    $state = Read-RdtPhaseState -Path $StatePath
+    if (-not $state) { throw "no readable handoff state at $StatePath" }
+    if (-not $state.TaskSequence) { throw "handoff state at $StatePath has no TaskSequence" }
+    if (-not (Test-Path -LiteralPath $state.TaskSequence)) {
+        throw "task sequence not found: $($state.TaskSequence)"
+    }
+
+    # The environment we actually booted into decides, not the planted NextPhase.
+    $resolvedPhase = if ($Phase) { $Phase } else { Get-RdtCurrentPhase }
+
+    # <root>\RDT\state\handoff.json: <root> is the volume the handoff lives on.
+    $stateFull = [System.IO.Path]::GetFullPath($StatePath)
+    $targetRoot = ''
+    if ($stateFull -match '^(.*)\\RDT\\state\\[^\\]+$') { $targetRoot = $Matches[1] }
+    # Never fall back to this host's system drive for a state file elsewhere.
+    else { $targetRoot = Split-Path -Parent $stateFull }
+    $overrides = @{}
+    # Refresh WinPE half: the handoff volume is the old OS volume, whatever letter PE gave it.
+    if ($resolvedPhase -eq 'WinPE' -and $stateFull -match '\\RDT\\state\\') { $overrides['OSDisk'] = Split-Path -Qualifier $stateFull }
+
+    $deployRoot = [string]$state.DeployRoot
+    if ($deployRoot -and -not $Simulate) {
+        $settings = @{}
+        foreach ($prop in $state.Variables.PSObject.Properties) { $settings[$prop.Name] = [string]$prop.Value }
+        Connect-RdtDeployRoot -Root $deployRoot -Settings $settings
+    }
+
+    if (-not $LogPath) {
+        # Local, like the MININT\SMSOSD\OSDLOGS: the share may be read-only media.
+        $LogPath = "$($targetRoot.TrimEnd('\'))\MININT\SMSOSD\OSDLOGS\RDT.log"
+    }
+
+    Write-RdtLog -Message "resuming task sequence '$($state.TaskSequence)' in phase $resolvedPhase" -Path $LogPath
+    $result = Invoke-RdtTaskSequence -Path $state.TaskSequence -Variables @{} -LogPath $LogPath `
+        -StatePath $StatePath -Phase $resolvedPhase -Overrides $overrides -Simulate:$Simulate
+    $handoff = Complete-RdtPhase -Result $result -Phase $resolvedPhase -TaskSequence $state.TaskSequence `
+        -DeployRoot $deployRoot -TargetRoot $targetRoot -Simulate:$Simulate
+    $result | Add-Member -NotePropertyName Handoff -NotePropertyValue $handoff -Force
+    $result | Add-Member -NotePropertyName LogPath -NotePropertyValue $LogPath -Force
+    return $result
+}

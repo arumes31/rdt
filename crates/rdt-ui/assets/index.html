@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RDT · Deployment Toolkit</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <a class="skip" href="#view">Skip to content</a>
+  <div class="app">
+    <aside class="rail">
+      <div class="brand">
+        <span class="mark" aria-hidden="true">R</span>
+        <span class="brand-text"><strong>RDT</strong><span>Deployment Toolkit</span></span>
+      </div>
+      <nav aria-label="Main">
+        <a href="#/dashboard" data-nav="dashboard"><span class="dot"></span>Dashboard</a>
+        <a href="#/task-sequences" data-nav="task-sequences"><span class="dot"></span>Task Sequences</a>
+        <a href="#/applications" data-nav="applications"><span class="dot"></span>Applications</a>
+        <a href="#/machines" data-nav="machines"><span class="dot"></span>Machines</a>
+        <a href="#/operating-systems" data-nav="operating-systems"><span class="dot"></span>Operating Systems</a>
+        <a href="#/drivers" data-nav="drivers"><span class="dot"></span>Drivers</a>
+        <a href="#/packages" data-nav="packages"><span class="dot"></span>Updates &amp; Packages</a>
+        <a href="#/monitoring" data-nav="monitoring"><span class="dot"></span>Monitoring</a>
+        <a href="#/settings" data-nav="settings"><span class="dot"></span>Settings</a>
+      </nav>
+      <div class="rail-foot">
+        <div id="share-name" class="mono" title=""></div>
+        <div id="version" class="mono muted"></div>
+      </div>
+    </aside>
+    <main class="main">
+      <header class="topbar">
+        <div class="titles">
+          <h1 id="page-title">Dashboard</h1>
+          <p id="page-sub" class="sub"></p>
+        </div>
+        <div id="page-actions" class="actions"></div>
+      </header>
+      <section id="view" tabindex="-1" aria-live="polite"></section>
+    </main>
+  </div>
+  <div id="modal" class="modal" hidden></div>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script src="/js/core.js" defer></script>
+  <script src="/js/dashboard.js" defer></script>
+  <script src="/js/sequences.js" defer></script>
+  <script src="/js/applications.js" defer></script>
+  <script src="/js/machines.js" defer></script>
+  <script src="/js/catalog.js" defer></script>
+  <script src="/js/monitoring.js" defer></script>
+  <script src="/js/settings.js" defer></script>
+  <script src="/js/main.js" defer></script>
+</body>
+</html>

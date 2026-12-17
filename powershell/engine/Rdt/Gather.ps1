@@ -1,0 +1,156 @@
+# Hardware and OS facts (ZTIGather). Part of the Rdt module: dot-sourced by Rdt.psm1.
+
+function ConvertTo-RdtIsUefi {
+    <# 'True' on UEFI firmware: %firmware_type% (Windows 8+), else WinPE's PEFirmwareType (2 = UEFI). #>
+    param([string]$FirmwareType, $PEFirmwareType)
+    if ($FirmwareType) { return $(if ($FirmwareType -ieq 'UEFI') { 'True' } else { 'False' }) }
+    if ("$PEFirmwareType" -eq '2') { return 'True' }
+    return 'False'
+}
+
+function Get-RdtGatherData {
+    param(
+        [switch]$SkipCim,
+        $Overrides = @{}
+    )
+
+    $data = New-RdtOrderedMap
+
+    # ZTIGather IsUEFI drives GPT vs MBR partitioning and the BCD layout.
+    if ($IsWindows) {
+        $peFirmware = try {
+            Get-ItemPropertyValue -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name PEFirmwareType -ErrorAction Stop
+        } catch { $null }
+        $data['IsUEFI'] = ConvertTo-RdtIsUefi -FirmwareType $env:firmware_type -PEFirmwareType $peFirmware
+    }
+
+    if (-not $SkipCim -and $IsWindows) {
+        try {
+            $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+            if ($cs.Manufacturer) { $data['Make'] = [string]$cs.Manufacturer }
+            if ($cs.Model) { $data['Model'] = [string]$cs.Model.Trim() }
+            if ($cs.SystemSKUNumber) { $data['SystemSKU'] = [string]$cs.SystemSKUNumber.Trim() }
+            if ($null -ne $cs.TotalPhysicalMemory) {
+                $data['Memory'] = [string][math]::Round($cs.TotalPhysicalMemory / 1MB)
+            }
+            if ($cs.PCSystemType -eq 2) { $data['IsLaptop'] = 'True' }
+        } catch {
+            Write-Verbose "gather: Win32_ComputerSystem failed: $_"
+        }
+        try {
+            $bios = Get-CimInstance -ClassName Win32_BIOS -ErrorAction Stop
+            if ($bios.SerialNumber) { $data['SerialNumber'] = [string]$bios.SerialNumber }
+        } catch {
+            Write-Verbose "gather: Win32_BIOS failed: $_"
+        }
+        try {
+            # ZTIGather: Product is the baseboard product (HP's platform id).
+            $board = Get-CimInstance -ClassName Win32_BaseBoard -ErrorAction Stop | Select-Object -First 1
+            if ($board.Product) { $data['Product'] = [string]$board.Product.Trim() }
+        } catch {
+            Write-Verbose "gather: Win32_BaseBoard failed: $_"
+        }
+        try {
+            $product = Get-CimInstance -ClassName Win32_ComputerSystemProduct -ErrorAction Stop
+            if ($product.UUID) { $data['UUID'] = [string]$product.UUID }
+        } catch {
+            Write-Verbose "gather: Win32_ComputerSystemProduct failed: $_"
+        }
+        try {
+            $net = Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration `
+                -Filter 'IPEnabled = True' -ErrorAction Stop
+            foreach ($adapter in @($net)) {
+                if (-not $data.Contains('MacAddress') -and $adapter.MACAddress) {
+                    $data['MacAddress'] = ([string]$adapter.MACAddress).Replace(':', '')
+                }
+                if (-not $data.Contains('IPAddress')) {
+                    $v4 = @($adapter.IPAddress | Where-Object { $_ -match '^\d{1,3}(\.\d{1,3}){3}$' })
+                    if ($v4.Count -gt 0) { $data['IPAddress'] = [string]$v4[0] }
+                }
+                if (-not $data.Contains('DefaultGateway')) {
+                    $gw = @($adapter.DefaultIPGateway | Where-Object { $_ })
+                    if ($gw.Count -gt 0) { $data['DefaultGateway'] = [string]$gw[0] }
+                }
+            }
+        } catch {
+            Write-Verbose "gather: Win32_NetworkAdapterConfiguration failed: $_"
+        }
+    }
+
+    if (-not $data.Contains('OSVersion')) {
+        # ZTIGather reports OSVersion=WinPE inside PE.
+        $data['OSVersion'] = if ((Get-RdtCurrentPhase) -eq 'WinPE') { 'WinPE' } else { [Environment]::OSVersion.Version.ToString() }
+    }
+    $arch = [string]$env:PROCESSOR_ARCHITECTURE
+    $data['Architecture'] = switch ($arch) {
+        'AMD64' { 'x64' }
+        'ARM64' { 'arm64' }
+        default { 'x86' }
+    }
+
+    $vars = New-RdtVariableTable -Initial $data
+    if ($null -ne $Overrides) {
+        foreach ($key in $Overrides.Keys) {
+            $vars[[string]$key] = [string]$Overrides[$key]
+        }
+    }
+    return $vars
+}
+
+function Invoke-RdtGatherStep {
+    param([hashtable]$Context)
+
+    $data = Get-RdtGatherData
+    $updated = 0
+    foreach ($key in $data.Keys) {
+        if (-not $Context.Variables.ContainsKey($key) -or -not $Context.Variables[$key]) {
+            $Context.Variables[$key] = $data[$key]
+            $updated++
+        }
+    }
+    # The environment can change across a reboot; never keep a stale OSVersion.
+    if ($data['OSVersion']) { $Context.Variables['OSVersion'] = [string]$data['OSVersion'] }
+    Write-RdtLog -Message "gather: $($data.Count) variable(s), $updated new" -Path $Context.LogPath
+    return 0
+}
+
+function ConvertTo-RdtOsVersion {
+    param([AllowNull()][AllowEmptyString()][string]$Version)
+
+    $major = 32767
+    $minor = 32767
+    if ($Version) {
+        $parts = $Version.Split('.')
+        if ($parts.Count -ge 2) {
+            $parsedMajor = 0
+            $parsedMinor = 0
+            if ([int]::TryParse($parts[0], [ref]$parsedMajor) -and
+                [int]::TryParse($parts[1], [ref]$parsedMinor)) {
+                $major = $parsedMajor
+                $minor = $parsedMinor
+            }
+        }
+    }
+    [pscustomobject]@{ Major = $major; Minor = $minor }
+}
+
+function ConvertTo-RdtCimProperties {
+    <# CIM takes a [datetime] for a DATETIME property, not the DMTF text the registry tattoo keeps. #>
+    param($Properties)
+    $out = @{}
+    foreach ($key in $Properties.Keys) {
+        $value = $Properties[$key]
+        if ($value -is [string] -and $value -match '^(\d{14})\.\d{6}[+-]\d{3}$') {
+            $value = [datetime]::ParseExact($Matches[1], 'yyyyMMddHHmmss', [cultureinfo]::InvariantCulture)
+        }
+        $out[$key] = $value
+    }
+    $out
+}
+
+function Test-RdtSecureBootCa {
+    <# Whether a signer's issuer belongs to the chain SecureBootCA names ('2023': Windows UEFI CA 2023). #>
+    param([string]$Issuer, [string]$Ca)
+    if ($Ca -ne '2023') { return $true }
+    $Issuer -match 'CN=Windows UEFI CA 2023'
+}

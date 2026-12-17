@@ -1,0 +1,17 @@
+[package]
+name = "rdt"
+description = "RDT (Rust Deployment Toolkit) command line interface."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "rdt"
+path = "src/main.rs"
+
+[dependencies]
+rdt-core = { workspace = true }
+rdt-share = { workspace = true }
+rdt-ui = { version = "0.1.0", path = "../rdt-ui" }

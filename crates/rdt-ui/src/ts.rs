@@ -1,0 +1,635 @@
+//! Task-sequence generation and round-trip analysis for the guided builder.
+//!
+//! The generated XML uses the exact step types, variables and action strings
+//! from a compatible `Templates\Client.xml`, so the PS7 engine and existing
+//! external tools both understand it. `analyze` only accepts sequences the builder
+//! fully understands; anything else stays in raw-XML mode and is never rewritten.
+
+use std::collections::HashMap;
+
+use rdt_core::ts::model::{CondItem, Condition, Node, Step, TaskSequence, VarExpr, Variable};
+
+use crate::model::{StepDto, TaskSequenceRequest};
+
+const SCRIPTROOT: &str = "%SCRIPTROOT%";
+
+fn var(name: &str, value: &str) -> Variable {
+    Variable {
+        name: name.to_string(),
+        property: name.to_string(),
+        value: value.to_string(),
+    }
+}
+
+fn var_p(name: &str, property: &str, value: &str) -> Variable {
+    Variable {
+        name: name.to_string(),
+        property: property.to_string(),
+        value: value.to_string(),
+    }
+}
+
+#[allow(clippy::too_many_arguments)] // one positional per TS.xml step attribute
+fn step(
+    step_type: Option<&str>,
+    name: &str,
+    action: &str,
+    vars: Vec<Variable>,
+    condition: Option<Condition>,
+    run_in: Option<&str>,
+    start_in: Option<&str>,
+    success: &[i32],
+) -> Node {
+    Node::Step(Step {
+        step_type: step_type.map(str::to_string),
+        name: name.to_string(),
+        disable: false,
+        continue_on_error: false,
+        success_code_list: success.to_vec(),
+        description: String::new(),
+        start_in: start_in.map(str::to_string),
+        run_in: run_in.map(str::to_string),
+        condition,
+        default_vars: vars,
+        action: action.to_string(),
+    })
+}
+
+fn uefi_condition(equal: bool) -> Condition {
+    Condition {
+        items: vec![CondItem::Expr(VarExpr {
+            variable: "IsUEFI".to_string(),
+            operator: if equal { "equals" } else { "notEquals" }.to_string(),
+            value: "True".to_string(),
+        })],
+    }
+}
+
+/// BIOS layout from `Client.xml`: system reserved, OS, recovery.
+fn bios_partition_step() -> Node {
+    let vars = vec![
+        var_p("OSDDiskIndex", "DiskIndex", "0"),
+        var("OSDDiskPartitions1Type", "Recovery"),
+        var("DONotCreateExtraPartition", ""),
+        var_p("OSDPartitions0VolumeName", "Partitions0VolumeName", "System Reserved"),
+        var_p("OSDPartitions0Type", "Partitions0Type", "Primary"),
+        var_p("OSDPartitions0FileSystem", "Partitions0FileSystem", "NTFS"),
+        var_p("OSDPartitions0Size", "Partitions0Size", "499"),
+        var_p("OSDPartitions0SizeUnits", "Partitions0SizeUnits", "MB"),
+        var_p("OSDPartitions0Bootable", "Partitions0Bootable", "True"),
+        var_p("OSDPartitions0QuickFormat", "Partitions0QuickFormat", "True"),
+        var_p(
+            "OSDPartitions0VolumeLetterVariable",
+            "Partitions0VolumeLetterVariable",
+            "",
+        ),
+        var_p("OSDPartitions1Type", "Partitions1Type", "Primary"),
+        var_p("OSDPartitions1FileSystem", "Partitions1FileSystem", "NTFS"),
+        var_p("OSDPartitions1Bootable", "Partitions1Bootable", "False"),
+        var_p("OSDPartitions1QuickFormat", "Partitions1QuickFormat", "True"),
+        var_p("OSDPartitions1VolumeName", "Partitions1VolumeName", "Windows"),
+        var_p("OSDPartitions1Size", "Partitions1Size", "99"),
+        var_p("OSDPartitions1SizeUnits", "Partitions1SizeUnits", "%"),
+        var_p(
+            "OSDPartitions1VolumeLetterVariable",
+            "Partitions1VolumeLetterVariable",
+            "OSDisk",
+        ),
+        var_p("OSDPartitions2Type", "Partitions2Type", "Recovery"),
+        var_p("OSDPartitions2FileSystem", "Partitions2FileSystem", "NTFS"),
+        var_p("OSDPartitions2Bootable", "Partitions2Bootable", "False"),
+        var_p("OSDPartitions2QuickFormat", "Partitions2QuickFormat", "True"),
+        var_p("OSDPartitions2VolumeName", "Partitions2VolumeName", "Recovery"),
+        var_p("OSDPartitions2Size", "Partitions2Size", "100"),
+        var_p("OSDPartitions2SizeUnits", "Partitions2SizeUnits", "%"),
+        var_p(
+            "OSDPartitions2VolumeLetterVariable",
+            "Partitions2VolumeLetterVariable",
+            "",
+        ),
+        var_p("OSDPartitions", "Partitions", "3"),
+        var_p("OSDPartitionStyle", "PartitionStyle", "MBR"),
+    ];
+    step(
+        Some("SMS_TaskSequence_PartitionDiskAction"),
+        "Format and Partition Disk (BIOS)",
+        &format!("cscript.exe \"{SCRIPTROOT}\\ZTIDiskpart.wsf\""),
+        vars,
+        Some(uefi_condition(false)),
+        Some("WinPEandFullOS"),
+        None,
+        &[0, 3010],
+    )
+}
+
+/// UEFI layout from `Client.xml`: EFI, MSR, OS, recovery.
+fn uefi_partition_step() -> Node {
+    let vars = vec![
+        var_p("OSDDiskIndex", "DiskIndex", "0"),
+        var("OSDDiskPartitions1Type", "Recovery"),
+        var("DONotCreateExtraPartition", ""),
+        var_p("OSDPartitions0VolumeName", "Partitions0VolumeName", "Boot"),
+        var_p("OSDPartitions0Type", "Partitions0Type", "EFI"),
+        var_p("OSDPartitions0FileSystem", "Partitions0FileSystem", "FAT32"),
+        var_p("OSDPartitions0Size", "Partitions0Size", "499"),
+        var_p("OSDPartitions0SizeUnits", "Partitions0SizeUnits", "MB"),
+        var_p("OSDPartitions0Bootable", "Partitions0Bootable", "True"),
+        var_p("OSDPartitions0QuickFormat", "Partitions0QuickFormat", "True"),
+        var_p(
+            "OSDPartitions0VolumeLetterVariable",
+            "Partitions0VolumeLetterVariable",
+            "",
+        ),
+        var_p("OSDPartitions1Type", "Partitions1Type", "MSR"),
+        var_p("OSDPartitions1FileSystem", "Partitions1FileSystem", "NTFS"),
+        var_p("OSDPartitions1Bootable", "Partitions1Bootable", "False"),
+        var_p("OSDPartitions1QuickFormat", "Partitions1QuickFormat", "True"),
+        var_p("OSDPartitions1VolumeName", "Partitions1VolumeName", ""),
+        var_p("OSDPartitions1Size", "Partitions1Size", "128"),
+        var_p("OSDPartitions1SizeUnits", "Partitions1SizeUnits", "MB"),
+        var_p(
+            "OSDPartitions1VolumeLetterVariable",
+            "Partitions1VolumeLetterVariable",
+            "",
+        ),
+        var_p("OSDPartitions2Type", "Partitions2Type", "Primary"),
+        var_p("OSDPartitions2FileSystem", "Partitions2FileSystem", "NTFS"),
+        var_p("OSDPartitions2Bootable", "Partitions2Bootable", "False"),
+        var_p("OSDPartitions2QuickFormat", "Partitions2QuickFormat", "True"),
+        var_p("OSDPartitions2VolumeName", "Partitions2VolumeName", "Windows"),
+        var_p("OSDPartitions2Size", "Partitions2Size", "99"),
+        var_p("OSDPartitions2SizeUnits", "Partitions2SizeUnits", "%"),
+        var_p(
+            "OSDPartitions2VolumeLetterVariable",
+            "Partitions2VolumeLetterVariable",
+            "OSDisk",
+        ),
+        var_p("OSDPartitions3Type", "Partitions3Type", "Recovery"),
+        var_p("OSDPartitions3FileSystem", "Partitions3FileSystem", "NTFS"),
+        var_p("OSDPartitions3Bootable", "Partitions3Bootable", "False"),
+        var_p("OSDPartitions3QuickFormat", "Partitions3QuickFormat", "True"),
+        var_p("OSDPartitions3VolumeName", "Partitions3VolumeName", "Recovery"),
+        var_p("OSDPartitions3Size", "Partitions3Size", "100"),
+        var_p("OSDPartitions3SizeUnits", "Partitions3SizeUnits", "%"),
+        var_p(
+            "OSDPartitions3VolumeLetterVariable",
+            "Partitions3VolumeLetterVariable",
+            "",
+        ),
+        var_p("OSDPartitions", "Partitions", "4"),
+        var_p("OSDPartitionStyle", "PartitionStyle", "GPT"),
+    ];
+    step(
+        Some("SMS_TaskSequence_PartitionDiskAction"),
+        "Format and Partition Disk (UEFI)",
+        &format!("cscript.exe \"{SCRIPTROOT}\\ZTIDiskpart.wsf\""),
+        vars,
+        Some(uefi_condition(true)),
+        Some("WinPE"),
+        None,
+        &[0],
+    )
+}
+
+fn gather_step() -> Node {
+    step(
+        Some("BDD_Gather"),
+        "Gather local only",
+        &format!("cscript.exe \"{SCRIPTROOT}\\ZTIGather.wsf\""),
+        vec![var("GatherLocalOnly", "true"), var("RulesFile", "")],
+        None,
+        None,
+        Some(""),
+        &[0, 3010],
+    )
+}
+
+fn install_step(os_guid: &str) -> Node {
+    let vars = vec![
+        var("OSGUID", os_guid),
+        var("DestinationDisk", "0"),
+        var("DestinationPartition", "1"),
+        var("DestinationOSDriveLetter", ""),
+        var("DestinationOSVariable", "OSDisk"),
+        var("DestinationOSRefresh", ""),
+        var("DestinationOSInstallType", "ByVariable"),
+    ];
+    step(
+        Some("BDD_InstallOS"),
+        "Install Operating System",
+        &format!("cscript.exe \"{SCRIPTROOT}\\LTIApply.wsf\""),
+        vars,
+        None,
+        Some("WinPEandFullOS"),
+        None,
+        &[0, 3010],
+    )
+}
+
+fn drivers_step(profile: &str) -> Node {
+    step(
+        Some("BDD_InjectDrivers"),
+        "Inject Drivers",
+        &format!("cscript.exe \"{SCRIPTROOT}\\ZTIDrivers.wsf\""),
+        vec![
+            var("DriverSelectionProfile", profile),
+            var("DriverInjectionMode", "AUTO"),
+        ],
+        None,
+        Some("WinPEandFullOS"),
+        None,
+        &[0, 3010],
+    )
+}
+
+fn offline_updates_step() -> Node {
+    step(
+        Some("BDD_InstallUpdatesOffline"),
+        "Apply Patches",
+        &format!("cscript.exe \"{SCRIPTROOT}\\ZTIPatches.wsf\""),
+        vec![var("PackageSelectionProfile", "All Packages")],
+        None,
+        None,
+        None,
+        &[0, 3010],
+    )
+}
+
+fn reboot_step() -> Node {
+    step(
+        Some("SMS_TaskSequence_RebootAction"),
+        "Restart computer",
+        "smsboot.exe /target:WinPE",
+        vec![var("Message", ""), var("MessageTimeout", "60"), var("Target", "")],
+        None,
+        Some("WinPEandFullOS"),
+        None,
+        &[0, 3010],
+    )
+}
+
+fn online_updates_step() -> Node {
+    step(
+        None,
+        "Windows Update",
+        &format!("cscript.exe \"{SCRIPTROOT}\\ZTIWindowsUpdate.wsf\""),
+        Vec::new(),
+        None,
+        None,
+        Some(""),
+        &[0, 3010],
+    )
+}
+
+fn application_step(name: &str, guid: &str) -> Node {
+    step(
+        Some("BDD_InstallApplication"),
+        &format!("Install {name}"),
+        &format!("cscript.exe \"{SCRIPTROOT}\\ZTIApplications.wsf\""),
+        vec![var("ApplicationGUID", guid), var("ApplicationSuccessCodes", "0 3010")],
+        None,
+        None,
+        Some(""),
+        &[0, 3010],
+    )
+}
+
+/// Vendor driver/BIOS/firmware update (engine handler `RDTVendorUpdate`).
+/// Disabled; enabling it also needs `VendorUpdate=YES`.
+fn vendor_update_step() -> Node {
+    let mut node = step(
+        Some("RDTVendorUpdate"),
+        "Vendor driver and firmware updates",
+        "RDTVendorUpdate",
+        Vec::new(),
+        None,
+        None,
+        Some(""),
+        &[0, 3010],
+    );
+    if let Node::Step(s) = &mut node {
+        s.disable = true;
+    }
+    node
+}
+
+fn capture_step() -> Node {
+    step(
+        None,
+        "Capture image",
+        &format!("cscript.exe \"{SCRIPTROOT}\\ZTIBackup.wsf\""),
+        Vec::new(),
+        None,
+        None,
+        Some(""),
+        &[0, 3010],
+    )
+}
+
+/// Build-and-capture tail from `Templates\CaptureOnly.xml`: sysprep, stage
+/// WinPE, reboot, then capture from WinPE.
+fn capture_tail() -> Vec<Node> {
+    vec![
+        step(
+            None,
+            "Prepare to capture",
+            &format!("cscript.exe \"{SCRIPTROOT}\\LTISysprep.wsf\""),
+            Vec::new(),
+            None,
+            None,
+            Some(""),
+            &[0, 3010],
+        ),
+        step(
+            None,
+            "Apply Windows PE",
+            &format!("cscript.exe \"{SCRIPTROOT}\\LTIApply.wsf\" /PE /STAGE"),
+            Vec::new(),
+            None,
+            None,
+            Some(""),
+            &[0, 3010],
+        ),
+        step(
+            None,
+            "Apply Windows PE (BCD)",
+            &format!("cscript.exe \"{SCRIPTROOT}\\LTIApply.wsf\" /PE /BCD"),
+            Vec::new(),
+            None,
+            None,
+            Some(""),
+            &[0, 3010],
+        ),
+        reboot_step(),
+        gather_step(),
+        capture_step(),
+    ]
+}
+
+/// Build a complete linear sequence. `apps` carries `(display name, guid)`
+/// pairs so step names stay readable in the deployment logs.
+pub fn build(req: &TaskSequenceRequest, apps: &[(String, String)]) -> TaskSequence {
+    let mut nodes = vec![
+        gather_step(),
+        bios_partition_step(),
+        uefi_partition_step(),
+        install_step(&req.os_guid),
+    ];
+
+    if let Some(profile) = req.driver_profile.as_deref().filter(|p| !p.trim().is_empty()) {
+        nodes.push(drivers_step(profile));
+    }
+    if req.offline_updates {
+        nodes.push(offline_updates_step());
+    }
+
+    nodes.push(reboot_step());
+    nodes.push(gather_step());
+
+    if req.online_updates {
+        nodes.push(online_updates_step());
+    }
+    for (name, guid) in apps {
+        nodes.push(application_step(name, guid));
+    }
+    nodes.push(vendor_update_step());
+    if req.capture {
+        nodes.extend(capture_tail());
+    }
+
+    TaskSequence {
+        version: "3.00".to_string(),
+        name: req.name.trim().to_string(),
+        description: req.description.trim().to_string(),
+        global_vars: vec![
+            var("OSGUID", &req.os_guid),
+            var("DestinationDisk", "0"),
+            var("DestinationPartition", "1"),
+            var("DestinationOSVariable", "OSDisk"),
+            var("DestinationOSRefresh", ""),
+            var("DestinationOSDriveLetter", ""),
+            var("DestinationOSInstallType", "ByVariable"),
+        ],
+        nodes,
+    }
+}
+
+fn step_var(step: &Step, name: &str) -> Option<String> {
+    step.default_vars
+        .iter()
+        .find(|v| v.name.eq_ignore_ascii_case(name))
+        .map(|v| v.value.clone())
+}
+
+/// Recover the wizard fields from a sequence. Returns `None` when the sequence
+/// contains anything the builder did not create, so raw XML is never clobbered.
+pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
+    let mut os_guid = String::new();
+    let mut applications = Vec::new();
+    let mut driver_profile = None;
+    let mut offline_updates = false;
+    let mut online_updates = false;
+    let mut capture = false;
+    let mut apply_count = 0;
+
+    for node in &ts.nodes {
+        let Node::Step(step) = node else {
+            return None; // groups are outside the builder's model
+        };
+        let step_type = step.step_type.as_deref().unwrap_or_default();
+        let action = step.action.to_ascii_lowercase();
+
+        match step_type {
+            "BDD_Gather" | "SMS_TaskSequence_PartitionDiskAction" | "SMS_TaskSequence_RebootAction" => {}
+            "BDD_InstallOS" => {
+                apply_count += 1;
+                let guid = step_var(step, "OSGUID")?;
+                if guid.trim().is_empty() {
+                    return None;
+                }
+                os_guid = guid;
+            }
+            "BDD_InjectDrivers" => {
+                let profile = step_var(step, "DriverSelectionProfile").unwrap_or_default();
+                driver_profile = Some(if profile.trim().is_empty() {
+                    "All Drivers".to_string()
+                } else {
+                    profile
+                });
+            }
+            "BDD_InstallUpdatesOffline" => offline_updates = true,
+            "RDTVendorUpdate" => {}
+            "BDD_InstallApplication" => {
+                let guid = step_var(step, "ApplicationGUID")?;
+                if guid.trim().is_empty() {
+                    return None;
+                }
+                applications.push(guid);
+            }
+            _ if action.contains("ztiwindowsupdate.wsf") => online_updates = true,
+            _ if action.contains("ztibackup.wsf") => capture = true,
+            // The build-and-capture tail: sysprep and WinPE staging.
+            _ if action.contains("ltisysprep.wsf") || (action.contains("ltiapply.wsf") && action.contains("/pe")) => {}
+            _ => return None,
+        }
+    }
+
+    if apply_count != 1 {
+        return None;
+    }
+    if os_guid.is_empty() {
+        os_guid = ts
+            .global_vars
+            .iter()
+            .find(|v| v.name.eq_ignore_ascii_case("OSGUID"))
+            .map(|v| v.value.clone())?;
+    }
+
+    Some(TaskSequenceRequest {
+        name: ts.name.clone(),
+        id: String::new(),
+        description: ts.description.clone(),
+        os_guid,
+        applications,
+        driver_profile,
+        offline_updates,
+        online_updates,
+        capture,
+    })
+}
+
+/// Human-readable step list for the UI. Unknown steps show their command line
+/// so imported sequences still render usefully.
+pub fn summarize(ts: &TaskSequence, apps: &HashMap<String, String>) -> Vec<StepDto> {
+    let mut out = Vec::new();
+    summarize_nodes(&ts.nodes, apps, &mut out);
+    out
+}
+
+fn summarize_nodes(nodes: &[Node], apps: &HashMap<String, String>, out: &mut Vec<StepDto>) {
+    for node in nodes {
+        match node {
+            Node::Group(group) => {
+                out.push(StepDto {
+                    kind: "group".into(),
+                    name: group.name.clone(),
+                    detail: String::new(),
+                });
+                summarize_nodes(&group.nodes, apps, out);
+            }
+            Node::Step(step) => out.push(summarize_step(step, apps)),
+        }
+    }
+}
+
+fn summarize_step(step: &Step, apps: &HashMap<String, String>) -> StepDto {
+    let step_type = step.step_type.as_deref().unwrap_or_default();
+    let action = step.action.to_ascii_lowercase();
+    let (kind, detail) = match step_type {
+        "SMS_TaskSequence_PartitionDiskAction" => {
+            let style = step_var(step, "OSDPartitionStyle")
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| "MBR".into());
+            ("partition", style.to_ascii_uppercase())
+        }
+        "BDD_InstallOS" => ("install-os", "Apply operating system image".into()),
+        "BDD_InjectDrivers" => (
+            "drivers",
+            step_var(step, "DriverSelectionProfile")
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| "All Drivers".into()),
+        ),
+        "BDD_InstallUpdatesOffline" => (
+            "updates-offline",
+            step_var(step, "PackageSelectionProfile")
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| "All Packages".into()),
+        ),
+        "BDD_InstallApplication" => {
+            let guid = step_var(step, "ApplicationGUID").unwrap_or_default();
+            let name = apps
+                .get(&normalize_guid(&guid))
+                .cloned()
+                .unwrap_or_else(|| guid.clone());
+            ("application", name)
+        }
+        "SMS_TaskSequence_RebootAction" => ("reboot", "Restart computer".into()),
+        "BDD_Gather" => ("gather", "Collect local deployment information".into()),
+        _ if action.contains("ztiwindowsupdate.wsf") => {
+            ("updates-online", "Install updates from Windows Update".into())
+        }
+        _ if action.contains("ztibackup.wsf") => ("capture", "Capture image to WIM".into()),
+        _ if action.contains("ltisysprep.wsf") => ("sysprep", "Run Sysprep".into()),
+        _ if action.contains("ltiapply.wsf") && action.contains("/pe") => ("boot-image", "Apply Windows PE".into()),
+        _ => ("command", truncate(step.action.trim(), 120)),
+    };
+    StepDto {
+        kind: kind.into(),
+        name: step.name.clone(),
+        detail,
+    }
+}
+
+fn normalize_guid(value: &str) -> String {
+    value.trim().trim_matches(['{', '}']).to_ascii_uppercase()
+}
+
+fn truncate(value: &str, limit: usize) -> String {
+    if value.chars().count() <= limit {
+        return value.to_string();
+    }
+    let mut out: String = value.chars().take(limit.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rdt_core::ts::{parse, write};
+
+    fn request() -> TaskSequenceRequest {
+        TaskSequenceRequest {
+            name: "Windows 10 Standard".into(),
+            id: "WIN10-STD".into(),
+            description: "lab".into(),
+            os_guid: "{ABC}".into(),
+            applications: vec!["{APP1}".into()],
+            driver_profile: Some("All Drivers".into()),
+            offline_updates: true,
+            online_updates: true,
+            capture: false,
+        }
+    }
+
+    #[test]
+    fn builds_round_trip_and_analyzes() {
+        let apps = vec![("7-Zip".to_string(), "{APP1}".to_string())];
+        let ts = build(&request(), &apps);
+        let xml = write(&ts);
+        let parsed = parse(&xml).unwrap();
+        let recovered = analyze(&parsed).expect("builder output must analyze");
+        assert_eq!(recovered.name, "Windows 10 Standard");
+        assert_eq!(recovered.os_guid, "{ABC}");
+        assert_eq!(recovered.applications, vec!["{APP1}"]);
+        assert_eq!(recovered.driver_profile.as_deref(), Some("All Drivers"));
+        assert!(recovered.offline_updates && recovered.online_updates);
+        assert!(!recovered.capture);
+        let vendor = ts.nodes.iter().find_map(|n| match n {
+            Node::Step(s) if s.step_type.as_deref() == Some("RDTVendorUpdate") => Some(s),
+            _ => None,
+        });
+        assert!(vendor.expect("vendor update step").disable);
+    }
+
+    #[test]
+    fn rejects_imported_groups() {
+        let ts = parse(
+            r#"<sequence version="3.00" name="Imported" description="">
+  <group name="Validation" disable="false" continueOnError="false" description="" expand="false"></group>
+</sequence>"#,
+        )
+        .unwrap();
+        assert!(analyze(&ts).is_none());
+    }
+}

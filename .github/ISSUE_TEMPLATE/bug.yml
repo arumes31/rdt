@@ -1,0 +1,31 @@
+name: Bug report
+description: Report a reproducible problem using a disposable share.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: Remove tokens, passwords, serial numbers, customer data and real deployment files. Report vulnerabilities privately.
+  - type: input
+    id: version
+    attributes:
+      label: RDT version or image digest
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Include OS, architecture, PowerShell version and install method.
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Include the deployment phase and a minimal synthetic example.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected and actual results
+    validations:
+      required: true

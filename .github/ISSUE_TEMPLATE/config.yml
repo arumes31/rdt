@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Private vulnerability report
+    url: https://github.com/arumes31/rdt/security/advisories/new
+    about: Tell maintainers about a security problem in confidence.
+  - name: Deployment questions
+    url: https://github.com/arumes31/rdt/discussions
+    about: Ask for help or compare workflows.

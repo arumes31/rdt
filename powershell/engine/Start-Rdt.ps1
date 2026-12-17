@@ -1,0 +1,146 @@
+#Requires -Version 7.0
+<#
+.SYNOPSIS
+    Entry point for the RDT target engine.
+
+.DESCRIPTION
+    Loads the Rdt module and runs one deployment phase. Exit codes follow
+    legacy conventions: 0 success, 3010 success + reboot required, non-zero
+    failure. The caller (WinPE launcher or full-OS scheduled task) owns the
+    actual restart and the next phase invocation.
+
+    With -StatePath (or a handoff state found on a local volume) the engine
+    resumes a deployment handed off at a reboot instead of starting a fresh
+    run. In the full OS a pending reboot restarts the machine.
+#>
+[CmdletBinding()]
+param(
+    [string]$Share,
+    [string]$TaskSequenceId,
+    [string]$TaskSequencePath,
+    [string]$Phase,
+    [switch]$Simulate,
+    [switch]$SkipGather,
+    [string]$LogPath,
+    [string]$TargetRoot,
+    [string]$StatePath
+)
+
+$ErrorActionPreference = 'Stop'
+
+Import-Module (Join-Path $PSScriptRoot 'Rdt.psm1') -Force
+
+function Wait-RdtFailure {
+    <# In WinPE winpeshl reboots as soon as this script exits, losing X:\ and its
+       logs. Like LiteTouch's failure screen, keep the machine up: show the log
+       tail and open a command prompt; closing it restarts the machine. #>
+    param([string]$Log)
+    if ($Simulate -or (Get-RdtCurrentPhase) -ne 'WinPE') { return }
+    if (-not $Log) { $Log = 'X:\MININT\SMSOSD\OSDLOGS\RDT.log' }
+    Set-RdtConsoleWindow 9  # SW_RESTORE: the technician reads the details here
+    if (Test-Path -LiteralPath $Log) { Get-Content -LiteralPath $Log -Tail 25 | Write-Host }
+    Write-Host "RDT: deployment failed. Log: $Log. Close the command prompt to restart."
+    Start-Process -FilePath "$env:SystemRoot\System32\cmd.exe" -Wait
+}
+
+function Set-RdtConsoleWindow {
+    param([int]$Command)
+    try {
+        if (-not ('RdtConsole' -as [type])) {
+            Add-Type -Name RdtConsole -Namespace '' -MemberDefinition @'
+[DllImport("kernel32.dll")] public static extern System.IntPtr GetConsoleWindow();
+[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr hWnd, int nCmdShow);
+'@
+        }
+        $hwnd = [RdtConsole]::GetConsoleWindow()
+        if ($hwnd -ne [IntPtr]::Zero) { [void][RdtConsole]::ShowWindow($hwnd, $Command) }
+    } catch {
+        Write-RdtLog -Level WARN -Path $script:LogPath -Message "cannot change console visibility: $($_.Exception.Message)"
+    }
+}
+
+$script:RdtProgressTask = 'RDT Deployment Progress'
+
+function Start-RdtProgressTask {
+    <#
+        The full-OS phases run as SYSTEM in session 0, which has no desktop: a
+        task for the Users group shows the screen in the logged-on (autologon)
+        session, now and at the next logon. The file sits in MININT, which
+        users can read.
+    #>
+    if ((Get-RdtCurrentPhase) -ne 'FullOS') { return }
+    try {
+        $dir = Join-Path $env:SystemDrive 'MININT'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        # Not deleted here: a second start at logon must not blank a running or failed deployment's screen.
+        $env:RDT_PROGRESS = Join-Path $dir 'RDTProgress.json'
+        $pwsh = (Get-Process -Id $PID).Path
+        $ui = Join-Path $PSScriptRoot 'Show-RdtProgress.ps1'
+        $action = New-ScheduledTaskAction -Execute $pwsh -Argument ("-NoLogo -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ui`" -ProgressPath `"$env:RDT_PROGRESS`" -EnginePid $PID")
+        $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited
+        Register-ScheduledTask -TaskName $script:RdtProgressTask -Action $action -Principal $principal `
+            -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Force | Out-Null
+        Start-ScheduledTask -TaskName $script:RdtProgressTask
+    } catch {
+        Write-Host "RDT: progress screen task not started: $($_.Exception.Message)"
+    }
+}
+
+function Stop-RdtProgressTask {
+    Unregister-ScheduledTask -TaskName $script:RdtProgressTask -Confirm:$false -ErrorAction SilentlyContinue
+}
+
+function Start-RdtProgressUI {
+    <# The progress screen runs in its own process: if it fails, the deployment goes on. #>
+    if ($Simulate -or $env:RDT_PROGRESSUI -eq 'NO') { return }
+    if ((Get-Process -Id $PID).SessionId -eq 0) { Start-RdtProgressTask; return }
+    if (-not [Environment]::UserInteractive) { return }
+    try {
+        $env:RDT_PROGRESS = Join-Path ([IO.Path]::GetTempPath()) 'RDTProgress.json'
+        Remove-Item -LiteralPath $env:RDT_PROGRESS -Force -ErrorAction SilentlyContinue
+        $pwsh = (Get-Process -Id $PID).Path
+        $ui = Join-Path $PSScriptRoot 'Show-RdtProgress.ps1'
+        Start-Process -FilePath $pwsh -WindowStyle Hidden -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass',
+            '-File', "`"$ui`"", '-ProgressPath', "`"$env:RDT_PROGRESS`"", '-EnginePid', $PID) | Out-Null
+        Set-RdtConsoleWindow 6  # SW_MINIMIZE
+    } catch {
+        Write-Host "RDT: progress screen not started: $($_.Exception.Message)"
+    }
+}
+
+try {
+    Start-RdtProgressUI
+    # A deployment already in flight (e.g. a refresh rebooted into WinPE)
+    # continues from its handoff state instead of starting over.
+    if (-not $StatePath -and -not $Simulate -and -not $TaskSequenceId -and -not $TaskSequencePath) {
+        $StatePath = Find-RdtHandoffState
+    }
+    if ($StatePath) {
+        $result = Resume-RdtDeployment -StatePath $StatePath -Phase $Phase `
+            -LogPath $LogPath -Simulate:$Simulate
+    } else {
+        $result = Start-RdtDeployment @PSBoundParameters
+    }
+    Write-Host ("RDT: exit {0}, reboot required: {1}" -f $result.ExitCode, $result.RebootRequired)
+    if ($result.LogPath) {
+        Write-Host ("RDT: log {0}" -f $result.LogPath)
+    }
+    if ($result.RebootRequired) {
+        # WinPE restarts when winpeshl's app exits; the full OS must be told to.
+        if (-not $Simulate -and (Get-RdtCurrentPhase) -eq 'FullOS') { & shutdown.exe /r /t 10 /c 'RDT deployment restart' }
+        exit 3010
+    }
+    if ([int]$result.ExitCode -ne 0) { Wait-RdtFailure -Log $result.LogPath }
+    elseif ($StatePath -and -not $Simulate -and (Get-RdtCurrentPhase) -eq 'FullOS') {
+        Stop-RdtProgressTask
+        Write-Host ("RDT: deployment complete, logs in {0}" -f (Complete-RdtDeployment -LogPath $result.LogPath -Variables $result.Variables))
+    }
+    exit ([int]$result.ExitCode)
+} catch {
+    # The topmost progress screen steps back once it shows a failed state.
+    Write-RdtStatus -Message $_.Exception.Message -State failed -LogPath $LogPath
+    [Console]::Error.WriteLine("RDT: deployment failed: $($_.Exception.Message)")
+    [Console]::Error.WriteLine($_.ScriptStackTrace)
+    Wait-RdtFailure -Log $LogPath
+    exit 1
+}

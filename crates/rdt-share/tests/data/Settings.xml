@@ -1,0 +1,6 @@
+<Settings>
+  <Boot.x64.SelectionProfile>Field units</Boot.x64.SelectionProfile>
+  <Boot.x64.FeaturePacks>winpe-mdac</Boot.x64.FeaturePacks>
+  <Boot.x64.LiteTouchISOName>field.iso</Boot.x64.LiteTouchISOName>
+  <Boot.x86.ScratchSpace>32</Boot.x86.ScratchSpace>
+</Settings>

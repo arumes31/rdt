@@ -1,0 +1,172 @@
+//! Applications (`Control\\Applications.xml`).
+
+use super::*;
+
+impl Share {
+    fn application_dto(&self, element: &Element) -> ApplicationDto {
+        let short_name = element.child_text("ShortName");
+        let folder_exists = !short_name.is_empty()
+            && self
+                .resolve(&format!("{APPLICATIONS}/{short_name}"))
+                .map(|p| p.is_dir())
+                .unwrap_or(false);
+        ApplicationDto {
+            guid: element.attr("guid").unwrap_or_default().to_string(),
+            name: element.child_text("Name"),
+            short_name,
+            display_name: element.child_text("DisplayName"),
+            version: element.child_text("Version"),
+            publisher: element.child_text("Publisher"),
+            language: element.child_text("Language"),
+            source: element.child_text("Source"),
+            command_line: element.child_text("CommandLine"),
+            working_directory: element.child_text("WorkingDirectory"),
+            uninstall_key: element.child_text("UninstallKey"),
+            comments: element.child_text("Comments"),
+            reboot: parse_bool(&element.child_text("Reboot")),
+            platforms: element.children_named("SupportedPlatform").map(Element::text).collect(),
+            folder_exists,
+        }
+    }
+
+    pub fn applications(&self) -> Result<Vec<ApplicationDto>> {
+        let doc = self.load_doc("Applications.xml", "applications")?;
+        Ok(doc
+            .children_named("application")
+            .map(|element| self.application_dto(element))
+            .collect())
+    }
+
+    pub fn add_application(&self, input: &ApplicationInput) -> Result<ApplicationDto> {
+        let name = require_text(&input.name, "application name")?;
+        let mut doc = self.load_doc("Applications.xml", "applications")?;
+        let short = if input.short_name.trim().is_empty() {
+            unique_short_name(&doc, &name)
+        } else {
+            let short = validate_component(&input.short_name)?;
+            if doc
+                .children_named("application")
+                .any(|a| a.child_text("ShortName").eq_ignore_ascii_case(&short))
+            {
+                return Err(Error::Conflict(format!(
+                    "an application with short name '{short}' already exists"
+                )));
+            }
+            short
+        };
+
+        fs::create_dir_all(self.root.join(APPLICATIONS).join(&short))?;
+
+        let guid = new_guid();
+        let mut element = Element::new("application");
+        element.set_attr("guid", &guid);
+        element.set_attr("enable", "True");
+        element.set_attr("hide", "False");
+        push_child(&mut element, "Name", &name);
+        push_child(&mut element, "Comments", input.comments.trim());
+        if !input.publisher.trim().is_empty() {
+            push_child(
+                &mut element,
+                "DisplayName",
+                &format!("{} {}", input.publisher.trim(), name),
+            );
+        }
+        push_child(&mut element, "ShortName", &short);
+        push_child(&mut element, "Version", input.version.trim());
+        push_child(&mut element, "Publisher", input.publisher.trim());
+        push_child(&mut element, "Language", input.language.trim());
+        push_child(
+            &mut element,
+            "Source",
+            &Self::deploy_path(&format!("{APPLICATIONS}\\{short}")),
+        );
+        push_child(&mut element, "CommandLine", input.command_line.trim());
+        push_child(&mut element, "WorkingDirectory", input.working_directory.trim());
+        push_platforms(&mut element, &input.platforms);
+        push_child(&mut element, "UninstallKey", input.uninstall_key.trim());
+        push_child(&mut element, "Reboot", bool_text(input.reboot));
+
+        let dto = self.application_dto(&element);
+        doc.children.push(Node::Element(element));
+        self.save_doc("Applications.xml", &doc)?;
+        Ok(dto)
+    }
+
+    pub fn update_application(&self, guid: &str, input: &ApplicationInput) -> Result<ApplicationDto> {
+        let name = require_text(&input.name, "application name")?;
+        let mut doc = self.load_doc("Applications.xml", "applications")?;
+        let element = doc
+            .children
+            .iter_mut()
+            .find_map(|node| match node {
+                Node::Element(e)
+                    if e.name == "application" && e.attr("guid").unwrap_or_default().eq_ignore_ascii_case(guid) =>
+                {
+                    Some(e)
+                }
+                _ => None,
+            })
+            .ok_or_else(|| Error::NotFound(format!("application {guid} not found")))?;
+
+        if !input.short_name.trim().is_empty() {
+            let short = validate_component(&input.short_name)?;
+            element.set_child_text("ShortName", &short);
+        }
+        element.set_child_text("Name", &name);
+        element.set_child_text("Comments", input.comments.trim());
+        element.set_child_text("Version", input.version.trim());
+        element.set_child_text("Publisher", input.publisher.trim());
+        element.set_child_text("Language", input.language.trim());
+        element.set_child_text("CommandLine", input.command_line.trim());
+        element.set_child_text("WorkingDirectory", input.working_directory.trim());
+        element.set_child_text("UninstallKey", input.uninstall_key.trim());
+        element.set_child_text("Reboot", bool_text(input.reboot));
+        set_platforms(element, &input.platforms);
+
+        let dto = self.application_dto(element);
+        self.save_doc("Applications.xml", &doc)?;
+        Ok(dto)
+    }
+
+    pub fn delete_application(&self, guid: &str) -> Result<()> {
+        let mut doc = self.load_doc("Applications.xml", "applications")?;
+        let before = doc.children.len();
+        doc.children.retain(|node| {
+            !matches!(node, Node::Element(e)
+                if e.name == "application"
+                    && e.attr("guid").unwrap_or_default().eq_ignore_ascii_case(guid))
+        });
+        if doc.children.len() == before {
+            return Err(Error::NotFound(format!("application {guid} not found")));
+        }
+        self.save_doc("Applications.xml", &doc)
+    }
+}
+
+fn unique_short_name(doc: &Element, name: &str) -> String {
+    let base: String = name
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_control() || "<>:\"/\\|?*".contains(c) {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut base = base.trim_matches([' ', '.']).to_string();
+    if base.is_empty() {
+        base = "Application".to_string();
+    }
+    let mut candidate = base.clone();
+    let mut suffix = 2;
+    while doc
+        .children_named("application")
+        .any(|a| a.child_text("ShortName").eq_ignore_ascii_case(&candidate))
+    {
+        candidate = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+    candidate
+}

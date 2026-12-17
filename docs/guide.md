@@ -1,0 +1,316 @@
+# Deployment guide
+
+Supply your own licensed templates, installation media, drivers and tools. Use a disposable VM for the first deployment. Disk steps can erase data.
+
+```powershell
+# Refresh a share from an extracted template directory and install the PS7 engine
+rdt share update D:\Deploy --templates D:\Resources\Templates
+
+# Build an offline media tree for a selection profile
+rdt media update D:\Deploy D:\Media --profile Everything
+
+# Run one deployment phase (simulate first; no reboot is performed by the engine)
+pwsh -File D:\Deploy\Engine\Start-Rdt.ps1 -Share D:\Deploy -TaskSequenceId Windows10 -Simulate
+
+# Boot image, once per ADK version (elevated: DISM adds the WinPE packages)
+rdt boot base D:\RDTBase\winpe-x64.wim --platform x64
+
+# Boot image with the share content: no elevation, wimlib runs in Docker
+rdt boot wim D:\Media\Content\Deploy D:\Media\LiteTouchPE_x64.wim --templates D:\Resources\Templates `
+    --engine .\powershell\engine --powershell "C:\Program Files\PowerShell\7" --base D:\RDTBase\winpe-x64.wim
+# (without --base the whole image is built with DISM, elevated; drivers need that path)
+
+# Copy the ADK media boot files and the boot image into the media tree
+rdt boot stage D:\Media D:\Media\LiteTouchPE_x64.wim --platform x64
+
+# Build the ISO; --no-prompt boots UEFI without "Press any key"
+rdt boot iso D:\Media D:\Media\LiteTouchPE_x64.iso --no-prompt
+
+# Author task sequences and inventory a share in the browser
+rdt serve D:\Deploy            # http://127.0.0.1:8080
+```
+
+Offline media keeps the share under `Content\Deploy` with a `Deploy\Scripts\Media.tag`
+marker; the engine in WinPE finds it on any drive letter.
+
+### Secure Boot
+
+The media boots with Secure Boot on. Its UEFI boot manager comes from the ADK's
+`efisys*.bin`: by default signed by *Windows Production PCA 2011*;
+`rdt boot iso --secure-boot-ca 2023` uses the `_EX` images signed by *Windows UEFI
+CA 2023*, for firmware that trusts only the new CA. For the deployed OS, set
+`SecureBootCA=2023` in CustomSettings.ini: the apply step then runs `bcdboot /bootex`
+and fails unless the installed boot manager really is CA 2023-signed (images
+serviced before that boot manager shipped carry a PCA 2011 one in `EFI_EX`).
+
+```powershell
+# Example: CA 2023 media
+rdt boot iso D:\Media D:\Media\LiteTouchPE_x64.iso --no-prompt --secure-boot-ca 2023
+```
+
+### Out-of-Box drivers (any vendor)
+
+The engine picks Out-of-Box drivers (`Control\Drivers.xml`)
+by device: with `DriverInjectionMode=Auto` (default) only drivers whose
+`<PNPID>` entries match a `Win32_PnPEntity` HardwareID or CompatibleID of the
+PC are injected; `All` injects the whole selection. The selection is
+`DriverSelectionProfile` (empty or `Everything` = all) plus the
+`DriverGroup001...` folders of `Control\DriverGroups.xml` (with subfolders
+unless `SkipGroupSubFolders=YES`). Drivers whose `<Platform>` list excludes the
+`Architecture` are skipped. The web UI fills `<PNPID>` from the INF models
+sections on import; drivers without them are matched by parsing their INFs at
+deployment. The vendor pack below is always added whole (DISM picks).
+
+### Network boot (PXE) and network shares
+
+No WDS needed. `rdt pxe serve` stages a TFTP/HTTP root from a media tree whose boot
+files were staged (`rdt boot stage`) and runs dnsmasq as a **proxyDHCP** server next to
+your existing DHCP server, in Docker:
+
+```sh
+rdt pxe serve /srv/media /srv/pxe --boot-wim /srv/media/LiteTouchPE_x64.wim \
+    --server 10.0.0.5 --interface eth0            # signed path, Secure Boot on
+rdt pxe serve ... --ipxe                          # iPXE + wimboot over HTTP, Secure Boot off
+rdt pxe serve ... --no-run                        # stage only; print docker build/run
+```
+
+- **Linux Docker host on the clients' network only.** proxyDHCP answers broadcasts, so the
+  container runs with `--network host`. Docker Desktop on Windows/macOS runs containers in
+  a VM that never sees those broadcasts; there, stage with `--no-run` and run the printed
+  commands on a Linux machine (or VM) bridged to the client network.
+- **Signed path (default, Secure Boot on).** The firmware TFTP-loads the signed
+  `bootmgfw.efi` (the media's `EFI\Boot\bootx64.efi`), which reads `\Boot\BCD`, `boot.sdi`
+  and `\sources\boot.wim` over TFTP. All names are stored lower-case and dnsmasq's
+  `tftp-lowercase` folds bootmgr's mixed-case, backslashed requests. TFTP is lock-step in
+  dnsmasq (no `windowsize`), so a 600 MB boot image takes minutes (about 1 MB/s measured).
+- **iPXE path (`--ipxe`).** The firmware loads `snponly.efi`; iPXE fetches `wimboot`,
+  `bootmgfw.efi`, BCD, `boot.sdi` and `boot.wim` over HTTP (busybox httpd in the same
+  container). Much faster, but iPXE and wimboot are unsigned for Secure Boot: turn Secure Boot
+  off, or enrol your own keys/shim. wimboot holds the WIM in RAM while bootmgr builds its
+  ramdisk, so clients need well over twice the WIM size in memory (1.3 GB failed with
+  0xc0000017 for a 630 MB WIM). UEFI HTTP boot of `bootmgfw.efi` (DHCP option 60
+  `HTTPClient`) keeps Secure Boot but depends on firmware support and a full DHCP server
+  (proxyDHCP cannot answer it), so it is not offered.
+- Ports: UDP 67 and 4011 (proxyDHCP), UDP 69 (TFTP), TCP 80 (iPXE path).
+
+**Network share.** Put the share in the boot image's `Bootstrap.ini`; the engine starts the
+network in WinPE (`wpeutil InitializeNetwork`), waits for an IPv4 address, then runs
+`net use` with 12 tries 10 s apart. The progress screen shows each stage, and a failure
+names the share, the server and what to check (password masked):
+
+```ini
+[Default]
+DeployRoot=\\deploy01\Deploy$
+UserID=svc-rdt-read
+UserDomain=CONTOSO
+UserPassword=...
+```
+
+Share the folder read-only from Windows (elevated):
+
+```powershell
+New-LocalUser svc-rdt-read -Password (Read-Host -AsSecureString) -PasswordNeverExpires
+New-SmbShare -Name 'Deploy$' -Path D:\Deploy -ReadAccess svc-rdt-read
+icacls D:\Deploy /grant 'svc-rdt-read:(OI)(CI)RX'
+```
+
+Steps that write to the share (log copies via `SLShare`, captures, USMT stores) need
+write access to their folders; grant that separately. Any SMB2/3 server works (tested with Samba).
+
+### Vendor driver packs
+
+`rdt drivers` downloads a model's driver pack from the vendor's catalog, checks
+its SHA-256 and unpacks it into `<share>\DriverPacks\<Make>\<Key>`. It runs in
+Docker (`rdt-drivertools:2`: curl, innoextract, cabextract, 7z); no elevation.
+
+```powershell
+rdt drivers lenovo D:\DeploymentShare 21CB --os win11 --release 24H2   # machine type
+rdt drivers dell   D:\DeploymentShare 0A6C --os win11                  # system SKU
+rdt drivers hp     D:\DeploymentShare 8B41 --os win11 --release 24H2   # baseboard product
+```
+
+| Vendor | Catalog | Key (folder) | Unpacked with |
+|--------|---------|--------------|---------------|
+| Lenovo | `catalogv2.xml` | machine type: first 4 characters of `Win32_ComputerSystem.Model` | innoextract |
+| Dell | `DriverPackCatalog.cab` | `Win32_ComputerSystem.SystemSKUNumber` | 7z (exe), cabextract (cab) |
+| HP | `HPClientDriverPackCatalog.cab` | `Win32_BaseBoard.Product` | 7z |
+
+The newest pack for the requested OS and a release up to `--release` wins
+(Dell packs are per OS only). `--catalog <xml>` uses a local catalog,
+`--work <dir>` sets the download folder. During deployment the engine
+(`Get-RdtDriverPackKey`) builds the same `DriverPacks\<Make>\<Key>` path from
+the hardware, upper-cased, and adds the folder with `dism /Add-Driver /Recurse`.
+`DriverPack.txt` in the folder records which pack was unpacked.
+
+**Keeping packs current.** `rdt drivers sync <share> [--os win11] [--release 24H2]`
+reads each vendor catalog once and brings every model folder, plus the
+`<Make> <Key>` lines of `DriverPacks\Models.txt`, to the newest pack; packs
+whose SHA-256 has not changed are not downloaded again. List upcoming models in
+`Models.txt` (e.g. `Lenovo 21NX`) to have their packs before the first device
+arrives. When the engine meets a Lenovo, Dell or HP model without a pack and the
+share is writable, it adds the model to `Models.txt` itself, so a scheduled sync
+(e.g. a nightly task running `rdt drivers sync`) fetches it for the next
+deployment. Run `rdt media update` afterwards to carry new packs to offline media.
+
+**Vendor updates after setup.** Driver packs lag behind the vendor's latest
+drivers, BIOS and firmware. The step *Vendor driver and firmware updates*
+(type `RDTVendorUpdate`), which the task-sequence builder adds after the
+applications, runs the vendor's own tool in the new OS. The step is disabled by
+default. It runs only when you enable it and set `VendorUpdate=YES`, for
+example in `CustomSettings.ini`:
+
+| Make | Tool (winget package) | Command |
+|------|-----------------------|---------|
+| Lenovo | System Update (`Lenovo.SystemUpdate`) | `tvsu.exe /CM -search A -action INSTALL -includerebootpackages 3 -noreboot -noicon -nolicense -exporttowmi` |
+| Dell | Command \| Update (`Dell.CommandUpdate.Universal`) | `dcu-cli.exe /applyUpdates -silent -reboot=disable -autoSuspendBitLocker=enable` |
+| HP | Image Assistant (`HP.ImageAssistant`) | `HPImageAssistant.exe /Operation:Analyze /Category:All /Selection:All /Action:Install /Silent` |
+
+- **Tool install:** if the tool is missing, winget installs it from the
+  community source. The client needs internet access at that point.
+- **Exit codes:** an exit code that means "reboot needed" restarts the
+  computer after the step. Dell's "reboot pending" restarts the computer and
+  runs the step once more.
+- **Skipped:** other makes and virtual machines.
+- **Errors:** tool errors are logged as warnings unless `VendorUpdateRequired=YES`.
+- **Lenovo repository:** `VendorUpdateRepository=<path or URL>` points Lenovo
+  System Update at an Update Retriever repository instead of Lenovo's servers.
+- **Lenovo reboot types:** only reboot-type 3 packages install. Types 1, 4
+  and 5 (most Lenovo BIOS and firmware) restart the computer or show a prompt
+  on their own, so the step leaves them out.
+
+## Web UI
+
+`rdt serve <share>` runs a headless control plane (default `127.0.0.1:8080`,
+override with `--bind` or `RDT_BIND`). It edits deployment control files in place, so
+the share stays compatible with the Workbench and the PS7 engine.
+
+- **Task sequences** — create and edit TS XML with a guided step list
+  (injected drivers, offline/online updates, applications, capture).
+- **Applications / OS / drivers / packages** — inventory and metadata views
+  with folder-existence checks.
+- **Settings** — inspect and edit `CustomSettings.ini` / `Bootstrap.ini`.
+
+Environment variables: `RDT_TOKEN` enables bearer-token auth, `RDT_READ_ONLY=1`
+mounts the share read-only. The UI is a single embedded HTML/JS/CSS bundle —
+no Node build step, no CDN.
+
+### winget applications
+
+The Applications page searches the public winget catalog. **Refresh catalog**
+downloads `https://cdn.winget.microsoft.com/cache/source2.msix` and caches its
+SQLite index in `Control\Winget\index.db` (download time and URL in
+`source.json`). Search matches id, name, publisher and moniker (max 100 hits).
+**Add selected** creates normal entries in `Control\Applications.xml` with the
+command line `winget install --id <Id> --exact --source winget --silent --scope machine
+--accept-package-agreements --accept-source-agreements --disable-interactivity`
+and `Comments` set to `winget:<Id>`; packages already added are skipped. Only ids
+made of letters, digits, `.`, `-`, `_` and `+` are accepted.
+
+The engine runs these through the normal Install Applications step. As SYSTEM
+winget is not on `PATH`, so it uses the newest
+`%ProgramFiles%\WindowsApps\Microsoft.DesktopAppInstaller_*_x64__8wekyb3d8bbwe\winget.exe`.
+"Already installed" and "no applicable update" results count as success. The
+client needs App Installer and internet access to the winget source.
+
+API: `GET /api/winget`, `POST /api/winget/refresh`, `GET /api/winget/search?q=`,
+`POST /api/winget/add` with `{"ids": [...]}`.
+
+`rdt share update` seeds `Control\{Bootstrap.ini,CustomSettings.ini,Settings.xml,SelectionProfiles.xml}`
+only when missing, so operator rules survive updates. `rdt media update` keeps
+media-specific rules in `Media\Content\Deploy\Control`.
+
+### Machine records
+
+The **Machines** page pre-stages a PC, using a machine record.
+A record has identifiers (serial number, UUID, asset tag, MAC addresses), a
+task sequence, applications and any other variables (`OSDComputerName`,
+`JoinDomain`, `MachineObjectOU`, `TimeZoneName`, `UILanguage`, ...). Records
+live in `Control\Machines.xml`, so offline media carry them (`/api/machines`).
+
+After `CustomSettings.ini` is resolved the engine matches the PC by serial
+number, UUID or any MAC address. The record's variables override the rules,
+and its applications are appended to `Applications001`, `Applications002`, ...
+The matched record (or no match) is logged.
+
+## MCP server
+
+`rdt mcp <share-dir>` speaks the Model Context Protocol on stdio, so an AI client
+can create, edit and build task sequences. Every tool goes through the same API
+as the web UI (same validation; `RDT_READ_ONLY=1` also applies). Saves are serialized inside one process only:
+do not edit the same share through `rdt serve` and `rdt mcp` at the same moment.
+
+```json
+{ "mcpServers": { "rdt": { "command": "C:/src/rdt/target/release/rdt.exe", "args": ["mcp", "C:/Deploy"] } } }
+```
+
+| Tool | Does |
+|------|------|
+| `list_task_sequences`, `get_task_sequence` | read task sequences, steps and TS.xml |
+| `create_task_sequence`, `update_task_sequence` | build from wizard settings (OS, apps, drivers, updates, capture) |
+| `set_task_sequence_xml` | write an edited TS.xml back (step-level changes) |
+| `delete_task_sequence` | remove one |
+| `list_operating_systems`, `list_applications`, `winget_search`, `rdt_state` | lookups |
+| `rdt_api` | any other `/api/...` endpoint (apps, drivers, packages, machines, settings) |
+| `rdt_build` | runs `rdt share/media/boot/drivers/db ...` (e.g. `boot wim`, `boot iso`) and returns the output |
+
+## Target engine
+
+The engine lives in `powershell/engine` and is deployed to `<share>\Engine`
+(and `Media\Content\Deploy\Engine`). It implements:
+
+- `Bootstrap.ini` -> share/credentials resolution
+- Partition safety: the disk step refuses to wipe a USB disk or the disk that holds the deployment media. Set `OSDDiskIndex` to the internal disk, or `OSDAllowUsbDisk=YES` to install onto a USB disk on purpose
+- CIM gather (`Make`, `Model`, `SerialNumber`, `UUID`, `Architecture`,
+  network, OS version) using `Get-CimInstance`
+- `CustomSettings.ini` priority resolution with `%VAR%` expansion
+- TS XML v3.00 parsing, `equals`/`notequals`/numeric conditions, `or`/`and`
+- sequential step execution, success codes, `continueOnError`, per-step
+  conditions, `SMS_TaskSequence_SetVariableAction`, reboot requests
+- JSON state + log for reboot/resume across phases
+- `-Simulate` mode for dry runs
+
+Native handlers now support partitioning, image apply/capture,
+application install, driver injection, and updates.
+
+### Progress screen
+
+`Start-Rdt.ps1` opens a full-screen progress screen (`Show-RdtProgress.ps1`, Windows Forms) in its own process and minimises its console. It lists every task sequence step with its status (done, running, pending, skipped, failed), the current step, step N of M, the phase, the computer and task sequence names. On failure it turns red and shows the failing step and the log path, and the console is restored. The engine writes the state to `RDTProgress.json` (in `%TEMP%`, or next to the log); if the screen cannot start, the deployment continues without it. Set `ProgressUI=NO` (a deployment rule, or the `RDT_PROGRESSUI=NO` environment variable before start) to turn it off; it is never shown with `-Simulate` or without a desktop.
+
+### Secrets
+
+RDT encrypts them and keeps them out of the logs:
+
+- **Logs.** Every `Write-RdtLog` line is masked. This covers the values of sensitive variables and any `…Password=` or `…Pin=` pair in variable dumps and command lines.
+- **State files.** Sensitive variables are stored as AES-256 ciphertext in `RDT-state.json` and in the handoff state `RDT\state\handoff.json`. Sensitive means the list (`*Password*`, `BDEPin`, `ProductKey`, …), excluding mode flags such as `SkipAdminPassword`.
+- **Key.** Each deployment gets a random key, kept next to the state file:
+  - While WinPE writes the state or will read it, the key is a plain `rdt.key` that only SYSTEM and Administrators can read. DPAPI keys differ between WinPE and the applied OS, so WinPE cannot use DPAPI.
+  - Once the full OS reads the state, it re-wraps the key with DPAPI LocalMachine (`rdt.key.dpapi`) and deletes the plain file.
+- **Cleanup.** When the deployment ends or fails, the key is deleted, so leftover state cannot be decrypted. A failed deployment therefore cannot resume with its secrets.
+- **Answer files and logs at completion.** `Complete-RdtDeployment` scrubs `AutoLogon`, password, join-credential and product-key nodes from `Windows\Panther\unattend.xml`, `Panther\unattend\unattend.xml` and `Sysprep\unattend.xml`. The kept `DeploymentLogs` copy excludes the state file and the key.
+
+**Limits.**
+- Anyone with offline access to the disk during the deployment can read the key file.
+- Without BitLocker, DPAPI machine keys can be recovered from the registry hives.
+- BitLocker recovery passwords are still written to the key drive in plain text.
+
+### Autopilot and Entra ID
+
+All settings are deployment rules (`CustomSettings.ini` or a machine record). Relative paths resolve against the deployment share. None of them changes a task sequence; the work runs inside existing steps.
+
+| Rule | Effect |
+| --- | --- |
+| `AutopilotHash=YES` | In State Restore (with the Tattoo step, or an explicit step whose command line contains `RDTAutopilotHash`), reads the hardware hash like `Get-WindowsAutopilotInfo` (`root/cimv2/mdm/dmmap`, `MDM_DevDetail_Ext01`, `DeviceHardwareData`; serial from `Win32_BIOS`) and writes the Intune import CSV to `<share>\Autopilot\<serial>.csv`, or to the log folder if the share is read-only. |
+| `AutopilotGroupTag`, `AutopilotAssignedUser` | Optional `Group Tag` / `Assigned User` columns of the CSV and the Graph import. |
+| `AutopilotTenantId`, `AutopilotClientId` and `AutopilotClientSecret` or `AutopilotCertificateThumbprint` | Also imports the device directly via Graph (`POST /v1.0/deviceManagement/importedWindowsAutopilotDeviceIdentities`, app-only token) and polls until the import is `complete` or `error`. Error 806 (already registered) is normal on a redeploy. Upload failures are warnings, never a failed deployment. |
+| `AutopilotConfigurationFile` | A profile JSON exported from Intune (`Get-AutopilotProfile \| ConvertTo-AutopilotConfigurationJSON`). The Configure step in Postinstall writes it as ASCII to `Windows\Provisioning\Autopilot\AutopilotConfigurationFile.json` on the applied OS ("Autopilot for existing devices"). The unattend then loses its oobeSystem `OOBE` skip settings, `AutoLogon`, `FirstLogonCommands` and local accounts, so the first boot shows the Autopilot OOBE. The RDT full-OS phase does not need autologon; it resumes through `SetupComplete.cmd` and a boot task as SYSTEM, before OOBE. Only user-driven profiles work from a JSON file (the platform documentation specifies that self-deploying and pre-provisioning need a registered device). |
+| `ProvisioningPackage` | A `.ppkg` (for example a Windows Configuration Designer package with an Entra bulk enrollment token) that the Configure step applies with `DISM /Image:<OS> /Add-ProvisioningPackage` in WinPE, or with `DISM /Online` in the full OS. This is the way to join Entra without Autopilot. Bulk tokens expire after at most 180 days. |
+
+Tenant prerequisites for the direct upload:
+
+1. An Intune license in the tenant. The Graph Intune APIs require it.
+2. Entra admin center > App registrations > New registration (single tenant, no redirect URI).
+3. API permissions > Graph > **Application** permission `DeviceManagementServiceConfig.ReadWrite.All`, then **Grant admin consent**.
+4. Certificates & secrets: either a client secret (`AutopilotClientSecret`) or, preferably, upload the public key of a certificate whose private key is in `LocalMachine\My` on the client (`AutopilotCertificateThumbprint`; the engine signs an RS256 client assertion).
+5. Set `AutopilotTenantId` (tenant GUID or `contoso.onmicrosoft.com`) and `AutopilotClientId` (application ID).
+
+The engine masks the secret and the access token in the log as `********` and clears `AutopilotClientSecret` after the upload. The secret still sits in plain text in `CustomSettings.ini`, so anyone who can read the share can read it, and until the upload it is also in the deployment state on the target disk. Use a certificate or the CSV import where that matters. The hash capture and the profile copy were tested with mocked WMI and Graph. A real import needs a tenant.

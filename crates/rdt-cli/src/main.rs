@@ -1,0 +1,394 @@
+//! RDT (Rust Deployment Toolkit) CLI.
+//!
+//! Usage:
+//!   rdt settings resolve <file.ini>    Resolve a CustomSettings.ini/Bootstrap.ini
+//!                                      and print the resulting variable set.
+//!   rdt share update <share-dir>       Refresh a share skeleton from legacy
+//!                                      templates (--templates required).
+//!   rdt media update <share> <media>   Build an offline media Content tree
+//!                                      using a selection profile.
+//!   rdt boot base <base.wim>           Build the WinPE base (packages, scratch)
+//!                                      once per ADK with DISM; needs elevation.
+//!   rdt boot wim <share> <out.wim>     Build a WinPE boot image via ADK DISM,
+//!                                      or with --base <base.wim> by adding the
+//!                                      share content with wimlib in Docker
+//!                                      (no elevation).
+//!   rdt boot stage <media> <wim>       Stage the ADK WinPE boot files and the
+//!                                      boot image into a media Content tree.
+//!   rdt boot iso <media> <out.iso>     Build an ISO from a media Content tree.
+//!   rdt drivers lenovo <share> <type>  Download the Lenovo driver pack of a
+//!                                      machine type (e.g. 21CB) into the share's
+//!                                      DriverPacks folder (Docker, no elevation).
+//!   rdt drivers dell <share> <sku>     Same for a Dell system SKU (e.g. 0A6C).
+//!   rdt drivers hp <share> <product>   Same for an HP baseboard product (e.g. 8B41).
+//!   rdt serve <share>                  Run the web UI (default 127.0.0.1:8080).
+//!
+//! Options:
+//!   --templates <dir>    template directory (contains Distribution\)
+//!   --profile <name>     Selection profile for media (default: Everything)
+//!   --engine <dir>       PowerShell 7 engine (default: powershell/engine)
+//!   --powershell <dir>   Self-contained PS7 runtime bundled into boot media
+//!   --platform <x86|x64> Boot platform (default: x64)
+//!   --driver <dir>       Driver folder added to the boot image (repeatable)
+//!   --scratch <mb>       WinPE scratch space (default: share Settings.xml)
+//!   --work <dir>         Boot build work directory (default: %TEMP%\rdt-boot)
+//!   --bind <addr>        UI listen address (default: 127.0.0.1:8080)
+
+mod boot;
+mod drivers;
+
+use boot::*;
+use drivers::*;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use rdt_share::boot::{
+    build_wim_in_docker, execute_plan, plan_iso, plan_litertouch_wim, stage_media_boot, Adk, MountContent,
+    ProcessRunner, Runner, SecureBootCa,
+};
+use rdt_share::settings::Platform;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Switches carry no value, so they are taken out before positional parsing.
+    let no_prompt = args.iter().any(|a| a == "--no-prompt");
+    let ipxe = args.iter().any(|a| a == "--ipxe");
+    let no_run = args.iter().any(|a| a == "--no-run");
+    let refs: Vec<&str> = args
+        .iter()
+        .map(String::as_str)
+        .filter(|a| !matches!(*a, "--no-prompt" | "--ipxe" | "--no-run"))
+        .collect();
+    let templates = flag(&refs, "--templates");
+    let profile = flag(&refs, "--profile").unwrap_or_else(|| "Everything".to_string());
+    let engine = flag(&refs, "--engine");
+    let powershell = flag(&refs, "--powershell");
+    let platform = flag(&refs, "--platform").unwrap_or_else(|| "x64".to_string());
+    let scratch = flag(&refs, "--scratch");
+    let work = flag(&refs, "--work");
+    let bind = flag(&refs, "--bind");
+    let drivers = flags(&refs, "--driver");
+    let base = flag(&refs, "--base");
+    let pos = positionals(
+        &refs,
+        &[
+            "--templates",
+            "--profile",
+            "--engine",
+            "--powershell",
+            "--platform",
+            "--scratch",
+            "--work",
+            "--bind",
+            "--driver",
+            "--secure-boot-ca",
+            "--base",
+            "--os",
+            "--release",
+            "--catalog",
+            "--boot-wim",
+            "--server",
+            "--interface",
+        ],
+    );
+
+    match pos.as_slice() {
+        ["settings", "resolve", path] => resolve(path),
+        ["share", "update", share] => share_update(share, templates.as_deref(), engine.as_deref()),
+        ["media", "update", share, media] => media_update(share, media, &profile),
+        ["boot", "wim", share, out] => boot_wim(
+            share,
+            out,
+            templates.as_deref(),
+            &platform,
+            work.as_deref(),
+            scratch.as_deref(),
+            &drivers,
+            powershell.as_deref(),
+            engine.as_deref(),
+            base.as_deref(),
+        ),
+        ["boot", "base", out] => boot_base(out, &platform, work.as_deref(), scratch.as_deref()),
+        ["boot", "stage", media, wim] => boot_stage(media, wim, &platform),
+        ["boot", "iso", media, out] => boot_iso(
+            media,
+            out,
+            &platform,
+            no_prompt,
+            flag(&refs, "--secure-boot-ca").as_deref(),
+        ),
+        ["drivers", "sync", share] => drivers_sync(
+            share,
+            flag(&refs, "--os").as_deref().unwrap_or("win11"),
+            flag(&refs, "--release").as_deref().unwrap_or("24H2"),
+            work.as_deref(),
+        ),
+        ["drivers", vendor @ ("lenovo" | "dell" | "hp"), share, machine_type] => drivers_fetch(
+            vendor,
+            share,
+            machine_type,
+            flag(&refs, "--os").as_deref().unwrap_or("win11"),
+            flag(&refs, "--release").as_deref().unwrap_or("24H2"),
+            work.as_deref(),
+            flag(&refs, "--catalog").as_deref(),
+        ),
+        ["pxe", "serve", media, root] => pxe_serve(
+            media,
+            root,
+            flag(&refs, "--boot-wim").as_deref(),
+            flag(&refs, "--server").as_deref(),
+            flag(&refs, "--interface").as_deref(),
+            ipxe,
+            no_run,
+        ),
+        ["serve", share] => ui_serve(share, bind.as_deref()),
+        ["mcp", share] => match rdt_ui::mcp::serve_stdio(Path::new(share)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("rdt: {e}");
+                ExitCode::FAILURE
+            }
+        },
+        [] | ["-h"] | ["--help"] => {
+            println!("rdt - Rust Deployment Toolkit\n");
+            println!("usage:");
+            println!("  rdt settings resolve <file.ini>");
+            println!("  rdt share update <share-dir> --templates <template directory> [--engine <dir>]");
+            println!("  rdt media update <share-dir> <media-dir> [--profile <name>]");
+            println!("  rdt boot base <base.wim> [--platform x86|x64] [--scratch <MB>]   (elevated, once per ADK)");
+            println!("  rdt boot wim <share-dir> <out.wim> --templates <dir> [--platform x86|x64] [--driver <dir>]... [--base <base.wim>]");
+            println!("  rdt boot stage <media-dir> <boot.wim> [--platform x86|x64]");
+            println!(
+                "  rdt boot iso <media-dir> <out.iso> [--platform x86|x64] [--no-prompt] [--secure-boot-ca 2011|2023]"
+            );
+            println!("  rdt drivers sync <share-dir> [--os win11|win10] [--release 24H2]   (refresh all packs + DriverPacks\\Models.txt)");
+            println!("  rdt drivers lenovo <share-dir> <machine-type> [--os win11|win10] [--release 24H2] [--catalog <catalogv2.xml>]");
+            println!(
+                "  rdt drivers dell <share-dir> <system-sku> [--os win11|win10] [--catalog <DriverPackCatalog.xml>]"
+            );
+            println!("  rdt drivers hp <share-dir> <baseboard-product> [--os win11|win10] [--release 24H2] [--catalog <HPClientDriverPackCatalog.xml>]");
+            println!("  rdt pxe serve <media-dir> <pxe-root> --boot-wim <wim> --server <ip> [--interface <nic>] [--ipxe] [--no-run]   (Linux Docker host)");
+            println!("  rdt serve <share-dir> [--bind 127.0.0.1:8080]");
+            println!("  rdt mcp <share-dir>   (MCP server on stdio: create/update/build task sequences)");
+            ExitCode::SUCCESS
+        }
+        _ => {
+            eprintln!("rdt: unknown command: {}", args.join(" "));
+            eprintln!("try: rdt --help");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Value of `--name <value>` in `args`, if present.
+fn flag(args: &[&str], name: &str) -> Option<String> {
+    args.windows(2).find(|w| w[0] == name).map(|w| w[1].to_string())
+}
+
+/// All values of a repeatable `--name <value>` flag.
+fn flags(args: &[&str], name: &str) -> Vec<String> {
+    args.windows(2)
+        .filter(|w| w[0] == name)
+        .map(|w| w[1].to_string())
+        .collect()
+}
+
+/// Args with flags and their values removed.
+fn positionals<'a>(args: &'a [&'a str], flags: &'a [&'a str]) -> Vec<&'a str> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if flags.contains(&args[i]) {
+            i += 2;
+        } else {
+            out.push(args[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn resolve(path: &str) -> ExitCode {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("rdt: cannot read {path}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    let mut engine = rdt_core::settings::engine::Engine::new(
+        rdt_core::settings::ini::Ini::parse(&text),
+        rdt_core::settings::engine::builtin_properties(),
+    );
+    let result = engine.resolve(None);
+
+    for event in &result.trace {
+        println!("{event}");
+    }
+    let mut vars: Vec<(&String, &String)> = result.env.iter().collect();
+    vars.sort();
+    println!("; --- resolved variables ---");
+    for (key, value) in vars {
+        println!("{key}={value}");
+    }
+    ExitCode::SUCCESS
+}
+
+fn share_update(share: &str, templates: Option<&str>, engine: Option<&str>) -> ExitCode {
+    let Some(templates) = templates else {
+        eprintln!("rdt: --templates <template directory> is required");
+        return ExitCode::FAILURE;
+    };
+    let share = Path::new(share);
+    let result = match rdt_share::share::update_share(share, Path::new(templates)) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("rdt: share update failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    // Ship the PS7 engine when available; the repo-relative default keeps
+    // `rdt share update` convenient during development.
+    let engine = engine.map(PathBuf::from).or_else(|| {
+        let default = Path::new("powershell").join("engine");
+        default.is_dir().then_some(default)
+    });
+    let engine_stats = match engine {
+        Some(dir) => match rdt_share::share::install_engine(share, &dir) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("rdt: engine install failed: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        None => None,
+    };
+
+    println!(
+        "share updated: scripts {} file(s) in {} dir(s), tools {} file(s) in {} dir(s)",
+        result.scripts.files, result.scripts.dirs, result.tools.files, result.tools.dirs
+    );
+    if let Some(stats) = engine_stats {
+        println!("engine installed: {} file(s) in {} dir(s)", stats.files, stats.dirs);
+    }
+    ExitCode::SUCCESS
+}
+
+/// Stage boot files into a media content tree so `rdt boot iso` can build a
+/// bootable ISO: the ADK WinPE `Media` tree plus the boot image as
+/// `sources\boot.wim` (what ADK `MakeWinPEMedia` produces).
+/// Stage a PXE root from a media tree and run the dnsmasq/HTTP container.
+fn pxe_serve(
+    media: &str,
+    root: &str,
+    boot_wim: Option<&str>,
+    server: Option<&str>,
+    interface: Option<&str>,
+    ipxe: bool,
+    no_run: bool,
+) -> ExitCode {
+    let (Some(boot_wim), Some(server)) = (boot_wim, server) else {
+        eprintln!("rdt: pxe serve needs --boot-wim <wim> and --server <this host's IP on the client network>");
+        return ExitCode::FAILURE;
+    };
+    let root_path = Path::new(root);
+    let staged = rdt_share::pxe::stage_root(&Path::new(media).join("Content"), Path::new(boot_wim), root_path)
+        .and_then(|n| rdt_share::pxe::write_config(root_path, server, interface, ipxe).map(|_| n));
+    match staged {
+        Ok(n) => println!(
+            "pxe root staged: {root} ({n} file(s), {} path)",
+            if ipxe { "iPXE" } else { "signed bootmgr" }
+        ),
+        Err(e) => {
+            eprintln!("rdt: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+    let abs = std::fs::canonicalize(root_path).unwrap_or_else(|_| root_path.to_path_buf());
+    // Docker rejects Windows' verbatim \\?\ prefix in volume paths.
+    let abs = abs.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+    let run = rdt_share::pxe::docker_run_args(&abs);
+    if no_run {
+        println!(
+            "docker build -t {} - <<'EOF'\n{}EOF",
+            rdt_share::pxe::IMAGE,
+            rdt_share::pxe::DOCKERFILE
+        );
+        println!("docker {}", run.join(" "));
+        return ExitCode::SUCCESS;
+    }
+    if cfg!(windows) {
+        eprintln!("rdt: warning: Docker Desktop's VM does not see the clients' DHCP broadcasts; run this on a Linux Docker host on the client network");
+    }
+    let built = std::process::Command::new("docker")
+        .args(["build", "-t", rdt_share::pxe::IMAGE, "-"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .and_then(|mut child| {
+            use std::io::Write;
+            child
+                .stdin
+                .take()
+                .expect("piped stdin")
+                .write_all(rdt_share::pxe::DOCKERFILE.as_bytes())?;
+            child.wait()
+        });
+    if !matches!(built, Ok(s) if s.success()) {
+        eprintln!("rdt: docker build of {} failed", rdt_share::pxe::IMAGE);
+        return ExitCode::FAILURE;
+    }
+    match std::process::Command::new("docker").args(&run).status() {
+        Ok(s) if s.success() => ExitCode::SUCCESS,
+        _ => ExitCode::FAILURE,
+    }
+}
+
+fn media_update(share: &str, media: &str, profile_name: &str) -> ExitCode {
+    let profile = match load_profile(share, profile_name) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("rdt: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match rdt_share::media::update_media(Path::new(share), Path::new(media), &profile) {
+        Ok(r) => {
+            println!(
+                "media updated: profile '{}', content {} file(s), deploy {} file(s), {} boot image(s)",
+                r.profile, r.content.files, r.deploy.files, r.boot_images
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("rdt: media update failed: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn ui_serve(share: &str, bind: Option<&str>) -> ExitCode {
+    let bind = bind
+        .map(str::to_string)
+        .or_else(|| std::env::var("RDT_BIND").ok())
+        .unwrap_or_else(|| "127.0.0.1:8080".to_string());
+    match rdt_ui::serve_blocking(Path::new(share), &bind) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("rdt: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn load_profile(share: &str, name: &str) -> Result<rdt_core::profile::Profile, String> {
+    let path = Path::new(share).join("Control").join("SelectionProfiles.xml");
+    let xml = rdt_share::settings::read_text(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let profiles =
+        rdt_core::profile::Profile::parse_all(&xml).map_err(|e| format!("cannot parse {}: {e}", path.display()))?;
+    profiles
+        .into_iter()
+        .find(|p| p.name.eq_ignore_ascii_case(name))
+        .ok_or_else(|| format!("no selection profile named '{name}' in {}", path.display()))
+}

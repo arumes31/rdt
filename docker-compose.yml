@@ -1,0 +1,20 @@
+services:
+  rdt:
+    image: ghcr.io/arumes31/rdt:latest
+    container_name: rdt
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080" # Keep HTTP local
+    env_file: .env # Set RDT_TOKEN here
+    environment:
+      RDT_TOKEN: ${RDT_TOKEN:?Set RDT_TOKEN in .env}
+    volumes:
+      - rdt_data:/data # Persist share files
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080"]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+volumes:
+  rdt_data:
+    name: rdt_data

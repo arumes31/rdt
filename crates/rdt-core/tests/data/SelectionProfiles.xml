@@ -1,0 +1,26 @@
+<selectionProfiles>
+  <selectionProfile enable="True" guid="{00000000-0000-4000-8000-000000000001}">
+    <Name>Studio</Name><Comments>Shared lab software</Comments><ReadOnly>True</ReadOnly>
+    <Definition>&lt;SelectionProfile&gt;&lt;Include path="Applications"/&gt;&lt;Include path="Packages"/&gt;&lt;Include path="Task Sequences"/&gt;&lt;Include path="Operating Systems"/&gt;&lt;Include path="Out-of-Box Drivers"/&gt;&lt;/SelectionProfile&gt;</Definition>
+  </selectionProfile>
+  <selectionProfile enable="True" guid="{00000000-0000-4000-8000-000000000002}">
+    <Name>Printers</Name><ReadOnly>False</ReadOnly>
+    <Definition>&lt;SelectionProfile&gt;&lt;Include path="Out-of-Box Drivers\Print"/&gt;&lt;/SelectionProfile&gt;</Definition>
+  </selectionProfile>
+  <selectionProfile enable="True" guid="{00000000-0000-4000-8000-000000000003}">
+    <Name>Audio</Name><ReadOnly>False</ReadOnly>
+    <Definition>&lt;SelectionProfile&gt;&lt;Include path="Applications\Studio\Audio"/&gt;&lt;/SelectionProfile&gt;</Definition>
+  </selectionProfile>
+  <selectionProfile enable="True" guid="{00000000-0000-4000-8000-000000000004}">
+    <Name>Updates</Name><ReadOnly>False</ReadOnly>
+    <Definition>&lt;SelectionProfile&gt;&lt;Include path="Packages"/&gt;&lt;/SelectionProfile&gt;</Definition>
+  </selectionProfile>
+  <selectionProfile enable="True" guid="{00000000-0000-4000-8000-000000000005}">
+    <Name>Empty</Name><ReadOnly>False</ReadOnly>
+    <Definition>&lt;SelectionProfile/&gt;</Definition>
+  </selectionProfile>
+  <selectionProfile enable="True" guid="{00000000-0000-4000-8000-000000000006}">
+    <Name>Editors</Name><ReadOnly>False</ReadOnly>
+    <Definition>&lt;SelectionProfile&gt;&lt;Include path="Applications\Studio"/&gt;&lt;Exclude path="Applications\Studio\Audio"/&gt;&lt;Include path="Applications\Studio\Audio\Mix"/&gt;&lt;Include path="Operating Systems\x86"/&gt;&lt;/SelectionProfile&gt;</Definition>
+  </selectionProfile>
+</selectionProfiles>

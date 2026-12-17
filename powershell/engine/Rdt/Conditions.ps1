@@ -1,0 +1,190 @@
+# Task sequence XML and step conditions. Part of the Rdt module: dot-sourced by Rdt.psm1.
+
+function Import-RdtTaskSequence {
+    param([Parameter(Mandatory)][string]$Path)
+
+    $doc = [System.Xml.XmlDocument]::new()
+    $doc.Load($Path)
+    if ($null -eq $doc.DocumentElement -or $doc.DocumentElement.LocalName -ne 'sequence') {
+        throw "not a task sequence (root <sequence>): $Path"
+    }
+    return $doc
+}
+
+function Get-RdtChildElements {
+    param($Node)
+
+    @($Node.ChildNodes | Where-Object { $_.NodeType -eq [System.Xml.XmlNodeType]::Element })
+}
+
+function Compare-RdtValues {
+    param([string]$Left, [string]$Right)
+
+    $l = 0.0
+    $r = 0.0
+    $style = [System.Globalization.NumberStyles]::Float
+    $culture = [System.Globalization.CultureInfo]::InvariantCulture
+    if ([double]::TryParse($Left, $style, $culture, [ref]$l) -and
+        [double]::TryParse($Right, $style, $culture, [ref]$r)) {
+        return $l.CompareTo($r)
+    }
+    return [string]::CompareOrdinal($Left, $Right)
+}
+
+function Get-RdtConditionFields {
+    <#
+        legacy TS XML v3 stores expression data as child elements:
+        <variable name="Variable|Operator|Value|KeyPath|Data|Type">...</variable>
+    #>
+    param($Expression)
+
+    $fields = @{}
+    foreach ($child in (Get-RdtChildElements $Expression)) {
+        if ($child.LocalName -ieq 'variable') {
+            $name = $child.GetAttribute('name')
+            if ($name) { $fields[$name.ToLowerInvariant()] = [string]$child.InnerText }
+        }
+    }
+    return $fields
+}
+
+function Get-RdtRegistryValue {
+    param([string]$KeyPath, [string]$Name)
+
+    if (-not $IsWindows -or -not $KeyPath -or -not $Name) { return $null }
+    $mapping = @{
+        'HKEY_LOCAL_MACHINE'  = 'HKLM:'
+        'HKLM'                = 'HKLM:'
+        'HKEY_CURRENT_USER'   = 'HKCU:'
+        'HKCU'                = 'HKCU:'
+        'HKEY_USERS'          = 'HKU:'
+        'HKU'                 = 'HKU:'
+        'HKEY_CLASSES_ROOT'   = 'HKCR:'
+        'HKCR'                = 'HKCR:'
+        'HKEY_CURRENT_CONFIG' = 'HKCC:'
+        'HKCC'                = 'HKCC:'
+    }
+    $parts = $KeyPath -split '\\', 2
+    $root = $mapping[$parts[0].ToUpperInvariant()]
+    if (-not $root) { return $null }
+    $path = if ($parts.Count -gt 1) { Join-Path $root $parts[1] } else { $root }
+    try {
+        $item = Get-ItemProperty -LiteralPath $path -Name $Name -ErrorAction Stop
+        return $item.$Name
+    } catch {
+        return $null
+    }
+}
+
+function Compare-RdtConditionValues {
+    param([string]$Left, [string]$Right, [string]$Type)
+
+    if ($Type -ieq 'REG_DWORD') {
+        $l = 0
+        $r = 0
+        if ([int]::TryParse($Left, [ref]$l) -and [int]::TryParse($Right, [ref]$r)) {
+            return $l.CompareTo($r)
+        }
+    }
+    return Compare-RdtValues $Left $Right
+}
+
+function Test-RdtExpression {
+    param($Expression, $Variables)
+
+    $type = $Expression.GetAttribute('type')
+    $fields = Get-RdtConditionFields -Expression $Expression
+
+    if ($type -ieq 'SMS_TaskSequence_RegistryConditionExpression') {
+        $keyPath = $fields['keypath']
+        $valueName = $fields['value']
+        $operator = $fields['operator']
+        $expected = if ($fields.ContainsKey('data')) { $fields['data'] } else { '' }
+        $expected = Expand-RdtVariables -Text $expected -Variables $Variables
+        $actual = Get-RdtRegistryValue -KeyPath $keyPath -Name $valueName
+        if ($null -eq $actual) {
+            # A missing value is not equal to anything, including empty.
+            return ($operator.ToLowerInvariant() -eq 'notequals')
+        }
+        $actual = [string]$actual
+        $comparison = Compare-RdtConditionValues -Left $actual -Right $expected -Type $fields['type']
+        switch ($operator.ToLowerInvariant()) {
+            'equals' { return $comparison -eq 0 }
+            'notequals' { return $comparison -ne 0 }
+            'greaterthan' { return $comparison -gt 0 }
+            'lessthan' { return $comparison -lt 0 }
+            'greaterthanorequals' { return $comparison -ge 0 }
+            'lessthanorequals' { return $comparison -le 0 }
+            default { return $false }
+        }
+    }
+
+    $name = $Expression.GetAttribute('variable')
+    $operator = $Expression.GetAttribute('operator')
+    $expected = $Expression.GetAttribute('value')
+    if (-not $name) { $name = $fields['variable'] }
+    if (-not $operator) { $operator = $fields['operator'] }
+    if (-not $expected -and $fields.ContainsKey('value')) { $expected = $fields['value'] }
+
+    $actual = ''
+    if ($name -and $Variables.ContainsKey($name)) {
+        $actual = [string]$Variables[$name]
+    }
+
+    switch ($operator.ToLowerInvariant()) {
+        'equals' { return $actual -ieq $expected }
+        'notequals' { return $actual -ine $expected }
+        'greaterthan' { return (Compare-RdtValues $actual $expected) -gt 0 }
+        'lessthan' { return (Compare-RdtValues $actual $expected) -lt 0 }
+        'greaterthanorequals' { return (Compare-RdtValues $actual $expected) -ge 0 }
+        'lessthanorequals' { return (Compare-RdtValues $actual $expected) -le 0 }
+        default { return $false }
+    }
+}
+
+function Test-RdtConditionItem {
+    param($Item, $Variables)
+
+    $name = $Item.LocalName.ToLowerInvariant()
+    if ($name -eq 'expression') {
+        return [bool](Test-RdtExpression -Expression $Item -Variables $Variables)
+    }
+    if ($name -eq 'operator' -or $name -eq 'or' -or $name -eq 'and') {
+        $type = if ($name -eq 'operator') { $Item.GetAttribute('type') } else { $name }
+        $children = @(Get-RdtChildElements $Item)
+        if ($type -ieq 'or') {
+            foreach ($child in $children) {
+                if (Test-RdtConditionItem -Item $child -Variables $Variables) { return $true }
+            }
+            return $false
+        }
+        if ($type -ieq 'and') {
+            foreach ($child in $children) {
+                if (-not (Test-RdtConditionItem -Item $child -Variables $Variables)) { return $false }
+            }
+            return $true
+        }
+    }
+    # Unknown condition items are false, never silently true.
+    return $false
+}
+
+function Test-RdtCondition {
+    <#
+        Evaluate a TS <condition> in legacy XML v3 format. Direct children are
+        ANDed; <operator type="or|and"> groups nest; expressions carry their
+        fields as attributes (simplified form) or <variable> children (legacy).
+    #>
+    param($Condition, $Variables)
+
+    if ($null -eq $Condition) {
+        return $true
+    }
+
+    foreach ($child in (Get-RdtChildElements $Condition)) {
+        if (-not (Test-RdtConditionItem -Item $child -Variables $Variables)) {
+            return $false
+        }
+    }
+    return $true
+}

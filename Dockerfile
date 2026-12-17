@@ -1,0 +1,63 @@
+# RDT (Rust Deployment Toolkit) - Web UI Server
+# Multi-stage build for minimal production image
+
+# Build stage
+FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7dee820071ab418a86b85 AS builder
+
+WORKDIR /build
+
+# Copy manifests first for better layer caching
+COPY Cargo.toml Cargo.lock ./
+COPY crates/rdt-core/Cargo.toml crates/rdt-core/
+COPY crates/rdt-cli/Cargo.toml crates/rdt-cli/
+COPY crates/rdt-share/Cargo.toml crates/rdt-share/
+COPY crates/rdt-ui/Cargo.toml crates/rdt-ui/
+
+# Copy source code
+COPY crates/ crates/
+
+# Build release binary
+RUN cargo build --locked --release --bin rdt
+
+# Runtime stage
+FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+
+LABEL org.opencontainers.image.source="https://github.com/arumes31/rdt"
+
+# Install runtime dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy binary from build stage
+COPY --from=builder /build/target/release/rdt /usr/local/bin/rdt
+
+# Copy PowerShell engine and web UI assets
+COPY LICENSE /opt/rdt/LICENSE
+COPY powershell/ /opt/rdt/powershell/
+COPY crates/rdt-ui/assets/ /opt/rdt/ui/
+
+# Create non-root user
+RUN groupadd -g 1001 rdt && useradd -r -u 1001 -g rdt -m -d /home/rdt rdt && \
+    mkdir -p /data && \
+    chown -R rdt:rdt /data /opt/rdt
+
+USER rdt
+
+# Environment variables
+# RDT_TOKEN is required: the server refuses a non-loopback bind without it.
+ENV RDT_BIND=0.0.0.0:8080
+
+# Expose web UI port
+EXPOSE 8080
+
+# Health check
+HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
+    CMD bash -c 'exec 3<>/dev/tcp/127.0.0.1/8080' || exit 1
+
+# Set working directory
+WORKDIR /data
+
+# Run the web server
+ENTRYPOINT ["/usr/local/bin/rdt"]
+CMD ["serve", "/data"]
