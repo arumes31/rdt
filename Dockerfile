@@ -20,7 +20,7 @@ COPY crates/ crates/
 RUN cargo build --locked --release --bin rdt
 
 # Runtime stage
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 
 LABEL org.opencontainers.image.source="https://github.com/arumes31/rdt"
 
@@ -38,7 +38,7 @@ COPY powershell/ /opt/rdt/powershell/
 COPY crates/rdt-ui/assets/ /opt/rdt/ui/
 
 # Create non-root user
-RUN groupadd -g 1001 rdt && useradd -r -u 1001 -g rdt -m -d /home/rdt rdt && \
+RUN groupadd -g 1001 rdt && useradd -u 1001 -g rdt -m -d /home/rdt rdt && \
     mkdir -p /data && \
     chown -R rdt:rdt /data /opt/rdt
 

@@ -4,9 +4,9 @@
   <img alt="RDT — Build, simulate and monitor Windows deployments." src=".github/assets/banner-light.svg" width="100%">
 </picture>
 
-**Turn a folder of Windows images, drivers and apps into repeatable PC deployments.**
+**Deploy Windows PCs from one share of images, drivers and apps.**
 
-[Project][home] · [Docs](docs/README.md) · [Demo](#demo) · [Changelog](CHANGELOG.md) · [Discussions][discussions]
+[Quick start](#quick-start) · [Docs](docs/README.md) · [Demo](#demo) · [Changelog](CHANGELOG.md) · [Discussions][discussions]
 
 [![Release][release-badge]][releases] [![CI][ci-badge]][ci] [![MIT][license-badge]](LICENSE) [![GHCR][container-badge]][ghcr] [![Stars][stars-badge]][stars]
 
@@ -14,12 +14,14 @@
 
 <a name="demo"></a>
 <!-- Optional MP4 user-attachments URL goes here after upload through the GitHub editor. -->
+<a href=".github/assets/demo-dark.webp">
 <picture>
   <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset=".github/assets/builder-dark.webp">
   <source media="(prefers-reduced-motion: reduce)" srcset=".github/assets/builder-light.webp">
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/demo-dark.webp">
   <img src=".github/assets/demo-light.webp" width="100%" alt="Open a studio workstation sequence, check its settings, browse applications and follow three PCs through deployment">
 </picture>
+</a>
 
 RDT is a self-hosted toolkit for IT teams that image Windows PCs. A Rust CLI and
 web UI edit the same deployment share. A PowerShell 7 engine runs the steps on
@@ -36,6 +38,8 @@ each target. You can try the editor without connecting a PC.
 </details>
 
 ## Features
+
+Manage per-device rules, preview task steps and build offline media from the same files.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/features-dark.svg">
@@ -86,15 +90,13 @@ docker compose up -d
 ```
 
 Open [127.0.0.1:8080](http://127.0.0.1:8080) and paste the value after `RDT_TOKEN=`.
-A new volume starts empty. Open **Applications** to add your first installer.
+An empty volume shows setup warnings until you add share files. Open **Applications** to add your first installer.
 The [deployment guide](docs/guide.md) covers the templates and files needed to boot a PC.
 
 ## Installation
 
 <details open>
 <summary><strong>Docker (GHCR)</strong></summary>
-
-### Docker (GHCR)
 
 Save this as `docker-compose.yml` next to the `.env` file from Quick start.
 
@@ -231,7 +233,6 @@ Report suspected vulnerabilities [privately](SECURITY.md).
 
 RDT is available under the [MIT License](LICENSE). Bring your own licensed deployment assets.
 
-[home]: https://github.com/arumes31/rdt
 [releases]: https://github.com/arumes31/rdt/releases
 [ci]: https://github.com/arumes31/rdt/actions/workflows/ci.yml
 [stars]: https://github.com/arumes31/rdt/stargazers
