@@ -294,6 +294,24 @@ fn application_step(name: &str, guid: &str) -> Node {
     )
 }
 
+/// No out-of-box drivers: the driver step then only adds the vendor pack of the detected model.
+const NO_DRIVER_PROFILE: &str = "Nothing";
+
+/// Installs what the deployment wizard and the rules chose: the customer
+/// profile, `Applications` and `MandatoryApplications`.
+fn chosen_applications_step() -> Node {
+    step(
+        Some("BDD_InstallApplication"),
+        "Install Applications",
+        &format!("cscript.exe \"{SCRIPTROOT}\\ZTIApplications.wsf\""),
+        vec![var("ApplicationGUID", ""), var("ApplicationSuccessCodes", "0 3010")],
+        None,
+        None,
+        Some(""),
+        &[0, 3010],
+    )
+}
+
 /// Vendor driver/BIOS/firmware update (engine handler `RDTVendorUpdate`).
 /// Disabled; enabling it also needs `VendorUpdate=YES`.
 fn vendor_update_step() -> Node {
@@ -369,6 +387,13 @@ fn capture_tail() -> Vec<Node> {
 /// Build a complete linear sequence. `apps` carries `(display name, guid)`
 /// pairs so step names stay readable in the deployment logs.
 pub fn build(req: &TaskSequenceRequest, apps: &[(String, String)]) -> TaskSequence {
+    build_sequence(req, apps, true)
+}
+
+/// `wizard_steps` adds the driver step without a profile and the step for the
+/// applications chosen at deployment time. Sequences built before those
+/// existed are recognized without them, and gain them when saved.
+fn build_sequence(req: &TaskSequenceRequest, apps: &[(String, String)], wizard_steps: bool) -> TaskSequence {
     let mut nodes = vec![
         gather_step(),
         bios_partition_step(),
@@ -376,8 +401,10 @@ pub fn build(req: &TaskSequenceRequest, apps: &[(String, String)]) -> TaskSequen
         install_step(&req.os_guid),
     ];
 
-    if let Some(profile) = req.driver_profile.as_deref().filter(|p| !p.trim().is_empty()) {
-        nodes.push(drivers_step(profile));
+    match req.driver_profile.as_deref().filter(|p| !p.trim().is_empty()) {
+        Some(profile) => nodes.push(drivers_step(profile)),
+        None if wizard_steps => nodes.push(drivers_step(NO_DRIVER_PROFILE)),
+        None => {}
     }
     if req.offline_updates {
         nodes.push(offline_updates_step());
@@ -391,6 +418,9 @@ pub fn build(req: &TaskSequenceRequest, apps: &[(String, String)]) -> TaskSequen
     }
     for (name, guid) in apps {
         nodes.push(application_step(name, guid));
+    }
+    if wizard_steps {
+        nodes.push(chosen_applications_step());
     }
     nodes.push(vendor_update_step());
     if req.capture {
@@ -453,18 +483,18 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
             }
             "BDD_InjectDrivers" => {
                 let profile = step_var(step, "DriverSelectionProfile").unwrap_or_default();
-                driver_profile = Some(if profile.trim().is_empty() {
-                    "All Drivers".to_string()
-                } else {
-                    profile
-                });
+                driver_profile = match profile.trim() {
+                    "" => Some("All Drivers".to_string()),
+                    NO_DRIVER_PROFILE => None,
+                    _ => Some(profile),
+                };
             }
             "BDD_InstallUpdatesOffline" => offline_updates = true,
             "RDTVendorUpdate" => {}
             "BDD_InstallApplication" => {
                 let guid = step_var(step, "ApplicationGUID")?;
                 if guid.trim().is_empty() {
-                    return None;
+                    continue; // the step for the applications chosen at deployment time
                 }
                 if !seen.insert(crate::share::guid_key(&guid)) {
                     return None;
@@ -502,7 +532,11 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
         online_updates,
         capture,
     };
-    (rdt_core::ts::write(&build(&request, &apps)) == rdt_core::ts::write(ts)).then_some(request)
+    let original = rdt_core::ts::write(ts);
+    [true, false]
+        .into_iter()
+        .any(|wizard_steps| rdt_core::ts::write(&build_sequence(&request, &apps, wizard_steps)) == original)
+        .then_some(request)
 }
 
 /// Human-readable step list for the UI. Unknown steps show their command line
@@ -542,9 +576,11 @@ fn summarize_step(step: &Step, apps: &HashMap<String, String>) -> StepDto {
         "BDD_InstallOS" => ("install-os", "Apply operating system image".into()),
         "BDD_InjectDrivers" => (
             "drivers",
-            step_var(step, "DriverSelectionProfile")
-                .filter(|v| !v.trim().is_empty())
-                .unwrap_or_else(|| "All Drivers".into()),
+            match step_var(step, "DriverSelectionProfile").filter(|v| !v.trim().is_empty()) {
+                Some(profile) if profile == NO_DRIVER_PROFILE => "Vendor driver pack of the detected model".into(),
+                Some(profile) => profile,
+                None => "All Drivers".into(),
+            },
         ),
         "BDD_InstallUpdatesOffline" => (
             "updates-offline",
@@ -554,10 +590,13 @@ fn summarize_step(step: &Step, apps: &HashMap<String, String>) -> StepDto {
         ),
         "BDD_InstallApplication" => {
             let guid = step_var(step, "ApplicationGUID").unwrap_or_default();
-            let name = apps
-                .get(&normalize_guid(&guid))
-                .cloned()
-                .unwrap_or_else(|| guid.clone());
+            let name = match guid.trim() {
+                "" => "Applications chosen in the deployment wizard".to_string(),
+                _ => apps
+                    .get(&normalize_guid(&guid))
+                    .cloned()
+                    .unwrap_or_else(|| guid.clone()),
+            };
             ("application", name)
         }
         "SMS_TaskSequence_RebootAction" => ("reboot", "Restart computer".into()),
@@ -627,6 +666,32 @@ mod tests {
             _ => None,
         });
         assert!(vendor.expect("vendor update step").disable);
+    }
+
+    #[test]
+    fn every_sequence_installs_drivers_and_the_wizard_choices() {
+        let plain = TaskSequenceRequest {
+            applications: Vec::new(),
+            driver_profile: None,
+            ..request()
+        };
+        let ts = build(&plain, &[]);
+        let has = |kind: &str, variable: &str, value: &str| {
+            ts.nodes.iter().any(|n| match n {
+                Node::Step(s) => {
+                    s.step_type.as_deref() == Some(kind) && step_var(s, variable).as_deref() == Some(value)
+                }
+                _ => false,
+            })
+        };
+        assert!(has("BDD_InjectDrivers", "DriverSelectionProfile", "Nothing"));
+        assert!(has("BDD_InstallApplication", "ApplicationGUID", ""));
+        let recovered = analyze(&parse(&write(&ts)).unwrap()).expect("still editable");
+        assert!(recovered.driver_profile.is_none() && recovered.applications.is_empty());
+
+        // A sequence from before these steps existed stays editable.
+        let old = build_sequence(&plain, &[], false);
+        assert!(analyze(&parse(&write(&old)).unwrap()).is_some());
     }
 
     #[test]

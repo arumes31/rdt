@@ -91,9 +91,14 @@ function Invoke-RdtInstallApplication {
     }
     # Like ZTIApplications, one failure does not stop the others; the step fails at the end.
     $failed = 0
+    # An application that has its own step and is also chosen in the wizard or a profile runs once.
+    $installed = @(Get-RdtListVariable $Context.Variables 'InstalledApplications')
     foreach ($guid in $plan.Queue) {
-        if ((Install-RdtApplication -Guid $guid -Context $Context) -ne 0) { $failed++ }
+        if ($installed -contains $guid) {
+            Write-RdtLog -Message "install application: $guid is already installed, skipped" -Path $Context.LogPath
+        } elseif ((Install-RdtApplication -Guid $guid -Context $Context) -ne 0) { $failed++ } else { $installed += $guid }
     }
+    Set-RdtListVariable $Context.Variables 'InstalledApplications' $installed
     if ($failed) { return 1 }
     return 0
 }

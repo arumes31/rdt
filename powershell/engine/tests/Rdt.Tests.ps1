@@ -2164,6 +2164,7 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     Assert-Equal 'Nic,Audio' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'P'; DriverGroup001 = 'Win11' }) @()) 'profile plus DriverGroup (subfolders)'
     Assert-Equal 'Nic' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'P'; DriverGroup001 = 'Win11'; SkipGroupSubFolders = 'YES' }) @()) 'SkipGroupSubFolders'
     Assert-Equal 'Audio' (& $names ($sel + @{ DriverSelectionProfile = 'P'; DriverGroup001 = 'Win11\Lenovo' }) @('HDAUDIO\FUNC_01')) 'Auto within the group'
+    Assert-Equal '' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'Nothing' }) @()) 'Nothing: no out-of-box driver, only the vendor pack'
     Assert-Contains ((& $mod { param($v) Get-RdtDriverPlan $v -HardwareIds @('HDAUDIO\FUNC_01') } $sel).Notes -join '|') 'Audio matches HDAUDIO\FUNC_01' 'the log says what matched'
     Assert-Equal $packDir $plan.Sources[1] 'pack folder of the machine type'
     $drvLog = Join-Path $temp 'drivers-pack.log'
@@ -2191,6 +2192,15 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
   <application guid="{OFF}" enable="False"><CommandLine>off.cmd</CommandLine></application>
 </applications>
 '@
+    $onceShare = Join-Path $temp 'once-share'
+    Write-TestFile (Join-Path $onceShare 'Control\Applications.xml') '<applications><application guid="{C}"><CommandLine>c.cmd</CommandLine></application></applications>'
+    $onceContext = @{ Variables = @{ DEPLOYROOT = $onceShare; Applications001 = '{C}' }; Simulate = $true; LogPath = (Join-Path $temp 'once.log') }
+    Assert-Equal 0 (& $mod { param($c) Invoke-RdtInstallApplication -Context $c } $onceContext) 'chosen application installs'
+    Assert-Equal '{C}' $onceContext.Variables['InstalledApplications001'] 'the installed application is remembered'
+    Assert-Equal 0 (& $mod { param($c) Invoke-RdtInstallApplication -Context $c } $onceContext) 'a second application step succeeds'
+    $onceLog = Get-Content -LiteralPath $onceContext.LogPath -Raw
+    Assert-Equal 1 ([regex]::Matches($onceLog, 'install application: c\.cmd')).Count 'an application chosen twice runs once'
+    Assert-Contains $onceLog '{C} is already installed' 'the log says why it was skipped'
     $q = & $mod { param($c) Get-RdtApplicationQueue -Variables @{ MandatoryApplications001 = '{C}'; Applications001 = '{A}'; Applications002 = '{BUNDLE}'; Applications003 = '{GONE}' } -Catalog $c } $catalog
     Assert-Equal '{C},{B},{A},{BUNDLE}' ($q.Queue -join ',') 'mandatory first, dependencies before dependents, no repeats or cycles'
     Assert-Equal 2 $q.Skipped.Count 'disabled and unknown applications are skipped'
