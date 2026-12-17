@@ -2,12 +2,16 @@ name: Assets
 on:
   workflow_dispatch:
   pull_request:
-    paths: ['scripts/**', 'crates/rdt-ui/assets/**', '.github/assets/**', '.github/workflows/assets.yml']
+    paths: ['scripts/**', 'crates/rdt-ui/**', '.github/assets/**', '.github/workflows/assets.yml', 'README.md']
 permissions:
   contents: read
+concurrency:
+  group: assets-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   regenerate:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -18,9 +22,12 @@ jobs:
       - run: rustup toolchain install 1.99.1 --profile minimal && cargo +1.99.1 build --locked --bin rdt
       - run: npm ci --prefix scripts && node scripts/node_modules/playwright/cli.js install chromium --only-shell --with-deps
       - run: node scripts/art.mjs && node scripts/demo.mjs
+      - run: python3 scripts/check-docs.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: readme-media
+          retention-days: 7
+          if-no-files-found: error
           path: |
             .github/assets
             .github/social-preview.png

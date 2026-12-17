@@ -2,19 +2,31 @@ name: Release
 on:
   push:
     tags: ['v*.*.*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing stable version tag to publish or verify
+        required: true
+        type: string
 permissions:
-  contents: write
+  contents: read
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 jobs:
   publish:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
-      - name: Publish changelog entry and linked changes
+      - name: Publish or verify the tagged changelog
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          awk -v version="${GITHUB_REF_NAME#v}" '/^## /{show=($2=="["version"]");next} show' CHANGELOG.md > notes.md
-          test -s notes.md
-          gh release create "$GITHUB_REF_NAME" --verify-tag --title "RDT $GITHUB_REF_NAME" --notes-file notes.md --generate-notes
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: bash scripts/release.sh "$TAG"

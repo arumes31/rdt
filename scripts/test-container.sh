@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-export RDT_TOKEN="$(openssl rand -hex 32)"
+RDT_TOKEN="$(openssl rand -hex 32)"
+export RDT_TOKEN
 id=$(docker run -d -e RDT_TOKEN -p 127.0.0.1::8080 "$1")
 trap 'docker rm -f "$id" >/dev/null' EXIT
 base="http://$(docker port "$id" 8080/tcp)"
