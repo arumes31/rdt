@@ -194,6 +194,20 @@ Environment variables: `RDT_TOKEN` enables bearer-token auth, `RDT_READ_ONLY=1`
 mounts the share read-only. The UI is a single embedded HTML/JS/CSS bundle —
 no Node build step, no CDN.
 
+### Import an operating system from an ISO
+
+**Operating Systems > Import from ISO** lists the ISO files in `<share>\ISO` on the server, or in the folder
+`RDT_ISO_DIR` names. The import copies `sources\install.wim` (or `install.esd`) into
+`Operating Systems\<folder>`, reads the editions from the image and registers the ones you tick. This works for
+every Windows setup ISO, client and server; an ISO without that file is refused. Split images (`install.swm`)
+and ARM64 editions are not supported. The server needs 7-Zip to read ISO files: `7z` on the `PATH`, the default
+Windows install folder, or `RDT_7Z`. The container image includes it.
+
+### Watch deployments
+
+The Monitoring page refreshes every three seconds and shows, for each PC, the running step, a progress bar and
+the event log. PCs report when `EventService=http://<server>:<port>` is set in `CustomSettings.ini`.
+
 ### winget applications
 
 The Applications page searches the public winget catalog. **Refresh catalog**
@@ -291,6 +305,14 @@ the web UI ("New customer profile") or by posting `dependencies` to `/api/applic
 The Windows Update step repeats until no update is left. It stops after 8 rounds with a warning, so an update
 that never settles cannot keep a PC restarting. The task sequence needs the "Install updates from Windows Update"
 option, which is on by default for new sequences.
+
+### What stays on the PC
+
+Nothing from the deployment. When the task sequence has finished, the engine removes `MININT`, the secrets and
+the automatic sign-in, and a one-time task then deletes the `RDT` folder (engine, PowerShell, state),
+`SetupComplete.cmd`, `LTIBootstrap.vbs` and the RDT scheduled tasks, and finally itself. The logs go too; set
+`KeepDeploymentLogs=YES` to keep them in `%WINDIR%\Temp\DeploymentLogs`. A failed deployment keeps everything
+for troubleshooting.
 
 ### Progress screen
 

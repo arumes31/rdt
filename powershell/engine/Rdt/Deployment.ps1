@@ -520,18 +520,68 @@ function Get-RdtFinishCommand {
     }
 }
 
+function Get-RdtCleanupScript {
+    <#
+        Windows PowerShell script that removes what the deployment left on the
+        PC. It runs as its own task after the engine has ended, because the
+        engine and its pwsh run from <root>\RDT and cannot delete themselves.
+        -RemoveBootstrap also deletes LTIBootstrap.vbs: only safe once the
+        answer file's first-logon command has run (a user has signed in).
+    #>
+    param([Parameter(Mandatory)][string]$TargetRoot, [switch]$RemoveBootstrap)
+    $root = $TargetRoot.TrimEnd('\')
+    $files = @("$root\Windows\Setup\Scripts\SetupComplete.cmd"; if ($RemoveBootstrap) { "$root\LTIBootstrap.vbs" })
+    @"
+`$ErrorActionPreference = 'SilentlyContinue'
+foreach (`$try in 1..12) {
+    Remove-Item -LiteralPath '$root\RDT' -Recurse -Force
+    if (-not (Test-Path -LiteralPath '$root\RDT')) { break }
+    Start-Sleep -Seconds 5
+}
+Remove-Item -LiteralPath $(($files | ForEach-Object { "'$_'" }) -join ', ') -Force
+Unregister-ScheduledTask -TaskName 'RDT Deployment Progress' -Confirm:`$false
+Unregister-ScheduledTask -TaskPath '\RDT\' -TaskName 'Resume' -Confirm:`$false
+`$service = New-Object -ComObject Schedule.Service; `$service.Connect()
+try { `$service.GetFolder('\').DeleteFolder('RDT', 0) } catch { }
+Unregister-ScheduledTask -TaskName 'RDT Cleanup' -Confirm:`$false
+"@
+}
+
+function Register-RdtCleanup {
+    <# Runs Get-RdtCleanupScript as SYSTEM in 20 seconds; a PC that shuts down first runs it at the next start. #>
+    param([Parameter(Mandatory)][string]$TargetRoot)
+    try {
+        # A desktop exists once a user has signed in: then the first-logon command is done.
+        $signedIn = [bool](Get-Process -Name explorer -ErrorAction SilentlyContinue)
+        $script = Get-RdtCleanupScript -TargetRoot $TargetRoot -RemoveBootstrap:$signedIn
+        $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
+        $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
+        $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(20)
+        $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        Register-ScheduledTask -TaskName 'RDT Cleanup' -Action $action -Trigger $trigger -Settings $settings `
+            -Principal (New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -RunLevel Highest) -Force -ErrorAction Stop | Out-Null
+    } catch {
+        Write-Host "RDT: cleanup task not registered: $($_.Exception.Message)"
+    }
+}
+
 function Complete-RdtDeployment {
     <#
-        LTICleanup at the end of a successful deployment in the new OS: keep
-        the logs in %WINDIR%\Temp\DeploymentLogs, remove the local MININT
-        folder, then apply FinishAction. Returns the kept log path.
+        LTICleanup at the end of a successful deployment in the new OS: remove
+        the local MININT folder, the secrets and the autologon, schedule the
+        removal of the RDT folder, scripts and tasks, then apply FinishAction.
+        The logs are removed with the rest; KeepDeploymentLogs=YES keeps them
+        in %WINDIR%\Temp\DeploymentLogs. Returns the kept log path, or ''.
     #>
     param([Parameter(Mandatory)][string]$LogPath, $Variables = @{}, [string]$TargetRoot = $env:SystemDrive)
     $kept = Join-Path $env:windir 'Temp\DeploymentLogs'
-    New-Item -ItemType Directory -Path $kept -Force | Out-Null
+    $keep = Test-RdtYes $Variables 'KeepDeploymentLogs'
     $logDir = Split-Path -Parent $LogPath
     # The kept logs get neither the state (encrypted secrets) nor its key.
-    if (Test-Path -LiteralPath $logDir) { Copy-Item -Path (Join-Path $logDir '*') -Destination $kept -Recurse -Force -Exclude 'rdt.key*', 'RDT-state.json' }
+    if ($keep -and (Test-Path -LiteralPath $logDir)) {
+        New-Item -ItemType Directory -Path $kept -Force | Out-Null
+        Copy-Item -Path (Join-Path $logDir '*') -Destination $kept -Recurse -Force -Exclude 'rdt.key*', 'RDT-state.json'
+    }
     Remove-RdtStateSecrets -Dirs @($logDir, (Get-RdtHandoffPaths -TargetRoot $TargetRoot).StateDir)
     Remove-Item -LiteralPath "$($TargetRoot.TrimEnd('\'))\MININT" -Recurse -Force -ErrorAction SilentlyContinue
     Clear-RdtUnattendSecrets -TargetRoot $TargetRoot
@@ -543,8 +593,9 @@ function Complete-RdtDeployment {
     Set-Content -LiteralPath "$($TargetRoot.TrimEnd('\'))\LTIBootstrap.vbs" -Encoding ascii `
         -Value 'CreateObject("Scripting.FileSystemObject").DeleteFile WScript.ScriptFullName' -ErrorAction SilentlyContinue
     $finish = Get-RdtFinishCommand -FinishAction ([string](Get-RdtVariable $Variables 'FinishAction'))
+    Register-RdtCleanup -TargetRoot $TargetRoot
     if ($finish) { & shutdown.exe @finish }
-    Join-Path $kept (Split-Path -Leaf $LogPath)
+    if ($keep) { Join-Path $kept (Split-Path -Leaf $LogPath) } else { '' }
 }
 
 function Resume-RdtDeployment {

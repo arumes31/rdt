@@ -197,6 +197,8 @@ cargo run --release --locked --bin rdt -- serve ./share
 | `RDT_BIND` | `127.0.0.1:8080` | No | The container listens on `0.0.0.0:8080` internally. |
 | `RDT_TOKEN` | Unset | Outside loopback | Bearer token for the API. Required in Docker. |
 | `RDT_READ_ONLY` | `0` | No | Set to `1` to prevent share edits. |
+| `RDT_ISO_DIR` | `<share>/ISO` | No | Folder with the Windows ISO files that **Import from ISO** offers. |
+| `RDT_7Z` | `7z` on the `PATH` | No | 7-Zip program used to read ISO files. |
 
 Progress reports accept unauthenticated events. Keep the port local or restrict access to a trusted network.
 Read the [security policy](SECURITY.md) before sharing access.

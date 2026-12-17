@@ -133,7 +133,8 @@ try {
     if ([int]$result.ExitCode -ne 0) { Wait-RdtFailure -Log $result.LogPath }
     elseif ($StatePath -and -not $Simulate -and (Get-RdtCurrentPhase) -eq 'FullOS') {
         Stop-RdtProgressTask
-        Write-Host ("RDT: deployment complete, logs in {0}" -f (Complete-RdtDeployment -LogPath $result.LogPath -Variables $result.Variables))
+        $keptLog = Complete-RdtDeployment -LogPath $result.LogPath -Variables $result.Variables
+        Write-Host $(if ($keptLog) { "RDT: deployment complete, logs in $keptLog" } else { 'RDT: deployment complete, cleaning up' })
     }
     exit ([int]$result.ExitCode)
 } catch {

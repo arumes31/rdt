@@ -468,6 +468,36 @@ fn winget_install_extracts_index_from_msix() {
 }
 
 #[tokio::test]
+async fn os_import_lists_isos_and_only_takes_listed_ones() {
+    let dir = temp_share();
+    std::fs::create_dir_all(dir.path().join("ISO")).unwrap();
+    std::fs::write(dir.path().join("ISO").join("Win11.iso"), b"not an iso").unwrap();
+    std::fs::write(dir.path().join("secret.iso"), b"outside the ISO folder").unwrap();
+    let mut app = app(dir.path());
+
+    let res = request(&mut app, empty_request("GET", "/api/os-import")).await;
+    let sources: serde_json::Value = json_body(res).await;
+    assert_eq!(sources["isos"][0]["name"], "Win11.iso");
+    assert_eq!(sources["isos"].as_array().unwrap().len(), 1);
+
+    let post = |iso: &str, folder: &str| {
+        json_request(
+            "POST",
+            "/api/os-import",
+            &serde_json::json!({"iso": iso, "folder": folder}),
+        )
+    };
+    let res = request(&mut app, post("..\\secret.iso", "W11")).await;
+    assert_eq!(res.status(), 404, "a path outside the ISO folder is not found");
+    let res = request(&mut app, post("Win11.iso", "..\\Control")).await;
+    assert_eq!(res.status(), 400, "the folder is one path component");
+    // Not a real ISO (or no 7-Zip on this machine): refused, and no half-made folder stays behind.
+    let res = request(&mut app, post("Win11.iso", "W11")).await;
+    assert_eq!(res.status(), 400);
+    assert!(!dir.path().join("Operating Systems").join("W11").exists());
+}
+
+#[tokio::test]
 async fn customer_profile_is_an_application_with_dependencies() {
     let dir = temp_share();
     std::fs::create_dir_all(dir.path().join("Control")).unwrap();
