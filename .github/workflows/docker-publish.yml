@@ -119,24 +119,11 @@ jobs:
         with:
           pattern: digest-*
           merge-multiple: true
-      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        id: meta
-        with:
-          images: ${{ env.IMAGE }}
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=edge,branch=main
-            type=sha
-          flavor: latest=auto
-      - name: Publish multi-platform index
+      - name: Assemble candidate index
         id: index
-        env:
-          TAGS: ${{ steps.meta.outputs.tags }}
         run: |
-          args=()
-          while read -r tag; do args+=(-t "$tag"); done <<< "$TAGS"
-          docker buildx imagetools create "${args[@]}" --metadata-file index.json "$(cat digest-amd64.txt)" "$(cat digest-arm64.txt)"
+          docker buildx imagetools create -t "$IMAGE:candidate-$GITHUB_SHA" --metadata-file index.json \
+            "$(cat digest-amd64.txt)" "$(cat digest-arm64.txt)"
           echo "digest=$(jq -er '."containerimage.descriptor".digest' index.json)" >> "$GITHUB_OUTPUT"
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -157,3 +144,38 @@ jobs:
         env:
           DIGEST: ${{ needs.manifest.outputs.digest }}
         run: bash scripts/verify-image.sh "$IMAGE@$DIGEST" "$GITHUB_SHA"
+
+  promote:
+    needs: [manifest, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        id: meta
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=edge,branch=main
+            type=sha
+          flavor: latest=auto
+      - name: Tag only the attested and tested index
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ needs.manifest.outputs.digest }}
+        run: |
+          args=()
+          while read -r tag; do args+=(-t "$tag"); done <<< "$TAGS"
+          docker buildx imagetools create "${args[@]}" --metadata-file promoted.json "$IMAGE@$DIGEST"
+          test "$(jq -er '."containerimage.descriptor".digest' promoted.json)" = "$DIGEST"
+          echo "Verified image: $IMAGE@$DIGEST" >> "$GITHUB_STEP_SUMMARY"

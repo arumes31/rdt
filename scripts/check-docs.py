@@ -12,9 +12,9 @@ for name in sorted(tracked):
     if path.suffix == ".md":
         text = path.read_text(encoding="utf-8")
         prose = re.sub(r"^```.*?^```", "", text, flags=re.MULTILINE | re.DOTALL)
-        links = re.findall(r'\]\(([^) ]+)|(?:href|src|srcset)="([^"]+)"|^\[[^]]+\]: (\S+)', prose, re.M)
+        links = re.findall(r'\]\((<[^>\n]+>|[^) ]+)|(?:href|src|srcset)="([^"]+)"|^\[[^]]+\]: (<[^>\n]+>|\S+)', prose, re.M)
         for parts in links:
-            url = urlsplit("".join(parts))
+            url = urlsplit("".join(parts).removeprefix("<").removesuffix(">"))
             if url.scheme or url.netloc or not url.path:
                 continue
             target = (path.parent / unquote(url.path)).resolve().relative_to(Path.cwd())

@@ -36,8 +36,9 @@ directory for additional compatibility tests. Keep that directory outside Git.
 - **Container** runs native amd64 and arm64 tests and critical vulnerability
   scans on pull requests. Pushes to main and manual runs on main publish
   `edge` and a commit tag. Version tags publish stable images. Each published
-  digest gets a provenance attestation and anonymous tests on both platforms.
-  To roll back, set the Compose image to a previously verified version or digest.
+  candidate gets a provenance attestation and anonymous tests on both platforms
+  before promotion. To roll back, copy the verified image reference including
+  its digest from the earlier promotion summary into the Compose image field.
 - **Release** reads the changelog from a pushed `vX.Y.Z` tag. To recover
   from an interrupted run, start Release from main with that existing tag.
   It preserves published releases and stops if a draft needs review.

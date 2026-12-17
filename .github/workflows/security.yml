@@ -52,6 +52,7 @@ jobs:
           node-version: 24
       - run: npm audit --prefix scripts --audit-level=moderate
       - name: Scan Rust dependencies
+        if: "!cancelled()"
         run: |
           docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -w /src \
             aquasec/trivy@sha256:62b1e65e8869bc4b4c6aa4fa2b21595256c7c2f6018a9d9ad61caf87187c1969 \
@@ -69,10 +70,17 @@ jobs:
         with:
           persist-credentials: false
       - name: Check public platforms and API
-        run: bash scripts/verify-image.sh ghcr.io/arumes31/rdt:${{ matrix.tag }}
+        id: verified
+        env:
+          IMAGE: ghcr.io/arumes31/rdt
+          TAG: ${{ matrix.tag }}
+        run: |
+          digest=$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{json .Manifest}}' | jq -er .digest)
+          bash scripts/verify-image.sh "$IMAGE@$digest"
+          echo "image=$IMAGE@$digest" >> "$GITHUB_OUTPUT"
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
-          image-ref: ghcr.io/arumes31/rdt:${{ matrix.tag }}
+          image-ref: ${{ steps.verified.outputs.image }}
           severity: CRITICAL
           scanners: vuln
           exit-code: '1'
