@@ -2263,6 +2263,11 @@ SkipWizard=YES
     Assert-True (($wgCodes -contains [int]0x8A150061) -and ($wgCodes -contains [int]0x8A15002B)) 'winget already-installed codes count as success'
 
     Write-Host "`n-- Monitoring --"
+    $position = & $mod {
+        [xml]$sequence = '<sequence><group><step/><step/></group><group><step/></group></sequence>'
+        Get-RdtStepPosition -Step $sequence.SelectSingleNode('//group[2]/step')
+    }
+    Assert-Equal 3 $position 'monitoring counts earlier groups after resume'
     $monVars = @{ EventService = 'http://rdt:8080/'; OSDComputerName = 'PC 1' }
     $monUri = & $mod { param($v) Get-RdtMonitorUri -Variables $v -MessageId 41001 -StepName 'Apply' -CurrentStep 3 -TotalSteps 12 } $monVars
     Assert-Contains $monUri 'http://rdt:8080/MDTMonitorEvent/PostEvent?uniqueID=%7B' 'events go to EventService with a deployment GUID'

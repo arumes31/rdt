@@ -535,7 +535,8 @@ function Invoke-RdtStep {
     }
 
     $type = $Step.GetAttribute('type')
-    $Context.StepNumber = [int]$Context.StepNumber + 1
+    # Use document order so resumed monitoring includes earlier phases.
+    $Context.StepNumber = Get-RdtStepPosition -Step $Step
     Write-RdtProgress -Context $Context -Key $Key -Status running
     Send-RdtMonitorEvent -Context $Context -MessageId 41001 -Message "Running step $name" -StepName $name
     $successCodes = @(0, 3010)
@@ -805,6 +806,7 @@ function Invoke-RdtTaskSequence {
     if ($context.ExitCode -ne 0) {
         Send-RdtMonitorEvent -Context $context -MessageId 41014 -Severity 3 -Message "Deployment failed, exit $($context.ExitCode)"
     } elseif (-not $context.RebootRequired) {
+        $context.StepNumber = $context.TotalSteps
         Send-RdtMonitorEvent -Context $context -MessageId 41015 -Message 'Deployment completed successfully'
     }
 
@@ -814,6 +816,11 @@ function Invoke-RdtTaskSequence {
         Completed      = @($completed)
         Variables      = $vars
     }
+}
+
+function Get-RdtStepPosition {
+    param([System.Xml.XmlElement]$Step)
+    return 1 + $Step.SelectNodes('preceding::step').Count
 }
 
 function Get-RdtCurrentPhase {

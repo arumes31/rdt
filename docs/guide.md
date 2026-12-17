@@ -198,8 +198,7 @@ no Node build step, no CDN.
 
 The Applications page searches the public winget catalog. **Refresh catalog**
 downloads `https://cdn.winget.microsoft.com/cache/source2.msix` and caches its
-SQLite index in `Control\Winget\index.db` (download time and URL in
-`source.json`). Search matches id, name, publisher and moniker (max 100 hits).
+SQLite index in `Control\Winget\index.db` together with the download time and URL. Search matches id, name, publisher and moniker (max 100 hits).
 **Add selected** creates normal entries in `Control\Applications.xml` with the
 command line `winget install --id <Id> --exact --source winget --silent --scope machine
 --accept-package-agreements --accept-source-agreements --disable-interactivity`

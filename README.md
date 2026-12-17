@@ -235,7 +235,7 @@ RDT is available under the [MIT License](LICENSE). Bring your own licensed deplo
 
 [releases]: https://github.com/arumes31/rdt/releases
 [ci]: https://github.com/arumes31/rdt/actions/workflows/ci.yml
-[stars]: https://github.com/arumes31/rdt/stargazers
+[stars]: https://github.com/arumes31/rdt
 [ghcr]: https://github.com/arumes31/rdt/pkgs/container/rdt
 [issues]: https://github.com/arumes31/rdt/issues/new/choose
 [first]: https://github.com/arumes31/rdt/issues?q=is%3Aissue%20is%3Aopen%20label%3A%22good%20first%20issue%22

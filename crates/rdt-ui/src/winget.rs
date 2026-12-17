@@ -4,7 +4,7 @@
 //! `Public/index.db` is an SQLite database (schema 2.x): one `packages` row per
 //! package with `id`, `name`, `moniker` and `latest_version`, plus
 //! `norm_publishers2(norm_publisher, package)`. The extracted database is cached
-//! in `Control\Winget\index.db` next to `source.json`.
+//! in `Control\Winget\index.db` together with its refresh metadata.
 
 use std::fs;
 use std::io::{self, Cursor, Read};
@@ -89,26 +89,50 @@ pub fn install(share_root: &Path, msix: &[u8], source_url: &str) -> Result<Catal
     let mut entry = archive
         .by_name("Public/index.db")
         .map_err(|e| format!("source package has no Public/index.db: {e}"))?;
-    let tmp = dir.join("index.db.tmp");
-    let mut out = fs::File::create(&tmp).map_err(|e| e.to_string())?;
-    io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
-    drop(out);
-    let packages = count(&tmp)?;
-    fs::rename(&tmp, dir.join(INDEX)).map_err(|e| e.to_string())?;
-    let info = CatalogInfo {
-        source_url: source_url.to_string(),
-        downloaded: SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0),
-        packages,
-    };
-    let json = serde_json::to_vec_pretty(&info).map_err(|e| e.to_string())?;
-    crate::share::write_atomic(&dir.join(META), &json).map_err(|e| e.to_string())?;
-    Ok(info)
+    let tmp = dir.join(format!("index-{}.tmp", uuid::Uuid::new_v4()));
+    let result = (|| {
+        let mut out = fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+        drop(out);
+        let packages = count(&tmp)?;
+        let info = CatalogInfo {
+            source_url: source_url.to_string(),
+            downloaded: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+            packages,
+        };
+        let json = serde_json::to_string(&info).map_err(|e| e.to_string())?;
+        record_info(&tmp, &json).map_err(|e| format!("winget metadata: {e}"))?;
+        fs::rename(&tmp, dir.join(INDEX)).map_err(|e| e.to_string())?;
+        Ok(info)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
+    }
+    result
+}
+
+// Commit the metadata in the staged DB so one rename publishes the entire cache.
+fn record_info(path: &Path, json: &str) -> rusqlite::Result<()> {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+    db.pragma_update(None, "trusted_schema", false)?;
+    db.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()))?;
+    db.execute("CREATE TABLE rdt_catalog_info(metadata TEXT NOT NULL)", [])?;
+    db.execute("INSERT INTO rdt_catalog_info VALUES (?1)", [json])?;
+    db.close().map_err(|(_, e)| e)
 }
 
 pub fn info(share_root: &Path) -> Option<CatalogInfo> {
+    let db = index(share_root).ok()?;
+    if db.table_exists(None, "rdt_catalog_info").ok()? {
+        let json: String = db
+            .query_row("SELECT metadata FROM rdt_catalog_info", [], |row| row.get(0))
+            .ok()?;
+        return serde_json::from_str(&json).ok();
+    }
+    // Older downloads stored the info in a separate JSON file.
     let bytes = fs::read(dir(share_root).join(META)).ok()?;
     serde_json::from_slice(&bytes).ok()
 }

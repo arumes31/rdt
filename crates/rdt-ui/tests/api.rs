@@ -150,6 +150,28 @@ async fn task_sequence_create_and_xml() {
     let detail: serde_json::Value = json_body(res).await;
     assert_eq!(detail["id"], id);
 
+    assert_eq!(detail["editable"], true);
+    let custom = detail["xml"]
+        .as_str()
+        .unwrap()
+        .replacen("<sequence ", "<sequence extension=\"keep\" ", 1);
+    let path = format!("/api/task-sequences/{id}");
+    let res = request(
+        &mut app,
+        json_request("PUT", &format!("{path}/xml"), &serde_json::json!({"xml": custom})),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let detail: serde_json::Value = json_body(res).await;
+    assert_eq!(detail["editable"], false);
+    assert!(detail["request"].is_null());
+    let res = request(&mut app, json_request("PUT", &path, &ts_input)).await;
+    assert_eq!(res.status(), 409);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("Control").join(&id).join("TS.xml")).unwrap(),
+        custom
+    );
+
     // Save raw XML
     let xml_input = serde_json::json!({ "xml": "<sequence name=\"Custom\" description=\"d\"><step name=\"s\" action=\"cmd.exe\" /></sequence>" });
     let res = request(
@@ -436,6 +458,9 @@ fn winget_install_extracts_index_from_msix() {
     zip.finish().unwrap();
     let info = rdt_ui::winget::install(dir.path(), msix.get_ref(), "test://source2.msix").unwrap();
     assert_eq!(info.packages, 3);
+    std::fs::write(dir.path().join("Control/Winget/source.json"), b"stale").unwrap();
+    assert!(rdt_ui::winget::install(dir.path(), b"broken", "test://bad").is_err());
+    assert_eq!(rdt_ui::winget::info(dir.path()).unwrap().packages, 3);
     assert_eq!(
         rdt_ui::winget::info(dir.path()).unwrap().source_url,
         "test://source2.msix"

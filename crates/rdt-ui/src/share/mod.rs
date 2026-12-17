@@ -23,6 +23,7 @@ mod applications;
 mod catalog;
 mod machines;
 mod task_sequences;
+mod transaction;
 
 const APPLICATIONS: &str = "Applications";
 const MACHINES: &str = "Machines.xml";
@@ -57,7 +58,7 @@ impl From<io::Error> for Error {
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// An legacy deployment share rooted at a local directory.
+/// A legacy deployment share rooted at a local directory.
 #[derive(Debug, Clone)]
 pub struct Share {
     root: PathBuf,
@@ -277,7 +278,7 @@ fn new_guid() -> String {
     format!("{{{}}}", Uuid::new_v4().to_string().to_uppercase())
 }
 
-fn guid_key(value: &str) -> String {
+pub(crate) fn guid_key(value: &str) -> String {
     value.trim().trim_matches(['{', '}']).to_ascii_uppercase()
 }
 
@@ -357,8 +358,7 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent directory"))?;
     fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(".{}.tmp", Uuid::new_v4()));
-    fs::write(&tmp, data)?;
-    match fs::rename(&tmp, path) {
+    match fs::write(&tmp, data).and_then(|_| fs::rename(&tmp, path)) {
         Ok(()) => Ok(()),
         Err(e) => {
             let _ = fs::remove_file(&tmp);

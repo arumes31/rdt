@@ -426,6 +426,8 @@ fn step_var(step: &Step, name: &str) -> Option<String> {
 pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
     let mut os_guid = String::new();
     let mut applications = Vec::new();
+    let mut apps = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let mut driver_profile = None;
     let mut offline_updates = false;
     let mut online_updates = false;
@@ -464,6 +466,10 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
                 if guid.trim().is_empty() {
                     return None;
                 }
+                if !seen.insert(crate::share::guid_key(&guid)) {
+                    return None;
+                }
+                apps.push((step.name.strip_prefix("Install ")?.to_owned(), guid.clone()));
                 applications.push(guid);
             }
             _ if action.contains("ztiwindowsupdate.wsf") => online_updates = true,
@@ -485,7 +491,7 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
             .map(|v| v.value.clone())?;
     }
 
-    Some(TaskSequenceRequest {
+    let request = TaskSequenceRequest {
         name: ts.name.clone(),
         id: String::new(),
         description: ts.description.clone(),
@@ -495,7 +501,8 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
         offline_updates,
         online_updates,
         capture,
-    })
+    };
+    (rdt_core::ts::write(&build(&request, &apps)) == rdt_core::ts::write(ts)).then_some(request)
 }
 
 /// Human-readable step list for the UI. Unknown steps show their command line
@@ -620,6 +627,18 @@ mod tests {
             _ => None,
         });
         assert!(vendor.expect("vendor update step").disable);
+    }
+
+    #[test]
+    fn rejects_unrepresentable_changes() {
+        let mut ts = build(&request(), &[]);
+        let Node::Step(install) = &mut ts.nodes[3] else {
+            panic!()
+        };
+        install.disable = true;
+        assert!(analyze(&ts).is_none());
+        let apps = [("Editor".into(), "{APP1}".into()), ("Editor".into(), "app1".into())];
+        assert!(analyze(&build(&request(), &apps)).is_none());
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Task sequences (`Control\\TaskSequences.xml` and `Control\\<ID>\\TS.xml`).
 
+use super::transaction::with_change;
 use super::*;
 
 impl Share {
@@ -7,7 +8,7 @@ impl Share {
     /// to `Control\<id>\Unattend.xml`, when creating a task
     /// sequence; ZTIConfigure fills it in at deploy time. Skipped when the
     /// share has no template or the task sequence already has an answer file.
-    fn seed_unattend(&self, id: &str, os_guid: &str) -> Result<()> {
+    fn answer_template(&self, dest: &Path, os_guid: &str) -> Result<Option<String>> {
         let platform = self
             .operating_systems()?
             .into_iter()
@@ -16,15 +17,10 @@ impl Share {
             .filter(|p| p == "x86")
             .unwrap_or_else(|| "x64".to_string());
         let template = self.root.join("Templates").join(format!("Unattend_{platform}.xml"));
-        let dest = self
-            .root
-            .join("Control")
-            .join(validate_component(id)?)
-            .join("Unattend.xml");
-        if template.is_file() && !dest.exists() {
-            write_atomic(&dest, modern_oobe(&fs::read_to_string(&template)?).as_bytes())?;
+        if template.try_exists()? && !dest.try_exists()? {
+            return Ok(Some(modern_oobe(&fs::read_to_string(&template)?)));
         }
-        Ok(())
+        Ok(None)
     }
 
     fn ts_body_path(&self, id: &str) -> Result<PathBuf> {
@@ -104,7 +100,8 @@ impl Share {
         dto.parseable = true;
         dto.steps = ts::summarize(&ts, apps);
         if let Some(request) = ts::analyze(&ts) {
-            dto.editable = true;
+            // Preserve unknown attributes, comments and other raw XML customizations.
+            dto.editable = xml.trim() == rdt_core::ts::write(&ts).trim();
             dto.os_guid = request.os_guid.clone();
             dto.os_name = os.get(&guid_key(&request.os_guid)).cloned().unwrap_or_default();
             dto.application_count = request.applications.len();
@@ -137,7 +134,11 @@ impl Share {
         } else {
             String::new()
         };
-        let request = rdt_core::ts::parse(&xml).ok().and_then(|ts| ts::analyze(&ts));
+        let request = if summary.editable {
+            rdt_core::ts::parse(&xml).ok().and_then(|ts| ts::analyze(&ts))
+        } else {
+            None
+        };
         Ok(TaskSequenceDetail { summary, xml, request })
     }
 
@@ -155,18 +156,23 @@ impl Share {
             )));
         }
         let body = self.ts_body_path(&id)?;
-        if body.exists() {
+        if body.try_exists()? {
             return Err(Error::Conflict(format!("Control/{id}/{TS_BODY} already exists")));
         }
 
         let mut request = normalized;
         request.id = id.clone();
         let xml = rdt_core::ts::write(&ts::build(&request, &apps));
-        write_atomic(&body, xml.as_bytes())?;
-        self.seed_unattend(&id, &request.os_guid)?;
-
+        let answer = body.with_file_name("Unattend.xml");
+        let template = self.answer_template(&answer, &request.os_guid)?;
         doc.children.push(Node::Element(new_ts_entry(&id, &request)));
-        self.save_doc(TS_INDEX, &doc)?;
+        with_change(&body, Some(xml.as_bytes()), || {
+            let commit = || self.save_doc(TS_INDEX, &doc);
+            match template {
+                Some(text) => with_change(&answer, Some(text.as_bytes()), commit),
+                None => commit(),
+            }
+        })?;
         self.task_sequence(&id)
     }
 
@@ -191,14 +197,13 @@ impl Share {
 
         let body = self.ts_body_path(&normalized.id)?;
         let xml = rdt_core::ts::write(&ts::build(&normalized, &apps));
-        write_atomic(&body, xml.as_bytes())?;
 
         let mut doc = self.load_doc(TS_INDEX, "taskSequences")?;
-        if let Some(entry) = Self::find_ts_mut(&mut doc, &normalized.id) {
-            entry.set_child_text("Name", &normalized.name);
-            entry.set_child_text("Comments", normalized.description.trim());
-            self.save_doc(TS_INDEX, &doc)?;
-        }
+        let entry = Self::find_ts_mut(&mut doc, &normalized.id)
+            .ok_or_else(|| Error::NotFound(format!("task sequence {id} not found")))?;
+        entry.set_child_text("Name", &normalized.name);
+        entry.set_child_text("Comments", normalized.description.trim());
+        with_change(&body, Some(xml.as_bytes()), || self.save_doc(TS_INDEX, &doc))?;
         self.task_sequence(&normalized.id)
     }
 
@@ -206,10 +211,10 @@ impl Share {
         if xml.len() > 2 * 1024 * 1024 {
             return Err(Error::Invalid("task sequence XML is too large".into()));
         }
-        let doc = self.load_doc(TS_INDEX, "taskSequences")?;
-        let canonical = Self::find_ts(&doc, id)
-            .map(|e| e.child_text("ID"))
-            .ok_or_else(|| Error::NotFound(format!("task sequence {id} not found")))?;
+        let mut doc = self.load_doc(TS_INDEX, "taskSequences")?;
+        let entry =
+            Self::find_ts_mut(&mut doc, id).ok_or_else(|| Error::NotFound(format!("task sequence {id} not found")))?;
+        let canonical = entry.child_text("ID");
         let parsed = crate::xml::parse(xml).map_err(|e| Error::Invalid(format!("XML: {e}")))?;
         if parsed.name != "sequence" {
             return Err(Error::Invalid(
@@ -217,16 +222,13 @@ impl Share {
             ));
         }
 
-        write_atomic(&self.ts_body_path(&canonical)?, xml.as_bytes())?;
-
-        let mut doc = self.load_doc(TS_INDEX, "taskSequences")?;
-        if let Some(entry) = Self::find_ts_mut(&mut doc, &canonical) {
-            if let Some(name) = parsed.attr("name").filter(|v| !v.trim().is_empty()) {
-                entry.set_child_text("Name", name.trim());
-            }
-            entry.set_child_text("Comments", parsed.attr("description").unwrap_or("").trim());
-            self.save_doc(TS_INDEX, &doc)?;
+        if let Some(name) = parsed.attr("name").filter(|v| !v.trim().is_empty()) {
+            entry.set_child_text("Name", name.trim());
         }
+        entry.set_child_text("Comments", parsed.attr("description").unwrap_or("").trim());
+        with_change(&self.ts_body_path(&canonical)?, Some(xml.as_bytes()), || {
+            self.save_doc(TS_INDEX, &doc)
+        })?;
         self.task_sequence(&canonical)
     }
 
@@ -237,20 +239,6 @@ impl Share {
             .ok_or_else(|| Error::NotFound(format!("task sequence {id} not found")))?;
 
         let body = self.ts_body_path(&canonical)?;
-        if body.exists() {
-            fs::remove_file(&body)?;
-        }
-        if let Some(dir) = body.parent() {
-            // create_task_sequence also writes Unattend.xml; anything else is left alone.
-            let unattend = dir.join("Unattend.xml");
-            if unattend.is_file() {
-                fs::remove_file(&unattend)?;
-            }
-            if dir.is_dir() && fs::read_dir(dir)?.next().is_none() {
-                fs::remove_dir(dir)?;
-            }
-        }
-
         let before = doc.children.len();
         doc.children.retain(|node| {
             !matches!(node, Node::Element(e)
@@ -259,7 +247,16 @@ impl Share {
         if doc.children.len() == before {
             return Err(Error::NotFound(format!("task sequence {canonical} not found")));
         }
-        self.save_doc(TS_INDEX, &doc)
+        with_change(&body, None, || {
+            with_change(&body.with_file_name("Unattend.xml"), None, || {
+                self.save_doc(TS_INDEX, &doc)
+            })
+        })?;
+        // Never remove unrelated files or report a committed delete as failed.
+        if let Some(dir) = body.parent() {
+            let _ = fs::remove_dir(dir);
+        }
+        Ok(())
     }
 
     fn prepare_request(&self, request: &TaskSequenceRequest) -> Result<(TaskSequenceRequest, Vec<(String, String)>)> {
