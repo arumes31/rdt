@@ -22,6 +22,26 @@ PowerShell engine suite and configured analyzer rules as CI.
 On Windows you can point `RDT_TEST_TEMPLATES` at a licensed external template
 directory for additional compatibility tests. Keep that directory outside Git.
 
+## Automated checks
+
+- **CI** runs the Windows checks above and tests Rust on Linux and macOS.
+  It validates Markdown links to local files, README assets, Compose, workflows
+  and shell scripts.
+- **Security** reviews dependency changes on pull requests, scans reachable
+  history for secrets and audits both lockfiles. The weekly and manual runs
+  also check the public stable and edge images. Use Node 24 for the media
+  scripts. The CSS parser override can go once SVGO supports the patched release.
+- **CodeQL** analyzes Rust, JavaScript and Actions. **Assets** rebuilds the
+  README media when relevant files change and uploads a preview.
+- **Container** runs native amd64 and arm64 tests and critical vulnerability
+  scans on pull requests. Pushes to main and manual runs on main publish
+  `edge` and a commit tag. Version tags publish stable images. Each published
+  digest gets a provenance attestation and anonymous tests on both platforms.
+  To roll back, set the Compose image to a previously verified version or digest.
+- **Release** reads the changelog from a pushed `vX.Y.Z` tag. To recover
+  from an interrupted run, start Release from main with that existing tag.
+  It preserves published releases and stops if a draft needs review.
+
 ## Change boundaries
 
 - Preserve unknown fields in control files. Use the API write lock and atomic writes.

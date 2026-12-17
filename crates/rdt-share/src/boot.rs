@@ -555,8 +555,8 @@ mod tests {
         assert!(plan.mount.args[3].starts_with("/MountDir:"));
 
         assert_eq!(plan.image_ops.len(), 3 + 2 * WINPE_COMPONENTS.len());
-        assert!(plan.image_ops[3].args[2].ends_with(r"WinPE_OCs\WinPE-WMI.cab"));
-        assert!(plan.image_ops[4].args[2].ends_with(r"WinPE_OCs\en-us\WinPE-WMI_en-us.cab"));
+        assert!(Path::new(&plan.image_ops[3].args[2]).ends_with("WinPE_OCs/WinPE-WMI.cab"));
+        assert!(Path::new(&plan.image_ops[4].args[2]).ends_with("WinPE_OCs/en-us/WinPE-WMI_en-us.cab"));
         assert_eq!(plan.image_ops[0].args[1], "/Set-ScratchSpace:64");
         assert_eq!(plan.image_ops[1].args[1], "/Add-Driver");
         assert!(plan.image_ops[1].args[2].ends_with(r"drv\net"));

@@ -1,0 +1,38 @@
+"""Check local Markdown links and README delivery constraints without a network."""
+import re
+import subprocess
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+from xml.etree import ElementTree
+
+tracked = set(subprocess.check_output(["git", "ls-files"], text=True).splitlines())
+errors = []
+for name in sorted(tracked):
+    path = Path(name)
+    if path.suffix == ".md":
+        text = path.read_text(encoding="utf-8")
+        prose = re.sub(r"^```.*?^```", "", text, flags=re.MULTILINE | re.DOTALL)
+        links = re.findall(r'\]\(([^) ]+)|(?:href|src|srcset)="([^"]+)"|^\[[^]]+\]: (\S+)', prose, re.M)
+        for parts in links:
+            url = urlsplit("".join(parts))
+            if url.scheme or url.netloc or not url.path:
+                continue
+            target = (path.parent / unquote(url.path)).resolve().relative_to(Path.cwd())
+            if target.as_posix() not in tracked and not target.is_dir():
+                errors.append(f"{name} links to missing file {target}")
+    if name.startswith(".github/assets/") or name == ".github/social-preview.png":
+        if path.stat().st_size >= 1_000_000:
+            errors.append(f"{name} exceeds the 1 MB limit")
+        if path.suffix == ".svg":
+            ElementTree.parse(path)
+            svg = path.read_text(encoding="utf-8")
+            if "@keyframes" in svg and "prefers-reduced-motion" not in svg:
+                errors.append(f"{name} lacks a reduced-motion rule")
+
+readme = Path("README.md").read_text(encoding="utf-8")
+if len(readme.splitlines()) > 250:
+    errors.append("README exceeds 250 lines")
+if Path("docker-compose.yml").read_text(encoding="utf-8").strip() not in readme:
+    errors.append("README Compose example differs from docker-compose.yml")
+if errors:
+    raise SystemExit("\n".join(errors))

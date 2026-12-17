@@ -1,5 +1,6 @@
 name: CodeQL
 on:
+  workflow_dispatch:
   pull_request:
   push:
     branches: [main]
@@ -9,10 +10,15 @@ permissions:
   contents: read
   security-events: write
   actions: read
+concurrency:
+  group: codeql-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   analyze:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
+      fail-fast: false
       matrix:
         language: [rust, javascript-typescript, actions]
     steps:

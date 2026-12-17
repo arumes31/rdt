@@ -210,7 +210,7 @@ Read the [security policy](SECURITY.md) before sharing access.
 
 ## Contributing
 
-See [the contributor guide](CONTRIBUTING.md) and [good first issues][first].
+See the [contributor guide](CONTRIBUTING.md), [automated checks](CONTRIBUTING.md#automated-checks) and [good first issues][first].
 Use a synthetic share for tests. Never attach credentials or proprietary deployment media.
 
 [![Contributors][contributors-image]][contributors]
