@@ -2265,7 +2265,7 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     }
     $cleanupErrors = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($cleanup, [ref]$null, [ref]$cleanupErrors)
     Assert-Equal 0 @($cleanupErrors).Count 'the cleanup script parses'
-    Assert-True ((& $mod { Get-RdtCleanupScript -TargetRoot 'C:' }) -notmatch 'LTIBootstrap|Panther') 'before the first sign-in LTIBootstrap.vbs and the answer file stay (it removes itself)'
+    Assert-True ((& $mod { Get-RdtCleanupScript -TargetRoot 'C:' }) -notmatch 'LTIBootstrap|Panther') 'before the first sign-in LTIBootstrap.vbs (which removes itself) and the answer file stay'
     Assert-Contains $cleanup "'C:\Windows\Panther\Unattend.xml'" 'after the first sign-in the answer file goes too (it names LTIBootstrap.vbs)'
     Assert-True (& $mod { Test-RdtSecureBootCa -Issuer 'CN=Windows UEFI CA 2023, O=Microsoft Corporation, C=US' -Ca '2023' }) 'CA 2023 signer accepted'
     Assert-True (-not (& $mod { Test-RdtSecureBootCa -Issuer 'CN=Microsoft Windows Production PCA 2011, O=Microsoft Corporation' -Ca '2023' })) 'PCA 2011 signer rejected for SecureBootCA=2023'
