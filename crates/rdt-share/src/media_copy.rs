@@ -210,7 +210,7 @@ impl CopyPlan {
         }
         // Parents sort before their descendants, so nothing below a stale file is visited.
         let mut files: Vec<PathBuf> = Vec::new();
-        let below_file = |files: &[PathBuf], path: &Path| files.iter().any(|file| path.starts_with(file));
+        let below_file = |files: &[PathBuf], path: &Path| files.iter().any(|file| below(path, file));
         for folder in folders.values() {
             progress::check()?;
             if below_file(&files, folder) {
@@ -250,7 +250,7 @@ impl CopyPlan {
             let dest = media.join(target);
             let bytes = source.len()?;
             // A stale folder at the target, or a stale file above it, is removed before publication.
-            let replaced = stale.1.contains(target) || stale.0.iter().any(|file| target.starts_with(file));
+            let replaced = stale.1.contains(target) || stale.0.iter().any(|file| below(target, file));
             let matches = !replaced && source.matches(&dest, bytes)?;
             // A new file is claimed through the replacement journal once its rename publishes it.
             ownership.plan_file(deploy, target, matches);
@@ -511,6 +511,11 @@ fn remove_stages(stages: &[PathBuf]) -> io::Result<()> {
     Ok(())
 }
 
+/// Whether `path` is `ancestor` or below it under the destination's case rules.
+fn below(path: &Path, ancestor: &Path) -> bool {
+    Path::new(&path_key(path)).starts_with(path_key(ancestor))
+}
+
 pub(crate) fn path_key(path: &Path) -> String {
     path.to_string_lossy()
         .replace('\\', "/")
@@ -671,6 +676,41 @@ mod tests {
 
         assert!(error.contains("did not publish"), "{error}");
         assert_eq!(fs::read(apps.join("APP")).unwrap(), b"operator");
+    }
+
+    #[test]
+    fn a_stale_ancestor_covers_every_spelling_of_its_descendants() {
+        let app = Path::new("Content/Deploy/Applications/app");
+        assert!(below(Path::new("Content/Deploy/Applications/App/a"), app));
+        assert!(below(app, app));
+        assert!(!below(Path::new("Content/Deploy/Applications/apple/a"), app));
+    }
+
+    #[test]
+    fn an_owned_file_gives_way_to_a_folder_planned_in_two_spellings() {
+        let dir = tempfile::tempdir().unwrap();
+        let media = dir.path().join("media");
+        let apps = media.join(DEPLOY).join("Applications");
+        fs::create_dir_all(&apps).unwrap();
+        fs::write(apps.join("App"), b"old").unwrap();
+        if !apps.join("app").exists() {
+            return; // Case-sensitive volume: the spellings are separate folders.
+        }
+        fs::write(
+            media.join(".rdt-media-files.json"),
+            r#"["Content/Deploy/Applications/App"]"#,
+        )
+        .unwrap();
+        fs::write(dir.path().join("a"), b"a").unwrap();
+        fs::write(dir.path().join("b"), b"b").unwrap();
+        let mut plan = CopyPlan::default();
+        plan.file(dir.path().join("a"), PathBuf::from("Content/Deploy/Applications/App/a"));
+        plan.file(dir.path().join("b"), PathBuf::from("Content/Deploy/Applications/app/b"));
+
+        plan.publish(&media, Path::new(DEPLOY)).unwrap();
+
+        assert_eq!(fs::read(apps.join("App/a")).unwrap(), b"a");
+        assert_eq!(fs::read(apps.join("app/b")).unwrap(), b"b");
     }
 
     #[test]
