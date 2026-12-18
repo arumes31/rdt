@@ -382,8 +382,18 @@ GoodKey=1
     $weighted = Get-RdtProgressEstimate -Steps @((& $mk 'apply' 'done' @()), (& $mk 'application' 'running' $apps), (& $mk 'other' 'pending' @())) -ActiveSeconds 1800 -State running
     Assert-Equal 78 $weighted.Percent 'progress estimate: the image weighs 30, ten applications 20 of which half are done, a plain step 1'
     Assert-Equal 'About 9 min left' $weighted.TimeLeft 'progress estimate: time left from the active time and the share done'
+    # Image done in 300 s (10 s per weight), the drivers step (weight 6) should take 60 s.
+    $paced = { param($step) (Get-RdtProgressEstimate -Steps @((& $mk 'apply' 'done' @()), (& $mk 'drivers' 'running' @()), (& $mk 'other' 'pending' @())) -ActiveSeconds (300 + $step) -State running -StepSeconds $step).Seconds }
+    Assert-True ((& $paced 50) -lt (& $paced 30)) 'progress estimate: on pace the time left counts down within a step'
+    Assert-True ((& $paced 300) -gt (& $paced 120)) 'progress estimate: a step past its pace makes the time left grow'
+    Assert-Equal 40 ([int](& $paced 30)) 'progress estimate: half the expected step time done leaves half the step plus the rest'
     Assert-Equal 'Estimating time left' (Get-RdtProgressEstimate -Steps @((& $mk 'apply' 'done' @()), (& $mk 'other' 'pending' @())) -ActiveSeconds 60 -State running).TimeLeft 'progress estimate: no guess in the first 90 seconds'
     Assert-Equal 99 (Get-RdtProgressEstimate -Steps @((& $mk 'apply' 'done' @())) -ActiveSeconds 600 -State running).Percent 'progress estimate: 100 percent only once the run succeeded'
+    $liveLog = Join-Path ([IO.Path]::GetTempPath()) "rdt-live-$PID.log"
+    Set-Content -LiteralPath $liveLog -Value @(('x' * 5000), '2026-12-18 10:00:00 [INFO] Applying image 1 of install.wim', '2026-12-18 10:00:01 [DEBUG] noise', '') -Encoding utf8
+    Assert-Equal 'Applying image 1 of install.wim' (Get-RdtProgressLogTail -Path $liveLog) 'live box: newest INFO line of the log tail, without time, level or debug lines'
+    Remove-Item -LiteralPath $liveLog
+    Assert-Equal '' (Get-RdtProgressLogTail -Path $liveLog) 'live box: no log yet shows nothing'
     $display = @(Get-RdtProgressDisplayRows -Rows @([pscustomobject]@{ Name = 'Install applications'; Status = 'running'; Group = ''; Items = $apps }))
     Assert-Equal '5 of 10 done' $display[0].Note 'progress rows: the applications step counts its applications'
     Assert-Equal '5. App 5|6. App 6|7. App 7|8. App 8|9. App 9|10. App 10' (@($display | Where-Object Sub | ForEach-Object Name) -join '|') 'progress rows: six numbered applications from the one before the running one'

@@ -32,40 +32,48 @@ function Get-RdtProgressEstimate {
         Overall share and time left of the visible steps. Steps weigh what they
         usually take: the image and Windows Update most, each application a little.
         No time is guessed before 90 active seconds and 5 percent.
+        StepSeconds (time in the running step) lets a step without substeps
+        count by time at the pace of the finished steps: on pace the time left
+        counts down, past it the step stops at 95 percent and the time left grows.
     #>
-    param([object[]]$Steps, [double]$ActiveSeconds, [string]$State)
+    param([object[]]$Steps, [double]$ActiveSeconds, [string]$State, [double]$StepSeconds = -1)
     $weight = { param($s)
         $items = @($s.PSObject.Properties['Items']?.Value | Where-Object { $_ })
         switch ([string]$s.PSObject.Properties['Kind']?.Value) {
             'apply' { 30 } 'windowsupdate' { 20 } 'capture' { 20 } 'drivers' { 6 } 'userstate-capture' { 6 } 'userstate-restore' { 6 } 'patches' { 4 }
             'application' { [Math]::Max(4, 2 * $items.Count) } default { 1 }
         } }
-    $total = 0.0; $finished = 0.0
+    $total = 0.0; $done = 0.0; $running = $null; $seconds = $null
     foreach ($s in $Steps) {
         $w = & $weight $s
         $total += $w
-        if ($s.Status -in 'done', 'failed') { $finished += $w }
-        elseif ($s.Status -eq 'running') {
-            # A running step counts its finished substeps; without any it counts as half begun.
-            $items = @($s.PSObject.Properties['Items']?.Value | Where-Object { $_ })
-            $part = if ($items.Count) { @($items | Where-Object { $_.Status -in 'done', 'failed' }).Count / $items.Count } else { .1 }
-            $finished += $w * $part
-        }
+        if ($s.Status -in 'done', 'failed') { $done += $w } elseif ($s.Status -eq 'running') { $running = $s; $runWeight = $w }
+    }
+    $finished = $done
+    if ($running) {
+        # A running step counts its finished substeps, else its time at the pace so far, else a tenth.
+        $items = @($running.PSObject.Properties['Items']?.Value | Where-Object { $_ })
+        $part = if ($items.Count) { @($items | Where-Object { $_.Status -in 'done', 'failed' }).Count / $items.Count }
+        elseif ($StepSeconds -ge 0 -and $done -gt 0 -and $ActiveSeconds -gt $StepSeconds) {
+            [Math]::Min(.95, $StepSeconds / ($runWeight * ($ActiveSeconds - $StepSeconds) / $done))
+        } else { .1 }
+        $finished += $runWeight * $part
     }
     $percent = if ($State -eq 'succeeded') { 100 } elseif ($total) { [Math]::Min(99, [int][Math]::Floor(100 * $finished / $total)) } else { 0 }
     $left = if ($State -eq 'succeeded') { '' }
     elseif ($State -eq 'failed') { 'Stopped' }
     elseif ($ActiveSeconds -lt 90 -or $percent -lt 5) { 'Estimating time left' }
     else {
-        $minutes = [Math]::Ceiling($ActiveSeconds * (100 - $percent) / $percent / 60)
+        $seconds = $ActiveSeconds * ($total - $finished) / $finished
+        $minutes = [Math]::Ceiling($seconds / 60)
         if ($minutes -le 1) { 'About a minute left' } else { "About $minutes min left" }
     }
-    [pscustomobject]@{ Percent = $percent; TimeLeft = $left }
+    [pscustomobject]@{ Percent = $percent; TimeLeft = $left; Seconds = $seconds }
 }
 
 function ConvertTo-RdtProgressView {
     <# Screen model from the progress JSON: rows, header texts, percent. #>
-    param([Parameter(Mandatory)]$Data)
+    param([Parameter(Mandatory)]$Data, [double]$StepSeconds = -1, [double]$SinceWrite = 0)
     # Skipped steps (other deployment types, other phases, disabled) are noise: hide them.
     $all = @($Data.Steps)
     $runningStep = if ([int]$Data.Current -ge 0 -and [int]$Data.Current -lt $all.Count) { $all[[int]$Data.Current] } else { $null }
@@ -79,7 +87,9 @@ function ConvertTo-RdtProgressView {
     $current = if ($runningStep) { [array]::IndexOf($steps, $runningStep) } else { -1 }
     # A successful run can end on a hidden step, leaving no selected visible row.
     $position = if ($Data.State -eq 'succeeded') { $steps.Count } else { [Math]::Max(1, $current + 1) }
-    $estimate = Get-RdtProgressEstimate -Steps $steps -ActiveSeconds ([double]$Data.PSObject.Properties['ActiveSeconds']?.Value) -State $Data.State
+    # Between writes of the file the deployment keeps running: count the time since.
+    $active = [double]$Data.PSObject.Properties['ActiveSeconds']?.Value + $(if ($Data.State -eq 'running') { $SinceWrite } else { 0 })
+    $estimate = Get-RdtProgressEstimate -Steps $steps -ActiveSeconds $active -State $Data.State -StepSeconds $StepSeconds
     $phase = switch ($Data.Phase) { 'WinPE' { 'WinPE' } 'FullOS' { 'Windows setup / State Restore' } default { [string]$Data.Phase } }
     $title = switch ($Data.State) {
         'failed' { 'Deployment failed' } 'succeeded' { 'Deployment complete' }
@@ -105,6 +115,19 @@ function ConvertTo-RdtProgressView {
         Error    = if ($Data.State -eq 'failed') { "$($Data.Message)`nLog: $($Data.LogPath)" } else { '' }
         Rows     = @($rows)
     }
+}
+
+function Get-RdtProgressLogTail {
+    <# The newest INFO or WARN message of the engine log for the live box, '' when there is none. Reads only the last 4 KB. #>
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return '' }
+    $stream = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete')
+    try {
+        [void]$stream.Seek([Math]::Max(0, $stream.Length - 4096), 'Begin')
+        $tail = [IO.StreamReader]::new($stream).ReadToEnd()
+    } finally { $stream.Dispose() }
+    $line = @($tail -split '\r?\n' | Where-Object { $_ -match '^\S+ \S+ \[(INFO|WARN)\] ' }) | Select-Object -Last 1
+    if ($line) { $line -replace '^\S+ \S+ \[\w+\] ', '' } else { '' }
 }
 
 function Get-RdtProgressDisplayRows {
@@ -159,6 +182,11 @@ $form.Add_Resize({
         $left.Width = [int][Math]::Max(300, $form.ClientSize.Width * .27)
         $left.Invalidate(); $right.Invalidate() })
 $script:view = $null
+# The live box: newest log message, time in the current step; the clock drives the animation.
+# Step times are deployment seconds (ActiveSeconds of the file) plus the time since the file was written.
+$script:live = ''; $script:stepKey = $null; $script:stepStart = 0.0; $script:stepOffset = 0.0
+$script:dataClock = [Diagnostics.Stopwatch]::StartNew(); $script:clock = [Diagnostics.Stopwatch]::StartNew()
+$script:barRect = $null; $script:liveRect = $null
 
 # Left: the overall progress (percent, current step, segments, step counter, time left).
 $left.Add_Paint({
@@ -182,13 +210,45 @@ $left.Add_Paint({
                 $fill = if ($i -lt $v.Done) { $color } elseif ($i -eq $v.Done -and -not $v.Failed) { [System.Drawing.Color]::FromArgb(115, $color) } else { [System.Drawing.Color]::FromArgb(36, $fg) }
                 $g.FillRectangle((& $brush $fill), $x + $i * ($seg + $gap), $y, $seg, $h)
             }
+            $shine = if ($v.Done -lt $v.Total) { [System.Drawing.RectangleF]::new($x + $v.Done * ($seg + $gap), $y, $seg, $h) }
         } else {
             $g.FillRectangle((& $brush ([System.Drawing.Color]::FromArgb(36, $fg))), $x, $y, $w, $h)
             $g.FillRectangle((& $brush $color), $x, $y, [int]($w * $v.Percent / 100), $h)
+            $shine = [System.Drawing.RectangleF]::new($x, $y, [Math]::Max(1, $w * $v.Percent / 100), $h)
         }
+        $running = -not $v.Failed -and $v.Percent -lt 100
+        # A light sweeps over the running segment, so a long step never looks stuck.
+        if ($running -and $shine) {
+            $band = [Math]::Max($shine.Width * .5, 24 * $k); $t = ($script:clock.ElapsedMilliseconds % 1800) / 1800
+            $sweep = [System.Drawing.RectangleF]::new($shine.X - $band + ($shine.Width + $band) * $t, $y, $band, $h)
+            $light = [System.Drawing.Drawing2D.LinearGradientBrush]::new($sweep, [System.Drawing.Color]::Transparent, [System.Drawing.Color]::Transparent, 0.0)
+            try {
+                $blend = [System.Drawing.Drawing2D.ColorBlend]::new(3)
+                $blend.Colors = @([System.Drawing.Color]::FromArgb(0, $fg), [System.Drawing.Color]::FromArgb(150, $fg), [System.Drawing.Color]::FromArgb(0, $fg))
+                $blend.Positions = @(0.0, 0.5, 1.0); $light.InterpolationColors = $blend
+                $g.SetClip($shine); $g.FillRectangle($light, $sweep); $g.ResetClip()
+            } finally { $light.Dispose() }
+        }
+        $script:barRect = [System.Drawing.Rectangle]::new($x, $y, $w + 1, $h + 1)
         & $text $g $v.Counter (& $font 24) $muted $x (600 * $k)
         & $text $g $v.TimeLeft (& $font 24 'Bold') $fg $x (640 * $k)
         & $text $g 'Keep the PC powered on.' (& $font 21) $muted $x (720 * $k)
+        # Live box: a pulsing dot, the time in the current step and the newest log message.
+        $script:liveRect = $null
+        if ($running) {
+            $by = [int](790 * $k); $bh = [int](150 * $k); $pad = [int](16 * $k)
+            $g.FillRectangle((& $brush ([System.Drawing.Color]::FromArgb(14, $fg))), $x, $by, $w, $bh)
+            $pulse = [int](90 + 165 * (.5 + .5 * [Math]::Sin($script:clock.ElapsedMilliseconds / 1400 * 2 * [Math]::PI)))
+            $dot = [int](10 * $k)
+            $g.FillEllipse((& $brush ([System.Drawing.Color]::FromArgb($pulse, $accent))), $x + $pad, $by + $pad + 2 * $k, $dot, $dot)
+            & $text $g 'LIVE' (& $font 15 'Bold') $muted ($x + $pad + $dot + 10 * $k) ($by + $pad - 2 * $k)
+            $sec = [int]($script:stepOffset + $script:dataClock.Elapsed.TotalSeconds)
+            $for = 'this step {0}:{1:00}' -f [Math]::Floor($sec / 60), ($sec % 60)
+            $fw = [System.Windows.Forms.TextRenderer]::MeasureText($for, (& $font 15)).Width
+            & $text $g $for (& $font 15) $muted ($x + $w - $pad - $fw) ($by + $pad - 2 * $k)
+            [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$script:live, (& $font 17), [System.Drawing.Rectangle]::new($x + $pad, $by + [int](46 * $k), $w - 2 * $pad, $bh - [int](56 * $k)), $fg, [System.Windows.Forms.TextFormatFlags]'WordBreak, EndEllipsis, NoPadding')
+            $script:liveRect = [System.Drawing.Rectangle]::new($x, $by, $w + 1, $bh + 1)
+        }
         & $text $g $v.ComputerName (& $font 21) $muted $x ($s.Height - 90 * $k)
     })
 
@@ -268,22 +328,32 @@ $timer.Add_Tick({
             $data = $null
             if ($stamp -ne $script:stamp) {
                 $data = Get-Content -LiteralPath $ProgressPath -Raw | ConvertFrom-Json
-                $script:stamp = $stamp; $script:data = $data
+                $script:stamp = $stamp; $script:data = $data; $script:dataClock.Restart()
+                # A step starts at the deployment time of the first write that shows it running.
+                $key = "$($data.Phase)|$($data.Current)"
+                if ($key -ne $script:stepKey) { $script:stepKey = $key; $script:stepStart = [double]$data.PSObject.Properties['ActiveSeconds']?.Value }
+                $script:stepOffset = [double]$data.PSObject.Properties['ActiveSeconds']?.Value - $script:stepStart
             }
             $d = $script:data
+            if ($d -and $script:ticks % 2 -eq 0) { $script:live = Get-RdtProgressLogTail -Path ([string]$d.PSObject.Properties['LogPath']?.Value) }
             if ($d -and ($d.Close -or ($engineGone -and $d.State -ne 'failed'))) { $form.Close(); return }
-            if (-not $data) { return }
-            $v = ConvertTo-RdtProgressView -Data $data
+            if (-not $d) { return }
+            # Every tick, not only on a new write: the time left counts down, or grows when a step runs long.
+            $since = $script:dataClock.Elapsed.TotalSeconds
+            $v = ConvertTo-RdtProgressView -Data $d -StepSeconds ($script:stepOffset + $since) -SinceWrite $since
             # The share never shrinks on screen when a later phase counts its steps anew.
             if ($script:view -and -not $v.Failed -and $v.Percent -lt $script:view.Percent) { $v.Percent = $script:view.Percent }
             $script:view = $v
             $errorBox.Text = $v.Error; $errorBox.Visible = $v.Failed
             # On failure the technician needs the console and the failure prompt.
             if ($v.Failed) { $form.TopMost = $false }
-            $left.Invalidate(); $right.Invalidate()
+            $left.Invalidate(); if ($data) { $right.Invalidate() }
         } catch {
             Write-Verbose "Progress refresh failed, retrying on next tick: $($_.Exception.GetType().Name)"
         }
     })
-$form.Add_Shown({ $form.Activate(); $timer.Start() })
+# The animation repaints only the bar and the live box, 20 times a second.
+$animation = [System.Windows.Forms.Timer]@{ Interval = 50 }
+$animation.Add_Tick({ foreach ($r in $script:barRect, $script:liveRect) { if ($r) { $left.Invalidate($r) } } })
+$form.Add_Shown({ $form.Activate(); $timer.Start(); $animation.Start() })
 [void]$form.ShowDialog()

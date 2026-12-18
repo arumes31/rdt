@@ -304,7 +304,10 @@ and mandatory applications cannot be removed). Every other page the rules leave 
 
 The progress screen shows the overall share on the left, weighted by how long each kind of step usually takes
 (image, Windows Update and capture most, each application a little), the current step, the step counter and
-the time left from the active time of every boot. The checklist on the right opens the applications step into
+the time left from the active time of every boot. The time left is worked out every half second: a running step
+counts by its time at the pace of the finished steps, so the time left counts down, and grows again when a step
+runs longer than that pace. A light sweeps over the running segment, and a small live box shows how long the
+current step has run and the newest message of the log. The checklist on the right opens the applications step into
 the named applications as they install.
 
 | Wizard page | Variable | Default | Hide the page with |
