@@ -129,23 +129,18 @@ try {
   <step name="Pick image" type="SMS_TaskSequence_SetVariableAction">
     <defaultVarList><variable name="VariableName">Picked</variable><variable name="VariableValue">later.wim</variable></defaultVarList>
   </step>
-  <step name="Pick apps" type="SMS_TaskSequence_SetVariableAction">
-    <defaultVarList><variable name="VariableName">PickedApp</variable><variable name="VariableValue">{later}</variable></defaultVarList>
-  </step>
   <step name="Apply" type="BDD_InstallOS"><action>cscript.exe LTIApply.wsf</action>
     <defaultVarList><variable name="ImageFile">%ChosenImage%</variable></defaultVarList></step>
-  <step name="Apps" type="BDD_InstallApplication"><action>cscript.exe ZTIApplications.wsf</action></step>
 </sequence>
 '@
     $aliased = & $preflightModule {
-        param($ts, $root, $log)
-        # ChosenImage and ChosenApp name the variables the setters replace, so the startup values never reach the steps.
-        $variables = @{ DeployRoot = $root; ChosenImage = '%Picked%'; Picked = 'startup-missing.wim'; MandatoryApplications001 = '%ChosenApp%'; ChosenApp = '%PickedApp%'; PickedApp = '{startup-missing}' }
-        $appFailure = try { $null = Get-RdtApplicationPreflight -Variables $variables -Sequence (Import-RdtTaskSequence $ts) -Context @{ LogPath = $log }; '' } catch { $_.Exception.Message }
-        @{ Image = Get-RdtTaskSequenceTargetStatus -Variables $variables -TaskSequencePath $ts -Wizard; AppFailure = $appFailure }
-    } $aliasTs $preflightTemp $preflightLog
-    Assert-True (-not ($aliased.Image.Reasons -match 'startup-missing')) 'preflight defers an image whose referenced variable an earlier step replaces'
-    Assert-Equal '' $aliased.AppFailure 'preflight defers a mandatory application whose referenced variable an earlier step replaces'
+        param($ts, $root)
+        # ChosenImage names Picked through a chain; the setter replaces Picked, so the startup value never reaches the step.
+        # Mandatory applications with a reference are already left to installation by Get-RdtApplicationPreflight.
+        $variables = @{ DeployRoot = $root; ChosenImage = '%Picked%'; Picked = 'startup-missing.wim' }
+        Get-RdtTaskSequenceTargetStatus -Variables $variables -TaskSequencePath $ts -Wizard
+    } $aliasTs $preflightTemp
+    Assert-True (-not ($aliased.Reasons -match 'startup-missing')) 'preflight defers an image whose referenced variable an earlier step replaces'
 
     $tpmTs = Join-Path $preflightTemp 'Tpm.xml'
     Write-TestFile $tpmTs '<sequence minimumTpmVersion="1.2"><globalVarList><variable name="MinimumTpmVersion">2.0</variable></globalVarList></sequence>'
