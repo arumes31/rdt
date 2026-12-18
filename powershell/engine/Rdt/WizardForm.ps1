@@ -21,6 +21,14 @@ function Get-RdtWizardPageGroups {
     @($pages | Where-Object { $_.Fields.Count })
 }
 
+function Get-RdtWizardCatalog {
+    <# What the apps page offers to add: enabled, not required, not chosen yet, not already in the customer profile, matching the search. #>
+    param([object[]]$Items, [Collections.Generic.HashSet[string]]$Checked, [string[]]$InProfile, [string]$Search)
+    @($Items | Where-Object {
+            $_.Enabled -and -not $_.Mandatory -and -not $Checked.Contains($_.Value) -and $_.Label -notin $InProfile -and
+            (-not $Search -or $_.Text.IndexOf($Search, [StringComparison]::CurrentCultureIgnoreCase) -ge 0) })
+}
+
 function Show-RdtWizardForm {
     <#
         .SYNOPSIS
@@ -39,6 +47,7 @@ function Show-RdtWizardForm {
     # Closures lose module scope: take the module functions they need along.
     $apply = ${function:Set-RdtWizardAnswers}
     $validate = ${function:Test-RdtWizardValue}
+    $catalogOf = ${function:Get-RdtWizardCatalog}
     $c = { param($hex) [Drawing.ColorTranslator]::FromHtml($hex) }
     $ink = & $c '#FFFFFF'; $muted = & $c '#9A9CA5'; $accent = & $c '#4CB8FF'; $field = & $c '#303137'; $paper = & $c '#26272C'
     $font = { param($size, $style = 'Regular') [Drawing.Font]::new('Segoe UI', [float]$size, [Drawing.FontStyle]$style) }
@@ -96,11 +105,12 @@ function Show-RdtWizardForm {
             }
             if ($f.Kind -eq 'CheckList') {
                 # Apps: the catalog on the left, what this PC gets on the right.
-                $items = @($f.Choices | ForEach-Object { [pscustomobject]@{ Value = [string]$_.Value; Text = Get-RdtWizardChoiceText $_; Mandatory = [bool]$_.PSObject.Properties['Mandatory']?.Value } })
+                $items = @($f.Choices | ForEach-Object { [pscustomobject]@{ Value = [string]$_.Value; Label = [string]$_.Label; Text = Get-RdtWizardChoiceText $_
+                            Mandatory = [bool]$_.PSObject.Properties['Mandatory']?.Value; Enabled = -not ($_.PSObject.Properties['Enabled'] -and -not $_.Enabled) } })
                 $checked = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
                 foreach ($v in $f.Current) { [void]$checked.Add($v) }
                 $grid = & $table @(.5, 64, .5) @(30, 40, 1)
-                $catalogHead = [Windows.Forms.Label]@{ Text = "Catalog  $([char]0x00B7)  $($items.Count.ToString('N0', [cultureinfo]::InvariantCulture)) applications"; Dock = 'Fill'; ForeColor = $muted; Font = (& $font 10 'Bold') }
+                $catalogHead = [Windows.Forms.Label]@{ Dock = 'Fill'; ForeColor = $muted; Font = (& $font 10 'Bold') }
                 $pcHead = [Windows.Forms.Label]@{ Dock = 'Fill'; ForeColor = $accent; Font = (& $font 10 'Bold') }
                 $search = [Windows.Forms.TextBox]@{ Dock = 'Fill'; PlaceholderText = 'Search applications'; Font = (& $font 11) }
                 $catalog = [Windows.Forms.ListBox]@{ Dock = 'Fill'; IntegralHeight = $false; DisplayMember = 'Text'; SelectionMode = 'MultiExtended'; Font = (& $font 10.5) }
@@ -115,10 +125,9 @@ function Show-RdtWizardForm {
                 $refresh = {
                     $text = $search.Text
                     $catalog.BeginUpdate(); $catalog.Items.Clear()
-                    foreach ($i in $items) {
-                        if (-not $i.Mandatory -and -not $checked.Contains($i.Value) -and (-not $text -or $i.Text.IndexOf($text, [StringComparison]::CurrentCultureIgnoreCase) -ge 0)) { [void]$catalog.Items.Add($i) }
-                    }
+                    foreach ($i in & $catalogOf -Items $items -Checked $checked -InProfile @(& $brings) -Search $text) { [void]$catalog.Items.Add($i) }
                     $catalog.EndUpdate()
+                    $catalogHead.Text = "Catalog  $([char]0x00B7)  $($catalog.Items.Count.ToString('N0', [cultureinfo]::InvariantCulture)) applications"
                     $pc.BeginUpdate(); $pc.Items.Clear()
                     # Chosen here first, then what the profile and the rules require: those cannot be removed.
                     foreach ($i in $items | Where-Object { -not $_.Mandatory -and $checked.Contains($_.Value) }) { [void]$pc.Items.Add($i) }

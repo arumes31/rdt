@@ -2161,6 +2161,18 @@ exit $Code
     Assert-Equal (@($pageModel | ForEach-Object Fields).Count) (@($pageGroups | ForEach-Object Fields).Count) 'the sidebar pages keep every field of every pane'
     $smoke = & $mod { param($v, $p) $form = Show-RdtWizardForm -Variables $v -Panes $p -PassThru; $form.Text; $form.Dispose() } $tvars $packPanes
     Assert-Equal 'RDT Setup' $smoke 'the graphical wizard builds every page'
+    $offered = & $mod {
+        $items = @(
+            [pscustomobject]@{ Value = '{z}'; Label = '7-Zip'; Text = '7-Zip'; Mandatory = $false; Enabled = $true }
+            [pscustomobject]@{ Value = '{o}'; Label = 'Office'; Text = 'Office'; Mandatory = $false; Enabled = $true }
+            [pscustomobject]@{ Value = '{d}'; Label = 'Old'; Text = 'Old  [disabled]'; Mandatory = $false; Enabled = $false }
+            [pscustomobject]@{ Value = '{r}'; Label = 'Agent'; Text = 'Agent'; Mandatory = $true; Enabled = $true }
+            [pscustomobject]@{ Value = '{g}'; Label = 'Git'; Text = 'Git'; Mandatory = $false; Enabled = $true })
+        $checked = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase); [void]$checked.Add('{G}')
+        @(Get-RdtWizardCatalog -Items $items -Checked $checked -InProfile @('Office') -Search '').Value -join ','
+        @(Get-RdtWizardCatalog -Items $items -Checked $checked -InProfile @() -Search 'zip').Value -join ','
+    }
+    Assert-Equal '{z}|{z}' ($offered -join '|') 'the apps catalog leaves out disabled, required, chosen and profile apps, and filters by search'
     [void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ ApplicationProfile = '{p}'; Applications = @('{a}'); WindowsUpdate = 'YES'; InstallDrivers = 'YES' } } $tvars $tpanes)
     Assert-True ($tvars['ApplicationProfile'] -eq '{p}' -and $tvars['Applications001'] -eq '{a}') 'profile and additional applications are both kept'
     [void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ ApplicationProfile = '' } } $tvars $tpanes)
