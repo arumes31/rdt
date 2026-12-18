@@ -525,13 +525,14 @@ function Get-RdtCleanupScript {
         Windows PowerShell script that removes what the deployment left on the
         PC. It runs as its own task after the engine has ended, because the
         engine and its pwsh run from <root>\RDT and cannot delete themselves.
-        -RemoveBootstrap also deletes LTIBootstrap.vbs and Setup's copies of the
-        answer file: only safe once its first-logon command has run (a user has signed in).
+        -RemoveBootstrap also deletes LTIBootstrap.vbs: only safe once the
+        answer file's first-logon command has run (a user has signed in).
+        Setup's copies of the answer file go once LTIBootstrap.vbs is gone;
+        before the first sign-in the task stays for the next start.
     #>
     param([Parameter(Mandatory)][string]$TargetRoot, [switch]$RemoveBootstrap)
     $root = $TargetRoot.TrimEnd('\')
-    $files = @("$root\Windows\Setup\Scripts\SetupComplete.cmd"
-        if ($RemoveBootstrap) { "$root\LTIBootstrap.vbs"; "$root\Windows\Panther\Unattend.xml"; "$root\Windows\Panther\unattend\unattend.xml" })
+    $files = @("$root\Windows\Setup\Scripts\SetupComplete.cmd"; if ($RemoveBootstrap) { "$root\LTIBootstrap.vbs" })
     @"
 `$ErrorActionPreference = 'SilentlyContinue'
 foreach (`$try in 1..12) {
@@ -540,12 +541,13 @@ foreach (`$try in 1..12) {
     Start-Sleep -Seconds 5
 }
 Remove-Item -LiteralPath $(($files | ForEach-Object { "'$_'" }) -join ', ') -Force
+if (-not (Test-Path -LiteralPath '$root\LTIBootstrap.vbs')) { Remove-Item -LiteralPath '$root\Windows\Panther\Unattend.xml', '$root\Windows\Panther\unattend\unattend.xml' -Force }
 Unregister-ScheduledTask -TaskName 'RDT Deployment Progress' -Confirm:`$false
 Unregister-ScheduledTask -TaskPath '\RDT\' -TaskName 'Resume' -Confirm:`$false
 `$service = New-Object -ComObject Schedule.Service; `$service.Connect()
 try { `$service.GetFolder('\').DeleteFolder('RDT', 0) } catch { }
 # A folder that is still in use stays for the next start of the PC.
-if (-not (Test-Path -LiteralPath '$root\RDT')) { Unregister-ScheduledTask -TaskName 'RDT Cleanup' -Confirm:`$false }
+if (-not (Test-Path -LiteralPath '$root\RDT') -and -not (Test-Path -LiteralPath '$root\LTIBootstrap.vbs')) { Unregister-ScheduledTask -TaskName 'RDT Cleanup' -Confirm:`$false }
 "@
 }
 

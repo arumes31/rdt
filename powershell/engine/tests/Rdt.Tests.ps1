@@ -2117,6 +2117,8 @@ exit $Code
     $tvars['WindowsUpdate'] = 'no'
     [void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ WindowsUpdate = $null } } $tvars $tpanes)
     Assert-Equal 'no' $tvars['WindowsUpdate'] 'a choice the form could not show keeps its rule value'
+    [void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ Applications = $null } } $tvars $tpanes)
+    Assert-Equal '' ([string]$tvars['Applications001']) 'unchecking every application clears the list'
     $wizShare = Join-Path $temp 'wizshare'; New-Item -ItemType Directory -Force -Path (Join-Path $wizShare 'Control\W11') | Out-Null
     Set-Content -LiteralPath (Join-Path $wizShare 'Control\TaskSequences.xml') -Value '<tss><ts guid="{t}" enable="True"><Name>Standard Client</Name><ID>W11</ID></ts></tss>'
     Set-Content -LiteralPath (Join-Path $wizShare 'Control\W11\ts.xml') -Value '<sequence><globalVarList><variable name="OSGUID" property="OSGUID">{os}</variable></globalVarList></sequence>'
@@ -2246,7 +2248,9 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     $wuOff = @{ WindowsUpdate = 'NO' }
     Assert-True ((& $wuRun $wuOff @{ Search = { throw 'must not search' } }) -eq 0 -and -not $wuOff['WindowsUpdateRound']) 'WindowsUpdate=NO turns the step off'
     Assert-Equal 0 (& $wuRun @{ WindowsUpdateRound = '8' } @{ RebootPending = { throw 'must not run' } }) 'after 8 rounds the sequence goes on'
-    Assert-Equal 1 (& $wuRun @{} @{ RebootPending = { $false }; Search = { , @(1) }; Install = { @{ ResultCode = 4; RebootRequired = $false; Stage = 'download' } } }) 'a failed download fails the step'
+    $wuFail = @{ WindowsUpdateRound = '7' }
+    Assert-Equal 1 (& $wuRun $wuFail @{ RebootPending = { $false }; Search = { , @(1) }; Install = { @{ ResultCode = 4; RebootRequired = $false; Stage = 'download' } } }) 'a failed download fails the step'
+    Assert-True (-not $wuFail['WindowsUpdateRound']) 'a failed step ends its rounds, so a later update step searches again'
     $wuBad = @{}
     Assert-Equal 0 (& $wuRun $wuBad @{ RebootPending = { $false }; Search = { , @(1) }; Install = { @{ ResultCode = 4; RebootRequired = $false; Stage = 'install' } } }) 'an update that cannot be installed does not fail the deployment'
     Assert-True (-not $wuBad['WindowsUpdateRound'] -and -not $wuBad['SMSTSRetryRequested']) 'it ends the rounds, so a later update step starts at one'
@@ -2265,8 +2269,10 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     }
     $cleanupErrors = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($cleanup, [ref]$null, [ref]$cleanupErrors)
     Assert-Equal 0 @($cleanupErrors).Count 'the cleanup script parses'
-    Assert-True ((& $mod { Get-RdtCleanupScript -TargetRoot 'C:' }) -notmatch 'LTIBootstrap|Panther') 'before the first sign-in LTIBootstrap.vbs (which removes itself) and the answer file stay'
-    Assert-Contains $cleanup "'C:\Windows\Panther\Unattend.xml'" 'after the first sign-in the answer file goes too (it names LTIBootstrap.vbs)'
+    $early = & $mod { Get-RdtCleanupScript -TargetRoot 'C:' }
+    Assert-True ($early -notmatch "Force[^\n]*'C:\\LTIBootstrap.vbs'") 'before the first sign-in LTIBootstrap.vbs stays (it removes itself)'
+    Assert-Contains $early "if (-not (Test-Path -LiteralPath 'C:\LTIBootstrap.vbs')) { Remove-Item -LiteralPath 'C:\Windows\Panther\Unattend.xml'" 'the answer file goes once LTIBootstrap.vbs has removed itself'
+    Assert-Contains $early "-not (Test-Path -LiteralPath 'C:\LTIBootstrap.vbs')) { Unregister-ScheduledTask -TaskName 'RDT Cleanup'" 'until then the task stays for the next start'
     Assert-True (& $mod { Test-RdtSecureBootCa -Issuer 'CN=Windows UEFI CA 2023, O=Microsoft Corporation, C=US' -Ca '2023' }) 'CA 2023 signer accepted'
     Assert-True (-not (& $mod { Test-RdtSecureBootCa -Issuer 'CN=Microsoft Windows Production PCA 2011, O=Microsoft Corporation' -Ca '2023' })) 'PCA 2011 signer rejected for SecureBootCA=2023'
     $cim = & $mod { ConvertTo-RdtCimProperties @{ DeploymentTimestamp = '20261216014007.000000+000'; DeploymentMethod = 'MEDIA' } }

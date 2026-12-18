@@ -50,6 +50,8 @@ async function osImportForm() {
     toast(error.message, 'error');
     return;
   }
+  // The operator may have opened another dialog while the list loaded: keep it.
+  if (!modalRoot.hidden) return;
   const gb = (bytes) => (bytes / 1073741824).toFixed(1) + ' GB';
   const folderOf = (name) => name.replace(/\.iso$/i, '').replace(/[<>:"/\\|?*]/g, '-').slice(0, 60);
   openModal(

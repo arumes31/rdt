@@ -262,8 +262,10 @@ function Set-RdtWizardAnswers {
         })
     if ($problems) { return $problems }
     foreach ($f in $fields) {
-        if (-not $Answers.ContainsKey($f.Name) -or $null -eq $Answers[$f.Name]) { continue }
-        if ($f.Multi) { Set-RdtListVariable -Variables $Variables -Name $f.Name -Values @($Answers[$f.Name]); continue }
+        if (-not $Answers.ContainsKey($f.Name)) { continue }
+        # A checklist with nothing checked reads as $null: that clears the list.
+        if ($f.Multi) { Set-RdtListVariable -Variables $Variables -Name $f.Name -Values @($Answers[$f.Name] | Where-Object { $_ }); continue }
+        if ($null -eq $Answers[$f.Name]) { continue }
         $a = ([string]$Answers[$f.Name]).Trim()
         # A choice can be cleared (no profile); free text left empty keeps the current value.
         if ($a -or $f.Choices) { $Variables[$f.Name] = $a }

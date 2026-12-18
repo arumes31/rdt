@@ -14,7 +14,9 @@ async function viewMonitoring(refresh) {
   clearTimeout(monitorTimer);
   // Refresh while the page is open; navigating away stops it. Not render(): that closes dialogs and scrolls to the top.
   monitorTimer = setTimeout(() => {
-    if (currentRoute().name === 'monitoring') viewMonitoring(true).catch(() => render());
+    if (currentRoute().name === 'monitoring') viewMonitoring(true).catch(() => {
+      if (currentRoute().name === 'monitoring') render();
+    });
   }, 3000);
   // Nothing new: the page stays as it is, with its scroll position and keyboard focus.
   const shown = JSON.stringify(deployments);
