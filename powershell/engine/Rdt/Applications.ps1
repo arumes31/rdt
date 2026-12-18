@@ -195,7 +195,8 @@ function Invoke-RdtInstallApplication {
     # Every application is a named substep on the progress screen; a bundle installs nothing itself, so it has none.
     $itemOf = @{}
     $items = @(foreach ($guid in $plan.Queue) {
-            $node = $catalog.SelectSingleNode("//application[@guid='$guid']")
+            # XPath compares case-sensitively; GUIDs from rules or the wizard may differ in case from the catalog.
+            $node = @($catalog.SelectNodes('//application') | Where-Object { $_.GetAttribute('guid') -eq $guid })[0]
             if ($node -and -not $node.SelectSingleNode('CommandLine')?.InnerText -and $node.SelectNodes('Dependency').Count) { continue }
             $itemOf[$guid] = [ordered]@{ Name = if ($node) { [string]$node.SelectSingleNode('Name')?.InnerText } else { $guid }
                 Status = if ($installed -contains $guid) { 'done' } else { 'pending' } }

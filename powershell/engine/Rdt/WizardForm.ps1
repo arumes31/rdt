@@ -12,8 +12,8 @@ function Get-RdtWizardPageGroups {
     $of = { param([string[]]$Ids) @(foreach ($id in $Ids) { if ($byPane[$id]) { $byPane[$id].Fields } }) }
     $apps = & $of 'ApplicationSelection'
     $pages = @(
-        [pscustomobject]@{ Title = 'Windows'; Subtitle = 'Pick the operating system for this PC.'; Fields = & $of 'SelectTaskSequence' }
-        [pscustomobject]@{ Title = 'This PC'; Subtitle = 'Name it, and choose what was not detected.'; Fields = & $of 'ComputerName', 'DiskTarget', 'Drivers', 'SelectLanguageUI' }
+        [pscustomobject]@{ Title = 'Windows'; Subtitle = 'Pick the operating system for this PC.'; Fields = @(& $of 'SelectTaskSequence') }
+        [pscustomobject]@{ Title = 'This PC'; Subtitle = 'Name it, and choose what was not detected.'; Fields = @(& $of 'ComputerName', 'DiskTarget', 'Drivers', 'SelectLanguageUI') }
         [pscustomobject]@{ Title = 'Customer'; Subtitle = 'The customer profile brings its applications.'; Fields = @($apps | Where-Object Name -EQ 'ApplicationProfile') }
         [pscustomobject]@{ Title = 'Apps'; Subtitle = 'Add single applications from the catalog.'; Fields = @($apps | Where-Object Name -NE 'ApplicationProfile') }
         foreach ($p in $Model | Where-Object { $_.Id -notin $grouped }) { [pscustomobject]@{ Title = $p.Title; Subtitle = ''; Fields = @($p.Fields) } }
@@ -24,8 +24,9 @@ function Get-RdtWizardPageGroups {
 function Get-RdtWizardCatalog {
     <# What the apps page offers to add: enabled, not required, not chosen yet, not already in the customer profile, matching the search. #>
     param([object[]]$Items, [Collections.Generic.HashSet[string]]$Checked, [string[]]$InProfile, [string]$Search)
+    # InProfile holds application IDs: two applications may share a name, and the profile preview text carries markers.
     @($Items | Where-Object {
-            $_.Enabled -and -not $_.Mandatory -and -not $Checked.Contains($_.Value) -and $_.Label -notin $InProfile -and
+            $_.Enabled -and -not $_.Mandatory -and -not $Checked.Contains($_.Value) -and $_.Value -notin $InProfile -and
             (-not $Search -or $_.Text.IndexOf($Search, [StringComparison]::CurrentCultureIgnoreCase) -ge 0) })
 }
 
@@ -74,7 +75,7 @@ function Show-RdtWizardForm {
         $grid }
     $read = @{}  # field name -> scriptblock returning the answer
     $shown = @{}  # page index -> scriptblock run when the page opens
-    $state = @{ Page = 0; Visited = 0; Profile = { '' }; Network = @(& $networkOf) }
+    $state = @{ Page = 0; Visited = 0; Profile = { '' }; ProfileIds = { @() }; Network = @(& $networkOf) }
 
     $contents = foreach ($page in $pages) {
         $flow = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Fill'; FlowDirection = 'TopDown'; WrapContents = $false; AutoScroll = $true; Visible = $false }
@@ -105,6 +106,7 @@ function Show-RdtWizardForm {
                 $flow.Controls.Add($grid); $wide.Add($grid)
                 $read[$f.Name] = { $picked.Value }.GetNewClosure()
                 $state.Profile = { ($choices | Where-Object Value -EQ $picked.Value | Select-Object -First 1)?.Details }.GetNewClosure()
+                $state.ProfileIds = { ($choices | Where-Object Value -EQ $picked.Value | Select-Object -First 1)?.Members }.GetNewClosure()
                 continue
             }
             if ($f.Kind -eq 'CheckList') {
@@ -126,10 +128,11 @@ function Show-RdtWizardForm {
                 $buttons.Controls.AddRange(@($add, $remove))
                 & $style $search; & $style $catalog; & $style $pc
                 $brings = $state.Profile
+                $bringsIds = $state.ProfileIds
                 $refresh = {
                     $text = $search.Text
                     $catalog.BeginUpdate(); $catalog.Items.Clear()
-                    foreach ($i in & $catalogOf -Items $items -Checked $checked -InProfile @(& $brings) -Search $text) { [void]$catalog.Items.Add($i) }
+                    foreach ($i in & $catalogOf -Items $items -Checked $checked -InProfile @(& $bringsIds) -Search $text) { [void]$catalog.Items.Add($i) }
                     $catalog.EndUpdate()
                     $catalogHead.Text = "Catalog  $([char]0x00B7)  $($catalog.Items.Count.ToString('N0', [cultureinfo]::InvariantCulture)) applications"
                     $pc.BeginUpdate(); $pc.Items.Clear()

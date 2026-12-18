@@ -59,7 +59,8 @@ function Get-RdtWizardPanes {
         if (-not (Test-RdtYes $v 'SkipLocaleSelection')) {
             # German unless the rules or the technician choose another.
             $locales = @(Get-RdtWizardLocales)
-            $fields += & $field 'UILanguage' 'Windows language' -Choices $locales
+            # Windows ships language packs per language, not per region: de-AT or fr-CH are formats and keyboards only.
+            $fields += & $field 'UILanguage' 'Windows language' -Choices @($locales | Where-Object Value -NotIn 'de-AT', 'de-CH', 'fr-CH', 'it-CH')
             $fields += & $field 'UserLocale' 'Time and currency format' -Choices $locales
             $fields += & $field 'KeyboardLocale' 'Keyboard layout' -Choices $locales
         }
@@ -280,6 +281,7 @@ function Get-RdtWizardChoices {
         foreach ($app in $all) { $byId[$app.Value] = $app }
         $profiles = @($all | Where-Object { $_.Bundle -and $_.Enabled } | ForEach-Object {
                 $_ | Add-Member -NotePropertyName Details -NotePropertyValue @(Get-RdtProfileApplicationNames -Bundle $_ -Catalog $byId)
+                $_ | Add-Member -NotePropertyName Members -NotePropertyValue @(Get-RdtProfileApplicationNames -Bundle $_ -Catalog $byId -Ids)
                 $_
             })
     }

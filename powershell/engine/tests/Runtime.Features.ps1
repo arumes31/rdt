@@ -68,15 +68,16 @@ try {
         @{ Result = $result; Calls = @($calls) }
     } $runtimeTs $runtimeShare $runtimeLog
     Assert-Equal '{dependency},{first},{second},{first}' ($appRun.Calls -join ',') 'optional failures are retried together after the original queue finishes'
-    $substeps = & $runtimeModule {
-        param($root, $log)
+    $substepsOf = {
+        param($root, $log, $pick)
         $seen = [System.Collections.Generic.List[string]]::new()
         function Install-RdtApplication { param($Guid, $Context) 0 }
         function Write-RdtProgress { param($Context, $Items) $seen.Add((@($Items | ForEach-Object { "$($_.Name)=$($_.Status)" }) -join ',')) }
-        $null = Invoke-RdtInstallApplication -Context @{ Variables = @{ DeployRoot = $root; Applications001 = '{suite}' }; LogPath = $log }
+        $null = Invoke-RdtInstallApplication -Context @{ Variables = @{ DeployRoot = $root; Applications001 = $pick }; LogPath = $log }
         $seen[-1]
-    } $runtimeShare $runtimeLog
-    Assert-Equal 'Dependency=done,Second package=done' $substeps 'a bundle installs nothing itself and has no substep, its applications do'
+    }
+    Assert-Equal 'Dependency=done,Second package=done' (& $runtimeModule $substepsOf $runtimeShare $runtimeLog '{suite}') 'a bundle installs nothing itself and has no substep, its applications do'
+    Assert-Equal 'Dependency=done,Second package=done' (& $runtimeModule $substepsOf $runtimeShare $runtimeLog '{SUITE}') 'substeps find applications whose GUID differs in case from the catalog'
     Assert-Equal 1 $appRun.Result.Reboots.Count 'restart requests from all installers use one reboot boundary'
     Assert-Equal '' $appRun.Result.Variables['RdtOptionalApplicationFailures001'] 'successful optional retry clears the persisted failure'
 
