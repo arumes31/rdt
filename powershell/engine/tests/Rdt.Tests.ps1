@@ -345,11 +345,16 @@ GoodKey=1
     $simProgress = Get-Content -LiteralPath (Join-Path $temp 'RDTProgress.json') -Raw | ConvertFrom-Json
     Assert-Equal 'skipped,done,done,running,pending' (@($simProgress.Steps.Status) -join ',') 'progress: step statuses across a simulated run'
     $resumeDir = Join-Path $temp 'resume'; New-Item -ItemType Directory -Force -Path $resumeDir | Out-Null
-    $resumeCtx = @{ Completed = [System.Collections.Generic.HashSet[string]]::new([string[]]@('1', '2')); Variables = @{ RDTSkippedSteps = $sim.Variables['RDTSkippedSteps'] }
-        TaskSequence = $simTs; LogPath = (Join-Path $resumeDir 'rdt.log'); Phase = 'StateRestore' }
-    & (Get-Module Rdt) { param($c) Write-RdtProgress -Context $c -Key '3' -Status running } $resumeCtx
+    $groupTs = Join-Path $resumeDir 'group.xml'
+    Write-TestFile $groupTs '<sequence version="3.00" name="G"><group name="State Restore"><step type="x" name="A"><action>a</action></step></group><step type="x" name="B"><action>b</action></step></sequence>'
+    $groupCtx = @{ Completed = [System.Collections.Generic.HashSet[string]]::new(); Variables = @{}; TaskSequence = $groupTs; LogPath = (Join-Path $resumeDir 'rdt.log'); Phase = 'StateRestore' }
+    & (Get-Module Rdt) { param($c) Write-RdtProgress -Context $c -Key '1' -Status skipped; Write-RdtProgress -Context $c -Key '2' -Status skipped } $groupCtx
+    Assert-Equal '2' $groupCtx.Variables['RDTSkippedSteps'] 'progress: a skipped group is not remembered, it runs in a later phase'
+    # After the restart: a new context from the saved state.
+    $resumeCtx = @{ Completed = [System.Collections.Generic.HashSet[string]]::new([string[]]@('2')); Variables = @{ RDTSkippedSteps = '2' }; TaskSequence = $groupTs; LogPath = (Join-Path $resumeDir 'rdt.log'); Phase = 'StateRestore' }
+    & (Get-Module Rdt) { param($c) Write-RdtProgress -Context $c -Key '1/1' -Status running } $resumeCtx
     $resumeProgress = Get-Content -LiteralPath (Join-Path $resumeDir 'RDTProgress.json') -Raw | ConvertFrom-Json
-    Assert-Equal 'skipped,done,running' (@($resumeProgress.Steps.Status)[0..2] -join ',') 'progress: after a restart a skipped step still shows as skipped'
+    Assert-Equal 'running,skipped' (@($resumeProgress.Steps.Status) -join ',') 'progress: after a restart a skipped step stays skipped and the group runs'
     Assert-Equal 'SkippedGroup' $simProgress.Steps[0].Group 'progress: step carries its group'
     Assert-Equal 3 $simProgress.Current 'progress: current index is the reboot step'
     Assert-Equal 'rebooting' $simProgress.State 'progress: reboot state'
