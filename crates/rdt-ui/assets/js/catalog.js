@@ -111,6 +111,8 @@ async function osImportForm() {
         edition.disabled = true;
       }
       toast(`${picked.length} operating system(s) registered`);
+      // Closed meanwhile: whatever is open now is not this dialog.
+      if (!document.body.contains(form)) return;
       closeModal();
       render();
     } catch (error) {

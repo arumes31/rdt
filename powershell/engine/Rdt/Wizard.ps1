@@ -76,9 +76,10 @@ function Get-RdtWizardPanes {
     }
     if ($type -notin 'REPLACE', 'CUSTOM' -and -not (Test-RdtYes $v 'SkipDriverSelection')) {
         $pack = Get-RdtDriverPackKey $v
-        $found = if (-not $pack) { 'model not detected, matching by device ID' }
+        # Without a pack only the drivers the task sequence selects are matched, which can be none.
+        $found = if (-not $pack) { 'model not detected, drivers of the task sequence by device ID' }
         elseif (Test-Path -LiteralPath (Join-Path ([string](Get-RdtVariable $v 'DEPLOYROOT')) "DriverPacks\$($pack.Make)\$($pack.Key)")) { "$($pack.Make) $($pack.Key), driver pack found" }
-        else { "$($pack.Make) $($pack.Key), no driver pack in the share, matching by device ID" }
+        else { "$($pack.Make) $($pack.Key), no driver pack in the share, drivers of the task sequence by device ID" }
         & $add 'Drivers' 'Drivers' @(& $field 'InstallDrivers' 'Drivers for this PC' -Choices @(
                 [pscustomobject]@{ Value = 'YES'; Label = "Automatic ($found)" }
                 [pscustomobject]@{ Value = 'NO'; Label = 'Do not install drivers' }))

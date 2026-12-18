@@ -78,7 +78,7 @@ function Invoke-RdtInstallApplication {
     $shareRoot = Get-RdtVariable $Context.Variables 'DEPLOYROOT'
     $appsPath = Join-Path $shareRoot 'Control\Applications.xml'
     if (-not (Test-Path -LiteralPath $appsPath)) {
-        $wanted = (Get-RdtVariable $Context.Variables 'ApplicationGUID') -or (Get-RdtListVariable $Context.Variables 'MandatoryApplications') -or (Get-RdtListVariable $Context.Variables 'Applications')
+        $wanted = (Get-RdtVariable $Context.Variables 'ApplicationGUID') -or (Get-RdtListVariable $Context.Variables 'MandatoryApplications') -or (Get-RdtVariable $Context.Variables 'ApplicationProfile') -or (Get-RdtListVariable $Context.Variables 'Applications')
         if (-not $wanted) { Write-RdtLog -Message 'install application: no applications selected' -Path $Context.LogPath; return 0 }
         Write-RdtLog -Message "install application: $appsPath not found" -Level ERROR -Path $Context.LogPath
         return 1

@@ -120,7 +120,8 @@ function isProfile(app) {
 
 function profileForm(profile) {
   const members = new Set((profile ? profile.dependencies : []).map((guid) => guid.toLowerCase()));
-  const choices = state.apps.filter((app) => !isProfile(app));
+  // Other profiles are not offered, but one that is already a member stays, or saving would drop it.
+  const choices = state.apps.filter((app) => !isProfile(app) || members.has(app.guid.toLowerCase()));
   openModal(
     profile ? `Edit ${profile.name}` : 'New customer profile',
     `<form id="profile-form">
@@ -145,7 +146,8 @@ function profileForm(profile) {
       toast('Select at least one application', 'error');
       return;
     }
-    const payload = { name: form.name.value.trim(), comments: profile ? profile.comments : '', dependencies };
+    // An edit keeps what the form does not show (version, platforms, ...).
+    const payload = { ...(profile || {}), name: form.name.value.trim(), dependencies };
     try {
       if (profile) await api(`/api/applications/${enc(profile.guid)}`, { method: 'PUT', body: payload });
       else await api('/api/applications', { method: 'POST', body: payload });

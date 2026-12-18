@@ -294,6 +294,11 @@ function Invoke-RdtNativeStep {
                 $oem = Get-RdtOemCommands -Variables $Context.Variables -ImageFile $plan.ImageFile
                 if ($oem) { $exit = Invoke-RdtCommandPlan -Commands $oem -Context $Context -StepName 'Apply $OEM$' }
             }
+            if ($exit -eq 0) {
+                # The image replaced whatever a Configure step before it provisioned: do it for the new Windows.
+                $Context.Variables['AutopilotProfileDone'] = ''; $Context.Variables['ProvisioningPackageDone'] = ''
+                $null = Invoke-RdtAutopilotProvision -Context $Context
+            }
             [void](Invoke-RdtHook -Name Apply -Phase After -Variables $Context.Variables -ScriptRoot $hookRoot)
             return $exit
         }

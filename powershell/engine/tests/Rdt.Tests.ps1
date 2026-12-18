@@ -901,6 +901,7 @@ GoodKey=1
         OSDDiskSizeMB = '100000'
         OSDDiskIndex  = '0'
         IsUEFI        = 'FALSE'
+        AutopilotConfigurationFile = 'ap.json'; AutopilotProfileDone = 'YES'
     } -LogPath $diskLog -Simulate
     $diskLogText = Get-Content -LiteralPath $diskLog -Raw
     Assert-Equal 0 $diskRun.ExitCode 'partition + apply sequence succeeds in simulate mode'
@@ -911,6 +912,7 @@ GoodKey=1
     Assert-Contains $diskLogText 'Apply image: dism.exe /Apply-Image' 'apply step logs the DISM command'
     Assert-Contains $diskLogText "/Index:2 /ApplyDir:$($diskRun.Variables['OSDisk'])" 'apply targets the new OS partition'
     Assert-Equal '1' $diskRun.Variables['AFTER'] 'sequence continues past partition and apply'
+    Assert-Contains $diskLogText 'autopilot: profile' 'the Autopilot profile is placed again once the image is on the disk'
 
     # ------------------------------------------------------------------
     Write-Host "`n-- Bootstrap -> gather -> rules -> task sequence --"
@@ -2217,7 +2219,7 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
 
     Write-Host "`n-- Windows Update rounds --"
     $wuLog = Join-Path $temp 'wu.log'
-    $wuRun = { param($vars, $api) & $mod { param($v, $a, $l) Invoke-RdtWindowsUpdate -Context @{ Variables = $v; LogPath = $l; Simulate = $false } -Api $a } $vars $api $wuLog }
+    $wuRun = { param($vars, $api) & $mod { param($v, $a, $l) Invoke-RdtWindowsUpdate -Context @{ Variables = $v; LogPath = $l; Simulate = $false; StepNumber = 0; TotalSteps = 0 } -Api $a } $vars $api $wuLog }
     $wuState = @{ Left = 2; Installs = 0 }
     $wuApi = @{ RebootPending = { $false }; Search = { , @(1..$wuState.Left | Where-Object { $wuState.Left -gt 0 }) }
         Install = { param($u) $wuState.Installs++; $wuState.Left--; @{ ResultCode = 2; RebootRequired = $wuState.Left -eq 1; Stage = 'install' } } }

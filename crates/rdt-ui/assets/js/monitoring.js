@@ -4,22 +4,26 @@
 // Classic scripts loaded in order by index.html: they share one global scope.
 
 let monitorTimer = null;
+let monitorShown = '';
 
-async function viewMonitoring() {
+async function viewMonitoring(refresh) {
   const deployments = await api('/api/monitoring');
   // The refresh timer calls this directly: the technician may have left the page meanwhile.
   if (currentRoute().name !== 'monitoring') return;
+  clearTimeout(monitorTimer);
+  // Refresh while the page is open; navigating away stops it. Not render(): that closes dialogs and scrolls to the top.
+  monitorTimer = setTimeout(() => {
+    if (currentRoute().name === 'monitoring') viewMonitoring(true).catch(() => render());
+  }, 3000);
+  // Nothing new: the page stays as it is, with its scroll position and keyboard focus.
+  const shown = JSON.stringify(deployments);
+  if (refresh && shown === monitorShown) return;
+  monitorShown = shown;
   setPage(
     'Monitoring',
     `${deployments.length} deployment(s) reporting (set EventService=${escapeHtml(location.origin)})`,
     '',
   );
-  clearTimeout(monitorTimer);
-  // Refresh while the page is open; navigating away stops it.
-  monitorTimer = setTimeout(() => {
-    // Not render(): that closes dialogs and scrolls to the top every time.
-    if (currentRoute().name === 'monitoring') viewMonitoring().catch(() => {});
-  }, 3000);
 
   if (!deployments.length) {
     view.innerHTML = emptyState(

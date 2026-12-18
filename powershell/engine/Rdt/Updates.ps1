@@ -117,6 +117,12 @@ function Invoke-RdtWindowsUpdate {
     $log = { param($m, $level = 'INFO') Write-RdtLog -Message "windows update: $m" -Level $level -Path $Context.LogPath }
     if ((Get-RdtVariable $v 'WindowsUpdate') -ieq 'NO') { & $log 'turned off (WindowsUpdate=NO)'; return 0 }
     if ($Context.Simulate) { & $log 'simulate mode, skipping actual update'; return 0 }
+    # Going on without all updates: the admin sees it in Monitoring, because the log leaves with the cleanup.
+    $giveUp = { param($why)
+        & $log $why 'WARN'
+        Send-RdtMonitorEvent -Context $Context -MessageId 41002 -Severity 2 -Message "Windows Update: $why"
+        $v['WindowsUpdateRound'] = ''
+        0 }
     $restart = { param($why)
         & $log "$why, restarting and continuing afterwards"
         $v['SMSTSRebootRequested'] = 'true'; $v['SMSTSRetryRequested'] = 'true'
@@ -126,7 +132,7 @@ function Invoke-RdtWindowsUpdate {
         while ($true) {
             $round = 0; [void][int]::TryParse([string](Get-RdtVariable $v 'WindowsUpdateRound'), [ref]$round)
             # The count ends with the step, so a second update step starts its own.
-            if ($round -ge 8) { & $log 'still not finished after 8 rounds, going on' 'WARN'; $v['WindowsUpdateRound'] = ''; return 0 }
+            if ($round -ge 8) { return & $giveUp 'still not finished after 8 rounds, going on' }
             $v['WindowsUpdateRound'] = [string]($round + 1)
             if (& $Api.RebootPending) { return & $restart 'a restart is pending' }
             & $log "searching for updates (round $($round + 1))"
@@ -136,9 +142,7 @@ function Invoke-RdtWindowsUpdate {
             $r = & $Api.Install $updates
             if ($r.Stage -eq 'install' -and $r.ResultCode -in 4, 5) {
                 # What is left would fail again in every round: one bad update must not fail the deployment.
-                & $log "$($updates.Count) update(s) could not be installed (result code $($r.ResultCode)), going on without them" 'WARN'
-                $v['WindowsUpdateRound'] = ''
-                return 0
+                return & $giveUp "$($updates.Count) update(s) could not be installed (result code $($r.ResultCode)), going on without them"
             }
             if ($r.ResultCode -notin 2, 3) {
                 & $log "$($r.Stage) failed with result code $($r.ResultCode)" 'ERROR'
