@@ -81,7 +81,7 @@ function Invoke-RdtInstallUpdatesOffline {
 }
 
 function Invoke-RdtUpdateDownload {
-    param($Downloader, $Updates, [scriptblock]$Progress)
+    param($Downloader, $Updates, [scriptblock]$Progress, [timespan]$Timeout = [timespan]::FromHours(2))
 
     # WUA accepts automation callbacks with DISPID 0. Poll the job on this
     # PowerShell thread instead of entering its runspace from COM callbacks.
@@ -107,10 +107,7 @@ public sealed class RdtDownloadCallback : IRdtDownloadCallback {
     $percentages = @{}
     try {
         while (-not $job.IsCompleted) {
-            if ($timer.Elapsed.TotalHours -ge 2) {
-                $job.RequestAbort()
-                throw 'Windows Update download timed out after two hours'
-            }
+            if ($timer.Elapsed -ge $Timeout) { throw "Windows Update download timed out after $($Timeout.TotalHours) hours" }
             $current = $job.GetProgress()
             $index = [int]$current.CurrentUpdateIndex
             $percent = [int]$current.CurrentUpdatePercentComplete
@@ -122,7 +119,10 @@ public sealed class RdtDownloadCallback : IRdtDownloadCallback {
             Start-Sleep -Seconds 2
         }
         return $Downloader.EndDownload($job)
-    } finally { $job.CleanUp() }
+    } finally {
+        # CleanUp waits for the job to finish, so an unfinished job is only aborted and left to WUA.
+        if ($job.IsCompleted) { $job.CleanUp() } else { $job.RequestAbort() }
+    }
 }
 
 function Get-RdtUpdateResult {
@@ -198,7 +198,7 @@ function Invoke-RdtWindowsUpdate {
     $giveUp = { param($why)
         & $log $why 'WARN'
         Send-RdtMonitorEvent -Context $Context -MessageId 41002 -Severity 2 -Message "Windows Update: $why"
-        $v['WindowsUpdateFailures'] = '{}'
+        # Failures stay: a later update step must still skip what failed here.
         $v['WindowsUpdateRound'] = ''
         0 }
     $restart = { param($why)

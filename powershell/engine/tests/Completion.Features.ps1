@@ -31,6 +31,11 @@ Assert-True (!(& $module $canRemove $temporary $admin $marker)) 'renamed built-i
 $cleanup = & $module { Get-RdtCleanupScript 'C:' }
 Assert-Contains $cleanup 'Get-ScheduledTask -ErrorAction Stop' 'cleanup verifies scheduled tasks'
 Assert-Contains $cleanup 'msg.exe console' 'cleanup reports persistent failures to the console'
+$owned = & $module { Get-RdtCleanupScript 'C:' -RemoveBootstrap -DeploymentId "{it's}" }
+$ownedErrors = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($owned, [ref]$null, [ref]$ownedErrors)
+Assert-Equal 0 @($ownedErrors).Count 'the cleanup script with a deployment ID parses'
+Assert-True ($owned -match "(?s)-ne '\{it''s\}'\) \{\s+Unregister-ScheduledTask -TaskPath '\\' -TaskName 'RDT Cleanup' -Confirm:\`$false\s+exit 0\s+\}\s+foreach \(\`$try") 'a later deployment''s handoff stops cleanup before it touches the RDT folder or tasks'
+Assert-Contains $owned "{ exit 0 }`n    foreach (`$file in @('C:\Windows\Panther\Unattend.xml', 'C:\Windows\Panther\unattend\unattend.xml')) { if (Test-Path -LiteralPath `$file -ErrorAction Stop) { throw" 'a remaining answer file keeps the cleanup task registered'
 Assert-True (& $module { Test-RdtSecretName 'EventToken' }) 'monitor credential encrypted in saved state'
 $report = & $module {
     $v = @{ EventService = 'https://test'; EventToken = 'notsent'; LTIGUID = 'run01' }

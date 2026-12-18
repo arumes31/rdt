@@ -2,10 +2,12 @@
 
 use crate::media_copy::CopyPlan;
 use crate::mutation::ensure_plain;
+use crate::progress;
 use crate::settings::read_text;
 use rdt_core::profile::Profile;
 use roxmltree::{Document, Node};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -80,10 +82,8 @@ pub(crate) fn filter_catalogs(
     let mut sequences = BTreeSet::new();
     let sequence_groups = SequenceGroups::load(share)?;
     for (catalog, groups, entry) in CATALOGS {
-        let relative = Path::new("Control").join(catalog);
-        ensure_plain(share, &relative)?;
         let mut available = BTreeSet::new();
-        if let Some(xml) = source_xml(&share.join(&relative))? {
+        if let Some(xml) = control_xml(share, catalog)? {
             let doc = parse(&xml, catalog)?;
             let records: Vec<_> = doc
                 .root_element()
@@ -106,10 +106,10 @@ pub(crate) fn filter_catalogs(
                     "ts" => {
                         let id = field(*record, "ID");
                         let folder = directories.iter().find(|(name, _)| name.eq_ignore_ascii_case(id));
-                        if let Some((_, source)) = folder.filter(|_| {
-                            safe_relative(id).is_some_and(|id| id.components().count() == 1)
-                                && sequence_groups.selected(*record, id, profile)
-                        }) {
+                        let selected = folder.is_some()
+                            && safe_relative(id).is_some_and(|id| id.components().count() == 1)
+                            && sequence_groups.selected(*record, id, profile)?;
+                        if let Some((_, source)) = folder.filter(|_| selected) {
                             let body = source.join("TS.xml");
                             ensure_plain(source, Path::new("TS.xml"))?;
                             if let Some(xml) = source_xml(&body)? {
@@ -160,7 +160,7 @@ pub(crate) fn filter_catalogs(
                 .iter()
                 .filter(|node| !retained.contains(&node.range().start))
                 .map(Node::range);
-            plan.bytes(deploy.join(relative), without_ranges(&xml, removed));
+            plan.bytes(deploy.join("Control").join(catalog), without_ranges(&xml, removed));
         }
         filter_groups(share, deploy, plan, groups, &available)?;
         match entry {
@@ -180,12 +180,21 @@ fn filter_machines(
     sequences: &BTreeSet<String>,
     warnings: &mut Vec<String>,
 ) -> io::Result<()> {
-    let relative = Path::new("Control").join(MACHINES);
-    ensure_plain(share, &relative)?;
-    let Some(xml) = source_xml(&share.join(&relative))? else {
+    let Some(xml) = control_xml(share, MACHINES)? else {
         return Ok(());
     };
-    let doc = parse(&xml, MACHINES)?;
+    let xml = filter_machine_xml(&xml, applications, sequences, warnings)?;
+    plan.bytes(deploy.join("Control").join(MACHINES), xml);
+    Ok(())
+}
+
+fn filter_machine_xml(
+    xml: &str,
+    applications: &BTreeSet<String>,
+    sequences: &BTreeSet<String>,
+    warnings: &mut Vec<String>,
+) -> io::Result<String> {
+    let doc = parse(xml, MACHINES)?;
     let mut edits = Vec::new();
     for machine in doc.root_element().children().filter(|node| named(*node, "machine")) {
         let mut removed_mandatory = BTreeMap::new();
@@ -227,32 +236,35 @@ fn filter_machines(
             }
         }
         for prefix in ["Applications", "MandatoryApplications"] {
-            let mut indexed: Vec<_> = variables
+            let lower = prefix.to_ascii_lowercase();
+            let indexed: Vec<_> = variables
                 .iter()
-                .filter_map(|&node| {
-                    let name = node.attribute("name")?.to_ascii_lowercase();
-                    let index = name.strip_prefix(&prefix.to_ascii_lowercase())?.parse::<u16>().ok()?;
-                    (1..=999).contains(&index).then_some((index, node))
+                .filter(|node| {
+                    let name = node.attribute("name").unwrap_or_default().to_ascii_lowercase();
+                    name.strip_prefix(&lower)
+                        .is_some_and(|index| !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()))
                 })
                 .collect();
-            indexed.sort_by_key(|(index, _)| *index);
-            let (selected, removed): (Vec<_>, Vec<_>) = indexed
-                .iter()
-                .partition(|(_, node)| applications.contains(&guid_key(node.text().unwrap_or_default())));
+            let value = |name: String| {
+                indexed.iter().find_map(|node| {
+                    let text = node.text().unwrap_or_default().trim();
+                    (node.attribute("name").is_some_and(|n| n.eq_ignore_ascii_case(&name)) && !text.is_empty())
+                        .then_some(text)
+                })
+            };
+            // Read the list as the engine does: Name001 before the Name1 alias, up to the first gap.
+            let (selected, removed): (Vec<&str>, Vec<&str>) = (1..=999)
+                .map_while(|index| value(format!("{prefix}{index:03}")).or_else(|| value(format!("{prefix}{index}"))))
+                .partition(|id| applications.contains(&guid_key(id)));
             if prefix == "MandatoryApplications" {
-                removed_mandatory.extend(removed.iter().filter_map(|(_, node)| {
-                    let id = node.text()?.trim();
-                    (!id.is_empty()).then(|| (guid_key(id), id))
-                }));
+                removed_mandatory.extend(removed.iter().map(|id| (guid_key(id), *id)));
             }
             if !removed.is_empty() {
                 let mut selected = selected.into_iter();
-                for (offset, (_, node)) in indexed.iter().enumerate() {
+                for (offset, node) in indexed.iter().enumerate() {
                     let replacement = selected
                         .next()
-                        .map(|(_, kept)| {
-                            machine_variable(&format!("{prefix}{:03}", offset + 1), kept.text().unwrap_or_default())
-                        })
+                        .map(|kept| machine_variable(&format!("{prefix}{:03}", offset + 1), kept))
                         .unwrap_or_default();
                     edits.push((node.range(), replacement));
                 }
@@ -272,8 +284,7 @@ fn filter_machines(
             }
         }
     }
-    plan.bytes(deploy.join(relative), rewrite_ranges(&xml, edits));
-    Ok(())
+    Ok(rewrite_ranges(xml, edits))
 }
 
 fn machine_variable(name: &str, value: &str) -> String {
@@ -288,9 +299,7 @@ fn filter_groups(
     name: &str,
     available: &BTreeSet<String>,
 ) -> io::Result<()> {
-    let relative = Path::new("Control").join(name);
-    ensure_plain(share, &relative)?;
-    let Some(xml) = source_xml(&share.join(&relative))? else {
+    let Some(xml) = control_xml(share, name)? else {
         return Ok(());
     };
     let doc = parse(&xml, name)?;
@@ -327,7 +336,7 @@ fn filter_groups(
             removed.push(group.range());
         }
     }
-    plan.bytes(deploy.join(relative), without_ranges(&xml, removed));
+    plan.bytes(deploy.join("Control").join(name), without_ranges(&xml, removed));
     Ok(())
 }
 
@@ -339,10 +348,8 @@ struct SequenceGroups {
 
 impl SequenceGroups {
     fn load(share: &Path) -> io::Result<Self> {
-        let relative = Path::new("Control").join("TaskSequenceGroups.xml");
-        ensure_plain(share, &relative)?;
         let mut layout = Self::default();
-        let Some(xml) = source_xml(&share.join(relative))? else {
+        let Some(xml) = control_xml(share, "TaskSequenceGroups.xml")? else {
             return Ok(layout);
         };
         let doc = parse(&xml, "TaskSequenceGroups.xml")?;
@@ -356,29 +363,41 @@ impl SequenceGroups {
         Ok(layout)
     }
 
-    fn selected(&self, sequence: Node<'_, '_>, id: &str, profile: &Profile) -> bool {
+    fn selected(&self, sequence: Node<'_, '_>, id: &str, profile: &Profile) -> io::Result<bool> {
         let key = guid(sequence).unwrap_or_default();
-        let mut ancestors = BTreeSet::new();
-        self.selected_at(&key, id, profile, &mut ancestors)
+        self.selected_at(&key, id, profile, &mut BTreeSet::new(), &mut BTreeSet::new())
     }
 
-    fn selected_at(&self, key: &str, suffix: &str, profile: &Profile, ancestors: &mut BTreeSet<String>) -> bool {
+    fn selected_at(
+        &self,
+        key: &str,
+        suffix: &str,
+        profile: &Profile,
+        ancestors: &mut BTreeSet<String>,
+        seen: &mut BTreeSet<(String, String)>,
+    ) -> io::Result<bool> {
+        progress::check()?;
         if key == ROOT_GROUP || !self.parents.contains_key(key) {
-            return profile.is_included(&format!("Task Sequences/{suffix}"));
+            return Ok(profile.is_included(&format!("Task Sequences/{suffix}")));
         }
-        if !ancestors.insert(key.to_string()) {
-            return false;
+        // A match ends the whole search, so a state seen before has already failed.
+        // shortcut: distinct folder names on many shared parents still give distinct paths; bound by profile prefixes if real data needs it.
+        if !seen.insert((key.to_string(), suffix.to_lowercase())) || !ancestors.insert(key.to_string()) {
+            return Ok(false);
         }
-        let selected = self.parents.get(key).into_iter().flatten().any(|parent| {
+        for parent in self.parents.get(key).into_iter().flatten() {
             let folder = self.names.get(parent).map(String::as_str).unwrap_or_default();
-            if parent == ROOT_GROUP || folder.is_empty() {
-                self.selected_at(parent, suffix, profile, ancestors)
+            let suffix = if parent == ROOT_GROUP || folder.is_empty() {
+                suffix.to_string()
             } else {
-                self.selected_at(parent, &format!("{folder}/{suffix}"), profile, ancestors)
+                format!("{folder}/{suffix}")
+            };
+            if self.selected_at(parent, &suffix, profile, ancestors, seen)? {
+                return Ok(true);
             }
-        });
+        }
         ancestors.remove(key);
-        selected
+        Ok(false)
     }
 }
 
@@ -435,6 +454,33 @@ fn safe_relative(value: &str) -> Option<PathBuf> {
         }
     }
     (!path.as_os_str().is_empty()).then_some(path)
+}
+
+/// Read a share catalog whose on-disk spelling may differ in case, as Workbench treats names.
+fn control_xml(share: &Path, name: &str) -> io::Result<Option<String>> {
+    ensure_plain(share, Path::new("Control"))?;
+    let entries = match fs::read_dir(share.join("Control")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut found = None;
+    for entry in entries {
+        let file = entry?.file_name();
+        if file.to_str().is_some_and(|file| file.eq_ignore_ascii_case(name)) && found.replace(file).is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{} has more than one {name} differing only in case",
+                    share.join("Control").display()
+                ),
+            ));
+        }
+    }
+    let Some(file) = found else { return Ok(None) };
+    let relative = Path::new("Control").join(file);
+    ensure_plain(share, &relative)?;
+    source_xml(&share.join(relative))
 }
 
 fn source_xml(path: &Path) -> io::Result<Option<String>> {
@@ -501,4 +547,70 @@ fn rewrite_ranges(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile() -> Profile {
+        Profile {
+            name: "Media".into(),
+            guid: String::new(),
+            comments: String::new(),
+            read_only: false,
+            enabled: true,
+            entries: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn catalogs_resolve_their_spelling_and_reject_ambiguous_names() {
+        let share = tempfile::tempdir().unwrap();
+        let control = share.path().join("Control");
+        fs::create_dir(&control).unwrap();
+        fs::write(control.join("applications.xml"), "<applications />").unwrap();
+        let deploy = Path::new("Content").join("Deploy");
+        let mut plan = CopyPlan::default();
+        filter_catalogs(share.path(), &deploy, &mut plan, &[], &profile(), &mut Vec::new()).unwrap();
+        assert!(plan.includes(&deploy.join("Control").join("Applications.xml"), true));
+
+        fs::write(control.join("Applications.xml"), "<applications />").unwrap();
+        // Only a case-sensitive file system can hold both spellings.
+        if fs::read_dir(&control).unwrap().count() == 2 {
+            let error = filter_catalogs(share.path(), &deploy, &mut plan, &[], &profile(), &mut Vec::new());
+            assert!(error.unwrap_err().to_string().contains("differing only in case"));
+        }
+    }
+
+    #[test]
+    fn machine_lists_use_padded_names_before_aliases_and_stop_at_a_gap() {
+        let xml = r#"<machines><machine guid="m"><variables><variable name="Applications001">{A}</variable><variable name="Applications1">{B}</variable><variable name="Applications002">{C}</variable><variable name="Applications004">{D}</variable></variables></machine></machines>"#;
+        let applications = ["a", "b", "d"].map(String::from).into();
+        let result = filter_machine_xml(xml, &applications, &BTreeSet::new(), &mut Vec::new()).unwrap();
+        assert!(
+            result.contains(r#"<variable name="Applications001">{A}</variable></variables>"#),
+            "{result}"
+        );
+    }
+
+    #[test]
+    fn sequence_group_search_does_not_revisit_equal_states() {
+        let mut groups = SequenceGroups::default();
+        for layer in 0..64 {
+            for side in ["a", "b"] {
+                let key = format!("{layer}{side}");
+                groups.names.insert(key.clone(), "Folder".into());
+                let parents = if layer == 63 {
+                    vec![ROOT_GROUP.to_string()]
+                } else {
+                    vec![format!("{}a", layer + 1), format!("{}b", layer + 1)]
+                };
+                groups.parents.insert(key, parents);
+            }
+        }
+        groups.parents.insert("ts".into(), vec!["0a".into(), "0b".into()]);
+        let found = groups.selected_at("ts", "ID", &profile(), &mut BTreeSet::new(), &mut BTreeSet::new());
+        assert!(!found.unwrap());
+    }
 }

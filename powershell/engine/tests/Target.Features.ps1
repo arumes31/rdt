@@ -38,6 +38,14 @@ $diskTargets = & $mod { param($disks)
 } $targetDisks
 Assert-Contains $diskTargets.Notice[0] 'BitLocker locked' 'wizard warns before disk selection'
 Assert-Contains $diskTargets.Choices[2].DisabledReason 'deployment media' 'wizard shows why the media disk cannot be selected'
+foreach ($legacyZero in @('00', ' 0')) {
+    $legacyAmbiguous = & $mod { param($disks, $value) try { Select-RdtPartitionTarget -Variables @{ OSDDiskIndex = $value } -Disks $disks } catch { $_.Exception.Message } } $targetDisks $legacyZero
+    Assert-Contains $legacyAmbiguous 'ambiguous' "legacy disk zero written as '$legacyZero' does not disambiguate internal disks"
+}
+$legacyDefault = & $mod { param($disks) Get-RdtWizardDiskTargets -Variables @{ OSDDiskIndex = '0' } -Disks $disks } $targetDisks
+Assert-Equal 0 @($legacyDefault.Choices | Where-Object Default).Count 'wizard does not preselect a disk from the legacy default disk 0'
+$explicitDefault = & $mod { param($disks) Get-RdtWizardDiskTargets -Variables @{ OSDTargetDiskIndex = '0' } -Disks $disks } $targetDisks
+Assert-Equal '0' (@($explicitDefault.Choices | Where-Object Default).Value -join ',') 'wizard preselects an explicit OSDTargetDiskIndex=0'
 
 $wipeCases = @(
     @{ Variables = @{ OSDDiskIndex = '0' }; Error = 'ambiguous' }
@@ -137,6 +145,28 @@ $fractionalFailure = try {
 Assert-Contains $fractionalFailure 'does not fit' 'GPT planning rejects insufficient space after flooring disk capacity'
 $fractionalPlan = Get-RdtPartitionPlan -Variables $fractionalLayout -DiskSizeMB 20001.75 -AvailableDrives @('C:', 'D:', 'E:', 'F:')
 Assert-Equal 1 @($fractionalPlan.Lines | Where-Object { $_ -eq 'CREATE PARTITION PRIMARY' }).Count 'a fitting GPT layout has only one remainder partition'
+$nativeOverflow = try {
+    Get-RdtPartitionPlan -Variables @{ OSDPartitionStyle = 'GPT'; OSDPartitions = '2'; OSDPartitions0Size = '19998.5'; OSDPartitions0SizeUnits = 'MB' } -DiskSizeMB 20000.75 -AvailableDrives @('C:', 'D:')
+} catch { $_.Exception.Message }
+Assert-Contains $nativeOverflow 'does not fit' 'a fixed partition that does not fit never becomes a second remainder partition'
+$zeroSize = try { ConvertTo-RdtPartitionSizeMB '0.5' 'MB' 2000 } catch { $_.Exception.Message }
+Assert-Contains $zeroSize 'rounds down to 0 MB' 'a fixed size below 1 MB is rejected instead of emitting Size=0'
+foreach ($cleanCase in @(@{ Folder = $true; Error = 'could not delete Q:\Windows' }, @{ Folder = $false; Error = 'file is locked' })) {
+    $cleanFailure = & $mod { param($testCase)
+        function Test-RdtCleanDriveTarget { '' }
+        function Test-RdtMockPath { $true }
+        function Get-RdtMockChildItem { param($LiteralPath, [switch]$Directory, [switch]$File, [switch]$Force)
+            if ($Directory) { if ($testCase.Folder) { [pscustomobject]@{ FullName = 'Q:\Windows' } } } else { 'Q:\pagefile.sys' } }
+        function Remove-RdtMockItem { [CmdletBinding()] param([Parameter(ValueFromPipeline)]$InputObject, [switch]$Force) process { Write-Error 'file is locked' } }
+        Set-Alias -Scope Local -Name Test-Path -Value Test-RdtMockPath
+        Set-Alias -Scope Local -Name Get-ChildItem -Value Get-RdtMockChildItem
+        Set-Alias -Scope Local -Name Remove-Item -Value Remove-RdtMockItem
+        function cmd.exe { }
+        function takeown.exe { }
+        try { Clear-RdtTargetDrive -Context @{ Simulate = $false; LogPath = ''; Variables = @{} } -Drive 'Q:\' 6>$null; '' } catch { $_.Exception.Message }
+    } $cleanCase
+    Assert-Contains $cleanFailure $cleanCase.Error "CleanDrive fails instead of leaving a partly cleaned target: $($cleanCase.Error)"
+}
 foreach ($key in $legacyPlan.AssignedVariables.Keys) { $legacyDestination[$key] = $legacyPlan.AssignedVariables[$key] }
 $legacyDestination['BootPartitionDrive'] = $legacyPlan.BootDrive
 $legacyApply = Get-RdtApplyImagePlan -Variables $legacyDestination -WinPE
@@ -207,6 +237,27 @@ $ambiguousEsp = & $mod {
     try { Resolve-RdtRefreshBootDrive -Variables @{} -WindowsDrive 'F:' } catch { $_.Exception.Message }
 }
 Assert-Contains $ambiguousEsp 'unique EFI System Partition' 'UEFI refresh refuses an ambiguous ESP before mounting a volume'
+$biosRefresh = & $mod {
+    function Resolve-RdtBiosSystemDrive { 'C:' }
+    Get-RdtApplyImagePlan -Variables @{ DeploymentType = 'REFRESH'; OSDisk = 'F:'; ImageFile = 'install.wim' } -WinPE -ResolveRefreshBoot
+}
+Assert-Equal 'C:' $biosRefresh.BootDrive 'BIOS refresh targets the active System Reserved partition, not the Windows volume'
+Assert-True ($biosRefresh.Commands[2].Arguments -contains 'C:') 'BCDBoot receives the active system partition on BIOS refresh'
+$ambiguousActive = & $mod {
+    function Get-RdtDiskFacts { [pscustomobject]@{ Index = 1; Bus = 'SATA'; Letters = @('F:') } }
+    function Get-RdtMockCim { [pscustomobject]@{ BootPartition = $true; StartingOffset = 1 }; [pscustomobject]@{ BootPartition = $true; StartingOffset = 2 } }
+    Set-Alias -Scope Local -Name Get-CimInstance -Value Get-RdtMockCim
+    try { Resolve-RdtBiosSystemDrive -Variables @{} } catch { $_.Exception.Message }
+}
+Assert-Contains $ambiguousActive 'unique active partition' 'BIOS refresh refuses a disk without one active partition'
+$activeDrive = & $mod {
+    function Get-RdtDiskFacts { [pscustomobject]@{ Index = 1; Bus = 'SATA'; Letters = @('F:') } }
+    function Get-RdtMockCim { [pscustomobject]@{ BootPartition = $false; StartingOffset = 1 }; [pscustomobject]@{ BootPartition = $true; StartingOffset = 2 } }
+    Set-Alias -Scope Local -Name Get-CimInstance -Value Get-RdtMockCim
+    function Get-RdtVolumeExtent { [pscustomobject]@{ DiskNumber = 1; StartingOffset = 2 } }
+    Resolve-RdtBiosSystemDrive -Variables @{}
+}
+Assert-Equal ([System.IO.DriveInfo]::GetDrives()[0].Name.Substring(0, 2)) $activeDrive 'BIOS refresh returns the mounted drive of the active partition'
 
 $oldCulture = [cultureinfo]::CurrentCulture
 $oldUiCulture = [cultureinfo]::CurrentUICulture

@@ -206,6 +206,39 @@ exit 42
     Assert-Contains $wu.Failures '"wu-bad":2' 'update failure count survives in the deployment variables'
     Assert-Contains ($wu.State.Events -join '|') '41017 Windows Update wu-good download 54%' 'update download progress includes its own ID and percentage'
     Assert-Contains (Get-Content $runtimeLog -Raw) 'skipping repeatedly failed update wu-bad (Persistent broken update)' 'the warning identifies the update by ID and title'
+
+    $wuGiveUp = & $runtimeModule {
+        param($log)
+        function Send-RdtMonitorEvent { }
+        $vars = @{ WindowsUpdateRound = '8'; WindowsUpdateFailures = '{"wu-bad":2}' }
+        $code = Invoke-RdtWindowsUpdate -Context @{ Variables = $vars; LogPath = $log; Simulate = $false } -Api @{}
+        @{ Code = $code; Vars = $vars }
+    } $runtimeLog
+    Assert-True ($wuGiveUp.Code -eq 0 -and -not $wuGiveUp.Vars['WindowsUpdateRound']) 'giving up after 8 rounds ends the rounds'
+    Assert-Equal '{"wu-bad":2}' $wuGiveUp.Vars['WindowsUpdateFailures'] 'giving up keeps the failed updates excluded for a later update step'
+
+    $download = & $runtimeModule {
+        $calls = [System.Collections.Generic.List[string]]::new()
+        $newJob = { param([bool]$done)
+            $job = [pscustomobject]@{ IsCompleted = $done; Calls = $calls }
+            $job | Add-Member ScriptMethod RequestAbort { $this.Calls.Add('abort') }
+            $job | Add-Member ScriptMethod CleanUp { $this.Calls.Add('cleanup') }
+            $job | Add-Member ScriptMethod GetProgress { [pscustomobject]@{ CurrentUpdateIndex = -1; CurrentUpdatePercentComplete = 0 } }
+            $job }
+        $downloader = { param($job)
+            $d = [pscustomobject]@{ Job = $job }
+            $d | Add-Member ScriptMethod BeginDownload { param($a, $b, $c) $this.Job }
+            $d | Add-Member ScriptMethod EndDownload { param($j) 'result' }
+            $d }
+        $timeout = try { Invoke-RdtUpdateDownload -Downloader (& $downloader (& $newJob $false)) -Updates @() -Progress {} -Timeout ([timespan]::Zero) } catch { "$_" }
+        $hung = $calls -join ','
+        $calls.Clear()
+        $result = Invoke-RdtUpdateDownload -Downloader (& $downloader (& $newJob $true)) -Updates @() -Progress {}
+        @{ Timeout = $timeout; Hung = $hung; Result = $result; Done = $calls -join ',' }
+    }
+    Assert-Contains $download.Timeout 'timed out' 'an unfinished download times out at its deadline'
+    Assert-Equal 'abort' $download.Hung 'a timed out download is aborted without waiting for CleanUp'
+    Assert-True ($download.Result -eq 'result' -and $download.Done -eq 'cleanup') 'a finished download is cleaned up'
 } finally {
     Remove-Item -LiteralPath $runtimeTemp -Recurse -Force -ErrorAction SilentlyContinue
 }

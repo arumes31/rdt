@@ -111,18 +111,45 @@ function Set-RdtPreflightDefaults {
     }
 }
 
+function Get-RdtPrecedingVariableWrites {
+    <# Variables the steps before $Node can change at run time; '*' when a step may change any, '' when gather fills empty ones. #>
+    # shortcut: sees step defaults, SetVariable, next phase and gather only; add a handler here when it writes a variable conditions use.
+    param($Node)
+    $names = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($step in $Node.SelectNodes('preceding::step')) {
+        $setter = $step.GetAttribute('type') -match 'SetVariableAction'
+        $target = '*'
+        foreach ($variable in $step.SelectNodes('defaultVarList/variable')) {
+            $name = $variable.GetAttribute('name')
+            if (-not $name) { $name = $variable.GetAttribute('property') }
+            # Each step's defaults stay in the deployment's variables after it runs.
+            if ($name) { [void]$names.Add($name) }
+            if ($name -eq 'VariableName' -and $variable.InnerText.Trim() -notmatch '^$|%') { $target = $variable.InnerText.Trim() }
+        }
+        if ($setter) { [void]$names.Add($target) }
+        switch (Get-RdtNativeHandler -Type $step.GetAttribute('type') -Action ([string]$step.SelectSingleNode('action')?.InnerText)) {
+            'nextphase' { [void]$names.Add('PHASE'); [void]$names.Add('RdtPhaseNumber') }
+            'gather' { [void]$names.Add('OSVersion'); [void]$names.Add('') }
+        }
+    }
+    return , $names
+}
+
 function Get-RdtPreflightStepInputs {
     param($Variables, $Step)
     foreach ($node in $Step.SelectNodes('ancestor-or-self::*[self::group or self::step]')) {
         if ($node.GetAttribute('disable') -eq 'true') { return }
         $condition = $node.SelectSingleNode('condition')
         if (-not $condition) { continue }
+        # An earlier step can change a condition before the runner evaluates it, so the run time check decides.
+        $written = Get-RdtPrecedingVariableWrites $node
+        if ($written.Contains('*')) { return }
         foreach ($expression in $condition.SelectNodes('.//expression')) {
             if ($expression.GetAttribute('type') -eq 'SMS_TaskSequence_RegistryConditionExpression') { return }
             $fields = Get-RdtConditionFields $expression
             $name = $expression.GetAttribute('variable')
             if (-not $name) { $name = $fields['variable'] }
-            if (-not $name -or -not $Variables.ContainsKey($name) -or $Variables[$name] -match '%[^%]+%') { return }
+            if (-not $name -or -not $Variables.ContainsKey($name) -or $Variables[$name] -match '%[^%]+%' -or $written.Contains($name) -or ($written.Contains('') -and -not $Variables[$name])) { return }
         }
         if (-not (Test-RdtCondition -Condition $condition -Variables $Variables)) { return }
     }
@@ -139,8 +166,11 @@ function Get-RdtTaskSequenceTargetStatus {
     if ($DeployRoot) { $base['DeployRoot'] = $DeployRoot }
     if (-not $GlobalsApplied) { Set-RdtPreflightDefaults $base $doc.SelectNodes('/sequence/globalVarList/variable') }
     $minimum = $doc.DocumentElement.GetAttribute('minimumTpmVersion')
-    if (-not $minimum) { $minimum = Get-RdtVariable $base 'MinimumTpmVersion' }
+    $declared = Get-RdtVariable $base 'MinimumTpmVersion'
+    if (-not $minimum) { $minimum = $declared }
     $reasons = @(if ($minimum) {
+            # The runner publishes MinimumTpmVersion as validated, so it must be the minimum checked here.
+            if ($declared -and $declared -ne $minimum) { "The task sequence requires TPM $minimum, but MinimumTpmVersion is $declared. Use one TPM requirement." }
             if (-not $PSBoundParameters.ContainsKey('TpmVersion')) { $TpmVersion = Get-RdtTpmVersion }
             $reason = Test-RdtTpmRequirement -Minimum $minimum -Actual $TpmVersion
             if ($reason) { $reason }

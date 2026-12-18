@@ -88,7 +88,12 @@ function Get-RdtApplyImagePlan {
             }
             if ($ResolveRefreshBoot) { $boot = Resolve-RdtRefreshBootDrive -Variables $Variables -WindowsDrive $drive }
         }
-        if (-not $boot -and -not $isUefi) { $boot = $drive }
+        if (-not $boot -and -not $isUefi) {
+            # A refresh keeps its BIOS system partition, which can be System Reserved rather than Windows.
+            $boot = if ($ResolveRefreshBoot -and (Get-RdtVariable $Variables 'DeploymentType') -ieq 'REFRESH') {
+                Resolve-RdtBiosSystemDrive -Variables $Variables
+            } else { $drive }
+        }
         if ($boot -and $boot -notmatch '\A[A-Za-z]:\\?\z') { throw "Invalid boot partition drive '$boot'." }
     }
     $system = if ($boot) { $boot.Substring(0, 2).ToUpperInvariant() } else { '' }

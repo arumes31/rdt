@@ -128,7 +128,7 @@ pub(super) fn boot_stage(media: &str, wim: &str, platform: &str) -> ExitCode {
     };
 
     let media = Path::new(media);
-    let _media_lock = match lock_complete_media(media) {
+    let _media_lock = match lock_complete_media(media, false) {
         Ok(lock) => lock,
         Err(error) => {
             eprintln!("rdt: {error}");
@@ -230,7 +230,7 @@ pub(super) fn boot_iso(
         }
     };
     let media = Path::new(media);
-    let _media_lock = match lock_complete_media(media) {
+    let _media_lock = match lock_complete_media(media, true) {
         Ok(lock) => lock,
         Err(error) => {
             eprintln!("rdt: {error}");

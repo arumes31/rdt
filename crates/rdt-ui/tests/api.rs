@@ -512,6 +512,16 @@ async fn os_import_lists_isos_and_only_takes_listed_ones() {
     let res = request(&mut app, post("Win11.iso", "Taken")).await;
     assert_eq!(res.status(), 400);
     assert!(taken.join("install.wim").exists());
+
+    // A job ID is accepted once: a late cancel cannot reach a newer import.
+    let job = serde_json::json!({"iso": "Win11.iso", "folder": "W11", "jobId": uuid::Uuid::new_v4().to_string()});
+    let res = request(&mut app, json_request("POST", "/api/os-import", &job)).await;
+    assert_eq!(res.status(), 400);
+    let res = request(&mut app, json_request("POST", "/api/os-import", &job)).await;
+    assert_eq!(res.status(), 409);
+    let cancel = format!("/api/os-import/{}", job["jobId"].as_str().unwrap());
+    let res = request(&mut app, empty_request("DELETE", &cancel)).await;
+    assert_eq!(res.status(), 404);
 }
 
 #[tokio::test]

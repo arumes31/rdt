@@ -69,6 +69,11 @@ impl Ownership {
         }
     }
 
+    /// Whether the last completed update published this file.
+    pub(super) fn previously_owned(&self, path: &Path) -> bool {
+        self.previous.contains_key(&path_key(path))
+    }
+
     pub(super) fn mark_pending(&self, media: &Path) -> io::Result<()> {
         save(media, &self.during_update)
     }
@@ -114,8 +119,11 @@ impl Ownership {
     pub(super) fn finish(self, media: &Path, deploy: &Path, plan: &CopyPlan) -> io::Result<()> {
         let mut dirs = BTreeSet::new();
         for (key, target) in self.previous {
-            if self.current.contains_key(&key) {
-                continue;
+            // On case-sensitive media a case-only rename leaves the old spelling as a separate file.
+            if let Some(current) = self.current.get(&key) {
+                if *current == target || same_file(&media.join(current), &media.join(&target))? {
+                    continue;
+                }
             }
             progress::check()?;
             let target = Path::new(&target);
@@ -139,7 +147,12 @@ impl Ownership {
             progress::check()?;
             match fs::remove_dir(media.join(dir)) {
                 Ok(()) => {}
-                Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty) => {}
+                // A folder can be replaced by a published file of the same name.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty | io::ErrorKind::NotADirectory
+                    ) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -177,6 +190,28 @@ fn managed(deploy: &Path, path: &Path) -> bool {
         || (folder.eq_ignore_ascii_case("Control") && (parts.next().is_some() || is_catalog(&child.to_string_lossy())))
 }
 
+/// Path text cannot tell: case-insensitive volumes (FAT on Linux too) map both spellings to one file.
+fn same_file(one: &Path, two: &Path) -> io::Result<bool> {
+    let identity = |path: &Path| -> io::Result<_> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = fs::metadata(path)?;
+            Ok((metadata.dev(), metadata.ino()))
+        }
+        #[cfg(not(unix))]
+        {
+            // Windows returns the stored spelling of the final path.
+            fs::canonicalize(path)
+        }
+    };
+    match (identity(one), identity(two)) {
+        (Ok(one), Ok(two)) => Ok(one == two),
+        (Err(error), _) | (_, Err(error)) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        (Err(error), _) | (_, Err(error)) => Err(error),
+    }
+}
+
 fn manifest_name(path: &Path) -> Option<String> {
     let segments = path
         .iter()
@@ -189,4 +224,33 @@ fn save(media: &Path, files: &Files) -> io::Result<()> {
     let paths: Vec<_> = files.values().collect();
     let bytes = serde_json::to_vec(&paths).map_err(io::Error::other)?;
     write_atomic(&media.join(MANIFEST), &bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn case_only_rename_removes_the_old_spelling_only_when_it_is_a_separate_file() {
+        let media = tempfile::tempdir().unwrap();
+        let deploy = Path::new("Content").join("Deploy");
+        let folder = media.path().join("Content/Deploy/Applications/App");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("setup.exe"), "old").unwrap();
+        fs::write(folder.join("SETUP.exe"), "new").unwrap();
+        let file = |name: &str| format!("Content/Deploy/Applications/App/{name}");
+        let key = path_key(Path::new(&file("setup.exe")));
+        let ownership = Ownership {
+            previous: Files::from([(key.clone(), file("setup.exe"))]),
+            current: Files::from([(key, file("SETUP.exe"))]),
+            during_update: Files::new(),
+        };
+        ownership.finish(media.path(), &deploy, &CopyPlan::default()).unwrap();
+        let names: Vec<_> = fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 1, "{names:?}");
+        assert_eq!(fs::read_to_string(folder.join("SETUP.exe")).unwrap(), "new");
+    }
 }

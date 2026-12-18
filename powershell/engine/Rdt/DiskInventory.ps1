@@ -101,6 +101,17 @@ function Get-RdtDiskPreview {
     }
 }
 
+function Get-RdtRequestedDiskIndex {
+    <# OSDTargetDiskIndex, else OSDDiskIndex unless it is the legacy step default 0, which does not choose a disk. #>
+    param($Variables)
+    $requested = Get-RdtVariable $Variables 'OSDTargetDiskIndex'
+    if ($requested) { return $requested }
+    $legacy = Get-RdtVariable $Variables 'OSDDiskIndex'
+    $index = 0
+    if ($legacy -and [int]::TryParse("$legacy".Trim(), [Globalization.NumberStyles]::None, [cultureinfo]::InvariantCulture, [ref]$index) -and $index -eq 0) { return '' }
+    return $legacy
+}
+
 function Select-RdtPartitionTarget {
     param($Variables, $Disks)
     $duplicate = $Disks | Where-Object { $null -ne $_.Index } | Group-Object -Property Index | Where-Object Count -GT 1
@@ -109,9 +120,7 @@ function Select-RdtPartitionTarget {
     $media = Get-RdtVariable $Variables 'ResourceRoot'
     $mediaOwners = Get-RdtDeploymentMediaOwners -DeployRoot $root -ResourceRoot $media -Disks $Disks
     $allowUsb = (Get-RdtVariable $Variables 'OSDAllowUsbDisk') -ieq 'YES'
-    $requested = Get-RdtVariable $Variables 'OSDTargetDiskIndex'
-    $legacy = Get-RdtVariable $Variables 'OSDDiskIndex'
-    if (-not $requested -and $legacy -and $legacy -ne '0') { $requested = $legacy }
+    $requested = Get-RdtRequestedDiskIndex $Variables
     if ($requested) {
         $index = 0
         if (-not [int]::TryParse($requested, [Globalization.NumberStyles]::None, [cultureinfo]::InvariantCulture, [ref]$index)) {
@@ -388,6 +397,25 @@ function Resolve-RdtRefreshBootDrive {
         throw "Drive $drive could not be verified as the EFI System Partition on selected disk $($target.Index)."
     }
     return $drive
+}
+
+function Resolve-RdtBiosSystemDrive {
+    <# Drive of the active partition on the selected disk: the BIOS system partition a refresh keeps. #>
+    param($Variables)
+
+    $target = Select-RdtPartitionTarget -Variables $Variables -Disks @(Get-RdtDiskFacts)
+    $active = @(Get-CimInstance -ClassName Win32_DiskPartition -Filter "DiskIndex = $($target.Index)" -ErrorAction Stop | Where-Object BootPartition)
+    if ($active.Count -ne 1) {
+        throw "Could not identify a unique active partition on selected disk $($target.Index). Set BootPartitionDrive."
+    }
+    foreach ($existing in [System.IO.DriveInfo]::GetDrives()) {
+        $letter = $existing.Name.Substring(0, 2)
+        $extent = Get-RdtVolumeExtent -Drive $letter
+        if ($null -ne $extent -and $extent.DiskNumber -eq $target.Index -and $extent.StartingOffset -eq $active[0].StartingOffset) {
+            return $letter
+        }
+    }
+    throw "The active partition on selected disk $($target.Index) has no drive letter. Set BootPartitionDrive."
 }
 
 function Assert-RdtImageTarget {

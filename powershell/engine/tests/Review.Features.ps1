@@ -4,6 +4,8 @@ $reviewDir = New-TempDir
 try {
     $sequence = Join-Path $reviewDir 'Task Sequences\Legacy\Legacy.xml'
     $log = Join-Path $reviewDir 'review.log'
+    $drivers = Join-Path $reviewDir 'drivers.xml'
+    Write-TestFile $drivers '<sequence name="Drivers"><step type="BDD_InjectDrivers" name="Vendor update" /></sequence>'
     Write-TestFile $sequence '<sequence name="Legacy"><globalVarList><variable name="PHASE">PREINSTALL</variable></globalVarList><step type="SMS_TaskSequence_RebootAction" name="Restart" /></sequence>'
     $body = & $reviewModule { param($root) Resolve-RdtSequenceFile $root 'Legacy' } $reviewDir
     Assert-Equal $sequence $body 'engine and wizard find a legacy sequence body'
@@ -16,6 +18,12 @@ try {
     Assert-True (!$resumed.Variables.ContainsKey('OSDTargetDiskIndex')) 'a legacy disk default never becomes an explicit target'
     $fresh = Invoke-RdtTaskSequence -Path $sequence -LogPath $log -Variables @{ OSDTargetDiskIndex = '0' } -Simulate
     Assert-Equal 'PREINSTALL' $fresh.Variables['PHASE'] 'fresh run applies global variables'
+    $diskSequence = Join-Path $reviewDir 'disk.xml'
+    Write-TestFile $diskSequence '<sequence name="Disk"><globalVarList><variable name="OSDTargetDiskIndex">1</variable></globalVarList><step type="SMS_TaskSequence_RebootAction" name="Restart" /></sequence>'
+    $confirmed = Invoke-RdtTaskSequence -Path $diskSequence -LogPath $log -Variables @{ OSDTargetDiskIndex = '0'; OSDTargetDiskIdentity = 'PCI\DISK0' } -Simulate
+    Assert-Equal '0' $confirmed.Variables['OSDTargetDiskIndex'] 'the disk confirmed in the wizard wins over the sequence default'
+    $unconfirmed = Invoke-RdtTaskSequence -Path $diskSequence -LogPath $log -Simulate
+    Assert-Equal '1' $unconfirmed.Variables['OSDTargetDiskIndex'] 'without a confirmed disk the sequence default applies'
     Assert-Equal '0' $fresh.Variables['OSDTargetDiskIndex'] 'an explicit disk zero remains valid'
 
     $preview = & $reviewModule {
@@ -49,12 +57,47 @@ try {
         $failure = & $reviewModule {
             param($stage,$root)
             function Start-RdtPhaseHandoff { @{ ResumeTaskFile = 'fixture.xml' } }
+            function Set-RdtRestartPending { 'marked' }
             function schtasks.exe { Set-Variable -Name LASTEXITCODE -Scope 1 -Value ([int]($args[0] -eq $stage)) }
             function Send-RdtMonitorEvent { param($MessageId,$Message,$Severity,$Context) $MessageId }
             try {
                 Complete-RdtPhase -Result @{ Variables = @{}; Completed = @(); RebootRequired = $true } -Phase FullOS -TaskSequence 'fixture' -DeployRoot $root
             } catch { $_.Exception.Message }
         } $failAt $reviewDir
-        Assert-Contains ($failure -join ',') '41014,Resume task' "a failed resume task $failAt stops a full OS reboot"
+        Assert-Contains ($failure -join ',') 'marked,41014,Resume task' "a failed resume task $failAt stops a full OS reboot after marking the restart as pending"
     }
+    $early = & $reviewModule {
+        param($ts,$path,$resume)
+        function Test-RdtRestartPending { $true }
+        try { $null = Invoke-RdtTaskSequence -Path $ts -LogPath $path -Phase FullOS -ResumeState $resume; '' } catch { $_.Exception.Message }
+    } $sequence $log $state
+    Assert-Contains $early 'has not restarted' 'a saved handoff does not resume before the restart it asked for'
+
+    $failedRestart = & $reviewModule {
+        param($ts,$path)
+        function Invoke-RdtNativeStep { param($Handler,$Context) $Context.Variables['SMSTSRebootRequested'] = 'true'; 1 }
+        Invoke-RdtTaskSequence -Path $ts -LogPath $path -Simulate
+    } $drivers $log
+    Assert-True ($failedRestart.ExitCode -eq 1 -and !$failedRestart.RebootRequired -and $failedRestart.Completed -notcontains '1') 'a failed step that asks for a restart fails, it is not recorded as done'
+    Assert-Equal 'true' $failedRestart.Variables['SMSTSRebootRequested'] 'the failed step keeps its restart request'
+
+    $progressCtx = @{ Completed = [Collections.Generic.HashSet[string]]::new(); Variables = @{ RDTSkippedSteps = '1 2' }; TaskSequence = $sequence; LogPath = $log }
+    & $reviewModule { param($c) Write-RdtProgress -Context $c -Key '1' -Status running } $progressCtx
+    Assert-Equal '2' $progressCtx.Variables['RDTSkippedSteps'] 'a step skipped in an earlier phase loses its skipped mark once it runs'
+
+    $edited = [pscustomobject]@{ TaskSequence = $sequence; Completed = @(); Variables = [pscustomobject]@{ RdtSequenceHash = 'BEFORE' } }
+    $changed = try { $null = Invoke-RdtTaskSequence -Path $sequence -LogPath $log -Phase FullOS -ResumeState $edited -Simulate; '' } catch { $_.Exception.Message }
+    Assert-Contains $changed 'changed since this deployment started' 'a deployment does not resume against an edited sequence'
+    Assert-Equal (Get-FileHash -LiteralPath $sequence).Hash $fresh.Variables['RdtSequenceHash'] 'a fresh run records the sequence it started with'
+
+    $shredded = & $reviewModule {
+        param($ts,$path,$dir,$resume)
+        $removed = [Collections.Generic.List[string]]::new()
+        function Send-RdtMonitorEvent { }
+        function Invoke-RdtSequencePhases { throw 'stopped' }
+        function Remove-RdtStateSecrets { param([string[]]$Dirs) $removed.AddRange($Dirs) }
+        try { $null = Invoke-RdtTaskSequence -Path $ts -LogPath $path -StatePath (Join-Path $dir 'handoff.json') -Phase FullOS -ResumeState $resume } catch { $_.Exception.Message }
+        $removed
+    } $sequence $log $reviewDir $state
+    Assert-Equal "stopped,$reviewDir" ($shredded -join ',') 'a stopped resumed run removes its state key and keeps the original error'
 } finally { Remove-Item -LiteralPath $reviewDir -Recurse -Force }

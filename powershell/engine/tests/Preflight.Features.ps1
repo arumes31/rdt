@@ -57,6 +57,50 @@ try {
     Assert-Contains $outcome.MandatoryFailure '{refresh-only}' 'preflight checks the mandatory app when its ancestor condition matches'
     Assert-Equal 1 $outcome.ExplicitCode 'an explicit install fails when Applications.xml is missing'
 
+    $mutableTs = Join-Path $preflightTemp 'Mutable.xml'
+    Write-TestFile $mutableTs @'
+<sequence name="Mutable branch">
+  <step name="Switch mode" type="SMS_TaskSequence_SetVariableAction">
+    <defaultVarList><variable name="VariableName">Mode</variable><variable name="VariableValue">NO</variable></defaultVarList>
+  </step>
+  <group name="Mode YES only">
+    <condition><expression variable="Mode" operator="equals" value="YES"/></condition>
+    <step name="Apply missing image" type="BDD_InstallOS">
+      <defaultVarList><variable name="ImageFile">missing.wim</variable></defaultVarList>
+      <action>cscript.exe LTIApply.wsf</action>
+    </step>
+    <step name="Mode apps" type="BDD_InstallApplication">
+      <defaultVarList><variable property="MandatoryApplications001">{mode-only}</variable></defaultVarList>
+      <action>cscript.exe ZTIApplications.wsf</action>
+    </step>
+  </group>
+  <group name="Other YES only">
+    <condition><expression variable="Other" operator="equals" value="YES"/></condition>
+    <step name="Apply fixed branch image" type="BDD_InstallOS">
+      <defaultVarList><variable name="ImageFile">fixed-branch.wim</variable></defaultVarList>
+      <action>cscript.exe LTIApply.wsf</action>
+    </step>
+  </group>
+</sequence>
+'@
+    $mutable =& $preflightModule {
+        param($ts, $root, $log)
+        $variables = @{ DeployRoot = $root; Mode = 'YES'; Other = 'YES' }
+        $appFailure = try { $null = Get-RdtApplicationPreflight -Variables $variables -Sequence (Import-RdtTaskSequence $ts) -Context @{ LogPath = $log }; '' } catch { $_.Exception.Message }
+        @{ Image = Get-RdtTaskSequenceTargetStatus -Variables $variables -TaskSequencePath $ts -Wizard; AppFailure = $appFailure }
+    } $mutableTs $preflightTemp $preflightLog
+    Assert-True (-not ($mutable.Image.Reasons -match 'missing.wim')) 'preflight defers an image whose condition an earlier step can change'
+    Assert-Contains ($mutable.Image.Reasons -join ' ') 'fixed-branch.wim' 'preflight still checks a branch whose condition no earlier step changes'
+    Assert-Equal '' $mutable.AppFailure 'preflight defers a mandatory app whose condition an earlier step can change'
+
+    $tpmTs = Join-Path $preflightTemp 'Tpm.xml'
+    Write-TestFile $tpmTs '<sequence minimumTpmVersion="1.2"><globalVarList><variable name="MinimumTpmVersion">2.0</variable></globalVarList></sequence>'
+    $tpmConflict = & $preflightModule { param($ts) Get-RdtTaskSequenceTargetStatus -Variables @{} -TaskSequencePath $ts -TpmVersion '2.0' } $tpmTs
+    Assert-Contains ($tpmConflict.Reasons -join ' ') 'MinimumTpmVersion is 2.0' 'conflicting TPM requirements are rejected, so the published minimum is the checked one'
+    Write-TestFile $tpmTs '<sequence><globalVarList><variable name="MinimumTpmVersion">1.2</variable></globalVarList></sequence>'
+    $tpmOlder = & $preflightModule { param($ts) Get-RdtTaskSequenceTargetStatus -Variables @{} -TaskSequencePath $ts -TpmVersion '2.0' } $tpmTs
+    Assert-Equal 0 $tpmOlder.Reasons.Count 'a TPM 1.2 requirement passes on TPM 2.0'
+
     $retry = & $preflightModule {
         param($root, $log)
         function Install-RdtApplication { param($Guid, $Context) if ($Guid -eq '{reboot}') { 3010 } else { 0 } }

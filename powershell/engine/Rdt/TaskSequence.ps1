@@ -465,6 +465,9 @@ function Write-RdtProgress {
         # Only steps: a skipped group is evaluated again in the next phase (State Restore runs after WinPE).
         if ($Status -eq 'skipped' -and $Key -notin $skipped -and ($Context.ProgressSteps | Where-Object { $_.Key -eq $Key })) {
             $Context.Variables['RDTSkippedSteps'] = @($skipped + $Key) -join ' '
+        } elseif ($Status -ne 'skipped' -and $Key -in $skipped) {
+            # Skipped in an earlier phase, runs now: it must not show as skipped after the next restart.
+            $Context.Variables['RDTSkippedSteps'] = @($skipped | Where-Object { $_ -ne $Key }) -join ' '
         }
         if (-not $Context.ProgressPath) { return }
         $current = -1
@@ -624,7 +627,9 @@ function Invoke-RdtStep {
     # A step may ask for a restart (SMSTSRebootRequested) and to run again
     # afterwards (SMSTSRetryRequested), like the ConfigMgr TS engine honours.
     $retry = $false
-    if ($variables['SMSTSRebootRequested'] -ieq 'true') {
+    $ok = $successCodes -contains $exitCode
+    # A failed step stays failed even when it also asked for a restart; the request stays set.
+    if (($ok -or $continueOnError) -and $variables['SMSTSRebootRequested'] -ieq 'true') {
         $variables['SMSTSRebootRequested'] = ''
         $reboot = $true
         if ($variables['SMSTSRetryRequested'] -ieq 'true') { $retry = $true }
@@ -642,7 +647,6 @@ function Invoke-RdtStep {
         return
     }
 
-    $ok = $successCodes -contains $exitCode
     if ($ok -and $exitCode -eq 3010) {
         [void]$Context.Completed.Add($Key)
         Request-RdtPhaseReboot -Context $Context -StepName $name
@@ -780,6 +784,19 @@ function Invoke-RdtTaskSequence {
         Enter-RdtResumedPhase -Variables $vars -Phase $Phase -NextNumber $nextNumber
     }
     foreach ($key in $Overrides.Keys) { $vars[[string]$key] = [string]$Overrides[$key] }
+    # Completed steps are saved by position: resuming against an edited sequence would skip or repeat work.
+    $sequenceHash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    $startedHash = Get-RdtVariable $vars 'RdtSequenceHash'
+    if ($resumed -and $startedHash -and $startedHash -ne $sequenceHash) {
+        throw "task sequence $Path changed since this deployment started; restore it, or delete $StatePath to start the deployment again"
+    }
+    # Resuming before the restart would skip it (an application's deferred restart included).
+    if ($resumed -and -not $Simulate -and (Test-RdtRestartPending)) {
+        throw 'Windows has not restarted since the deployment asked for a restart. Restart the computer to continue.'
+    }
+    $vars['RdtSequenceHash'] = $sequenceHash
+    # The cleanup task compares it with a later deployment's handoff.
+    if (-not (Get-RdtVariable $vars 'LTIGUID')) { $vars['LTIGUID'] = [guid]::NewGuid().ToString('B') }
 
     # Sequence-level defaults (<globalVarList>) apply before any group runs,
     # so conditions can use them even in the first phase.
@@ -789,6 +806,8 @@ function Invoke-RdtTaskSequence {
             if ($variable.LocalName -ne 'variable') { continue }
             $varName = $variable.GetAttribute('name')
             if (-not $varName) { $varName = $variable.GetAttribute('property') }
+            # The disk the technician confirmed in the wizard (index with its identity) wins over the sequence's default.
+            if ($varName -eq 'OSDTargetDiskIndex' -and $vars['OSDTargetDiskIdentity']) { continue }
             if ($varName) {
                 $vars[$varName] = Expand-RdtVariables -Text $variable.InnerText -Variables $vars
             }
@@ -828,9 +847,15 @@ function Invoke-RdtTaskSequence {
         }
         Invoke-RdtSequencePhases -Nodes $rootChildren -Context $context -SimulateReboots:($Simulate -and $SimulateReboots)
     } catch {
+        $stopped = $_
         # Include the failure in monitoring even when a safety guard bypasses the normal step result.
         Send-RdtMonitorEvent -Context $context -MessageId 41014 -Severity 3 -Message 'Deployment stopped by the engine. Check the deployment log.'
-        throw
+        # Like a failed exit (Complete-RdtPhase): a stopped deployment starts again, its saved secrets must not stay readable.
+        if (-not $Simulate) {
+            try { Remove-RdtStateSecrets -Dirs @($(if ($StatePath) { Split-Path -Parent $StatePath })) }
+            catch { Write-RdtLog -Message "cannot remove the state key: $($_.Exception.Message)" -Level WARN -Path $LogPath }
+        }
+        throw $stopped
     }
 
     if ($context.ExitCode -eq 0) {

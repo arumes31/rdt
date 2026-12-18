@@ -324,7 +324,7 @@ fn pxe_serve(
         return ExitCode::FAILURE;
     };
     let media = Path::new(media);
-    let _media_lock = match lock_complete_media(media) {
+    let _media_lock = match lock_complete_media(media, true) {
         Ok(lock) => lock,
         Err(error) => {
             eprintln!("rdt: {error}");
@@ -378,18 +378,51 @@ fn pxe_serve(
                 .take()
                 .expect("piped stdin")
                 .write_all(rdt_share::pxe::DOCKERFILE.as_bytes())?;
-            child.wait()
+            wait_or_stop(child, progress::interrupted, || {})
         });
-    if !matches!(built, Ok(s) if s.success()) {
-        eprintln!("rdt: docker build of {} failed", rdt_share::pxe::IMAGE);
-        return ExitCode::FAILURE;
-    }
     if progress::interrupted() {
         return ExitCode::from(130);
     }
-    match std::process::Command::new("docker").args(&run).status() {
-        Ok(s) if s.success() => ExitCode::SUCCESS,
+    if !matches!(built, Ok(Some(s)) if s.success()) {
+        eprintln!("rdt: docker build of {} failed", rdt_share::pxe::IMAGE);
+        return ExitCode::FAILURE;
+    }
+    let served = std::process::Command::new("docker")
+        .args(&run)
+        .spawn()
+        .and_then(|child| {
+            wait_or_stop(child, progress::interrupted, || {
+                // Killing the docker client leaves the container running: stop it by its --name.
+                let _ = std::process::Command::new("docker")
+                    .args(["stop", "rdt-pxe"])
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            })
+        });
+    match served {
+        Ok(Some(s)) if s.success() => ExitCode::SUCCESS,
         _ => ExitCode::FAILURE,
+    }
+}
+
+/// Wait for `child`; once `cancelled` turns true, run `stop`, then kill and reap the child.
+fn wait_or_stop(
+    mut child: std::process::Child,
+    cancelled: impl Fn() -> bool,
+    stop: impl FnOnce(),
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if cancelled() {
+            stop();
+            let _ = child.kill();
+            child.wait()?;
+            return Ok(None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
 }
 
@@ -412,14 +445,19 @@ fn media_update(share: &str, media: &str, profile_name: &str) -> ExitCode {
     }
 }
 
-fn lock_complete_media(media: &Path) -> std::io::Result<ShareLock> {
+/// `shared` for commands that only read `Content`, so read-only media works and readers run side by side.
+fn lock_complete_media(media: &Path, shared: bool) -> std::io::Result<ShareLock> {
     if !media.join("Content").is_dir() {
         return Err(std::io::Error::other(format!(
             "no media Content tree at {}; run rdt media update first",
             media.join("Content").display()
         )));
     }
-    let lock = ShareLock::acquire(media)?;
+    let lock = if shared {
+        ShareLock::acquire_source(media)?
+    } else {
+        ShareLock::acquire(media)?
+    };
     rdt_share::media::require_complete(media)?;
     Ok(lock)
 }
@@ -435,5 +473,49 @@ fn ui_serve(share: &str, bind: Option<&str>) -> ExitCode {
             eprintln!("rdt: {e}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn long_running() -> std::process::Child {
+        let mut command = if cfg!(windows) {
+            let mut c = std::process::Command::new("ping");
+            c.args(["-n", "60", "127.0.0.1"]);
+            c
+        } else {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("60");
+            c
+        };
+        command.stdout(std::process::Stdio::null()).spawn().unwrap()
+    }
+
+    #[test]
+    fn cancelled_wait_stops_and_reaps_the_child() {
+        let started = std::time::Instant::now();
+        let mut stopped = false;
+        let status = wait_or_stop(long_running(), || true, || stopped = true).unwrap();
+        assert!(status.is_none() && stopped);
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    }
+
+    #[test]
+    fn read_only_commands_share_the_media_lock() {
+        let media = std::env::temp_dir().join(format!("rdt-media-lock-{}", std::process::id()));
+        std::fs::create_dir_all(media.join("Content")).unwrap();
+        let lock_file = || std::fs::File::open(media.join(".rdt-state").join("write.lock")).unwrap();
+        let exclusive = lock_complete_media(&media, false).unwrap();
+        assert!(matches!(
+            lock_file().try_lock_shared(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        drop(exclusive);
+        let shared = lock_complete_media(&media, true).unwrap();
+        lock_file().try_lock_shared().expect("a second reader gets in");
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&media);
     }
 }

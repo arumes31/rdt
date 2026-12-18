@@ -23,7 +23,7 @@ function Get-RdtWizardDiskTargets {
     $root = Get-RdtVariable $Variables 'DeployRoot'
     $media = Get-RdtVariable $Variables 'ResourceRoot'
     $allowUsb = (Get-RdtVariable $Variables 'OSDAllowUsbDisk') -ieq 'YES'
-    $requested = Get-RdtVariable $Variables 'OSDTargetDiskIndex' (Get-RdtVariable $Variables 'OSDDiskIndex')
+    $requested = Get-RdtRequestedDiskIndex $Variables
     $choices = @(foreach ($disk in $Disks | Where-Object { $null -ne $_.Index }) {
             $preview = @(Get-RdtDiskPreview $disk)
             $reason = Test-RdtPartitionTarget -DiskIndex $disk.Index -Disks $Disks -DeployRoot $root -ResourceRoot $media -AllowUsb:$allowUsb

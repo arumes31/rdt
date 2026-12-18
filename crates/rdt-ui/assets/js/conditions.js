@@ -54,8 +54,11 @@ function editConditions() {
   function drawRule(node, parent) {
     const row = document.createElement('div');
     row.className = 'condition-rule';
-    const parts = ['Variable', 'Operator', 'Value'].map(key =>
-      [...node.children].find(c => c.nodeName === 'variable' && c.getAttribute('name')?.toLowerCase() === key.toLowerCase()));
+    // Exactly one of each, or the editor would hide a duplicate it does not change.
+    const parts = ['Variable', 'Operator', 'Value'].map(key => {
+      const found = [...node.children].filter(c => c.nodeName === 'variable' && c.getAttribute('name')?.toLowerCase() === key.toLowerCase());
+      return found.length === 1 ? found[0] : null;
+    });
     const op = operators.find(x => x.toLowerCase() === parts[1]?.textContent.toLowerCase());
     const hasOverrides = ['variable', 'operator', 'value'].some(key => node.hasAttribute(key));
     if (!hasOverrides && node.getAttribute('type') === 'SMS_TaskSequence_VariableConditionExpression' && op && parts.every(Boolean)) {

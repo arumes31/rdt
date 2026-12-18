@@ -586,6 +586,8 @@ function Complete-RdtPhase {
         -DeployRoot $DeployRoot -EngineRoot $engineRoot -Phase $Phase -NextPhase $nextPhase `
         -Variables $vars -Completed $Result.Completed -Simulate:$Simulate
     if ($Phase -ne 'WinPE' -and -not $Simulate -and $isHostOs) {
+        # The saved state already names the next phase: Resume-RdtDeployment waits until Windows has restarted.
+        Set-RdtRestartPending
         # SetupComplete.cmd only fires after OS setup; later full-OS reboots need the task.
         try {
             & schtasks.exe /Create /XML $handoff.ResumeTaskFile /TN 'RDT\Resume' /F *> $null
@@ -636,19 +638,27 @@ function Get-RdtCleanupScript {
         answer file's first-logon command has run (a user has signed in).
         Setup's copies of the answer file go once LTIBootstrap.vbs is gone;
         before the first sign-in the task stays for the next start.
+        A handoff of another deployment (not -DeploymentId, its LTIGUID) makes
+        the task remove only itself: the RDT folder and tasks are then not ours.
     #>
-    param([Parameter(Mandatory)][string]$TargetRoot, [switch]$RemoveBootstrap)
+    param([Parameter(Mandatory)][string]$TargetRoot, [switch]$RemoveBootstrap, [string]$DeploymentId)
     $root = $TargetRoot.TrimEnd('\')
     $files = @("$root\Windows\Setup\Scripts\SetupComplete.cmd"; if ($RemoveBootstrap) { "$root\LTIBootstrap.vbs" })
+    $panther = "'$root\Windows\Panther\Unattend.xml', '$root\Windows\Panther\unattend\unattend.xml'"
     @"
 `$ErrorActionPreference = 'SilentlyContinue'
+`$owner = (Get-Content -LiteralPath '$root\RDT\state\handoff.json' -Raw | ConvertFrom-Json).Variables.LTIGUID
+if ((Test-Path -LiteralPath '$root\RDT\state\handoff.json') -and `$owner -ne '$($DeploymentId -replace "'", "''")') {
+    Unregister-ScheduledTask -TaskPath '\' -TaskName 'RDT Cleanup' -Confirm:`$false
+    exit 0
+}
 foreach (`$try in 1..12) {
     Remove-Item -LiteralPath '$root\RDT' -Recurse -Force
     if (-not (Test-Path -LiteralPath '$root\RDT')) { break }
     Start-Sleep -Seconds 5
 }
 Remove-Item -LiteralPath $(($files | ForEach-Object { "'$_'" }) -join ', ') -Force
-if (-not (Test-Path -LiteralPath '$root\LTIBootstrap.vbs')) { Remove-Item -LiteralPath '$root\Windows\Panther\Unattend.xml', '$root\Windows\Panther\unattend\unattend.xml' -Force }
+if (-not (Test-Path -LiteralPath '$root\LTIBootstrap.vbs')) { Remove-Item -LiteralPath $panther -Force }
 Unregister-ScheduledTask -TaskName 'RDT Deployment Progress' -Confirm:`$false
 Unregister-ScheduledTask -TaskPath '\RDT\' -TaskName 'Resume' -Confirm:`$false
 `$service = New-Object -ComObject Schedule.Service; `$service.Connect()
@@ -666,6 +676,7 @@ try {
     }
     # Before the first sign-in LTIBootstrap.vbs and the answer file wait for it: the task stays for the next start.
     if (Test-Path -LiteralPath '$root\LTIBootstrap.vbs' -ErrorAction Stop) { exit 0 }
+    foreach (`$file in @($panther)) { if (Test-Path -LiteralPath `$file -ErrorAction Stop) { throw "File remains: `$file" } }
     Unregister-ScheduledTask -TaskPath '\' -TaskName 'RDT Cleanup' -Confirm:`$false -ErrorAction Stop
 } catch {
     `$warning = "RDT cleanup incomplete. `$(`$_.Exception.Message) Check Task Scheduler before handover."
@@ -679,11 +690,11 @@ try {
 
 function Register-RdtCleanup {
     <# Runs Get-RdtCleanupScript as SYSTEM in 20 seconds, and at every start until the RDT folder is gone. #>
-    param([Parameter(Mandatory)][string]$TargetRoot)
+    param([Parameter(Mandatory)][string]$TargetRoot, [string]$DeploymentId)
     try {
         # A desktop exists once a user has signed in: then the first-logon command is done.
         $signedIn = [bool](Get-Process -Name explorer -ErrorAction SilentlyContinue)
-        $script = Get-RdtCleanupScript -TargetRoot $TargetRoot -RemoveBootstrap:$signedIn
+        $script = Get-RdtCleanupScript -TargetRoot $TargetRoot -RemoveBootstrap:$signedIn -DeploymentId $DeploymentId
         $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
         $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
         $trigger = @((New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(20)), (New-ScheduledTaskTrigger -AtStartup))
@@ -730,7 +741,7 @@ function Complete-RdtDeployment {
         Set-Content -LiteralPath $bootstrap -Encoding ascii -Value 'CreateObject("Scripting.FileSystemObject").DeleteFile WScript.ScriptFullName' -ErrorAction SilentlyContinue
     } else { Remove-Item -LiteralPath $bootstrap -Force -ErrorAction SilentlyContinue }
     $finish = Get-RdtFinishCommand -FinishAction ([string](Get-RdtVariable $Variables 'FinishAction'))
-    Register-RdtCleanup -TargetRoot $TargetRoot
+    Register-RdtCleanup -TargetRoot $TargetRoot -DeploymentId (Get-RdtVariable $Variables 'LTIGUID')
     if ($finish) { & shutdown.exe @finish }
     if ($keep) { Join-Path $kept (Split-Path -Leaf $LogPath) } else { '' }
 }

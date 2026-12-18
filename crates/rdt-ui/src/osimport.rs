@@ -7,7 +7,7 @@
 //! the image's own XML. Registering an edition stays the job of
 //! `Share::add_operating_system`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -19,7 +19,16 @@ use std::sync::{
 use uuid::Uuid;
 
 #[derive(Clone, Default)]
-pub(crate) struct Imports(Arc<Mutex<HashMap<Uuid, Arc<AtomicBool>>>>);
+pub(crate) struct Imports(Arc<Mutex<Registry>>);
+
+#[derive(Default)]
+struct Registry {
+    /// Running jobs: the cancel flag and the destination reserved, case-folded.
+    active: HashMap<Uuid, (Arc<AtomicBool>, Option<String>)>,
+    /// Every ID this process accepted: a late cancel never reaches a newer job.
+    // shortcut: grows by 16 bytes per import until restart, fine for manual imports.
+    used: HashSet<Uuid>,
+}
 
 pub(crate) struct Import {
     registry: Imports,
@@ -31,10 +40,10 @@ impl Imports {
     pub fn start(&self, id: Uuid) -> Option<Import> {
         let cancelled = Arc::default();
         let mut jobs = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if jobs.contains_key(&id) {
+        if !jobs.used.insert(id) {
             return None;
         }
-        jobs.insert(id, Arc::clone(&cancelled));
+        jobs.active.insert(id, (Arc::clone(&cancelled), None));
         Some(Import {
             registry: self.clone(),
             id,
@@ -44,7 +53,7 @@ impl Imports {
 
     pub fn cancel(&self, id: Uuid) -> bool {
         let jobs = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(flag) = jobs.get(&id) else {
+        let Some((flag, _)) = jobs.active.get(&id) else {
             return false;
         };
         flag.store(true, Ordering::Release);
@@ -54,6 +63,7 @@ impl Imports {
 
 impl Import {
     pub fn extract(self, iso: &Path, dest: &Path) -> Result<(PathBuf, Vec<WimImage>), String> {
+        self.reserve(dest)?;
         let parent = dest.parent().ok_or("missing parent")?;
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         if dest.exists() {
@@ -83,26 +93,39 @@ impl Import {
         Ok((published, images))
     }
 
+    /// One job per destination: a second one would copy the whole image only to lose at publication.
+    fn reserve(&self, dest: &Path) -> Result<(), String> {
+        let key = dest.to_string_lossy().to_lowercase();
+        let mut jobs = self.registry.0.lock().unwrap_or_else(|e| e.into_inner());
+        if jobs
+            .active
+            .values()
+            .any(|(_, taken)| taken.as_deref() == Some(key.as_str()))
+        {
+            return Err(format!("an import into '{}' is still running", dest.display()));
+        }
+        if let Some(job) = jobs.active.get_mut(&self.id) {
+            job.1 = Some(key);
+        }
+        Ok(())
+    }
+
     fn commit(&self, publish: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
         let mut jobs = self.registry.0.lock().unwrap_or_else(|e| e.into_inner());
         if self.cancelled.load(Ordering::Acquire) {
             return Err("Import cancelled".into());
         }
         publish()?;
-        jobs.remove(&self.id);
+        jobs.active.remove(&self.id);
         Ok(())
     }
 }
 
 impl Drop for Import {
     fn drop(&mut self) {
+        // IDs are never reused, so the entry is this job's own.
         let mut jobs = self.registry.0.lock().unwrap_or_else(|e| e.into_inner());
-        if jobs
-            .get(&self.id)
-            .is_some_and(|flag| Arc::ptr_eq(flag, &self.cancelled))
-        {
-            jobs.remove(&self.id);
-        }
+        jobs.active.remove(&self.id);
     }
 }
 
@@ -310,7 +333,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cancelled_import_removes_only_its_own_output_and_releases_id() {
+    fn cancelled_import_removes_only_its_own_output_and_never_reuses_its_id() {
         let dir = tempfile::tempdir().unwrap();
         let jobs = Imports::default();
         let id = Uuid::new_v4();
@@ -322,12 +345,30 @@ mod tests {
         assert_eq!(job.extract(&iso, &dest).unwrap_err(), "Import cancelled");
         assert!(!dest.exists());
         assert!(!jobs.cancel(id));
+        assert!(jobs.start(id).is_none(), "a retired ID stays retired");
+        let id = Uuid::new_v4();
         let job = jobs.start(id).unwrap();
         fs::create_dir(&dest).unwrap();
         fs::write(dest.join("keep"), "existing").unwrap();
         jobs.cancel(id);
         assert!(job.extract(&iso, &dest).is_err());
         assert_eq!(fs::read_to_string(dest.join("keep")).unwrap(), "existing");
+    }
+
+    #[test]
+    fn one_import_per_destination_until_it_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = Imports::default();
+        let first = jobs.start(Uuid::new_v4()).unwrap();
+        first.reserve(&dir.path().join("W11")).unwrap();
+        let second = jobs.start(Uuid::new_v4()).unwrap();
+        let busy = second
+            .extract(&dir.path().join("source.iso"), &dir.path().join("w11"))
+            .unwrap_err();
+        assert!(busy.contains("still running"), "{busy}");
+        drop(first);
+        let third = jobs.start(Uuid::new_v4()).unwrap();
+        third.reserve(&dir.path().join("W11")).unwrap();
     }
 
     fn wim_with(xml: &str) -> Vec<u8> {

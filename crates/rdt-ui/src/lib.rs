@@ -610,7 +610,7 @@ async fn os_import(
     let job = state
         .imports
         .start(id)
-        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Import already active"))?;
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Import ID already used"))?;
     let (file, images) = tokio::task::spawn_blocking(move || job.extract(&iso_path, &dest))
         .await
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?

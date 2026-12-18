@@ -1,11 +1,14 @@
 //! Share-wide file locking and recoverable publication of control files.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 const STATE: &str = ".rdt-state";
+/// Name prefix of control replacements staged beside their destination.
+pub(crate) const ATOMIC_PREFIX: &str = ".rdt-atomic-";
 
 /// Keep the same lock file across runs and leave its lifetime to the OS.
 /// A process exit releases the lock, including on an SMB file server.
@@ -33,7 +36,7 @@ impl ShareLock {
 
     /// Share a read lock on an initialized source. A prepared journal needs
     /// exclusive access for recovery before the source can be read.
-    pub(crate) fn acquire_source(root: &Path) -> io::Result<Self> {
+    pub fn acquire_source(root: &Path) -> io::Result<Self> {
         let relative = Path::new(STATE).join("write.lock");
         ensure_plain(root, &relative)?;
         let path = root.join(relative);
@@ -141,7 +144,7 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
 
 fn atomic_temp(dir: &Path) -> io::Result<tempfile::NamedTempFile> {
     let mut builder = tempfile::Builder::new();
-    builder.prefix(".rdt-atomic-");
+    builder.prefix(ATOMIC_PREFIX);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -178,7 +181,7 @@ impl Change {
             Some(name)
                 if matches!(name.components().next(), Some(Component::Normal(_)))
                     && name.components().count() == 1
-                    && name.to_string_lossy().starts_with(".rdt-atomic-") =>
+                    && name.to_string_lossy().starts_with(ATOMIC_PREFIX) =>
             {
                 let relative = self.path.parent().expect("validated control path").join(name);
                 ensure_plain(root, &relative)?;
@@ -241,12 +244,34 @@ pub(crate) fn write_control_with_permissions(
     // discard their contents if the writer exits before the journal is ready.
     let preparing = journal.join("preparing.json");
     write_atomic(&preparing, &serde_json::to_vec(&changes).map_err(io::Error::other)?)?;
+    let mut dirs = BTreeSet::new();
     for (mut temp, path, bytes, permissions) in staged {
         write_staged(temp.as_file_mut(), path, bytes, permissions)?;
         temp.keep()?;
+        dirs.insert(path.parent().expect("validated control path"));
     }
+    // Recovery reads a missing stage as already published, so stages must be durable first.
+    for dir in dirs {
+        sync_dir(dir)?;
+    }
+    sync_dir(&journal)?;
     fs::rename(preparing, journal.join("ready.json"))?;
+    sync_dir(&journal)?;
     recover_control(root)
+}
+
+/// A rename is atomic but only durable once its directory is synced.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    match File::open(dir).and_then(|dir| dir.sync_all()) {
+        // Some network filesystems reject a directory flush; they order renames themselves.
+        Err(error) if matches!(error.kind(), io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported) => {}
+        result => result?,
+    }
+    // Windows cannot open a directory for flushing; NTFS journals its renames.
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
 }
 
 fn validate_control(root: &Path, change: &Change) -> io::Result<()> {
@@ -281,9 +306,12 @@ fn recover_control(root: &Path) -> io::Result<()> {
     };
     if let Some(bytes) = bytes {
         let changes: Vec<Change> = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        sync_dir(&journal)?;
+        let mut dirs = BTreeSet::new();
         for (index, change) in changes.iter().enumerate() {
             validate_control(root, change)?;
             let path = root.join(&change.path);
+            let parent = path.parent().expect("validated control path").to_path_buf();
             if change.replace {
                 let staged = change.staged_path(root, &journal, index)?;
                 if staged.try_exists()? {
@@ -307,15 +335,22 @@ fn recover_control(root: &Path) -> io::Result<()> {
                         path.display()
                     )));
                 }
+                dirs.insert(parent);
             } else {
                 match fs::remove_file(path) {
-                    Ok(()) => {}
+                    Ok(()) => {
+                        dirs.insert(parent);
+                    }
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                     Err(error) => return Err(error),
                 }
             }
         }
+        for dir in dirs {
+            sync_dir(&dir)?;
+        }
         fs::remove_file(ready)?;
+        sync_dir(&journal)?;
     } else {
         let preparing = relative.join("preparing.json");
         ensure_plain(root, &preparing)?;

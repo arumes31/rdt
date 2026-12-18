@@ -342,26 +342,27 @@ fn media_waits_for_the_source_and_recovers_before_loading_the_named_profile() {
     let lock = rdt_share::mutation::ShareLock::acquire(share.path()).unwrap();
     let (started, ready) = mpsc::channel();
     let (finished, result) = mpsc::channel();
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            started.send(()).unwrap();
-            let update = media::update_media_profile(share.path(), media_dir.path(), "Media");
-            finished.send(update).unwrap();
-        });
-        ready.recv_timeout(Duration::from_secs(5)).unwrap();
-        let prior = result.recv_timeout(Duration::from_millis(100));
-        share.write(".rdt-state/control/0", PROFILES.as_bytes());
-        share.write(
-            ".rdt-state/control/ready.json",
-            br#"[{"path":"Control/SelectionProfiles.xml","replace":true}]"#,
-        );
-        drop(lock);
-        assert!(matches!(prior, Err(mpsc::RecvTimeoutError::Timeout)));
-        assert_eq!(
-            result.recv_timeout(Duration::from_secs(5)).unwrap().unwrap().profile,
-            "Media"
-        );
+    let (source, destination) = (share.path().to_path_buf(), media_dir.path().to_path_buf());
+    // Not scoped: a worker still blocked after the timeout must not keep the test waiting.
+    let worker = std::thread::spawn(move || {
+        started.send(()).unwrap();
+        let update = media::update_media_profile(&source, &destination, "Media");
+        finished.send(update).unwrap();
     });
+    ready.recv_timeout(Duration::from_secs(5)).unwrap();
+    let prior = result.recv_timeout(Duration::from_millis(100));
+    share.write(".rdt-state/control/0", PROFILES.as_bytes());
+    share.write(
+        ".rdt-state/control/ready.json",
+        br#"[{"path":"Control/SelectionProfiles.xml","replace":true}]"#,
+    );
+    drop(lock);
+    assert!(matches!(prior, Err(mpsc::RecvTimeoutError::Timeout)));
+    assert_eq!(
+        result.recv_timeout(Duration::from_secs(5)).unwrap().unwrap().profile,
+        "Media"
+    );
+    worker.join().unwrap();
     assert!(share.exists("Control/SelectionProfiles.xml"));
     assert!(!share.exists(".rdt-state/control"));
     assert!(media_dir.exists("Content/Deploy/Applications/Studio/App/setup.exe"));
@@ -385,6 +386,23 @@ fn media_reads_an_initialized_source_without_write_access_to_its_lock() {
     assert!(result.is_ok(), "{result:?}");
     assert!(share.exists(".rdt-state/control/0"));
     assert!(media_dir.exists("Content/Deploy/Applications/Studio/App/setup.exe"));
+}
+
+#[test]
+fn media_skips_staged_control_replacements_of_an_unfinished_source_transaction() {
+    let share = sample_share();
+    let media_dir = TempDir::new("unfinished-source-transaction");
+    drop(rdt_share::mutation::ShareLock::acquire(share.path()).unwrap());
+    share.write(".rdt-state/control/preparing.json", b"[]");
+    share.write("Control/.rdt-atomic-catalog", b"partially written catalog");
+    share.write("Applications/Studio/App/.rdt-atomic-setup", b"partially written file");
+
+    media::update_media(share.path(), media_dir.path(), &media_profile()).unwrap();
+
+    assert!(media_dir.exists("Content/Deploy/Applications/Studio/App/setup.exe"));
+    assert!(!media_dir.exists("Content/Deploy/Control/.rdt-atomic-catalog"));
+    assert!(!media_dir.exists("Content/Deploy/Applications/Studio/App/.rdt-atomic-setup"));
+    assert!(share.exists(".rdt-state/control/preparing.json"));
 }
 
 #[test]
@@ -457,6 +475,42 @@ fn narrower_media_retry_removes_a_replacement_only_if_it_was_published() {
 
     assert!(!media_dir.exists(published));
     assert_eq!(media_dir.read(operator_file), "operator's original file");
+    assert!(media::require_complete(media_dir.path()).is_ok());
+}
+
+#[test]
+fn narrower_media_retry_reads_publication_from_the_journaled_stages() {
+    let share = sample_share();
+    let media_dir = TempDir::new("recover-stages");
+    let app = "Content/Deploy/Applications/Studio/App";
+    let published = format!("{app}/setup.exe");
+    let operator_file = format!("{app}/operator.exe");
+    media_dir.write(&published, b"published replacement");
+    media_dir.write(&operator_file, b"operator's original file");
+    media_dir.write(&format!("{app}/.rdt-media-stage-1"), b"unpublished replacement");
+    media_dir.write(".rdt-media-files.json", b"[]");
+    media_dir.write(".rdt-media-incomplete", b"resume");
+    media_dir.write(
+        ".rdt-media-work/replacements.json",
+        format!(r#"["{published}","{operator_file}"]"#).as_bytes(),
+    );
+    media_dir.write(
+        ".rdt-media-work/stages.json",
+        format!(r#"["{app}/.rdt-media-stage-0","{app}/.rdt-media-stage-1"]"#).as_bytes(),
+    );
+    let mut profile = media_profile();
+    profile.entries.extend(
+        rdt_core::profile::parse_definition(
+            r#"<SelectionProfile><Exclude path="Applications\Studio\App"/></SelectionProfile>"#,
+        )
+        .unwrap(),
+    );
+
+    media::update_media(share.path(), media_dir.path(), &profile).unwrap();
+
+    assert!(!media_dir.exists(&published));
+    assert_eq!(media_dir.read(&operator_file), "operator's original file");
+    assert!(!media_dir.exists(&format!("{app}/.rdt-media-stage-1")));
     assert!(media::require_complete(media_dir.path()).is_ok());
 }
 

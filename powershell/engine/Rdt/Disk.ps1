@@ -26,7 +26,9 @@ function ConvertTo-RdtPartitionSizeMB {
     if ($mb -le 0 -or $mb -gt $RemainingMB -or ($RemainingMB - $mb) -lt 2) {
         return $null
     }
-    return [int64][math]::Floor($mb)
+    $floored = [int64][math]::Floor($mb)
+    if ($floored -lt 1) { throw "partition size rounds down to 0 MB (got '$Size' $Units)" }
+    return $floored
 }
 
 function ConvertTo-RdtUefiPartitionLayout {
@@ -191,6 +193,11 @@ function Get-RdtPartitionPlan {
         $size = Get-RdtVariable $Variables "${prefix}Size" '100'
         $units = Get-RdtVariable $Variables "${prefix}SizeUnits" '%'
         $sizeMB = ConvertTo-RdtPartitionSizeMB -Size $size -Units $units -RemainingMB $remaining
+        # A size that does not fit becomes a remainder partition, which leaves no space for the partitions after it.
+        if ($null -eq $sizeMB -and $i -lt $count - 1 -and
+            ($units -notin @('%', 'PERCENT') -or [double]::Parse($size, [cultureinfo]::InvariantCulture) -ne 100)) {
+            throw "Partition $i does not fit the disk."
+        }
         if ($null -ne $sizeMB) { $remaining -= $sizeMB }
 
         $translated = switch ($type.ToUpperInvariant()) {
@@ -706,7 +713,9 @@ function Clear-RdtTargetDrive {
         if (Test-Path -LiteralPath $folder) {
             & takeown.exe /F $folder /R /A /D Y *> $null
             & cmd.exe /c rd /s /q "$folder" *> $null
+            # Applying over a partly cleaned volume mixes the old and new Windows.
+            if (Test-Path -LiteralPath $folder) { throw "CleanDrive could not delete $folder." }
         }
     }
-    Get-ChildItem -LiteralPath "$drive\" -File -Force | Remove-Item -Force -ErrorAction SilentlyContinue
+    Get-ChildItem -LiteralPath "$drive\" -File -Force | Remove-Item -Force -ErrorAction Stop
 }

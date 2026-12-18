@@ -5,6 +5,20 @@
 # before the reboot, and a resume trigger must be planted there so the first
 # boot of the applied OS re-enters the engine and continues the sequence.
 
+$script:RdtRestartKey = 'SOFTWARE\RDTRestartPending'
+
+function Set-RdtRestartPending {
+    <# A volatile key: Windows drops it at the next start, so while it exists the requested restart has not happened. #>
+    try { [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($script:RdtRestartKey, $true, [Microsoft.Win32.RegistryOptions]::Volatile).Dispose() }
+    catch { Write-Warning "cannot mark the pending restart: $($_.Exception.Message)" }
+}
+
+function Test-RdtRestartPending {
+    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($script:RdtRestartKey)
+    if ($key) { $key.Dispose(); return $true }
+    $false
+}
+
 function Find-RdtHandoffState {
     <# A pending handoff on any local volume (LiteTouch looks for MININT the same way). #>
     param([string[]]$Roots)

@@ -74,9 +74,9 @@ pub fn update_share(share: &Path, templates: &Path) -> io::Result<ShareUpdate> {
         ));
     }
 
-    let scripts = copy_tree(&distribution.join("Scripts"), &share.join("Scripts"))?;
+    let scripts = publish_tree(&distribution.join("Scripts"), &share.join("Scripts"))?;
     crate::progress::checkpoint(&share.join("Scripts"));
-    let tools = copy_tree(&distribution.join("Tools"), &share.join("Tools"))?;
+    let tools = publish_tree(&distribution.join("Tools"), &share.join("Tools"))?;
     crate::progress::checkpoint(&share.join("Tools"));
 
     let mut seeds = Vec::new();
@@ -104,7 +104,9 @@ pub fn update_share(share: &Path, templates: &Path) -> io::Result<ShareUpdate> {
     for name in UNATTEND_TEMPLATES {
         let src = templates.join(name);
         if src.exists() {
-            copy_file(&src, share.join("Templates").join(name))?;
+            let dest = share.join("Templates").join(name);
+            copy_file(&src, &dest)?;
+            crate::progress::checkpoint(&dest);
         }
     }
 
@@ -115,13 +117,18 @@ pub fn update_share(share: &Path, templates: &Path) -> io::Result<ShareUpdate> {
 /// Install the PowerShell 7 target engine at `<share>\Engine`.
 pub fn install_engine(share: &Path, engine: &Path) -> io::Result<CopyStats> {
     let dest = share.join("Engine");
-    let stats = copy_engine(engine, &dest)?;
+    let stats = engine_copy(engine, &dest, true)?;
     crate::progress::checkpoint(&dest);
     Ok(stats)
 }
 
 /// Copy an engine tree, skipping the engine's own `tests` directory.
 pub fn copy_engine(src: &Path, dest: &Path) -> io::Result<CopyStats> {
+    engine_copy(src, dest, false)
+}
+
+/// `checkpoint` records each replaced file, for copies into a published share.
+fn engine_copy(src: &Path, dest: &Path, checkpoint: bool) -> io::Result<CopyStats> {
     if !src.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -129,11 +136,17 @@ pub fn copy_engine(src: &Path, dest: &Path) -> io::Result<CopyStats> {
         ));
     }
     let mut stats = CopyStats::default();
-    copy_engine_into(src, dest, true, &mut stats)?;
+    copy_engine_into(src, dest, true, checkpoint, &mut stats)?;
     Ok(stats)
 }
 
-fn copy_engine_into(src: &Path, dest: &Path, top_level: bool, stats: &mut CopyStats) -> io::Result<()> {
+fn copy_engine_into(
+    src: &Path,
+    dest: &Path,
+    top_level: bool,
+    checkpoint: bool,
+    stats: &mut CopyStats,
+) -> io::Result<()> {
     fs::create_dir_all(dest)?;
     stats.dirs += 1;
     for entry in fs::read_dir(src)? {
@@ -145,11 +158,14 @@ fn copy_engine_into(src: &Path, dest: &Path, top_level: bool, stats: &mut CopySt
         }
         let to = dest.join(&name);
         if file_type.is_dir() {
-            copy_engine_into(&entry.path(), &to, false, stats)?;
+            copy_engine_into(&entry.path(), &to, false, checkpoint, stats)?;
         } else if file_type.is_file() {
             stats.bytes += entry.metadata()?.len();
             stats.files += 1;
             copy_file(entry.path(), &to)?;
+            if checkpoint {
+                crate::progress::checkpoint(&to);
+            }
         }
     }
     Ok(())
@@ -221,11 +237,18 @@ pub(crate) fn copy_into(src: &Path, out: &mut fs::File, reserved: Option<u64>) -
 
 pub fn copy_tree(src: &Path, dest: &Path) -> io::Result<CopyStats> {
     let mut stats = CopyStats::default();
-    copy_tree_into(src, dest, &mut stats)?;
+    copy_tree_into(src, dest, false, &mut stats)?;
     Ok(stats)
 }
 
-fn copy_tree_into(src: &Path, dest: &Path, stats: &mut CopyStats) -> io::Result<()> {
+/// Copy into a published share, recording each replaced file as a checkpoint.
+fn publish_tree(src: &Path, dest: &Path) -> io::Result<CopyStats> {
+    let mut stats = CopyStats::default();
+    copy_tree_into(src, dest, true, &mut stats)?;
+    Ok(stats)
+}
+
+fn copy_tree_into(src: &Path, dest: &Path, checkpoint: bool, stats: &mut CopyStats) -> io::Result<()> {
     fs::create_dir_all(dest)?;
     stats.dirs += 1;
     for entry in fs::read_dir(src)? {
@@ -233,12 +256,54 @@ fn copy_tree_into(src: &Path, dest: &Path, stats: &mut CopyStats) -> io::Result<
         let file_type = entry.file_type()?;
         let to = dest.join(entry.file_name());
         if file_type.is_dir() {
-            copy_tree_into(&entry.path(), &to, stats)?;
+            copy_tree_into(&entry.path(), &to, checkpoint, stats)?;
         } else if file_type.is_file() {
             stats.bytes += entry.metadata()?.len();
             stats.files += 1;
             copy_file(entry.path(), &to)?;
+            if checkpoint {
+                crate::progress::checkpoint(&to);
+            }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn checkpoint_child() {
+        let Some(root) = std::env::var_os("RDT_TEST_CHECKPOINT_ROOT") else {
+            return;
+        };
+        let root = Path::new(&root);
+        let share = root.join("share");
+        assert!(update_share(&share, &root.join("templates")).is_err());
+        // The failing subfolder can be visited before or after the file.
+        let copied = share.join("Scripts").join("a.vbs");
+        let expected = copied.is_file().then(|| copied.display().to_string());
+        assert_eq!(crate::progress::last_checkpoint(), expected);
+    }
+
+    #[test]
+    fn a_failed_share_update_reports_the_last_replaced_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let scripts = root.join("templates").join("Distribution").join("Scripts");
+        fs::create_dir_all(scripts.join("sub")).unwrap();
+        fs::write(scripts.join("a.vbs"), b"a").unwrap();
+        fs::create_dir_all(root.join("share").join("Scripts")).unwrap();
+        fs::write(root.join("share").join("Scripts").join("sub"), b"blocks the folder").unwrap();
+        // Run alone in a child process: checkpoints are process-wide.
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "share::tests::checkpoint_child"])
+            .env("RDT_TEST_CHECKPOINT_ROOT", root)
+            .stdout(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert!(status.success());
+    }
 }
