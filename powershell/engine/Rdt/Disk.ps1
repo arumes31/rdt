@@ -8,10 +8,11 @@ function ConvertTo-RdtPartitionSizeMB {
     param([string]$Size, [string]$Units, [double]$RemainingMB)
 
     $value = 0.0
-    if (-not [double]::TryParse($Size, [System.Globalization.NumberStyles]::Float,
-            [System.Globalization.CultureInfo]::InvariantCulture, [ref]$value)) {
+    if (-not (ConvertTo-RdtInvariantDouble -Text $Size -Value ([ref]$value))) {
         throw "partition size is not numeric: '$Size'"
     }
+    if ($Units -in @('%', 'PERCENT') -and $value -gt 100) { throw "partition size cannot exceed 100 percent (got '$Size')" }
+    if ($value -le 0) { throw "partition size must be positive (got '$Size')" }
 
     $mb = switch ($Units.ToUpperInvariant()) {
         'TB' { $value * 1000 * 1000 }
@@ -26,6 +27,69 @@ function ConvertTo-RdtPartitionSizeMB {
         return $null
     }
     return [int64][math]::Floor($mb)
+}
+
+function ConvertTo-RdtUefiPartitionLayout {
+    param($Variables, [int]$Count, [double]$DiskSizeMB)
+    if ($DiskSizeMB -lt 320) { throw 'The target disk is too small for a UEFI/GPT layout.' }
+    $converted = New-RdtVariableTable -Initial $Variables
+    $converted['OSDPartitionStyle'] = 'GPT'
+    $converted['OSDPartitions0Type'] = 'EFI'
+    $converted['OSDPartitions0Size'] = '300'
+    $converted['OSDPartitions0SizeUnits'] = 'MB'
+    $converted['OSDPartitions0Bootable'] = 'TRUE'
+    $converted['OSDPartitions0FileSystem'] = 'FAT32'
+    $converted['OSDPartitions0VolumeName'] = 'System'
+    $converted['OSDPartitions0QuickFormat'] = 'TRUE'
+    $converted['OSDPartitions0VolumeLetterVariable'] = ''
+    $converted['OSDPartitions1Type'] = 'MSR'
+    $converted['OSDPartitions1Size'] = '16'
+    $converted['OSDPartitions1SizeUnits'] = 'MB'
+    $converted['OSDPartitions1Bootable'] = 'FALSE'
+    $converted['OSDPartitions1VolumeLetterVariable'] = ''
+
+    $remaining = $DiskSizeMB - 318 # EFI, MSR and partition alignment/metadata
+    $next = 2
+    $candidates = @(for ($i = 0; $i -lt $Count; $i++) {
+        $type = Get-RdtVariable $Variables "OSDPartitions${i}Type" 'Primary'
+        if ($type -in @('Primary', 'Logical') -and (Get-RdtVariable $Variables "OSDPartitions${i}FileSystem" 'NTFS') -eq 'NTFS') { $i }
+    })
+    $os = @($candidates | Where-Object { (Get-RdtVariable $Variables "OSDPartitions${_}VolumeLetterVariable") -in @('OSDisk', 'DestinationOSDriveLetter', 'DestinationDrive') })
+    if (-not $os.Count) {
+        $os = @($candidates | Where-Object { (Get-RdtVariable $Variables "OSDPartitions${_}Bootable") -ne 'TRUE' })
+        if (-not $os.Count -and $candidates.Count -eq 1) { $os = $candidates }
+    }
+    if ($os.Count -ne 1) { throw 'UEFI requires GPT, but the MBR layout does not identify a unique Windows NTFS partition.' }
+
+    for ($i = 0; $i -lt $Count; $i++) {
+        $prefix = "OSDPartitions$i"
+        $type = Get-RdtVariable $Variables "${prefix}Type" 'Primary'
+        $volumeVariable = Get-RdtVariable $Variables "${prefix}VolumeLetterVariable"
+        $size = Get-RdtVariable $Variables "${prefix}Size" '100'
+        $units = Get-RdtVariable $Variables "${prefix}SizeUnits" '%'
+        # Reject malformed sizes even when the corresponding partition is replaced.
+        $sizeMB = ConvertTo-RdtPartitionSizeMB -Size $size -Units $units -RemainingMB $remaining
+        if ($type -in @('Extended', 'EFI', 'MSR')) {
+            if ($volumeVariable) { throw "Cannot convert partition $i ($type) with an exported drive variable to GPT." }
+            continue
+        }
+        if ($i -ne $os[0] -and -not $volumeVariable -and (Get-RdtVariable $Variables "${prefix}Bootable") -eq 'TRUE' -and
+            (Get-RdtVariable $Variables "${prefix}VolumeName") -in @('System Reserved', 'System')) { continue }
+        if ($type -notin @('Primary', 'Logical', 'Recovery', 'Hidden')) { throw "Cannot convert partition $i ($type) to GPT." }
+        if ($remaining -le 0 -or ($null -eq $sizeMB -and ($units -notin @('%', 'PERCENT') -or [double]::Parse($size, [cultureinfo]::InvariantCulture) -ne 100))) {
+            throw "Partition $i does not fit the corrected GPT layout."
+        }
+        $remaining = if ($null -eq $sizeMB) { 0 } else { $remaining - $sizeMB }
+        foreach ($suffix in @('VolumeName', 'FileSystem', 'Size', 'SizeUnits', 'QuickFormat', 'VolumeLetterVariable')) {
+            $converted["OSDPartitions${next}$suffix"] = Get-RdtVariable $Variables "$prefix$suffix"
+        }
+        if ($i -eq $os[0] -and -not $volumeVariable) { $converted["OSDPartitions${next}VolumeLetterVariable"] = 'OSDisk' }
+        $converted["OSDPartitions${next}Type"] = if ($type -eq 'Logical') { 'Primary' } else { $type }
+        $converted["OSDPartitions${next}Bootable"] = 'FALSE'
+        $next++
+    }
+    $converted['OSDPartitions'] = [string]$next
+    return ,$converted
 }
 
 function Get-RdtAvailableDrives {
@@ -70,7 +134,7 @@ function Get-RdtPartitionPlan {
     }
 
     $diskIndex = 0
-    $rawIndex = Get-RdtVariable $Variables 'OSDDiskIndex'
+    $rawIndex = Get-RdtVariable $Variables 'OSDTargetDiskIndex' (Get-RdtVariable $Variables 'OSDDiskIndex')
     if ($rawIndex) {
         $diskIndex = [int]$rawIndex
     }
@@ -92,6 +156,12 @@ function Get-RdtPartitionPlan {
     if ($style -notin @('MBR', 'GPT')) {
         throw "unknown partition style '$style'"
     }
+    $corrected = $style -eq 'MBR' -and (Get-RdtVariable $Variables 'IsUEFI') -ieq 'TRUE'
+    if ($corrected) {
+        $Variables = ConvertTo-RdtUefiPartitionLayout -Variables $Variables -Count $count -DiskSizeMB $DiskSizeMB
+        $count = [int]$Variables['OSDPartitions']
+        $style = 'GPT'
+    }
 
     $free = [System.Collections.Generic.List[string]]::new()
     $source = if ($AvailableDrives) { $AvailableDrives } else { Get-RdtAvailableDrives }
@@ -106,10 +176,10 @@ function Get-RdtPartitionPlan {
     $lines = [System.Collections.Generic.List[string]]::new()
     [void]$lines.Add("SELECT DISK $diskIndex")
     [void]$lines.Add('CLEAN')
-    [void]$lines.Add("CONVERT $style NOERR")
+    [void]$lines.Add($(if ($corrected) { 'CONVERT GPT' } else { "CONVERT $style NOERR" }))
 
     $assigned = New-RdtOrderedMap
-    $remaining = [math]::Floor($DiskSizeMB)
+    $remaining = [math]::Floor($DiskSizeMB) - $(if ($corrected) { 2 } else { 0 })
     $bootLetter = ''
 
     for ($i = 0; $i -lt $count; $i++) {
@@ -152,7 +222,8 @@ function Get-RdtPartitionPlan {
         }
 
         if (-not $isMsr -and -not $isExtended) {
-            [void]$lines.Add("ASSIGN LETTER=$letter")
+            [void]$lines.Add("ASSIGN LETTER=$($letter[0])")
+            if ($style -eq 'GPT' -and $type -ieq 'EFI') { $bootLetter = $letter }
             $letterVariable = Get-RdtVariable $Variables "${prefix}VolumeLetterVariable"
             if ($letterVariable) {
                 $assigned[$letterVariable] = $letter
@@ -181,10 +252,12 @@ function Get-RdtPartitionPlan {
                     [void]$lines.Add('SET ID = 17')
                 }
             }
-            [void]$lines.Add('DETAIL VOLUME')
         }
-        [void]$lines.Add('DETAIL PARTITION')
     }
+
+    $windowsDrives = @($assigned.Keys | Where-Object { $_ -in @('OSDisk', 'DestinationOSDriveLetter', 'DestinationDrive') } |
+        ForEach-Object { $assigned[$_] } | Select-Object -Unique)
+    if ($windowsDrives.Count -eq 1) { $assigned['OSDisk'] = $windowsDrives[0] }
 
     [pscustomobject]@{
         Script            = ($lines -join "`r`n")
@@ -193,6 +266,7 @@ function Get-RdtPartitionPlan {
         BootDrive         = $bootLetter
         DiskIndex         = $diskIndex
         PartitionStyle    = $style
+        CorrectedLayout   = $corrected
         RemainingMB       = $remaining
     }
 }
@@ -209,25 +283,16 @@ function Wait-RdtVolumes {
     }
 }
 
-function Get-RdtDiskFacts {
-    <# Index, bus and drive letters of every disk, from WMI (works in WinPE without the Storage module). #>
-    try {
-        $letters = @{}
-        foreach ($map in @(Get-CimInstance Win32_LogicalDiskToPartition -ErrorAction Stop)) {
-            if ("$($map.Antecedent.DeviceID)" -match 'Disk #(\d+)') { $letters[[int]$Matches[1]] = @($letters[[int]$Matches[1]]) + "$($map.Dependent.DeviceID)" }
-        }
-        @(Get-CimInstance Win32_DiskDrive -ErrorAction Stop | ForEach-Object {
-                [pscustomobject]@{ Index = [int]$_.Index; Bus = "$($_.InterfaceType)"; Letters = @($letters[[int]$_.Index] | Where-Object { $_ }) } })
-    } catch { @() }
-}
-
 function Test-RdtPartitionTarget {
-    <# Why disk $DiskIndex must not be wiped ('' when it may): it holds the deployment media, or it is a USB disk. #>
-    param([int]$DiskIndex, $Disks, [string]$DeployRoot, [switch]$AllowUsb)
-    $disk = $Disks | Where-Object { $_.Index -eq $DiskIndex } | Select-Object -First 1
+    <# Return the reason a disk is protected, or an empty string when it may be targeted. #>
+    param([int]$DiskIndex, $Disks, [string]$DeployRoot, [string]$ResourceRoot, [switch]$AllowUsb)
+    $disk = $Disks | Where-Object { $null -ne $_.Index -and $_.Index -eq $DiskIndex } | Select-Object -First 1
     if (-not $disk) { return '' }
-    if ($DeployRoot -match '^([A-Za-z]:)' -and $disk.Letters -contains $Matches[1].ToUpperInvariant()) {
-        return "disk $DiskIndex holds the deployment media ($($Matches[1]))"
+    if ($disk.Letters -contains 'X:') { return "disk $DiskIndex holds the WinPE boot volume (X:)" }
+    foreach ($root in @($DeployRoot, $ResourceRoot)) {
+        if ($root -match '^([A-Za-z]:)' -and $disk.Letters -contains $Matches[1].ToUpperInvariant()) {
+            return "disk $DiskIndex holds the deployment media ($($Matches[1]))"
+        }
     }
     if ($disk.Bus -eq 'USB' -and -not $AllowUsb) { return "disk $DiskIndex is a USB disk (OSDAllowUsbDisk=YES overrides)" }
     return ''
@@ -238,31 +303,31 @@ function Invoke-RdtPartitionDisk {
 
     $variables = $Context.Variables
     $sizeMB = 0.0
-    $rawSize = Get-RdtVariable $variables 'OSDDiskSizeMB'
-    if (-not ($rawSize -and [double]::TryParse($rawSize,
-                [System.Globalization.NumberStyles]::Float,
-                [System.Globalization.CultureInfo]::InvariantCulture, [ref]$sizeMB))) {
-        try {
-            $index = 0
-            $rawIndex = Get-RdtVariable $variables 'OSDDiskIndex'
-            if ($rawIndex) { $index = [int]$rawIndex }
-            $disk = Get-CimInstance -ClassName Win32_DiskDrive -Filter "Index = $index" -ErrorAction Stop
-            if ($null -eq $disk -or -not $disk.Size) {
-                throw "disk $index not found"
-            }
-            $sizeMB = [double]$disk.Size / 1MB
-        } catch {
-            Write-RdtLog -Message "partition: cannot read disk size: $($_.Exception.Message)" `
-                -Level ERROR -Path $Context.LogPath
-            return 1
-        }
-    }
-
     try {
+        if (-not $Context.Simulate) {
+            $inventory = @(Get-RdtDiskFacts)
+            foreach ($disk in $inventory) {
+                foreach ($line in Get-RdtDiskPreview $disk) { Write-RdtLog -Message "disk preview: $line" -Path $Context.LogPath }
+            }
+            $target = Select-RdtPartitionTarget -Variables $variables -Disks $inventory
+            $variables['OSDDiskIndex'] = [string]$target.Index
+            $sizeMB = [double]$target.Size / 1MB
+            $firmware = Get-RdtFirmwareMode
+            if ($firmware) { $variables['IsUEFI'] = $firmware }
+        } elseif (-not (ConvertTo-RdtInvariantDouble -Text (Get-RdtVariable $variables 'OSDDiskSizeMB') -Value ([ref]$sizeMB))) {
+            $index = [int](Get-RdtVariable $variables 'OSDTargetDiskIndex' (Get-RdtVariable $variables 'OSDDiskIndex' '0'))
+            $disk = Get-CimInstance -ClassName Win32_DiskDrive -Filter "Index = $index" -ErrorAction Stop
+            $sizeMB = [double]$disk.Size / 1MB
+        }
         $plan = Get-RdtPartitionPlan -Variables $variables -DiskSizeMB $sizeMB
     } catch {
         Write-RdtLog -Message "partition: $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
+        # A later step must never apply an image to a fallback drive after target selection failed.
+        if (-not $Context.Simulate) { throw }
         return 1
+    }
+    if ($plan.CorrectedLayout) {
+        Write-RdtLog -Message 'partition: UEFI conflicts with the configured MBR style; using GPT with an EFI system partition and MSR.' -Level WARN -Path $Context.LogPath
     }
 
     if ($Context.Simulate) {
@@ -270,12 +335,7 @@ function Invoke-RdtPartitionDisk {
             Write-RdtLog -Message "diskpart: $line" -Path $Context.LogPath
         }
     } else {
-        $refuse = Test-RdtPartitionTarget -DiskIndex $plan.DiskIndex -Disks (Get-RdtDiskFacts) `
-            -DeployRoot (Get-RdtVariable $variables 'DeployRoot') -AllowUsb:((Get-RdtVariable $variables 'OSDAllowUsbDisk') -ieq 'YES')
-        if ($refuse) {
-            Write-RdtLog -Message "partition: refused, $refuse. Set OSDDiskIndex to the internal disk." -Level ERROR -Path $Context.LogPath
-            return 1
-        }
+        Write-RdtLog -Message "partition: erasing disk $($plan.DiskIndex) ($($plan.PartitionStyle))" -Path $Context.LogPath
         $scriptPath = Join-Path ([System.IO.Path]::GetTempPath()) (
             'rdt-diskpart-' + [guid]::NewGuid().ToString('N') + '.txt')
         try {
@@ -286,28 +346,29 @@ function Invoke-RdtPartitionDisk {
                 Description = 'partition disk'
             })
             $exitCode = Invoke-RdtCommandPlan -Commands $commands -Context $Context -StepName 'Partition'
-            # ZTIDiskpart ignores diskpart's exit code (a DETAIL query on a hidden
-            # recovery volume can fail after everything succeeded) and instead
-            # waits for the new volumes to come up.
             if ($exitCode -ne 0) {
-                Write-RdtLog -Message "partition: diskpart exited $exitCode, verifying the new volumes" -Level WARN -Path $Context.LogPath
+                throw "Partitioning disk $($plan.DiskIndex) failed. DiskPart exited $exitCode."
             }
-            $missing = Wait-RdtVolumes -Drives @($plan.AssignedVariables.Values) -TimeoutSeconds 180
+            $missing = Wait-RdtVolumes -Drives (@($plan.AssignedVariables.Values) + @($plan.BootDrive)) -TimeoutSeconds 180
             if ($missing) {
-                Write-RdtLog -Message "partition: drive(s) $($missing -join ', ') not ready after diskpart" -Level ERROR -Path $Context.LogPath
-                return 7706
+                throw "Drive(s) $($missing -join ', ') not ready after DiskPart."
             }
         } finally {
             Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue
         }
     }
 
+    if (-not $Context.Simulate) {
+        $variables['OSDTargetDiskIndex'] = [string]$target.Index
+        $variables['OSDTargetDiskIdentity'] = [string]$target.PSObject.Properties['Identity']?.Value
+    }
+    $variables['OSDPartitionStyle'] = $plan.PartitionStyle
     foreach ($name in $plan.AssignedVariables.Keys) {
         $variables[$name] = [string]$plan.AssignedVariables[$name]
         Write-RdtLog -Message "partition: $name=$($variables[$name])" -Path $Context.LogPath
     }
+    $variables['BootPartitionDrive'] = [string]$plan.BootDrive
     if ($plan.BootDrive) {
-        $variables['BootPartitionDrive'] = [string]$plan.BootDrive
         Write-RdtLog -Message "partition: boot partition $($plan.BootDrive)" -Path $Context.LogPath
     }
     return 0
@@ -318,15 +379,13 @@ function Get-RdtWipeDiskPlan {
         .SYNOPSIS
             Pure planner for the ZTIWipeDisk step.
         .DESCRIPTION
-            ZTIWipeDisk.wsf is bypassed unless the WipeDisk variable is TRUE;
-            when enabled it reformats every local fixed disk (Win32_LogicalDisk
-            DriveType 3) except the WinPE boot volume X:, using
-            "format <drive> /fs:ntfs /p:3 /Y". Returns the drives to reformat
-            so the decision can be unit-tested without touching a disk.
+            With WipeDisk=TRUE, reformat fixed volumes that belong to a single
+            permitted target disk. Drive letters must have an unambiguous owner.
     #>
     param(
         [Parameter(Mandatory)]$Variables,
-        [AllowNull()]$Drives
+        [AllowNull()]$Drives,
+        [AllowNull()]$Disks
     )
 
     $wipe = Get-RdtVariable $Variables 'WipeDisk'
@@ -335,61 +394,61 @@ function Get-RdtWipeDiskPlan {
         return [pscustomobject]@{ Skipped = $true; SkipReason = $reason; Drives = @() }
     }
 
-    $targets = @($Drives | Where-Object { $null -ne $_ -and $_.DriveType -eq 3 -and $_.DeviceID -ine 'X:' })
-    return [pscustomobject]@{ Skipped = $false; SkipReason = ''; Drives = $targets }
+    $target = Select-RdtPartitionTarget -Variables $Variables -Disks $Disks
+    foreach ($root in @((Get-RdtVariable $Variables 'DeployRoot'), (Get-RdtVariable $Variables 'ResourceRoot'))) {
+        if ($root -notmatch '^([A-Za-z]:)') { continue }
+        $letter = $Matches[1]
+        if ($letter -eq 'X:' -or ($Disks | Where-Object { $null -ne $_.Index -and $_.Letters -contains $letter })) { continue }
+        $nonDisk = $Drives | Where-Object { $_.DeviceID -eq $letter -and $_.DriveType -in @(4, 5) }
+        if (-not $nonDisk) { throw "Cannot verify which disk holds the deployment media ($letter)." }
+    }
+
+    $targets = @($Drives | Where-Object { $null -ne $_ -and $_.DriveType -eq 3 -and
+            $_.DeviceID -match '\A[A-Za-z]:\z' -and $_.DeviceID -ine 'X:' -and $target.Letters -contains $_.DeviceID })
+    foreach ($drive in $targets) {
+        $owners = @($Disks | Where-Object { $_.Letters -contains $drive.DeviceID })
+        if ($owners.Count -ne 1) { throw "Cannot verify a unique disk for volume $($drive.DeviceID)." }
+    }
+    return [pscustomobject]@{ Skipped = $false; SkipReason = ''; DiskIndex = $target.Index; Drives = $targets }
 }
 
 function Invoke-RdtWipeDisk {
     <#
         .SYNOPSIS
-            Reformat local disks like the ZTIWipeDisk step.
-        .DESCRIPTION
-            Planning lives in Get-RdtWipeDiskPlan. Like the original script
-            this always reports success: format errors are logged but never
-            stop the task sequence.
+            Reformat existing fixed volumes on the selected deployment disk.
     #>
     param(
         [Parameter(Mandatory)][hashtable]$Context
     )
 
     $drives = @()
-    if ($IsWindows) {
-        try {
+    $disks = @()
+    try {
+        if ((Get-RdtVariable $Context.Variables 'WipeDisk') -ieq 'TRUE') {
+            $disks = @(Get-RdtDiskFacts)
             $drives = @(Get-CimInstance -ClassName Win32_LogicalDisk -ErrorAction Stop)
         }
-        catch {
-            Write-RdtLog -Message "wipe disk: cannot enumerate disks: $($_.Exception.Message)" `
-                -Level ERROR -Path $Context.LogPath
-            return 1
-        }
+        $plan = Get-RdtWipeDiskPlan -Variables $Context.Variables -Drives $drives -Disks $disks
+    } catch {
+        Write-RdtLog -Message "wipe disk: $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
+        if (-not $Context.Simulate) { throw }
+        return 1
     }
 
-    $plan = Get-RdtWipeDiskPlan -Variables $Context.Variables -Drives $drives
     if ($plan.Skipped) {
         Write-RdtLog -Message "wipe disk: skipped ($($plan.SkipReason))" -Path $Context.LogPath
         return 0
     }
 
-    foreach ($drive in $plan.Drives) {
-        Write-RdtLog -Message "wipe disk: reformatting $($drive.DeviceID) (NTFS, 3 passes)" -Path $Context.LogPath
-        if ($Context.Simulate) { continue }
-        try {
-            & format.exe "$($drive.DeviceID)" /fs:ntfs /p:3 /Y 2>&1 | ForEach-Object {
-                if ("$_") { Write-RdtLog -Message "[wipe disk] $_" -Path $Context.LogPath }
-            }
-            $exit = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
-            if ($exit -ne 0) {
-                Write-RdtLog -Message "wipe disk: format $($drive.DeviceID) exited $exit" `
-                    -Level WARN -Path $Context.LogPath
-            }
+    $commands = @(foreach ($drive in $plan.Drives) {
+        [pscustomobject]@{
+            Program = 'format.exe'
+            Arguments = @($drive.DeviceID, '/fs:ntfs', '/p:3', '/Y')
+            Description = "format $($drive.DeviceID) on disk $($plan.DiskIndex)"
         }
-        catch {
-            Write-RdtLog -Message "wipe disk: $($_.Exception.Message)" -Level WARN -Path $Context.LogPath
-        }
-    }
-
-    # ZTIWipeDisk.wsf always returns SUCCESS; errors are reported, not fatal.
-    return 0
+    })
+    if (-not $commands.Count) { return 0 }
+    return Invoke-RdtCommandPlan -Commands $commands -Context $Context -StepName 'WipeDisk'
 }
 
 function Get-RdtBitLockerPlan {
@@ -636,9 +695,8 @@ function Test-RdtCleanDriveTarget {
 }
 
 function Clear-RdtTargetDrive {
-    param([Parameter(Mandatory)][hashtable]$Context)
+    param([Parameter(Mandatory)][hashtable]$Context, [string]$Drive)
 
-    $drive = Get-RdtVariable $Context.Variables 'OSDisk'
     if ($Context.Simulate) { return }
     $refuse = Test-RdtCleanDriveTarget -Drive $drive
     if ($refuse) { Write-RdtLog -Message "clean drive: skipped, $refuse" -Level WARN -Path $Context.LogPath; return }

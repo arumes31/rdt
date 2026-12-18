@@ -80,23 +80,100 @@ function Invoke-RdtInstallUpdatesOffline {
     }
 }
 
+function Invoke-RdtUpdateDownload {
+    param($Downloader, $Updates, [scriptblock]$Progress)
+
+    # WUA accepts automation callbacks with DISPID 0. Poll the job on this
+    # PowerShell thread instead of entering its runspace from COM callbacks.
+    if (-not ('RdtDownloadCallback' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+
+[ComVisible(true), InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
+public interface IRdtDownloadCallback {
+    [DispId(0)] void Invoke(object job, object args);
+}
+
+[ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+[ComDefaultInterface(typeof(IRdtDownloadCallback))]
+public sealed class RdtDownloadCallback : IRdtDownloadCallback {
+    public void Invoke(object job, object args) {}
+}
+'@
+    }
+    $callback = [RdtDownloadCallback]::new()
+    $job = $Downloader.BeginDownload($callback, $callback, 0)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $percentages = @{}
+    try {
+        while (-not $job.IsCompleted) {
+            if ($timer.Elapsed.TotalHours -ge 2) {
+                $job.RequestAbort()
+                throw 'Windows Update download timed out after two hours'
+            }
+            $current = $job.GetProgress()
+            $index = [int]$current.CurrentUpdateIndex
+            $percent = [int]$current.CurrentUpdatePercentComplete
+            if ($index -ge 0 -and $index -lt $Updates.Count -and $percent -gt 0 -and
+                (-not $percentages.ContainsKey($index) -or $percent -ge $percentages[$index] + 5)) {
+                $percentages[$index] = $percent
+                & $Progress $Updates.Item($index) ([Math]::Min(99, $percent))
+            }
+            Start-Sleep -Seconds 2
+        }
+        return $Downloader.EndDownload($job)
+    } finally { $job.CleanUp() }
+}
+
+function Get-RdtUpdateResult {
+    param($Update, $Result, [string]$Stage)
+
+    @{
+        Id = [string]$Update.Identity.UpdateID
+        Title = [string]$Update.Title
+        ResultCode = [int]$Result.ResultCode
+        HResult = [int]$Result.HResult
+        Stage = $Stage
+    }
+}
+
 function Get-RdtWindowsUpdateApi {
     <# The Windows Update Agent calls Invoke-RdtWindowsUpdate needs; tests pass their own. #>
     @{
         RebootPending = { [bool](New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired }
         Search        = { (New-Object -ComObject Microsoft.Update.Searcher).Search('IsInstalled=0 and IsHidden=0').Updates }
-        Install       = { param($Updates)
-            # PowerShell hands the search result on as a plain array; the agent only takes its own collection.
-            $wanted = New-Object -ComObject Microsoft.Update.UpdateColl
-            foreach ($u in $Updates) { if (-not $u.EulaAccepted) { $u.AcceptEula() }; [void]$wanted.Add($u) }
+        Install       = { param($Updates, [scriptblock]$Progress)
+            $download = New-Object -ComObject Microsoft.Update.UpdateColl
+            $ready = New-Object -ComObject Microsoft.Update.UpdateColl
+            foreach ($u in $Updates) {
+                if (-not $u.EulaAccepted) { $u.AcceptEula() }
+                if ($u.IsDownloaded) { [void]$ready.Add($u) }
+                else {
+                    [void]$download.Add($u)
+                    & $Progress $u 0
+                }
+            }
             $session = New-Object -ComObject Microsoft.Update.Session
-            $downloader = $session.CreateUpdateDownloader(); $downloader.Updates = $wanted
-            $code = [int]$downloader.Download().ResultCode
-            # 2 = succeeded, 3 = succeeded with errors: install what did download.
-            if ($code -notin 2, 3) { return @{ ResultCode = $code; RebootRequired = $false; Stage = 'download' } }
-            $installer = $session.CreateUpdateInstaller(); $installer.Updates = $wanted
-            $r = $installer.Install()
-            @{ ResultCode = [int]$r.ResultCode; RebootRequired = [bool]$r.RebootRequired; Stage = 'install' }
+            $results = [System.Collections.Generic.List[hashtable]]::new()
+            if ($download.Count) {
+                $downloader = $session.CreateUpdateDownloader(); $downloader.Updates = $download
+                $r = Invoke-RdtUpdateDownload -Downloader $downloader -Updates $download -Progress $Progress
+                for ($i = 0; $i -lt $download.Count; $i++) {
+                    $u = $download.Item($i)
+                    if ($u.IsDownloaded) { [void]$ready.Add($u); & $Progress $u 100 }
+                    else { $results.Add((Get-RdtUpdateResult -Update $u -Result $r.GetUpdateResult($i) -Stage 'download')) }
+                }
+            }
+            $reboot = $false
+            if ($ready.Count) {
+                $installer = $session.CreateUpdateInstaller(); $installer.Updates = $ready
+                $r = $installer.Install()
+                $reboot = [bool]$r.RebootRequired
+                for ($i = 0; $i -lt $ready.Count; $i++) {
+                    $results.Add((Get-RdtUpdateResult -Update $ready.Item($i) -Result $r.GetUpdateResult($i) -Stage 'install'))
+                }
+            }
+            @{ RebootRequired = $reboot; Updates = @($results) }
         }
     }
 }
@@ -121,14 +198,22 @@ function Invoke-RdtWindowsUpdate {
     $giveUp = { param($why)
         & $log $why 'WARN'
         Send-RdtMonitorEvent -Context $Context -MessageId 41002 -Severity 2 -Message "Windows Update: $why"
+        $v['WindowsUpdateFailures'] = '{}'
         $v['WindowsUpdateRound'] = ''
         0 }
     $restart = { param($why)
         & $log "$why, restarting and continuing afterwards"
         $v['SMSTSRebootRequested'] = 'true'; $v['SMSTSRetryRequested'] = 'true'
         0 }
+    $progress = {
+        param($update, [int]$percent)
+        $id = [string]$update.Identity.UpdateID
+        $message = "Windows Update $id download $percent%"
+        Send-RdtMonitorEvent -Context $Context -MessageId 41017 -Message $message -StepName 'Windows Update'
+    }
     try {
         if (-not $Api) { $Api = Get-RdtWindowsUpdateApi }
+        $failures = ConvertFrom-Json -AsHashtable -InputObject (Get-RdtVariable $v 'WindowsUpdateFailures' '{}')
         while ($true) {
             $round = 0; [void][int]::TryParse([string](Get-RdtVariable $v 'WindowsUpdateRound'), [ref]$round)
             # The count ends with the step, so a second update step starts its own.
@@ -137,18 +222,34 @@ function Invoke-RdtWindowsUpdate {
             if (& $Api.RebootPending) { return & $restart 'a restart is pending' }
             & $log "searching for updates (round $($round + 1))"
             $updates = & $Api.Search
-            if (-not $updates -or $updates.Count -eq 0) { & $log 'Windows is up to date'; $v['WindowsUpdateRound'] = ''; return 0 }
-            & $log "installing $($updates.Count) update(s)"
-            $r = & $Api.Install $updates
-            if ($r.Stage -eq 'install' -and $r.ResultCode -in 4, 5) {
-                # What is left would fail again in every round: one bad update must not fail the deployment.
-                return & $giveUp "$($updates.Count) update(s) could not be installed (result code $($r.ResultCode)), going on without them"
-            }
-            if ($r.ResultCode -notin 2, 3) {
+            if (-not $updates -or @($updates).Count -eq 0) { & $log 'Windows is up to date'; $v['WindowsUpdateRound'] = ''; $v['WindowsUpdateFailures'] = '{}'; return 0 }
+            $eligible = @(foreach ($update in $updates) {
+                $id = $update.PSObject.Properties['Identity']?.Value?.UpdateID
+                if ($id -and [int]$failures[$id] -ge 2) {
+                    $warning = "skipping repeatedly failed update $id ($($update.Title))"
+                    & $log $warning 'WARN'
+                    Send-RdtMonitorEvent -Context $Context -MessageId 41002 -Severity 2 -Message $warning
+                } else { $update }
+            })
+            if (-not $eligible.Count) { $v['WindowsUpdateRound'] = ''; return 0 }
+            & $log "installing $($eligible.Count) update(s)"
+            $r = & $Api.Install $eligible $progress
+            if ($r.ContainsKey('Updates')) {
+                foreach ($result in $r.Updates) {
+                    if ($result.ResultCode -eq 2) { [void]$failures.Remove($result.Id); continue }
+                    $count = [int]$failures[$result.Id] + 1
+                    $failures[$result.Id] = $count
+                    & $log "$($result.Stage) failed for update $($result.Id) ($($result.Title)), attempt $count, HRESULT $($result.HResult)" 'WARN'
+                }
+                $v['WindowsUpdateFailures'] = ConvertTo-Json -InputObject $failures -Compress
+            } elseif ($r.Stage -eq 'install' -and $r.ResultCode -in 4, 5) {
+                return & $giveUp "$($eligible.Count) update(s) could not be installed (result code $($r.ResultCode)), going on without them"
+            } elseif ($r.ResultCode -notin 2, 3) {
                 & $log "$($r.Stage) failed with result code $($r.ResultCode)" 'ERROR'
                 return 1
+            } elseif ($r.ResultCode -eq 3) {
+                & $log 'some updates failed; they are tried again in the next round' 'WARN'
             }
-            if ($r.ResultCode -eq 3) { & $log 'some updates failed; they are tried again in the next round' 'WARN' }
             if ($r.RebootRequired) { return & $restart 'the updates need a restart' }
         }
     } catch {

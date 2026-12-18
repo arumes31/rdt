@@ -70,12 +70,14 @@ function checkbox(name, value, checked, label, detail = '') {
 }
 
 async function viewSequenceForm(id) {
+  const route = location.hash;
   const [data, systems, applications] = await Promise.all([
     api('/api/state'),
     api('/api/operating-systems'),
     api('/api/applications'),
   ]);
   const detail = id ? await api(`/api/task-sequences/${enc(id)}`) : null;
+  if (route !== location.hash) return;
   state.ui = data;
   state.os = systems;
   state.apps = applications;
@@ -157,6 +159,13 @@ async function viewSequenceForm(id) {
           </div>
 
           <fieldset><legend>Driver injection</legend>
+            <div class="field"><label for="ts-tpm">Minimum TPM version</label>
+              <select id="ts-tpm" name="minimumTpmVersion">
+                <option value="">Use deployment rules</option>
+                <option ${request.minimumTpmVersion === '1.2' ? 'selected' : ''}>1.2</option>
+                <option ${request.minimumTpmVersion === '2.0' ? 'selected' : ''}>2.0</option>
+              </select>
+            </div>
             <div class="field"><label for="ts-driver">Driver selection profile</label>
               <select id="ts-driver" name="driverProfile">${profileOptions}</select>
               <span class="hint">Use a selection profile to limit drivers, or All Drivers for every registered driver.</span>
@@ -198,6 +207,7 @@ async function viewSequenceForm(id) {
       osGuid: form.osGuid.value,
       applications: $$('input[name="applications"]:checked', form).map((input) => input.value),
       driverProfile: form.driverProfile.value || null,
+      minimumTpmVersion: form.minimumTpmVersion.value || null,
       offlineUpdates: form.offlineUpdates ? form.offlineUpdates.checked : false,
       onlineUpdates: form.onlineUpdates ? form.onlineUpdates.checked : false,
       capture: form.capture ? form.capture.checked : false,
@@ -207,7 +217,8 @@ async function viewSequenceForm(id) {
         ? await api('/api/task-sequences', { method: 'POST', body: payload })
         : await api(`/api/task-sequences/${enc(detail.id)}`, { method: 'PUT', body: payload });
       toast(isNew ? 'Task sequence created' : 'Task sequence saved');
-      location.hash = `#/task-sequences/${enc(saved.id)}`;
+      if (isNew) location.hash = `#/task-sequences/${enc(saved.id)}`;
+      else await render();
     } catch (error) {
       toast(error.message, 'error');
     }
@@ -221,6 +232,7 @@ function xmlEditor(detail) {
       <p class="hint">Editing the XML directly is supported for every sequence. The guided builder is only offered for sequences it can fully represent; imported XML is never rewritten.</p>
       <textarea id="ts-xml" class="code" spellcheck="false" aria-label="Task sequence XML">${escapeHtml(detail.xml)}</textarea>
       <div class="inline-actions mt">
+        <button class="btn" type="button" data-action="conditions">Edit conditions</button>
         <button class="btn" type="button" data-action="save-xml" data-id="${escapeHtml(detail.id)}">Save XML</button>
       </div>
     </div>

@@ -5,7 +5,7 @@
 //! never overwrites `Control\*.ini`: those hold operator rules.
 
 use std::fs;
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::Path;
 
 /// Content folders replicated by selection profiles.
@@ -75,14 +75,25 @@ pub fn update_share(share: &Path, templates: &Path) -> io::Result<ShareUpdate> {
     }
 
     let scripts = copy_tree(&distribution.join("Scripts"), &share.join("Scripts"))?;
+    crate::progress::checkpoint(&share.join("Scripts"));
     let tools = copy_tree(&distribution.join("Tools"), &share.join("Tools"))?;
+    crate::progress::checkpoint(&share.join("Tools"));
 
+    let mut seeds = Vec::new();
     for name in CONTROL_TEMPLATES {
         let dest = share.join("Control").join(name);
         let src = templates.join(name);
         if !dest.exists() && src.exists() {
-            copy_file(&src, &dest)?;
+            seeds.push((dest, fs::read(src)?));
         }
+    }
+    if !seeds.is_empty() {
+        let changes: Vec<_> = seeds
+            .iter()
+            .map(|(path, bytes)| (path.as_path(), Some(bytes.as_slice())))
+            .collect();
+        crate::mutation::write_control(share, &changes)?;
+        crate::progress::checkpoint(&share.join("Control"));
     }
 
     fs::create_dir_all(share.join("Templates"))?;
@@ -93,12 +104,16 @@ pub fn update_share(share: &Path, templates: &Path) -> io::Result<ShareUpdate> {
         }
     }
 
+    crate::progress::checkpoint(&share.join("Templates"));
     Ok(ShareUpdate { scripts, tools })
 }
 
 /// Install the PowerShell 7 target engine at `<share>\Engine`.
 pub fn install_engine(share: &Path, engine: &Path) -> io::Result<CopyStats> {
-    copy_engine(engine, &share.join("Engine"))
+    let dest = share.join("Engine");
+    let stats = copy_engine(engine, &dest)?;
+    crate::progress::checkpoint(&dest);
+    Ok(stats)
 }
 
 /// Copy an engine tree, skipping the engine's own `tests` directory.
@@ -136,11 +151,21 @@ fn copy_engine_into(src: &Path, dest: &Path, top_level: bool, stats: &mut CopySt
     Ok(())
 }
 
-/// Recursively copy `src` over `dest`, creating directories as needed.
-/// `fs::copy` that also replaces a read-only destination: WIMs copied off an
-/// ISO keep their read-only bit, so a plain copy fails on every refresh.
+/// Copy a file through a temporary replacement on the same volume.
 pub fn copy_file(src: impl AsRef<Path>, dest: impl AsRef<Path>) -> io::Result<u64> {
     let dest = dest.as_ref();
+    let dir = dest
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut temp = tempfile::Builder::new().prefix(".rdt-copy-").tempfile_in(dir)?;
+    let bytes = copy_into(src.as_ref(), temp.as_file_mut(), None)?;
+    make_writable(dest)?;
+    temp.persist(dest)?;
+    Ok(bytes)
+}
+
+pub(crate) fn make_writable(dest: &Path) -> io::Result<()> {
     if let Ok(meta) = fs::metadata(dest) {
         let mut perms = meta.permissions();
         if perms.readonly() {
@@ -149,7 +174,45 @@ pub fn copy_file(src: impl AsRef<Path>, dest: impl AsRef<Path>) -> io::Result<u6
             fs::set_permissions(dest, perms)?;
         }
     }
-    fs::copy(src, dest)
+    Ok(())
+}
+
+pub(crate) fn copy_into(src: &Path, out: &mut fs::File, reserved: Option<u64>) -> io::Result<u64> {
+    let mut input = fs::File::open(src)?;
+    let before = input.metadata()?;
+    crate::progress::check()?;
+    if let Some(reserved) = reserved {
+        if reserved != before.len() {
+            return Err(io::Error::other(format!(
+                "source size changed after planning {}",
+                src.display()
+            )));
+        }
+    } else {
+        crate::mutation::reserve(out, before.len(), src)?;
+    }
+    let mut buffer = vec![0; 256 * 1024];
+    let mut bytes = 0u64;
+    loop {
+        crate::progress::check()?;
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        out.write_all(&buffer[..count])?;
+        bytes += count as u64;
+    }
+    let after = input.metadata()?;
+    if bytes != before.len() || before.modified()? != after.modified()? {
+        return Err(io::Error::other(format!(
+            "source changed while copying {}",
+            src.display()
+        )));
+    }
+    #[cfg(unix)]
+    out.set_permissions(before.permissions())?;
+    out.sync_all()?;
+    Ok(bytes)
 }
 
 pub fn copy_tree(src: &Path, dest: &Path) -> io::Result<CopyStats> {

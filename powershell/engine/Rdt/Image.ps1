@@ -57,14 +57,14 @@ function Get-RdtApplyImagePlan {
         DISM /Apply-Image plan plus the boot-sector/BCD commands the legacy format's
         LTIApply performs after applying a full OS image.
     #>
-    param($Variables)
+    param($Variables, [switch]$WinPE)
 
     $source = Find-RdtOsImage -Variables $Variables
     $destination = Get-RdtVariable $Variables 'OSDisk'
     if (-not $destination) { $destination = Get-RdtVariable $Variables 'DestinationOSDriveLetter' }
     if (-not $destination) { $destination = Get-RdtVariable $Variables 'DestinationDrive' }
     if (-not $destination) { $destination = 'C:' }
-    if ($destination -notmatch '^[A-Za-z]:') {
+    if ($destination -notmatch '^[A-Za-z]:' -or ($WinPE -and $destination -notmatch '\A[A-Za-z]:\\?\z')) {
         throw "invalid destination drive '$destination' (expected a drive letter)"
     }
     $drive = $destination.Substring(0, 2).ToUpperInvariant()
@@ -82,6 +82,11 @@ function Get-RdtApplyImagePlan {
     # The bootable partition created by the partition step; the LTIApply
     # locates it through GetBootDriveEx and uses it for BCD creation.
     $boot = Get-RdtVariable $Variables 'BootPartitionDrive'
+    if ($WinPE) {
+        if (-not $boot -and $isUefi) { throw 'WinPE requires an explicitly assigned EFI system partition drive.' }
+        if (-not $boot) { $boot = $drive }
+        if ($boot -notmatch '\A[A-Za-z]:\\?\z') { throw "Invalid boot partition drive '$boot'." }
+    }
     $system = if ($boot) { $boot.Substring(0, 2).ToUpperInvariant() } else { '' }
 
     if (-not $isUefi) {
@@ -122,6 +127,7 @@ function Get-RdtApplyImagePlan {
         ImageFile   = $source.ImageFile
         ImageIndex  = $source.ImageIndex
         Destination = $applyDir
+        BootDrive   = $system
         Commands    = @($commands)
         AnswerFile  = $(if ($answer -match '\.xml$') { $answer } else { '' })
         Unattend    = "$drive\Windows\Panther\Unattend.xml"
@@ -317,7 +323,7 @@ function Invoke-RdtBootPE {
 }
 
 function Invoke-RdtPostApplyCleanup {
-    <# LTIApply.wsf /post: drop TempAccount and the Drivers folder, keep the OS source. Never fails. #>
+    <# LTIApply.wsf /post: drop the Drivers folder, keep the OS source. Never fails. #>
     param([Parameter(Mandatory)][hashtable]$Context)
 
     $vars = $Context.Variables
@@ -325,10 +331,9 @@ function Invoke-RdtPostApplyCleanup {
     $windir = if ($env:windir) { $env:windir } else { "$sysDrive\Windows" }
     $localRoot = Get-RdtVariable $vars 'LocalRootPath' (Join-Path $sysDrive 'MININT')
     $source = Join-Path $localRoot 'source'
-    Write-RdtLog -Message "post-apply cleanup: TempAccount, $sysDrive\Drivers, $source -> $windir\Source" -Path $Context.LogPath
+    Write-RdtLog -Message "post-apply cleanup: $sysDrive\Drivers, $source -> $windir\Source" -Path $Context.LogPath
     if ($Context.Simulate) { return 0 }
     try {
-        if ((Get-RdtVariable $vars 'OSVersion') -ne 'WinPE') { & net.exe user TempAccount /delete *> $null }
         $drivers = Join-Path $sysDrive 'Drivers'
         if (Test-Path -LiteralPath $drivers) { Remove-Item -LiteralPath $drivers -Recurse -Force }
         if (Test-Path -LiteralPath $source) {

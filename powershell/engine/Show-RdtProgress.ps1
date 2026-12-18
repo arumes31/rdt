@@ -48,7 +48,12 @@ function ConvertTo-RdtProgressView {
     }
     [pscustomobject]@{
         Title    = $title
-        Subtitle = (@($Data.TaskSequence, $Data.ComputerName, $phase) | Where-Object { $_ }) -join '   |   '
+        Subtitle = (@($Data.TaskSequence, $Data.ComputerName, $phase
+            if ($Data.PSObject.Properties['PhaseNumber']) { "Phase $($Data.PhaseNumber)" }
+            if ($Data.PSObject.Properties['ApplicationSeconds'] -and $Data.ApplicationSeconds) {
+                "Apps ~ $([math]::Ceiling([double]$Data.ApplicationSeconds / 60)) min"
+            }
+        ) | Where-Object { $_ }) -join '   |   '
         Current  = if ($current -ge 0 -and $current -lt $steps.Count) { $steps[$current].Name } else { [string]$Data.Message }
         Index    = $current
         Counter  = if (-not $steps.Count) { '' } else { 'Step {0} of {1}' -f [Math]::Max(1, [Math]::Min($current + 1, $steps.Count)), $steps.Count }

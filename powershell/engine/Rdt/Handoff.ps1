@@ -73,6 +73,8 @@ function Save-RdtPhaseState {
     $state = [ordered]@{
         Phase        = $Phase
         NextPhase    = $NextPhase
+        PhaseNumber  = Get-RdtPhaseNumber $Variables
+        NextPhaseNumber = (Get-RdtPhaseNumber $Variables) + 1
         TaskSequence = $TaskSequence
         DeployRoot   = $DeployRoot
         EngineRoot   = $EngineRoot
@@ -94,7 +96,8 @@ function Read-RdtPhaseState {
     #>
     [OutputType([pscustomobject])]
     param(
-        [Parameter(Mandatory)][string]$Path
+        [Parameter(Mandatory)][string]$Path,
+        [switch]$ReadOnly
     )
 
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
@@ -103,7 +106,7 @@ function Read-RdtPhaseState {
     } catch {
         return $null
     }
-    ConvertFrom-RdtStateVariables -State $state -Dir (Split-Path -Parent $Path)
+    ConvertFrom-RdtStateVariables -State $state -Dir (Split-Path -Parent $Path) -ReadOnly:$ReadOnly
     $state
 }
 
@@ -377,6 +380,8 @@ function Start-RdtPhaseHandoff {
         TargetRoot        = $paths.TargetRoot
         Phase             = $Phase
         NextPhase         = $nextPhase
+        PhaseNumber       = Get-RdtPhaseNumber $Variables
+        NextPhaseNumber   = (Get-RdtPhaseNumber $Variables) + 1
         Reboot            = $true
         StateFile         = $paths.StateFile
         SetupCompleteFile = $paths.SetupCompleteFile

@@ -1,0 +1,117 @@
+'use strict';
+
+// Work on a private XML document until the operator explicitly applies the edit.
+// Unsupported expressions stay in their original location and can be inspected as XML.
+function editConditions() {
+  const editor = $('#ts-xml');
+  const doc = new DOMParser().parseFromString(editor.value, 'application/xml');
+  if (doc.querySelector('parsererror') || doc.documentElement.nodeName !== 'sequence') {
+    toast('Fix the XML syntax before editing conditions.', 'error');
+    return;
+  }
+  const targets = $$('step, group', doc);
+  if (!targets.length) return toast('There are no steps or groups to edit.', 'error');
+  openModal('Step conditions', `<div class="field"><label for="condition-target">Step or group</label>
+    <select id="condition-target">${targets.map((node, i) => `<option value="${i}">${i + 1}. ${node.nodeName} · ${escapeHtml(node.getAttribute('name'))}${node.querySelector(':scope > condition') ? ' •' : ''}</option>`).join('')}</select>
+    <span class="hint">A dot marks existing conditions. Direct rules must all match. Add groups for nested AND / OR logic.</span></div>
+    <div id="condition-tree"></div>
+    <p class="hint">Apply updates the XML draft. Save XML to publish it. Custom conditions may require XML editing afterwards.</p>
+    <div class="inline-actions"><button class="btn btn-primary" id="condition-apply">Apply to XML</button>
+    <button class="btn" data-action="close-modal">Cancel</button></div>`, true);
+  const target = $('#condition-target');
+  const tree = $('#condition-tree');
+  const touched = new Set();
+  const operators = ['equals', 'notEquals', 'greaterThan', 'lessThan', 'greaterThanOrEquals', 'lessThanOrEquals'];
+  function button(label, fn) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn btn-sm';
+    b.textContent = label;
+    b.onclick = () => { fn(); draw(); };
+    return b;
+  }
+  function field(label, value, options, change) {
+    const input = document.createElement(options ? 'select' : 'input');
+    input.setAttribute('aria-label', label);
+    if (options) options.forEach(x => input.add(new Option(x, x)));
+    else { input.type = 'text'; input.placeholder = label; }
+    input.value = value;
+    input.oninput = () => change(input.value);
+    return input;
+  }
+  function expression() {
+    const node = doc.createElement('expression');
+    node.setAttribute('type', 'SMS_TaskSequence_VariableConditionExpression');
+    for (const name of ['Variable', 'Operator', 'Value']) {
+      const item = doc.createElement('variable');
+      item.setAttribute('name', name);
+      item.textContent = name === 'Operator' ? 'equals' : '';
+      node.append(item);
+    }
+    touched.add(node);
+    return node;
+  }
+  function drawRule(node, parent) {
+    const row = document.createElement('div');
+    row.className = 'condition-rule';
+    const parts = ['Variable', 'Operator', 'Value'].map(key =>
+      [...node.children].find(c => c.nodeName === 'variable' && c.getAttribute('name')?.toLowerCase() === key.toLowerCase()));
+    const op = operators.find(x => x.toLowerCase() === parts[1]?.textContent.toLowerCase());
+    if (node.getAttribute('type') === 'SMS_TaskSequence_VariableConditionExpression' && op && parts.every(Boolean)) {
+      parts.forEach((v, i) => row.append(field(v.getAttribute('name'), i === 1 ? op : v.textContent,
+        i === 1 ? operators : null, x => { v.textContent = x; touched.add(node); })));
+    } else {
+      const pre = document.createElement('code');
+      pre.textContent = new XMLSerializer().serializeToString(node);
+      row.append(pre);
+    }
+    row.append(button('Remove rule', () => node.remove()));
+    parent.append(row);
+  }
+  function drawGroup(node, parent, root) {
+    const block = document.createElement('fieldset');
+    const actions = document.createElement('div');
+    actions.className = 'inline-actions';
+    if (!root) {
+      actions.append(field('Group operator', node.getAttribute('type').toLowerCase(), ['and', 'or'],
+        value => node.setAttribute('type', value)));
+      actions.append(button('Remove group', () => node.remove()));
+    }
+    function append(child) {
+      if (!node.parentNode) targets[target.value].append(node);
+      node.append(child);
+    }
+    actions.append(button('Add rule', () => append(expression())), button('Add group', () => {
+      const group = doc.createElement('operator');
+      group.setAttribute('type', 'or');
+      group.append(expression());
+      append(group);
+    }));
+    block.append(actions);
+    for (const child of node.children) {
+      if (child.nodeName === 'operator' && /^(and|or)$/i.test(child.getAttribute('type'))) drawGroup(child, block, false);
+      else drawRule(child, block);
+    }
+    parent.append(block);
+  }
+  function draw() {
+    const node = targets[target.value];
+    tree.replaceChildren();
+    drawGroup(node.querySelector(':scope > condition') || doc.createElement('condition'), tree, true);
+  }
+  target.onchange = draw;
+  $('#condition-apply').onclick = () => {
+    for (const rule of touched) {
+      if (rule.isConnected && ![...rule.children].find(x => x.getAttribute('name')?.toLowerCase() === 'variable').textContent.trim()) {
+        return toast('Enter a variable for every new rule.', 'error');
+      }
+    }
+    if ($$('condition operator', doc).some(op => !op.childElementCount)) return toast('Remove empty groups or add a rule.', 'error');
+    $$('condition', doc).filter(c => !c.childElementCount && !c.textContent.trim()).forEach(c => c.remove());
+    editor.value = new XMLSerializer().serializeToString(doc);
+    closeModal();
+    editor.focus();
+    toast('Draft updated. Save XML to publish these conditions.');
+  };
+  draw();
+}

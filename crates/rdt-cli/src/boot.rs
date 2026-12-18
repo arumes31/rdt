@@ -75,6 +75,7 @@ pub(super) fn boot_wim(
         }
         return match build_wim_in_docker(Path::new(base), Path::new(out), &work, content, &ProcessRunner) {
             Ok(()) => {
+                progress::checkpoint(Path::new(out));
                 println!("boot image built: {out} (from {base} with wimlib in Docker, no elevation)");
                 ExitCode::SUCCESS
             }
@@ -87,6 +88,7 @@ pub(super) fn boot_wim(
 
     match execute_plan(&plan, Some(content), &ProcessRunner) {
         Ok(()) => {
+            progress::checkpoint(&plan.dest_wim);
             println!(
                 "boot image built: {} ({} WinPE, scratch {} MB, {} driver dir(s))",
                 plan.dest_wim.display(),
@@ -125,14 +127,15 @@ pub(super) fn boot_stage(media: &str, wim: &str, platform: &str) -> ExitCode {
         return ExitCode::FAILURE;
     };
 
-    let content = Path::new(media).join("Content");
-    if !content.is_dir() {
-        eprintln!(
-            "rdt: no media Content tree at {}; run `rdt media update` first",
-            content.display()
-        );
-        return ExitCode::FAILURE;
-    }
+    let media = Path::new(media);
+    let _media_lock = match lock_complete_media(media) {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!("rdt: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let content = media.join("Content");
     let boot_wim = Path::new(wim);
     if !boot_wim.is_file() {
         eprintln!("rdt: boot image not found: {}", boot_wim.display());
@@ -148,6 +151,7 @@ pub(super) fn boot_stage(media: &str, wim: &str, platform: &str) -> ExitCode {
 
     match stage_media_boot(&adk, boot_wim, &content) {
         Ok(stats) => {
+            progress::checkpoint(&content);
             println!(
                 "boot files staged: {} ({} file(s), boot image as sources\\boot.wim)",
                 content.display(),
@@ -190,6 +194,7 @@ pub(super) fn boot_base(out: &str, platform: &str, work: Option<&str>, scratch: 
     let plan = plan_litertouch_wim(&adk, &work, Path::new(out), &[], Some(scratch));
     match execute_plan(&plan, None, &ProcessRunner) {
         Ok(()) => {
+            progress::checkpoint(Path::new(out));
             println!(
                 "base image built: {out} ({} WinPE, scratch {scratch} MB)",
                 platform.as_str()
@@ -225,14 +230,14 @@ pub(super) fn boot_iso(
         }
     };
     let media = Path::new(media);
+    let _media_lock = match lock_complete_media(media) {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!("rdt: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let content = media.join("Content");
-    if !content.is_dir() {
-        eprintln!(
-            "rdt: no media Content tree at {}; run `rdt media update` first",
-            content.display()
-        );
-        return ExitCode::FAILURE;
-    }
 
     let settings = rdt_share::settings::read_text(&content.join("Deploy/Control/Settings.xml"))
         .ok()
@@ -259,6 +264,7 @@ pub(super) fn boot_iso(
     let invocation = plan_iso(&adk, &content, Path::new(out), uefi, !no_prompt, ca);
     match ProcessRunner.run(&invocation) {
         Ok(()) => {
+            progress::checkpoint(Path::new(out));
             println!("ISO built: {out} ({} boot)", if uefi { "UEFI+BIOS" } else { "BIOS" });
             ExitCode::SUCCESS
         }

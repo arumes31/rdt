@@ -47,6 +47,7 @@ use rdt_share::boot::{
     ProcessRunner, Runner, SecureBootCa,
 };
 use rdt_share::settings::Platform;
+use rdt_share::{mutation::ShareLock, progress};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -92,7 +93,18 @@ fn main() -> ExitCode {
         ],
     );
 
-    match pos.as_slice() {
+    let reports_progress = matches!(
+        pos.first().copied(),
+        Some("share" | "media" | "boot" | "drivers" | "pxe")
+    );
+    if reports_progress {
+        if let Err(error) = ctrlc::set_handler(progress::interrupt) {
+            eprintln!("rdt: cannot install Ctrl+C handler: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    let status = match pos.as_slice() {
         ["settings", "resolve", path] => resolve(path),
         ["share", "update", share] => share_update(share, templates.as_deref(), engine.as_deref()),
         ["media", "update", share, media] => media_update(share, media, &profile),
@@ -177,9 +189,16 @@ fn main() -> ExitCode {
             eprintln!("try: rdt --help");
             ExitCode::FAILURE
         }
+    };
+    if reports_progress && progress::interrupted() {
+        eprintln!(
+            "rdt: interrupted. Last completed checkpoint: {}.",
+            progress::last_checkpoint().as_deref().unwrap_or("no changes published")
+        );
+        return ExitCode::from(130);
     }
+    status
 }
-
 /// Value of `--name <value>` in `args`, if present.
 fn flag(args: &[&str], name: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == name).map(|w| w[1].to_string())
@@ -241,6 +260,10 @@ fn share_update(share: &str, templates: Option<&str>, engine: Option<&str>) -> E
         return ExitCode::FAILURE;
     };
     let share = Path::new(share);
+    let _write = match write_lock(share) {
+        Ok(write) => write,
+        Err(status) => return status,
+    };
     let result = match rdt_share::share::update_share(share, Path::new(templates)) {
         Ok(r) => r,
         Err(e) => {
@@ -276,6 +299,13 @@ fn share_update(share: &str, templates: Option<&str>, engine: Option<&str>) -> E
     ExitCode::SUCCESS
 }
 
+fn write_lock(root: &Path) -> Result<ShareLock, ExitCode> {
+    ShareLock::acquire(root).map_err(|error| {
+        eprintln!("rdt: cannot lock deployment share: {error}");
+        ExitCode::FAILURE
+    })
+}
+
 /// Stage boot files into a media content tree so `rdt boot iso` can build a
 /// bootable ISO: the ADK WinPE `Media` tree plus the boot image as
 /// `sources\boot.wim` (what ADK `MakeWinPEMedia` produces).
@@ -293,14 +323,26 @@ fn pxe_serve(
         eprintln!("rdt: pxe serve needs --boot-wim <wim> and --server <this host's IP on the client network>");
         return ExitCode::FAILURE;
     };
+    let media = Path::new(media);
+    let _media_lock = match lock_complete_media(media) {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!("rdt: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let root_path = Path::new(root);
-    let staged = rdt_share::pxe::stage_root(&Path::new(media).join("Content"), Path::new(boot_wim), root_path)
+    let staged = rdt_share::pxe::stage_root(&media.join("Content"), Path::new(boot_wim), root_path)
         .and_then(|n| rdt_share::pxe::write_config(root_path, server, interface, ipxe).map(|_| n));
+    drop(_media_lock);
     match staged {
-        Ok(n) => println!(
-            "pxe root staged: {root} ({n} file(s), {} path)",
-            if ipxe { "iPXE" } else { "signed bootmgr" }
-        ),
+        Ok(n) => {
+            progress::checkpoint(root_path);
+            println!(
+                "pxe root staged: {root} ({n} file(s), {} path)",
+                if ipxe { "iPXE" } else { "signed bootmgr" }
+            );
+        }
         Err(e) => {
             eprintln!("rdt: {e}");
             return ExitCode::FAILURE;
@@ -346,19 +388,15 @@ fn pxe_serve(
 }
 
 fn media_update(share: &str, media: &str, profile_name: &str) -> ExitCode {
-    let profile = match load_profile(share, profile_name) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("rdt: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    match rdt_share::media::update_media(Path::new(share), Path::new(media), &profile) {
+    match rdt_share::media::update_media_profile(Path::new(share), Path::new(media), profile_name) {
         Ok(r) => {
             println!(
-                "media updated: profile '{}', content {} file(s), deploy {} file(s), {} boot image(s)",
-                r.profile, r.content.files, r.deploy.files, r.boot_images
+                "media updated: profile '{}', content {} file(s), deploy {} file(s), {} boot image(s), {} verified and reused file(s)",
+                r.profile, r.content.files, r.deploy.files, r.boot_images, r.reused_files
             );
+            for warning in r.warnings {
+                eprintln!("rdt: {warning}");
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -366,6 +404,18 @@ fn media_update(share: &str, media: &str, profile_name: &str) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn lock_complete_media(media: &Path) -> std::io::Result<ShareLock> {
+    if !media.join("Content").is_dir() {
+        return Err(std::io::Error::other(format!(
+            "no media Content tree at {}; run rdt media update first",
+            media.join("Content").display()
+        )));
+    }
+    let lock = ShareLock::acquire(media)?;
+    rdt_share::media::require_complete(media)?;
+    Ok(lock)
 }
 
 fn ui_serve(share: &str, bind: Option<&str>) -> ExitCode {
@@ -380,15 +430,4 @@ fn ui_serve(share: &str, bind: Option<&str>) -> ExitCode {
             ExitCode::FAILURE
         }
     }
-}
-
-fn load_profile(share: &str, name: &str) -> Result<rdt_core::profile::Profile, String> {
-    let path = Path::new(share).join("Control").join("SelectionProfiles.xml");
-    let xml = rdt_share::settings::read_text(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let profiles =
-        rdt_core::profile::Profile::parse_all(&xml).map_err(|e| format!("cannot parse {}: {e}", path.display()))?;
-    profiles
-        .into_iter()
-        .find(|p| p.name.eq_ignore_ascii_case(name))
-        .ok_or_else(|| format!("no selection profile named '{name}' in {}", path.display()))
 }

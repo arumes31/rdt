@@ -39,7 +39,7 @@ each target. You can try the editor without connecting a PC.
 
 ## Features
 
-Manage per-device rules, preview task steps and build offline media from the same files.
+Review [disk and image checks](docs/target.md), edit nested conditions and [simulate across restarts](docs/runtime.md) before building offline media.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/features-dark.svg">
@@ -146,7 +146,7 @@ docker run -d --name rdt -p 127.0.0.1:8080:8080 \
 | `sha-<short>` | Specific build by commit |
 
 **Update** — Back up `rdt_data` first. Then run `docker compose pull && docker compose up -d`.
-Use a single writer per share. Stop the container before editing the same files through MCP.
+Web and MCP edits use a [shared file lock and recovery journal](docs/share.md). Keep backups before changing profiles.
 
 <details>
 <summary>Troubleshooting</summary>
@@ -199,7 +199,7 @@ cargo run --release --locked --bin rdt -- serve ./share
 | `RDT_READ_ONLY` | `0` | No | Set to `1` to prevent share edits. |
 | `RDT_ISO_DIR` | `<share>/ISO` | No | Windows ISO files for **Import from ISO** (`RDT_7Z`: path of 7-Zip). |
 
-Progress reports accept unauthenticated events. Keep the port local or restrict access to a trusted network.
+Set a separate `RDT_EVENT_TOKEN` and `RDT_LEGACY_EVENTS=0` for [authenticated progress reports](docs/04-WEB-UI.md#monitoring-and-catalog-refresh).
 Read the [security policy](SECURITY.md) before sharing access.
 
 ## Documentation

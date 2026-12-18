@@ -755,14 +755,21 @@ GoodKey=1
         [pscustomobject]@{ DeviceID = 'D:'; DriveType = 3 }
         [pscustomobject]@{ DeviceID = 'X:'; DriveType = 3 }
         [pscustomobject]@{ DeviceID = 'E:'; DriveType = 5 }
+        [pscustomobject]@{ DeviceID = 'F:'; DriveType = 3 }
     )
-    $wipePlan = Get-RdtWipeDiskPlan -Variables @{ WipeDisk = 'TRUE' } -Drives $wipeDrives
+    $wipeDisks = @(
+        [pscustomobject]@{ Index = 0; Bus = 'SATA'; Letters = @('C:', 'D:', 'E:') }
+        [pscustomobject]@{ Index = 1; Bus = 'SATA'; Letters = @('F:') }
+        [pscustomobject]@{ Index = 2; Bus = ''; Letters = @('X:') }
+    )
+    $wipePlan = Get-RdtWipeDiskPlan -Variables @{ WipeDisk = 'TRUE'; OSDTargetDiskIndex = '0' } -Drives $wipeDrives -Disks $wipeDisks
     Assert-True (-not $wipePlan.Skipped) 'WipeDisk=TRUE runs the wipe'
-    Assert-Equal 2 $wipePlan.Drives.Count 'fixed disks are targeted'
+    Assert-Equal 2 $wipePlan.Drives.Count 'only fixed volumes on the selected disk are targeted'
     Assert-Equal 'C:' $wipePlan.Drives[0].DeviceID 'first target is C:'
     Assert-Equal 'D:' $wipePlan.Drives[1].DeviceID 'second target is D:'
     Assert-True (-not ($wipePlan.Drives | Where-Object { $_.DeviceID -eq 'X:' })) 'X: boot volume is excluded'
     Assert-True (-not ($wipePlan.Drives | Where-Object { $_.DeviceID -eq 'E:' })) 'optical drives are excluded'
+    Assert-True (-not ($wipePlan.Drives | Where-Object { $_.DeviceID -eq 'F:' })) 'fixed volumes on other disks are excluded'
 
     $noWipePlan = Get-RdtWipeDiskPlan -Variables @{ WipeDisk = 'NO' } -Drives $wipeDrives
     Assert-True $noWipePlan.Skipped 'WipeDisk=NO skips the wipe'
@@ -2426,6 +2433,11 @@ SkipWizard=YES
     Assert-True (Test-Path -LiteralPath (Join-Path $sKeyDir 'rdt.key')) 'WinPE handoff keeps a plain key for the next boot'
     # A new process (the full OS) has no key in memory: it loads the file, decrypts and re-wraps with DPAPI.
     & $mod { $script:RdtStateKey = $null }
+    $sPreview = Read-RdtPhaseState -Path $sHand.StateFile -ReadOnly
+    Assert-Equal 'Adm1n-S3cret!' $sPreview.Variables.AdminPassword 'simulation can read the original handoff'
+    Assert-True (Test-Path -LiteralPath (Join-Path $sKeyDir 'rdt.key')) 'simulation keeps the original WinPE key'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $sKeyDir 'rdt.key.dpapi'))) 'simulation does not bind the key to the host'
+    Assert-True (& $mod { $null -eq $script:RdtStateKey }) 'a simulated resume does not retain the key'
     $sRead = Read-RdtPhaseState -Path $sHand.StateFile
     Assert-Equal 'Adm1n-S3cret!' $sRead.Variables.AdminPassword 'resume decrypts the secrets'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $sKeyDir 'rdt.key'))) 'full OS deletes the plain key'
@@ -2600,6 +2612,10 @@ $p = Get-RdtNetUsePlan -Root '\\srv\Deploy' -Settings @{ UserID = 'svc@lab.local
 Assert-Equal 'use|\\srv\Deploy|/user:svc@lab.local|/persistent:no' ($p.Arguments -join '|') 'a UPN user keeps its form and no password is passed'
 Assert-Equal 'use|\\srv\Deploy|/persistent:no' ((Get-RdtNetUsePlan -Root '\\srv\Deploy' -Settings @{}).Arguments -join '|') 'no UserID connects as the current user'
 Assert-True ($null -eq (Get-RdtNetUsePlan -Root 'D:\Deploy' -Settings @{})) 'a local root needs no connection'
+
+foreach ($suite in Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.Features.ps1' -File) {
+    & { . $suite.FullName }
+}
 
 Write-Host ("`n{0} passed, {1} failed" -f $script:Passed, $script:Failed)
 if ($script:Failed -gt 0) { exit 1 }

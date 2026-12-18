@@ -1,0 +1,103 @@
+// Run with node scripts/test-technician.mjs [path-to-rdt]. Uses only a temporary share.
+import { chromium } from 'playwright';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, mkdir, readdir, writeFile, rm } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import { tmpdir } from 'node:os';
+import { randomUUID } from 'node:crypto';
+import { basename, dirname, join, resolve } from 'node:path';
+import assert from 'node:assert/strict';
+import { createInterface } from 'node:readline';
+
+const share = await mkdtemp(join(tmpdir(), 'rdt-web-'));
+const token = randomUUID();
+const reporter = randomUUID();
+const iso = process.env.RDT_TEST_ISO && resolve(process.env.RDT_TEST_ISO);
+let browser, server;
+try {
+  await mkdir(join(share, 'Control'));
+  await writeFile(join(share, 'test.wim'), 'placeholder');
+  server = spawn(process.argv[2] || 'rdt', ['serve', share, '--bind', '127.0.0.1:0'], {
+    env: { ...process.env, RDT_ISO_DIR: iso ? dirname(iso) : share, RDT_READ_ONLY: '0', RDT_TOKEN: token, RDT_LEGACY_EVENTS: '1', RDT_EVENT_TOKEN: reporter },
+    windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const reader = createInterface({ input: server.stdout });
+  const [line] = await Promise.race([once(reader, 'line'), once(server, 'error').then(([e]) => {throw e;}),
+    once(server, 'exit').then(() => { throw Error('Server stopped before startup'); })]);
+  const url = line.match(/http:\/\/127\.0\.0\.1:\d+/)[0];
+  const post = async (path, body, key = token) => {
+    const res = await fetch(url + path, { method: 'POST', headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (!res.ok) throw Error(await res.text());
+    if (res.status !== 204) return res.json();
+  };
+  if (iso) {
+    const jobId = randomUUID();
+    const parent = join(share, 'Operating Systems');
+    await mkdir(parent, {recursive: true});
+    const finished = assert.rejects(post('/api/os-import', {jobId, iso: basename(iso), folder: 'Cancelled'}), /Import cancelled/);
+    const deadline = Date.now() + 15000;
+    while (true) {
+      const staging = (await readdir(parent)).find(name => name.startsWith('.rdt-import-'));
+      if (staging && (await readdir(join(parent, staging))).length) break;
+      assert.ok(Date.now() < deadline, '7-Zip did not start extracting the image');
+      await Promise.race([delay(50), finished.then(() => { throw Error('Import ended too early'); })]);
+    }
+    const result = await fetch(url + '/api/os-import/' + jobId, {method: 'DELETE', headers: {Authorization: 'Bearer ' + token}});
+    assert.ok(result.ok);
+    await finished;
+    assert.deepEqual(await readdir(parent), []);
+    console.log('Cancelled live ISO extraction and verified staging cleanup.');
+  }
+  const os = await post('/api/operating-systems', { name: 'Lab', imageFile: 'test.wim', platform: 'x64', imageIndex: '1' });
+  await post('/api/task-sequences', { id: 'TEST', name: 'Test', osGuid: os.guid, minimumTpmVersion: '2.0' });
+  await post('/events', { uniqueID: 'a', computerName: 'PC2', messageID: '41016', severity: '2' }, reporter);
+  await fetch(url + '/MDTMonitorEvent/PostEvent?uniqueID=a&computerName=PC1&messageID=41014&severity=3');
+  browser = await chromium.launch({ executablePath: process.env.RDT_TEST_BROWSER || undefined });
+  const page = await browser.newPage();
+  const errors = [];
+  page.on('pageerror', e => errors.push(e.message));
+  page.setDefaultTimeout(7500);
+  await page.addInitScript(key => localStorage.setItem('rdt-token', key), token);
+  await page.goto(url + '/#/task-sequences/TEST');
+  assert.equal(await page.inputValue('#ts-tpm'), '2.0');
+  await page.click('[data-action="conditions"]');
+  await page.getByText('Add group', { exact: true }).click();
+  await page.locator('#condition-tree input').first().fill('Model');
+  await page.locator('#condition-tree input').last().fill('Lab & Test');
+  await page.locator('#condition-tree fieldset fieldset').getByText('Add group').click();
+  await page.locator('#condition-tree select').last().waitFor();
+  await page.locator('#condition-tree select[aria-label="Group operator"]').last().selectOption('and');
+  await page.locator('#condition-tree input').nth(2).fill('Make');
+  await page.click('#condition-apply');
+  const xml = await page.inputValue('#ts-xml');
+  assert.match(xml, /<operator type="or">.*<operator type="and">/s);
+  assert.match(xml, /Lab &amp; Test/);
+  const saved = page.waitForResponse(r => r.url().endsWith('/xml') && r.request().method() === 'PUT');
+  await page.click('[data-action="save-xml"]');
+  assert.equal((await saved).status(), 200);
+  await page.waitForFunction(() => document.querySelector('#ts-xml')?.defaultValue.includes('Lab &amp; Test'));
+  await page.goto(url + '/#/monitoring');
+  await page.getByText('Restarting', { exact: true }).waitFor();
+  assert.equal(await page.locator('#monitor-list tbody tr').count(), 2);
+  assert.equal(await page.locator('#monitor-list tbody strong').first().textContent(), 'PC1');
+  await page.locator('#monitor-list summary').first().click();
+  await page.waitForResponse(r => r.url().endsWith('/api/monitoring'));
+  await page.waitForFunction(() => document.activeElement?.matches('#monitor-list details[open] summary'));
+  await page.selectOption('#monitor-filter', 'warnings');
+  assert.equal(await page.locator('#monitor-list tbody strong').allTextContents().then(x => x.join()), 'PC2');
+  await page.selectOption('#monitor-filter', 'errors');
+  await page.getByText('Legacy · unverified').waitFor();
+  assert.equal(await page.evaluate(() => deploymentStatus({status:'Running',lastSeen:1}, 800)[0]), 'Contact overdue');
+  assert.equal(await page.evaluate(() => stepDuration(3700)), '01:01:40');
+  assert.deepEqual(errors, []);
+  console.log('TPM, nested conditions, monitoring and authentication passed.');
+} finally {
+  await browser?.close();
+  if (server?.pid && server.exitCode === null) {
+    const exited = once(server, 'exit');
+    server.kill();
+    await exited;
+  }
+  await rm(share, { recursive: true, force: true });
+}

@@ -1,0 +1,242 @@
+Write-Host "`n-- Target inventory, requirements and wizard --"
+$targetDisks = @(
+    [pscustomobject]@{ Index = 0; Bus = 'NVMe'; Letters = @('C:'); Model = 'SSD'; Size = 100GB; Volumes = @(
+            [pscustomobject]@{ Name = 'C:'; Label = 'Data'; Size = 60GB; Used = 10GB; Locked = $false; LockStatusKnown = $true }
+            [pscustomobject]@{ Name = 'Partition #2'; Label = ''; Size = 5GB; Used = $null; Locked = $true; LockStatusKnown = $true }
+        ) }
+    [pscustomobject]@{ Index = 1; Bus = 'SATA'; Letters = @('D:'); Model = 'SSD 2'; Size = 100GB; Volumes = @() }
+    [pscustomobject]@{ Index = 2; Bus = 'USB'; Letters = @('E:'); Model = 'USB'; Size = 20GB; Volumes = @() }
+)
+$ambiguous = & $mod { param($disks) try { Select-RdtPartitionTarget -Variables @{ OSDDiskIndex = '0' } -Disks $disks } catch { $_.Exception.Message } } $targetDisks
+Assert-Contains $ambiguous 'ambiguous' 'legacy step default disk 0 does not disambiguate internal disks'
+$refusal = & $mod { param($inventory)
+    function Get-RdtDiskFacts { $inventory }
+    function Invoke-RdtCommandPlan { throw 'The destructive action was reached.' }
+    try { Invoke-RdtPartitionDisk -Context @{ Variables = @{ OSDDiskIndex = '0' }; LogPath = ''; Simulate = $false } 6>$null }
+    catch { $_.Exception.Message }
+} $targetDisks
+Assert-Contains $refusal 'ambiguous' 'the real partition entry point throws before calling DiskPart when no target is clear'
+$zero = & $mod { param($disks) Select-RdtPartitionTarget -Variables @{ OSDTargetDiskIndex = '0' } -Disks $disks } $targetDisks
+Assert-Equal 0 $zero.Index 'explicit int zero is a valid target'
+$changedDisk = & $mod { param($disks) try {
+        Select-RdtPartitionTarget -Variables @{ OSDTargetDiskIndex = '0'; OSDTargetDiskIdentity = 'previewed-disk' } -Disks $disks
+    } catch { $_.Exception.Message } } $targetDisks
+Assert-Contains $changedDisk 'changed since the erase preview' 'an explicit wizard selection is bound to the previewed disk'
+$unique = & $mod { param($disks) Select-RdtPartitionTarget -Variables @{ ResourceRoot = 'C:\Media' } -Disks $disks } $targetDisks
+Assert-Equal 1 $unique.Index 'the local resource disk and USB disk are excluded from auto-selection'
+$empty = & $mod { try { Select-RdtPartitionTarget -Variables @{ OSDTargetDiskIndex = '0' } -Disks @() } catch { $_.Exception.Message } }
+Assert-Contains $empty 'missing' 'missing inventory prevents explicit erasure'
+$diskPreview = & $mod { param($disk) (Get-RdtDiskPreview $disk) -join "`n" } $zero
+Assert-Contains $diskPreview '60 GiB total, 10 GiB used' 'erase preview includes volume usage'
+Assert-Contains $diskPreview 'BITLOCKER LOCKED' 'erase preview identifies a locked volume even without a letter'
+$diskTargets = & $mod { param($disks) Get-RdtWizardDiskTargets -Variables @{ DeployRoot = 'E:\Media' } -Disks $disks } $targetDisks
+Assert-Contains $diskTargets.Notice[0] 'BitLocker locked' 'wizard warns before disk selection'
+Assert-Contains $diskTargets.Choices[2].DisabledReason 'deployment media' 'wizard shows why the media disk cannot be selected'
+
+$wipeCases = @(
+    @{ Variables = @{ OSDDiskIndex = '0' }; Error = 'ambiguous' }
+    @{ Variables = @{ OSDTargetDiskIndex = '*' }; Error = 'Invalid target disk index' }
+    @{ Variables = @{ OSDTargetDiskIndex = '4' }; Error = 'missing' }
+    @{ Variables = @{ OSDTargetDiskIndex = '0'; DeployRoot = 'C:\Media' }; Error = 'deployment media' }
+    @{ Variables = @{ OSDTargetDiskIndex = '2'; ResourceRoot = 'E:\Media'; OSDAllowUsbDisk = 'YES' }; Error = 'deployment media' }
+    @{ Variables = @{ OSDTargetDiskIndex = '2' }; Error = 'USB disk' }
+    @{ Variables = @{ OSDTargetDiskIndex = '0'; ResourceRoot = 'F:\Media' }; Error = 'Cannot verify which disk' }
+    @{ Variables = @{ OSDTargetDiskIndex = '0'; OSDTargetDiskIdentity = 'previewed-disk' }; Error = 'changed since the erase preview' }
+)
+foreach ($case in $wipeCases) {
+    $failure = & $mod { param($inventory, $variables)
+        function Get-RdtDiskFacts { $inventory }
+        function Get-RdtMockCim { @([pscustomobject]@{ DeviceID = 'F:'; DriveType = 3 }) }
+        Set-Alias -Scope Local -Name Get-CimInstance -Value Get-RdtMockCim
+        function Invoke-RdtCommandPlan { throw 'The destructive action was reached.' }
+        function format.exe { throw 'The destructive action was reached.' }
+        try { Invoke-RdtWipeDisk -Context @{ Variables = $variables; LogPath = ''; Simulate = $false } 6>$null }
+        catch { $_.Exception.Message }
+    } $targetDisks (@{ WipeDisk = 'TRUE' } + $case.Variables)
+    Assert-Contains $failure $case.Error "the real wipe entry point refuses unsafe targets: $($case.Error)"
+}
+
+$wipeCommands = @(& $mod { param($inventory)
+    function Get-RdtDiskFacts { $inventory }
+    function Get-RdtMockCim {
+        foreach ($letter in @('C:', 'D:', 'E:', 'X:', 'Z:')) { [pscustomobject]@{ DeviceID = $letter; DriveType = 3 } }
+        [pscustomobject]@{ DeviceID = 'F:'; DriveType = 5 }
+    }
+    Set-Alias -Scope Local -Name Get-CimInstance -Value Get-RdtMockCim
+    function Invoke-RdtCommandPlan { param($Commands) $Commands }
+    function format.exe { throw 'The destructive action was reached.' }
+    Invoke-RdtWipeDisk -Context @{ Variables = @{ WipeDisk = 'TRUE'; OSDTargetDiskIndex = '0'; DeployRoot = 'F:\Media'; ResourceRoot = 'E:\Media' }; LogPath = ''; Simulate = $false } 6>$null
+} $targetDisks)
+Assert-Equal 1 $wipeCommands.Count 'wipe generates exactly one command for the fixed volume on the selected disk'
+Assert-Equal 'format.exe C: /fs:ntfs /p:3 /Y' "$($wipeCommands[0].Program) $($wipeCommands[0].Arguments -join ' ')" 'wipe preserves format options and sends a literal drive letter'
+
+$duplicateOwner = try {
+    Get-RdtWipeDiskPlan -Variables @{ WipeDisk = 'TRUE'; OSDTargetDiskIndex = '0' } -Disks ($targetDisks + @(
+        [pscustomobject]@{ Index = 3; Bus = 'SATA'; Letters = @('C:') }
+    )) -Drives @([pscustomobject]@{ DeviceID = 'C:'; DriveType = 3 })
+} catch { $_.Exception.Message }
+Assert-Contains $duplicateOwner 'unique disk for volume C:' 'wipe refuses a volume with multiple disk owners'
+$duplicateIndex = try {
+    Get-RdtWipeDiskPlan -Variables @{ WipeDisk = 'TRUE'; OSDTargetDiskIndex = '0' } -Disks ($targetDisks + @($targetDisks[0]))
+} catch { $_.Exception.Message }
+Assert-Contains $duplicateIndex 'duplicate disk numbers' 'wipe refuses an inventory with duplicate disk numbers'
+
+$repaired = Get-RdtPartitionPlan -Variables @{
+    IsUEFI = 'TRUE'; OSDPartitionStyle = 'MBR'; OSDPartitions = '3'
+    OSDPartitions0Bootable = 'TRUE'; OSDPartitions0VolumeName = 'System Reserved'; OSDPartitions0Size = '499'; OSDPartitions0SizeUnits = 'MB'
+    OSDPartitions1VolumeLetterVariable = 'OSDisk'; OSDPartitions1Size = '99'; OSDPartitions1SizeUnits = '%'
+    OSDPartitions2Type = 'Recovery'; OSDPartitions2Size = '100'
+} -DiskSizeMB 100000 -AvailableDrives @('C:', 'D:', 'E:', 'F:')
+Assert-Equal 'GPT' $repaired.PartitionStyle 'UEFI with MBR selects GPT'
+Assert-True $repaired.CorrectedLayout 'the planner reports the firmware conflict'
+Assert-Contains $repaired.Script 'CREATE PARTITION EFI Size=300' 'GPT repair provisions a 4Kn-compatible ESP'
+Assert-Contains $repaired.Script 'FS=FAT32' 'the new EFI partition uses FAT32'
+Assert-Contains $repaired.Script 'CREATE PARTITION MSR Size=16' 'GPT repair provisions an MSR'
+Assert-True (-not ($repaired.Lines -contains 'ACTIVE')) 'GPT layout contains no MBR active flag'
+Assert-Equal 'F:' $repaired.BootDrive 'BCDBoot receives the esp drive'
+Assert-Equal 'D:' $repaired.AssignedVariables['OSDisk'] 'GPT preserves the Windows target variable'
+$singlePartition = Get-RdtPartitionPlan -Variables @{ IsUEFI = 'TRUE'; OSDPartitionStyle = 'MBR'; OSDPartitions = '1'; OSDPartitions0Bootable = 'TRUE' } -DiskSizeMB 10000 -AvailableDrives @('C:', 'D:', 'E:')
+Assert-True ([bool]$singlePartition.AssignedVariables['OSDisk']) 'GPT repair exports Windows destination on formerly combined boot and OS partitions'
+
+$legacyDestination = @{ OSDTargetDiskIndex = '1'; OSDisk = 'C:'; IsUEFI = 'TRUE'; OSDPartitionStyle = 'MBR'
+    OSDPartitions = '1'; ImageFile = 'install.wim'; OSDPartitions0VolumeLetterVariable = 'DestinationOSDriveLetter' }
+$legacyPlan = Get-RdtPartitionPlan -Variables $legacyDestination -DiskSizeMB 100000 -AvailableDrives @('E:', 'F:', 'G:')
+Assert-Equal 'SELECT DISK 1' $legacyPlan.Lines[0] 'UEFI correction keeps the selected disk'
+Assert-Equal 'F:' $legacyPlan.AssignedVariables['DestinationOSDriveLetter'] 'legacy Windows destination is exported'
+Assert-Equal 'F:' $legacyPlan.AssignedVariables['OSDisk'] 'an unambiguous legacy Windows export replaces a stale OSDisk'
+Assert-True ($legacyPlan.Lines -contains 'ASSIGN LETTER=G') 'DiskPart assigns the EFI volume a single-letter argument'
+$legacyDestination['OSDPartitions0VolumeLetterVariable'] = 'DestinationDrive'
+$alternatePlan = Get-RdtPartitionPlan -Variables $legacyDestination -DiskSizeMB 100000 -AvailableDrives @('E:', 'F:', 'G:')
+Assert-Equal 'F:' $alternatePlan.AssignedVariables['OSDisk'] 'DestinationDrive also updates OSDisk'
+foreach ($key in $legacyPlan.AssignedVariables.Keys) { $legacyDestination[$key] = $legacyPlan.AssignedVariables[$key] }
+$legacyDestination['BootPartitionDrive'] = $legacyPlan.BootDrive
+$legacyApply = Get-RdtApplyImagePlan -Variables $legacyDestination -WinPE
+Assert-Equal 'F:\' $legacyApply.Destination 'DISM applies to the newly assigned Windows volume'
+Assert-Equal 'G:' $legacyApply.BootDrive 'BCDBoot uses the assigned EFI volume'
+
+$applyCases = @(
+    @{ Windows = 'C:'; Boot = 'G:'; Error = 'Drive C: could not be verified on selected disk 1.'; Calls = '' }
+    @{ Windows = 'F:'; Boot = 'C:'; Error = 'Drive C: could not be verified on selected disk 1.'; Calls = '' }
+    @{ Windows = 'F:'; Boot = 'H:'; Error = 'Drive H: could not be verified on selected disk 1.'; Calls = '' }
+    @{ Windows = 'F:'; Boot = 'G:'; MoveAfterClean = $true; Error = 'Drive F: could not be verified on selected disk 1.'; Calls = 'clean F:\' }
+    @{ Windows = 'F:'; Boot = 'G:'; Error = ''; Calls = 'clean F:\,dism F:' }
+)
+foreach ($case in $applyCases) {
+    $result = & $mod { param($testCase)
+        $calls = [System.Collections.Generic.List[string]]::new()
+        function Get-RdtInstallImageIssues { [pscustomobject]@{ Reasons = @() } }
+        function Get-RdtDiskFacts {
+            [pscustomobject]@{ Index = 0; Bus = 'SATA'; Letters = @('C:') }
+            [pscustomobject]@{ Index = 1; Bus = 'SATA'; Letters = @('F:') }
+        }
+        function Get-RdtVolumeDiskIndex {
+            param($Drive)
+            switch ($Drive) {
+                'C:' { 0 }
+                'F:' { if ($testCase['MoveAfterClean'] -and $calls.Count) { 0 } else { 1 } }
+                'G:' { 1 } # Windows' partition inventory can omit the mounted EFI letter.
+            }
+        }
+        function Clear-RdtTargetDrive {
+            param($Context, $Drive)
+            if ($Context.Simulate) { throw 'Expected to test the real apply path.' }
+            $calls.Add("clean $Drive")
+        }
+        function Invoke-RdtCommandPlan {
+            param($Commands)
+            $calls.Add("dism $(($Commands[0].Arguments | Where-Object { $_ -like '/ApplyDir:*' }) -replace '^/ApplyDir:')")
+            return 1
+        }
+        $failure = try {
+            [void](Invoke-RdtNativeStep -Handler apply -Context @{ Phase = 'WinPE'; Simulate = $false; LogPath = ''; Variables = @{
+                ImageFile = 'install.wim'; IsUEFI = 'TRUE'; OSDTargetDiskIndex = '1'
+                OSDisk = $testCase.Windows; BootPartitionDrive = $testCase.Boot
+            } } 6>$null)
+            ''
+        } catch { $_.Exception.Message }
+        [pscustomobject]@{ Error = $failure; Calls = $calls -join ',' }
+    } $case
+    Assert-Equal $case.Error $result.Error "WinPE validates Windows $($case.Windows) and EFI $($case.Boot)"
+    Assert-Equal $case.Calls $result.Calls 'only verified volumes reach CleanDrive and DISM'
+}
+
+$oldCulture = [cultureinfo]::CurrentCulture
+$oldUiCulture = [cultureinfo]::CurrentUICulture
+try {
+    foreach ($locale in @('en-US', 'de-DE', 'fr-FR', 'ja-JP', 'ar-SA')) {
+        [cultureinfo]::CurrentCulture = [cultureinfo]::GetCultureInfo($locale)
+        [cultureinfo]::CurrentUICulture = [cultureinfo]::GetCultureInfo($locale)
+        Assert-Equal 1250 (ConvertTo-RdtPartitionSizeMB '1.25' 'GB' 2000) "partition decimals are invariant under $locale"
+        foreach ($unit in @('%', 'PERCENT')) {
+            $badPercent = try { ConvertTo-RdtPartitionSizeMB '100.1' $unit 2000 } catch { $_.Exception.Message }
+            Assert-Contains $badPercent 'cannot exceed 100 percent' "$unit values over 100 fail under $locale"
+        }
+        $validated = Get-RdtValidatePlan -Variables @{ DeploymentType = 'REFRESH'; DriveSizeMB = '3400.5'; ImageSizeMultiplier = '2.5' } -Facts @{ ImageWimSizeMB = '100.5' }
+        Assert-Equal 9807 $validated.Failures[0].Code "fractional configuration enforces refresh size under $locale"
+        $date = & $mod { (ConvertTo-RdtCimProperties @{ Date = '20261217120908.000000+000' }).Date }
+        Assert-Equal 2026 $date.Year "CIM date uses the intended year under $locale"
+        Assert-Equal 17 $date.Day "CIM date uses the intended day under $locale"
+    }
+} finally {
+    [cultureinfo]::CurrentCulture = $oldCulture
+    [cultureinfo]::CurrentUICulture = $oldUiCulture
+}
+
+$targetFixture = Join-Path $temp 'target-features'
+$targetControl = Join-Path $targetFixture 'Control'
+New-Item -ItemType Directory -Path $targetControl -Force | Out-Null
+Set-Content -LiteralPath (Join-Path $targetControl 'Machines.xml') -Value @'
+<machines>
+  <machine guid="{serial}"><Description>PC A</Description><SerialNumber>A</SerialNumber></machine>
+  <machine guid="{dock}"><Description>PC B</Description><MACAddress>00-11-22-33-44-55</MACAddress></machine>
+</machines>
+'@
+$ambiguousRecord = & $mod { param($root) try {
+        Get-RdtMachineRecord -ControlRoot $root -Variables @{ SerialNumber = 'A'; MACAddress = '0011.2233.4455' }
+    } catch { $_.Exception.Message } } $targetControl
+Assert-Contains $ambiguousRecord 'Conflicting Machines.xml records' 'multiple identity matches stop automatic machine assignment'
+$identity = & $mod { param($root) Get-RdtMachineRecord -ControlRoot $root -Variables @{
+        SerialNumber = 'A'; MACAddress = '001122334455'; MachineMacDenyList = '00:11:22:33:44:55'
+    } } $targetControl
+Assert-Equal '{serial}' $identity.Guid 'shared dock exclusion leaves the serial match'
+
+$targetTs = Join-Path $targetControl 'target.xml'
+Set-Content -LiteralPath $targetTs -Value '<sequence minimumTpmVersion="2.0" />'
+$noTpm = & $mod { param($path) Get-RdtTaskSequenceTargetStatus -Variables @{} -TaskSequencePath $path -TpmVersion '1.2' } $targetTs
+Assert-Contains $noTpm.Reasons[0] 'requires TPM 2.0' 'sequence TPM requirement rejects older TPM hardware'
+$hasTpm = & $mod { param($path) Get-RdtTaskSequenceTargetStatus -Variables @{} -TaskSequencePath $path -TpmVersion '2.0' } $targetTs
+Assert-Equal 0 $hasTpm.Reasons.Count 'sequence TPM requirement accepts matching hardware'
+Set-Content -LiteralPath $targetTs -Value '<sequence><globalVarList><variable name="MinimumTpmVersion">1.2</variable></globalVarList></sequence>'
+$unknownTpm = & $mod { param($path) Get-RdtTaskSequenceTargetStatus -Variables @{} -TaskSequencePath $path -TpmVersion '' } $targetTs
+Assert-Contains $unknownTpm.Reasons[0] 'could not be verified' 'a TPM requirement fails when the TPM cannot be verified'
+
+$targetWim = Join-Path $targetFixture 'install.wim'
+Set-Content -LiteralPath $targetWim -Value 'test image probe fixture'
+$badArch = & $mod { param($wim) Get-RdtInstallImageIssues -Variables @{ ImageFile = $wim; ImageIndex = '2' } -TargetArchitecture 'x64' -Probe { 'ARM64' } } $targetWim
+Assert-True $badArch.ArchitectureMismatch 'image architecture is checked at the selected image index'
+$noWim = & $mod { param($root) Get-RdtInstallImageIssues -Variables @{ ImageFile = Join-Path $root 'missing.wim' } -TargetArchitecture 'x64' -Probe { throw 'probe should not run' } } $targetFixture
+Assert-Contains $noWim.Reasons[0] 'missing or inaccessible' 'missing images carry an availability reason'
+
+$targetWizardVars = @{ SkipWindowsUpdate = 'YES'; SkipDriverSelection = 'YES'; MandatoryApplications001 = '{a}' }
+$targetChoices = @([pscustomobject]@{ Value = 'UNAVAILABLE'; Label = 'Unavailable'; DisabledReason = 'Missing image' })
+$targetApps = @([pscustomobject]@{ Value = '{a}'; Label = 'Required App' }, [pscustomobject]@{ Value = '{b}'; Label = 'Optional App' })
+$targetPanes = @(Get-RdtWizardPanes -Variables $targetWizardVars -TaskSequences $targetChoices -Applications $targetApps)
+$targetForm = @(& $mod { param($v, $p) Get-RdtWizardFormModel -Variables $v -Panes $p } $targetWizardVars $targetPanes)
+Assert-Equal 'ChoiceList' ($targetForm | ForEach-Object Fields | Where-Object Name -EQ 'TaskSequenceID').Kind 'unavailable images use an independently styled choice list'
+Assert-True ($targetForm | ForEach-Object Fields | Where-Object Name -EQ 'Applications').Choices[0].Mandatory 'required applications are identified in the form model'
+$targetErrors = @(& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ TaskSequenceID = 'UNAVAILABLE'; Applications = @() } } $targetWizardVars $targetPanes)
+Assert-Contains $targetErrors[0] 'Missing image' 'wizard cannot submit a disabled image'
+[void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ Applications = @() } } $targetWizardVars $targetPanes)
+Assert-Equal '{a}' $targetWizardVars['MandatoryApplications001'] 'editing optional applications cannot remove mandatory applications'
+
+Set-Content -LiteralPath (Join-Path $targetControl 'Applications.xml') -Value @'
+<applications>
+  <application guid="{a}"><Name>Required App</Name></application>
+  <application guid="{b}"><Name>Optional App</Name></application>
+  <application guid="{p}"><Name>Customer Profile</Name><Dependency>{q}</Dependency><Dependency>{a}</Dependency></application>
+  <application guid="{q}"><Name>Nested Profile</Name><Dependency>{b}</Dependency></application>
+</applications>
+'@
+$targetCatalog = & $mod { param($root) Get-RdtWizardChoices -DeployRoot $root } $targetFixture
+$selectedProfile = $targetCatalog.Profiles | Where-Object Value -EQ '{p}'
+Assert-Equal 'Optional App,Required App' ($selectedProfile.Details -join ',') 'profile preview unfolds nested application bundles in order'

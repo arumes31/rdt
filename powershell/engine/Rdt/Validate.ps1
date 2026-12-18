@@ -1,5 +1,11 @@
 # Pre-flight checks (ZTIValidate, ZTIBIOSCheck). Part of the Rdt module: dot-sourced by Rdt.psm1.
 
+function ConvertTo-RdtInvariantDouble {
+    param([string]$Text, [ref]$Value)
+    return [double]::TryParse($Text, [Globalization.NumberStyles]::Float, [cultureinfo]::InvariantCulture, $Value) -and
+        [double]::IsFinite($Value.Value)
+}
+
 function Get-RdtValidatePlan {
     <#
         .SYNOPSIS
@@ -95,11 +101,11 @@ function Get-RdtValidatePlan {
     $memoryRaw = Get-RdtVariable $Variables 'Memory'
     if (-not $memoryRaw) { $memoryRaw = [string]$Facts['MemoryMB'] }
     $memoryMb = 0.0
-    if ([double]::TryParse([string]$memoryRaw, [ref]$memoryMb)) {
+    if (ConvertTo-RdtInvariantDouble -Text $memoryRaw -Value ([ref]$memoryMb)) {
         $requiredMb = 448.0
         $imageMemoryRaw = Get-RdtVariable $Variables 'ImageMemory'
         $imageMemoryMb = 0.0
-        if ([double]::TryParse([string]$imageMemoryRaw, [ref]$imageMemoryMb)) {
+        if (ConvertTo-RdtInvariantDouble -Text $imageMemoryRaw -Value ([ref]$imageMemoryMb)) {
             $requiredMb = $imageMemoryMb - 64
         }
         if ($memoryMb -lt $requiredMb) {
@@ -113,11 +119,11 @@ function Get-RdtValidatePlan {
     $cpuRaw = Get-RdtVariable $Variables 'ProcessorSpeed'
     if (-not $cpuRaw) { $cpuRaw = [string]$Facts['ProcessorSpeedMHz'] }
     $cpuMhz = 0.0
-    if ($isVmRaw -ine 'True' -and [double]::TryParse([string]$cpuRaw, [ref]$cpuMhz)) {
+    if ($isVmRaw -ine 'True' -and (ConvertTo-RdtInvariantDouble -Text $cpuRaw -Value ([ref]$cpuMhz))) {
         $requiredMhz = 790.0
         $imageSpeedRaw = Get-RdtVariable $Variables 'ImageProcessorSpeed'
         $imageSpeedMhz = 0.0
-        if ([double]::TryParse([string]$imageSpeedRaw, [ref]$imageSpeedMhz)) {
+        if (ConvertTo-RdtInvariantDouble -Text $imageSpeedRaw -Value ([ref]$imageSpeedMhz)) {
             $requiredMhz = $imageSpeedMhz - 10
         }
         if ($cpuMhz -lt $requiredMhz) {
@@ -130,9 +136,12 @@ function Get-RdtValidatePlan {
         $imageMb = 0.0
         $wimMb = 0.0
         $multiplier = 2.5
-        $hasImage = [double]::TryParse([string](Get-RdtVariable $Variables 'ImageSize'), [ref]$imageMb)
-        $hasWim = [double]::TryParse([string]$Facts['ImageWimSizeMB'], [ref]$wimMb)
-        [void][double]::TryParse([string](Get-RdtVariable $Variables 'ImageSizeMultiplier'), [ref]$multiplier)
+        $hasImage = ConvertTo-RdtInvariantDouble -Text (Get-RdtVariable $Variables 'ImageSize') -Value ([ref]$imageMb)
+        $hasWim = ConvertTo-RdtInvariantDouble -Text $Facts['ImageWimSizeMB'] -Value ([ref]$wimMb)
+        $configuredMultiplier = 0.0
+        if (ConvertTo-RdtInvariantDouble -Text (Get-RdtVariable $Variables 'ImageSizeMultiplier') -Value ([ref]$configuredMultiplier)) {
+            $multiplier = $configuredMultiplier
+        }
 
         if ($hasImage) {
             $notes.Add("Using specified ImageSize = $imageMb")
@@ -150,7 +159,7 @@ function Get-RdtValidatePlan {
         $driveRaw = Get-RdtVariable $Variables 'DriveSizeMB'
         if (-not $driveRaw) { $driveRaw = [string]$Facts['DriveSizeMB'] }
         $driveMb = 0.0
-        if ([double]::TryParse([string]$driveRaw, [ref]$driveMb)) {
+        if (ConvertTo-RdtInvariantDouble -Text $driveRaw -Value ([ref]$driveMb)) {
             $totalMb = [math]::Floor($driveMb) - 1
             if ($totalMb -gt $neededMb) {
                 $notes.Add("Enough space is available on the target drive.")

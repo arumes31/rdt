@@ -48,6 +48,7 @@ async function api(path, options = {}) {
   if (state.token) headers.Authorization = `Bearer ${state.token}`;
 
   const response = await fetch(path, {
+    signal: options.signal,
     method: options.method || 'GET',
     headers,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
@@ -118,6 +119,7 @@ function openModal(title, html, wide = false) {
 }
 
 function closeModal() {
+  $('#os-import-form')?.dispatchEvent(new Event('dismiss'));
   modalRoot.hidden = true;
   modalRoot.innerHTML = '';
 }

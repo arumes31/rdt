@@ -1,125 +1,213 @@
-//! Offline media layout (legacy `media update`).
-//!
-//! Media keeps its own rules in `Content\Deploy\Control` and replicates
-//! selected content into `Content\Deploy`, the media's deployment root, so the
-//! resulting `Content` folder is the ISO/USB root. `Deploy\Scripts\Media.tag`
-//! lets the engine (like LiteTouch) find that root on any drive letter.
-
-use std::fs;
-use std::io;
-use std::path::Path;
+//! Build an offline media tree from a deployment share.
 
 use rdt_core::profile::Profile;
+use std::fs;
+use std::io;
+use std::path::{Component, Path, PathBuf};
 
-use crate::content;
-use crate::share::{copy_engine, copy_tree, CopyStats};
+use crate::media_catalog::{filter_catalogs, is_catalog};
+use crate::media_copy::{CopyPlan, PENDING};
+use crate::mutation::{ensure_plain, is_link, ShareLock};
+use crate::share::{CopyStats, CONTENT_DIRS};
 
-/// Stock media rules. `DeployRoot` is deliberately absent: on boot media
-/// LiteTouch resolves it to the media's own `Deploy` folder.
 const MEDIA_BOOTSTRAP: &str = "[Settings]\r\nPriority=Default\r\n\r\n[Default]\r\n";
-
-/// Media rules seeded once and then left to the operator.
 const MEDIA_OWNED: [&str; 3] = ["CustomSettings.ini", "Bootstrap.ini", "Settings.xml"];
 
-/// Result of updating a media item.
 #[derive(Debug, Clone)]
 pub struct MediaUpdate {
     pub profile: String,
     pub content: CopyStats,
     pub deploy: CopyStats,
     pub boot_images: u64,
+    pub reused_files: u64,
+    pub warnings: Vec<String>,
 }
 
-/// Build/refresh `media\Content` from `share` using `profile`.
+/// Boot staging and ISO generation require a fully published media tree.
+pub fn require_complete(media: &Path) -> io::Result<()> {
+    if media.join(PENDING).try_exists()? {
+        return Err(io::Error::other(format!(
+            "{} contains an incomplete media update. Run rdt media update again.",
+            media.display()
+        )));
+    }
+    Ok(())
+}
+
+/// Build or refresh `media\Content`, resuming at completed files.
 pub fn update_media(share: &Path, media: &Path, profile: &Profile) -> io::Result<MediaUpdate> {
-    let content_root = media.join("Content");
-    let deploy = content_root.join("Deploy");
-    fs::create_dir_all(deploy.join("Control"))?;
-    fs::create_dir_all(deploy.join("Boot"))?;
+    update_with_profile(share, media, |_| Ok(profile.clone()))
+}
 
-    // Media items have their own rules: seed missing files from the share but
-    // never overwrite operator edits.
-    for name in ["CustomSettings.ini", "Settings.xml"] {
-        let dest = deploy.join("Control").join(name);
-        let src = share.join("Control").join(name);
-        if !dest.exists() && src.exists() {
-            crate::share::copy_file(src, dest)?;
-        }
-    }
-    let bootstrap = deploy.join("Control").join("Bootstrap.ini");
-    if !bootstrap.exists() {
-        fs::write(&bootstrap, MEDIA_BOOTSTRAP)?;
-    }
-
-    // The catalogs and per-task-sequence folders the engine reads.
-    // shortcut: copied whole, not filtered by the profile does;
-    // filter when media must hide items the profile excludes.
-    for entry in fs::read_dir(share.join("Control"))? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let dest = deploy.join("Control").join(&name);
-        if entry.file_type()?.is_dir() {
-            copy_tree(&entry.path(), &dest)?;
-        } else if !MEDIA_OWNED.iter().any(|m| name.eq_ignore_ascii_case(m)) {
-            crate::share::copy_file(entry.path(), dest)?;
-        }
-    }
-
-    let mut deploy_stats = copy_tree(&share.join("Scripts"), &deploy.join("Scripts"))?;
-    fs::write(deploy.join("Scripts").join("Media.tag"), b"")?;
-    deploy_stats.merge(copy_tree(&share.join("Tools"), &deploy.join("Tools"))?);
-    // Vendor driver packs (rdt drivers): media deployments have no network.
-    let packs = share.join("DriverPacks");
-    if packs.is_dir() {
-        deploy_stats.merge(copy_tree(&packs, &deploy.join("DriverPacks"))?);
-    }
-    let share_engine = share.join("Engine");
-    if share_engine.is_dir() {
-        deploy_stats.merge(copy_engine(&share_engine, &deploy.join("Engine"))?);
-    }
-
-    let boot = copy_boot_images(&share.join("Boot"), &deploy.join("Boot"))?;
-    deploy_stats.merge(boot);
-
-    let content_stats = content::replicate(share, &deploy, profile)?;
-
-    // autorun starts the wizard when the media is opened on a running Windows.
-    let autorun = content_root.join("autorun.inf");
-    let autorun_src = share.join("Scripts").join("Autorun.inf");
-    if !autorun.exists() && autorun_src.exists() {
-        crate::share::copy_file(autorun_src, autorun)?;
-    }
-
-    Ok(MediaUpdate {
-        profile: profile.name.clone(),
-        content: content_stats,
-        boot_images: boot.files,
-        deploy: deploy_stats,
+/// Read a named selection profile under the same lock used for its export.
+pub fn update_media_profile(share: &Path, media: &Path, profile: &str) -> io::Result<MediaUpdate> {
+    update_with_profile(share, media, |share| {
+        let relative = Path::new("Control").join("SelectionProfiles.xml");
+        ensure_plain(share, &relative)?;
+        let path = share.join(relative);
+        let xml = crate::settings::read_text(&path)
+            .map_err(|error| io::Error::other(format!("cannot read {}: {error}", path.display())))?;
+        let profiles = Profile::parse_all(&xml)
+            .map_err(|error| io::Error::other(format!("cannot parse {}: {error}", path.display())))?;
+        profiles
+            .into_iter()
+            .find(|candidate| candidate.name.eq_ignore_ascii_case(profile))
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("no selection profile named '{profile}' in {}", path.display()),
+                )
+            })
     })
 }
 
-/// Copy the share's boot images (WIMs only; ISOs are outputs, not inputs).
-fn copy_boot_images(src: &Path, dest: &Path) -> io::Result<CopyStats> {
-    let mut stats = CopyStats::default();
-    if !src.is_dir() {
-        return Ok(stats);
+fn update_with_profile(
+    share: &Path,
+    media: &Path,
+    load_profile: impl FnOnce(&Path) -> io::Result<Profile>,
+) -> io::Result<MediaUpdate> {
+    let share = share.canonicalize()?;
+    let media = resolve_media(media)?;
+    let share_key = lock_key(&share);
+    let media_key = lock_key(&media);
+    if media_key.starts_with(&share_key) || share_key.starts_with(&media_key) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "media and deployment share must be separate trees",
+        ));
     }
-    fs::create_dir_all(dest)?;
-    for entry in fs::read_dir(src)? {
+    // Both paths use the same order even when their roles are reversed.
+    let (_source, _destination) = if share_key < media_key {
+        (ShareLock::acquire_source(&share)?, ShareLock::acquire(&media)?)
+    } else {
+        let destination = ShareLock::acquire(&media)?;
+        (ShareLock::acquire_source(&share)?, destination)
+    };
+    let profile = load_profile(&share)?;
+    publish_media(&share, &media, &profile)
+}
+
+fn resolve_media(media: &Path) -> io::Result<PathBuf> {
+    let media = std::path::absolute(media)?;
+    for ancestor in media.ancestors() {
+        if ancestor.try_exists()? {
+            let suffix = media.strip_prefix(ancestor).map_err(io::Error::other)?;
+            if suffix.components().any(|part| !matches!(part, Component::Normal(_))) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid media directory"));
+            }
+            return Ok(ancestor.canonicalize()?.join(suffix));
+        }
+    }
+    Err(io::Error::other("media directory has no existing ancestor"))
+}
+
+fn lock_key(path: &Path) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(path.to_string_lossy().to_lowercase())
+    } else {
+        path.to_path_buf()
+    }
+}
+
+fn publish_media(share: &Path, media: &Path, profile: &Profile) -> io::Result<MediaUpdate> {
+    let deploy = Path::new("Content").join("Deploy");
+    let control = deploy.join("Control");
+    let mut plan = CopyPlan::default();
+    plan.dir(control.clone());
+    plan.dir(deploy.join("Boot"));
+    for (name, data) in [
+        ("CustomSettings.ini", None),
+        ("Settings.xml", None),
+        ("Bootstrap.ini", Some(MEDIA_BOOTSTRAP)),
+    ] {
+        let dest = control.join(name);
+        ensure_plain(media, &dest)?;
+        if !media.join(&dest).try_exists()? {
+            let relative = Path::new("Control").join(name);
+            if let Some(data) = data {
+                plan.bytes(dest, data.as_bytes());
+            } else {
+                ensure_plain(share, &relative)?;
+                let source = share.join(relative);
+                if source.is_file() {
+                    plan.file(source, dest);
+                }
+            }
+        }
+    }
+
+    let mut content = CopyStats::default();
+    for folder in CONTENT_DIRS {
+        let source = share.join(folder);
+        ensure_plain(share, Path::new(folder))?;
+        if source.is_dir() {
+            content.merge(plan.tree(
+                &source,
+                &deploy.join(folder),
+                |relative| profile.is_included(&Path::new(folder).join(relative).to_string_lossy()),
+                |_| true,
+            )?);
+        }
+    }
+
+    ensure_plain(share, Path::new("Control"))?;
+    let mut directories = Vec::new();
+    for entry in fs::read_dir(share.join("Control"))? {
         let entry = entry?;
-        if !entry.file_type()?.is_file() {
+        let name = entry.file_name();
+        let text = name.to_string_lossy();
+        let metadata = fs::symlink_metadata(entry.path())?;
+        if is_link(&metadata) {
             continue;
         }
-        let is_wim = entry
-            .path()
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("wim"));
-        if is_wim {
-            stats.bytes += entry.metadata()?.len();
-            stats.files += 1;
-            crate::share::copy_file(entry.path(), dest.join(entry.file_name()))?;
+        if metadata.is_dir() {
+            directories.push((text.into_owned(), entry.path()));
+        } else if metadata.is_file()
+            && !is_catalog(&text)
+            && !MEDIA_OWNED.iter().any(|item| text.eq_ignore_ascii_case(item))
+        {
+            plan.file(entry.path(), control.join(name));
         }
     }
-    Ok(stats)
+    let mut warnings = Vec::new();
+    filter_catalogs(share, &deploy, &mut plan, &directories, profile, &mut warnings)?;
+
+    let mut deploy_stats = CopyStats::default();
+    let mut boot_images = 0;
+    for folder in ["Scripts", "Tools", "DriverPacks", "Engine", "Boot"] {
+        let source = share.join(folder);
+        ensure_plain(share, Path::new(folder))?;
+        if !source.is_dir() && matches!(folder, "DriverPacks" | "Engine" | "Boot") {
+            continue;
+        }
+        let stats = plan.tree(
+            &source,
+            &deploy.join(folder),
+            |relative| {
+                (folder != "Engine" || !relative.starts_with("tests"))
+                    && (folder != "Boot" || relative.as_os_str().is_empty())
+            },
+            |relative| folder != "Boot" || relative.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("wim")),
+        )?;
+        if folder == "Boot" {
+            boot_images = stats.files;
+        }
+        deploy_stats.merge(stats);
+    }
+    plan.bytes(deploy.join("Scripts").join("Media.tag"), b"");
+    let autorun = Path::new("Content").join("autorun.inf");
+    ensure_plain(media, &autorun)?;
+    let autorun_src = share.join("Scripts").join("Autorun.inf");
+    if !media.join(&autorun).try_exists()? && autorun_src.is_file() {
+        plan.file(autorun_src, autorun);
+    }
+    let reused_files = plan.publish(media, &deploy)?;
+    Ok(MediaUpdate {
+        profile: profile.name.clone(),
+        content,
+        deploy: deploy_stats,
+        boot_images,
+        reused_files,
+        warnings,
+    })
 }

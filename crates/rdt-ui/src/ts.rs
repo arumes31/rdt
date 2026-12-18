@@ -464,7 +464,7 @@ fn build_sequence(req: &TaskSequenceRequest, apps: &[(String, String)], wizard_s
         nodes.extend(capture_tail());
     }
 
-    TaskSequence {
+    let mut sequence = TaskSequence {
         version: "3.00".to_string(),
         name: req.name.trim().to_string(),
         description: req.description.trim().to_string(),
@@ -478,7 +478,11 @@ fn build_sequence(req: &TaskSequenceRequest, apps: &[(String, String)], wizard_s
             var("DestinationOSInstallType", "ByVariable"),
         ],
         nodes,
+    };
+    if let Some(minimum) = &req.minimum_tpm_version {
+        sequence.global_vars.push(var("MinimumTpmVersion", minimum));
     }
+    sequence
 }
 
 fn step_var(step: &Step, name: &str) -> Option<String> {
@@ -561,6 +565,11 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
     }
 
     let request = TaskSequenceRequest {
+        minimum_tpm_version: ts
+            .global_vars
+            .iter()
+            .find(|v| v.name == "MinimumTpmVersion")
+            .map(|v| v.value.clone()),
         name: ts.name.clone(),
         id: String::new(),
         description: ts.description.clone(),
@@ -683,6 +692,7 @@ mod tests {
 
     fn request() -> TaskSequenceRequest {
         TaskSequenceRequest {
+            minimum_tpm_version: Some("2.0".into()),
             name: "Windows 10 Standard".into(),
             id: "WIN10-STD".into(),
             description: "lab".into(),

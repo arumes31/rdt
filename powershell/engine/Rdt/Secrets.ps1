@@ -32,7 +32,7 @@ $script:RdtSecretPrefix = 'rdt:aes256:'
 function Test-RdtSecretName {
     <# Variables stored encrypted: ZTIUtility's sensitive list plus any *Password*, *Pin and product key; not mode flags (SkipAdminPassword, ...CreateRecoveryPassword). #>
     param([string]$Name)
-    $Name -match '(?i)password|secret|pin$|productkey$' -and $Name -notmatch '(?i)^skip|create'
+    $Name -match '(?i)password|secret|token$|pin$|productkey$' -and $Name -notmatch '(?i)^skip|create'
 }
 
 function Register-RdtSecrets {
@@ -59,23 +59,27 @@ function Hide-RdtSecrets {
 
 function Get-RdtStateKey {
     <# The deployment key: in memory, else loaded from rdt.key / rdt.key.dpapi in $Dir. $null when there is none. #>
-    param([string]$Dir)
-    if ($script:RdtStateKey) { return , $script:RdtStateKey }
+    param([string]$Dir, [switch]$ReadOnly)
+    if (!$ReadOnly -and $script:RdtStateKey) { return , $script:RdtStateKey }
     if (-not $Dir) { return $null }
     $plain = Join-Path $Dir 'rdt.key'
     $wrapped = Join-Path $Dir 'rdt.key.dpapi'
     try {
-        if (Test-Path -LiteralPath $plain) { $script:RdtStateKey = [IO.File]::ReadAllBytes($plain) }
+        $key = $null
+        if (Test-Path -LiteralPath $plain) { $key = [IO.File]::ReadAllBytes($plain) }
         elseif (Test-Path -LiteralPath $wrapped) {
-            $script:RdtStateKey = [Security.Cryptography.ProtectedData]::Unprotect(
+            $key = [Security.Cryptography.ProtectedData]::Unprotect(
                 [IO.File]::ReadAllBytes($wrapped), $null, 'LocalMachine')
         }
     } catch {
         Write-Warning "cannot load the deployment key from ${Dir}: $($_.Exception.Message)"
     }
-    if ($script:RdtStateKey -and $script:RdtStateKey.Length -ne 32) { $script:RdtStateKey = $null }
-    if ($script:RdtStateKey) { [void]$script:RdtStateKeyDirs.Add($Dir) }
-    , $script:RdtStateKey
+    if (!$key -or $key.Length -ne 32) { return $null }
+    if (!$ReadOnly) {
+        $script:RdtStateKey = $key
+        [void]$script:RdtStateKeyDirs.Add($Dir)
+    }
+    , $key
 }
 
 function Save-RdtStateKey {
@@ -149,12 +153,12 @@ function ConvertTo-RdtStateVariables {
 
 function ConvertFrom-RdtStateVariables {
     <# Decrypt a loaded state's Variables in place; a value that cannot be decrypted becomes empty (never ciphertext as a password). #>
-    param($State, [Parameter(Mandatory)][string]$Dir)
+    param($State, [Parameter(Mandatory)][string]$Dir, [switch]$ReadOnly)
     if (-not $State -or -not $State.PSObject.Properties['Variables'] -or -not $State.Variables) { return }
     foreach ($prop in $State.Variables.PSObject.Properties) {
         $value = [string]$prop.Value
         if (-not $value.StartsWith($script:RdtSecretPrefix)) { continue }
-        $key = Get-RdtStateKey -Dir $Dir
+        $key = Get-RdtStateKey -Dir $Dir -ReadOnly:$ReadOnly
         $plain = ''
         if ($key) {
             $aes = [Security.Cryptography.Aes]::Create()
@@ -162,7 +166,10 @@ function ConvertFrom-RdtStateVariables {
                 $aes.Key = $key
                 $blob = [Convert]::FromBase64String($value.Substring($script:RdtSecretPrefix.Length))
                 $plain = [Text.Encoding]::UTF8.GetString($aes.DecryptCbc([byte[]]$blob[16..($blob.Length - 1)], [byte[]]$blob[0..15]))
-            } catch { $plain = '' } finally { $aes.Dispose() }
+            } catch { $plain = '' } finally {
+                $aes.Dispose()
+                if ($ReadOnly) { [Array]::Clear($key, 0, $key.Length) }
+            }
         }
         if (-not $plain) { Write-Warning "cannot decrypt state variable $($prop.Name); it is left empty" }
         $prop.Value = $plain
@@ -171,7 +178,7 @@ function ConvertFrom-RdtStateVariables {
     foreach ($prop in $State.Variables.PSObject.Properties) { $vars[$prop.Name] = [string]$prop.Value }
     Register-RdtSecrets $vars
     # Resumed in the full OS: re-wrap a key WinPE left in plain text.
-    if ($script:RdtStateKey -and (Test-Path -LiteralPath (Join-Path $Dir 'rdt.key')) -and (Get-RdtCurrentPhase) -ne 'WinPE') {
+    if (!$ReadOnly -and $script:RdtStateKey -and (Test-Path -LiteralPath (Join-Path $Dir 'rdt.key')) -and (Get-RdtCurrentPhase) -ne 'WinPE') {
         Save-RdtStateKey -Dir $Dir
     }
 }

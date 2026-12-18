@@ -1,6 +1,5 @@
 //! Task sequences (`Control\\TaskSequences.xml` and `Control\\<ID>\\TS.xml`).
 
-use super::transaction::with_change;
 use super::*;
 
 impl Share {
@@ -166,13 +165,14 @@ impl Share {
         let answer = body.with_file_name("Unattend.xml");
         let template = self.answer_template(&answer, &request.os_guid)?;
         doc.children.push(Node::Element(new_ts_entry(&id, &request)));
-        with_change(&body, Some(xml.as_bytes()), || {
-            let commit = || self.save_doc(TS_INDEX, &doc);
-            match template {
-                Some(text) => with_change(&answer, Some(text.as_bytes()), commit),
-                None => commit(),
-            }
-        })?;
+        let index = self.control_path(TS_INDEX);
+        let catalog = doc.write();
+        let mut changes = vec![(body.as_path(), Some(xml.as_bytes()))];
+        if let Some(text) = &template {
+            changes.push((answer.as_path(), Some(text.as_bytes())));
+        }
+        changes.push((&index, Some(catalog.as_bytes())));
+        self.write_control(&changes)?;
         self.task_sequence(&id)
     }
 
@@ -203,7 +203,10 @@ impl Share {
             .ok_or_else(|| Error::NotFound(format!("task sequence {id} not found")))?;
         entry.set_child_text("Name", &normalized.name);
         entry.set_child_text("Comments", normalized.description.trim());
-        with_change(&body, Some(xml.as_bytes()), || self.save_doc(TS_INDEX, &doc))?;
+        self.write_control(&[
+            (&body, Some(xml.as_bytes())),
+            (&self.control_path(TS_INDEX), Some(doc.write().as_bytes())),
+        ])?;
         self.task_sequence(&normalized.id)
     }
 
@@ -226,9 +229,10 @@ impl Share {
             entry.set_child_text("Name", name.trim());
         }
         entry.set_child_text("Comments", parsed.attr("description").unwrap_or("").trim());
-        with_change(&self.ts_body_path(&canonical)?, Some(xml.as_bytes()), || {
-            self.save_doc(TS_INDEX, &doc)
-        })?;
+        self.write_control(&[
+            (&self.ts_body_path(&canonical)?, Some(xml.as_bytes())),
+            (&self.control_path(TS_INDEX), Some(doc.write().as_bytes())),
+        ])?;
         self.task_sequence(&canonical)
     }
 
@@ -247,11 +251,11 @@ impl Share {
         if doc.children.len() == before {
             return Err(Error::NotFound(format!("task sequence {canonical} not found")));
         }
-        with_change(&body, None, || {
-            with_change(&body.with_file_name("Unattend.xml"), None, || {
-                self.save_doc(TS_INDEX, &doc)
-            })
-        })?;
+        self.write_control(&[
+            (&body, None),
+            (&body.with_file_name("Unattend.xml"), None),
+            (&self.control_path(TS_INDEX), Some(doc.write().as_bytes())),
+        ])?;
         // Never remove unrelated files or report a committed delete as failed.
         if let Some(dir) = body.parent() {
             let _ = fs::remove_dir(dir);
@@ -260,6 +264,9 @@ impl Share {
     }
 
     fn prepare_request(&self, request: &TaskSequenceRequest) -> Result<(TaskSequenceRequest, Vec<(String, String)>)> {
+        if !matches!(request.minimum_tpm_version.as_deref(), None | Some("1.2" | "2.0")) {
+            return Err(Error::Invalid("Minimum TPM version must be 1.2 or 2.0".into()));
+        }
         let name = require_text(&request.name, "task sequence name")?;
         let os_guid = require_text(&request.os_guid, "operating system")?;
         let systems = self.operating_systems()?;

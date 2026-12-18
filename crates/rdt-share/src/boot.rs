@@ -375,6 +375,7 @@ pub struct ProcessRunner;
 
 impl Runner for ProcessRunner {
     fn run(&self, invocation: &Invocation) -> io::Result<()> {
+        crate::progress::check()?;
         let status = Command::new(&invocation.program).args(&invocation.args).status()?;
         if status.success() {
             Ok(())
