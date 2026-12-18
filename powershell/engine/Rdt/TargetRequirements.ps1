@@ -153,8 +153,9 @@ function Get-RdtPreflightStepInputs {
             if (-not $name) { $name = $node.GetAttribute('property') }
             if ($name -and @($Replaceable | Where-Object { $name -like $_ }).Count) { $texts.Add($node.InnerText) }
         }
+        # A startup value the step replaces with a fixed one of its own never reaches the step.
         foreach ($key in @($Variables.Keys)) {
-            if (@($Replaceable | Where-Object { $key -like $_ }).Count) { $texts.Add([string]$Variables[$key]) }
+            if ($key -notin $own -and @($Replaceable | Where-Object { $key -like $_ }).Count) { $texts.Add([string]$Variables[$key]) }
         }
         $referenced = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
         for ($i = 0; $i -lt $texts.Count; $i++) {

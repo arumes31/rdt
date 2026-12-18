@@ -142,6 +142,29 @@ try {
     } $aliasTs $preflightTemp
     Assert-True (-not ($aliased.Reasons -match 'startup-missing')) 'preflight defers an image whose referenced variable an earlier step replaces'
 
+    $aliasAppTs = Join-Path $preflightTemp 'AliasApps.xml'
+    Write-TestFile $aliasAppTs @'
+<sequence name="Aliased apps">
+  <step name="Pick app" type="SMS_TaskSequence_SetVariableAction">
+    <defaultVarList><variable name="VariableName">PickedApp</variable><variable name="VariableValue">{later}</variable></defaultVarList>
+  </step>
+  <step name="Apply" type="BDD_InstallOS"><action>cscript.exe LTIApply.wsf</action>
+    <defaultVarList><variable name="ImageFile">fixed-missing.wim</variable></defaultVarList></step>
+  <step name="Apps" type="BDD_InstallApplication"><action>cscript.exe ZTIApplications.wsf</action>
+    <defaultVarList><variable name="MandatoryApplications001">%PickedApp%</variable></defaultVarList></step>
+</sequence>
+'@
+    $aliasApps = & $preflightModule {
+        param($ts, $root, $log)
+        # The step default expands to a concrete ID before the reference filter, so the write analysis must defer it.
+        # ImageFile at startup names PickedApp too, but the apply step's literal default replaces it.
+        $variables = @{ DeployRoot = $root; PickedApp = '{startup-missing}'; ImageFile = '%PickedApp%' }
+        $appFailure = try { $null = Get-RdtApplicationPreflight -Variables $variables -Sequence (Import-RdtTaskSequence $ts) -Context @{ LogPath = $log }; '' } catch { $_.Exception.Message }
+        @{ Image = Get-RdtTaskSequenceTargetStatus -Variables $variables -TaskSequencePath $ts -Wizard; AppFailure = $appFailure }
+    } $aliasAppTs $preflightTemp $preflightLog
+    Assert-Equal '' $aliasApps.AppFailure 'preflight defers a mandatory app whose step default names a variable an earlier step replaces'
+    Assert-Contains ($aliasApps.Image.Reasons -join ' ') 'fixed-missing.wim' 'a literal step default is still checked when the startup value it replaces names a changing variable'
+
     $tpmTs = Join-Path $preflightTemp 'Tpm.xml'
     Write-TestFile $tpmTs '<sequence minimumTpmVersion="1.2"><globalVarList><variable name="MinimumTpmVersion">2.0</variable></globalVarList></sequence>'
     $tpmConflict = & $preflightModule { param($ts) Get-RdtTaskSequenceTargetStatus -Variables @{} -TaskSequencePath $ts -TpmVersion '2.0' } $tpmTs
