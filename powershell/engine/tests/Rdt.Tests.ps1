@@ -2190,10 +2190,14 @@ exit $Code
             [pscustomobject]@{ Value = '{r}'; Label = 'Agent'; Text = 'Agent'; Mandatory = $true; Enabled = $true }
             [pscustomobject]@{ Value = '{g}'; Label = 'Git'; Text = 'Git'; Mandatory = $false; Enabled = $true })
         $checked = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase); [void]$checked.Add('{G}')
-        @(Get-RdtWizardCatalog -Items $items -Checked $checked -InProfile @('Office') -Search '').Value -join ','
+        @(Get-RdtWizardCatalog -Items $items -Checked $checked -InProfile @('{O}') -Search '').Value -join ','
         @(Get-RdtWizardCatalog -Items $items -Checked $checked -InProfile @() -Search 'zip').Value -join ','
     }
     Assert-Equal '{z}|{z}' ($offered -join '|') 'the apps catalog leaves out disabled, required, chosen and profile apps, and filters by search'
+    Assert-Equal 'de-DE,en-US' (@(($tfields | Where-Object Name -EQ 'UILanguage').Choices.Value | Where-Object { $_ -in 'de-DE', 'de-AT', 'en-US', 'fr-CH' }) -join ',') 'Windows languages are language-pack languages, not regional formats'
+    Assert-True (@(($tfields | Where-Object Name -EQ 'KeyboardLocale').Choices.Value) -contains 'de-CH') 'Swiss German stays a keyboard and format choice'
+    $noTs = @(& $mod { Get-RdtWizardPageGroups -Model @([pscustomobject]@{ Id = 'ApplicationSelection'; Title = 'Apps'; Fields = @([pscustomobject]@{ Name = 'Applications' }) }) })
+    Assert-Equal 'Apps' (@($noTs.Title) -join ',') 'without the Windows and PC panes (SkipTaskSequence) the wizard keeps the other pages'
     [void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ ApplicationProfile = '{p}'; Applications = @('{a}'); WindowsUpdate = 'YES'; InstallDrivers = 'YES' } } $tvars $tpanes)
     Assert-True ($tvars['ApplicationProfile'] -eq '{p}' -and $tvars['Applications001'] -eq '{a}') 'profile and additional applications are both kept'
     [void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ ApplicationProfile = '' } } $tvars $tpanes)
