@@ -68,6 +68,21 @@ by default, or twice the selected timeout after a restart announcement (41016).
 A failed refresh keeps the last result and retries after 6, 12, 24 and then 48 seconds.
 
 - `GET /api/monitoring` lists recent reports in memory. Restarting clears them.
+
+## Finish summaries
+
+At the end of a deployment the client posts `{"summary": {...}, "log": "..."}` to `POST /events/summary` with the
+same `Authorization: Bearer <RDT_EVENT_TOKEN>` as `POST /events`; without `RDT_EVENT_TOKEN` the route answers 404, and
+legacy clients get no finish screen. Requests may carry 8 MB; the server keeps the last 2 MB of the log. It stores the
+upload in `Logs\Deployments\<id>` under the share write lock and returns `201` with
+`{"id": "<32 hex>", "url": "/finish/<id>?k=<64 hex>", "days": 14}`. A read-only share answers 403.
+
+- `GET /finish/{id}?k={key}` is the finish page. It needs no API token, only the key; the server keeps just the
+  key's SHA-256. A wrong key, an unknown id and an expired summary all answer 404. The page is read-only, sent with
+  `Cache-Control: no-store`, and escapes every value from the client.
+- `GET /api/finish` lists the kept summaries (API token). `GET /api/finish/{id}` returns the same page (API token).
+
+Summaries are deleted after `RDT_FINISH_RETENTION_DAYS` days (default and maximum 14).
 - `POST /api/winget/refresh` downloads the public catalog with a 300-second timeout.
   Concurrent refreshes return 409. Ordinary saves can proceed during the download.
 - `GET /api/winget/search?q=editor` searches the local index.

@@ -211,6 +211,22 @@ the event log. Set `EventService` to the reporting service URL in `CustomSetting
 Use [authenticated reporting](04-WEB-UI.md#monitoring-and-catalog-refresh) for production.
 The monitor distinguishes planned restarts, stale connections, and unverified legacy reports.
 
+### Finish screen
+
+With [authenticated reporting](04-WEB-UI.md#finish-summaries) (`EventService` over HTTPS and `EventToken`) every
+deployment ends, successful or failed, by sending its summary and log to the server. The summary lists the result,
+computer, task sequence, operating system, customer profile, start and end, deployment time, every step with its
+status and duration, the applications (installed or failed), the warning and error counts and the network. The log
+is the whole deployment's (WinPE's part included), at most its last 2 MB.
+On a signed-in Windows desktop the engine then opens the server's finish page in a small Edge window
+(`msedge --app`, the default browser without Edge). The page comes from the server: nothing of the summary is
+written on the PC, which the cleanup leaves empty as before. WinPE, `-Simulate` and a PC without a desktop send the
+summary but open nothing. A summary that cannot be sent is a warning in the log, never a failed deployment.
+
+The server keeps each summary and log in `<share>\Logs\Deployments\<id>` for 14 days at most and deletes older
+ones at start, on every upload and every hour. `RDT_FINISH_RETENTION_DAYS` (1 to 14) shortens that, never lengthens
+it. The Monitoring page lists the kept summaries and links each finished PC to its own.
+
 ### winget applications
 
 The Applications page searches the public winget catalog. **Refresh catalog**

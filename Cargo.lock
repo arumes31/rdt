@@ -653,6 +653,7 @@ dependencies = [
  "quick-xml",
  "rdt-core",
  "rdt-share",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

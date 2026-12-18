@@ -32,6 +32,20 @@ function Get-RdtMonitorUri {
     return "$($service.TrimEnd('/'))/MDTMonitorEvent/PostEvent?$($pairs -join '&')"
 }
 
+function Get-RdtEventService {
+    <# EventService for authenticated reports, or '': the token never travels over HTTP outside loopback. #>
+    param([Parameter(Mandatory)]$Variables, [string]$LogPath)
+    $service = Get-RdtVariable $Variables 'EventService'
+    if (-not $service) { return '' }
+    $endpoint = $null
+    if (-not [uri]::TryCreate($service, [UriKind]::Absolute, [ref]$endpoint) -or
+        ($endpoint.Scheme -ne 'https' -and -not ($endpoint.Scheme -eq 'http' -and $endpoint.IsLoopback))) {
+        Write-RdtLog -Message 'monitoring: EventToken requires HTTPS outside loopback' -Level WARN -Path $LogPath
+        return ''
+    }
+    return $service.TrimEnd('/')
+}
+
 function Send-RdtMonitorEvent {
     <# Best effort: monitoring never fails or slows a deployment by more than the timeout. #>
     param([Parameter(Mandatory)][hashtable]$Context, [int]$MessageId, [int]$Severity = 1, [string]$Message, [string]$StepName)
@@ -39,14 +53,8 @@ function Send-RdtMonitorEvent {
     if ($Context.Simulate) { return }
     $token = Get-RdtVariable $Context.Variables 'EventToken'
     if ($token) {
-        $service = Get-RdtVariable $Context.Variables 'EventService'
+        $service = Get-RdtEventService -Variables $Context.Variables -LogPath $Context.LogPath
         if (-not $service) { return }
-        $endpoint = $null
-        if (-not [uri]::TryCreate($service, [UriKind]::Absolute, [ref]$endpoint) -or
-            ($endpoint.Scheme -ne 'https' -and -not ($endpoint.Scheme -eq 'http' -and $endpoint.IsLoopback))) {
-            Write-RdtLog -Message 'monitoring: EventToken requires HTTPS outside loopback' -Level WARN -Path $Context.LogPath
-            return
-        }
         $fields = Get-RdtMonitorFields -Variables $Context.Variables -MessageId $MessageId -Severity $Severity -Message $Message -StepName $StepName -CurrentStep $Context.StepNumber -TotalSteps $Context.TotalSteps
         foreach ($key in @($fields.Keys)) { $fields[$key] = [string]$fields[$key] }
         try {
@@ -592,6 +600,8 @@ function Complete-RdtPhase {
             throw
         }
     }
+    # WinPE's log lives on its RAM disk: the next phase appends to it on the target, so the finish summary has it all.
+    if ($Phase -eq 'WinPE' -and -not $Simulate) { Copy-RdtPhaseLog -Variables $vars -TargetRoot $TargetRoot }
     $handoff = Start-RdtPhaseHandoff -TargetRoot $TargetRoot -TaskSequence $TaskSequence `
         -DeployRoot $DeployRoot -EngineRoot $engineRoot -Phase $Phase -NextPhase $nextPhase `
         -Variables $vars -Completed $Result.Completed -Simulate:$Simulate
@@ -668,6 +678,7 @@ foreach (`$try in 1..12) {
 Remove-Item -LiteralPath $(($files | ForEach-Object { "'$_'" }) -join ', ') -Force
 if (-not (Test-Path -LiteralPath '$root\LTIBootstrap.vbs')) { Remove-Item -LiteralPath $panther -Force }
 Unregister-ScheduledTask -TaskName 'RDT Deployment Progress' -Confirm:`$false
+Unregister-ScheduledTask -TaskName 'RDT Finish' -Confirm:`$false
 Unregister-ScheduledTask -TaskPath '\RDT\' -TaskName 'Resume' -Confirm:`$false
 `$service = New-Object -ComObject Schedule.Service; `$service.Connect()
 try { `$service.GetFolder('\').DeleteFolder('RDT', 0) } catch { }
@@ -675,7 +686,7 @@ try { `$service.GetFolder('\').DeleteFolder('RDT', 0) } catch { }
 try {
     `$remaining = @(Get-ScheduledTask -ErrorAction Stop | Where-Object {
         (`$_.TaskPath -eq '\RDT\' -and `$_.TaskName -eq 'Resume') -or
-        (`$_.TaskPath -eq '\' -and `$_.TaskName -eq 'RDT Deployment Progress')
+        (`$_.TaskPath -eq '\' -and `$_.TaskName -in 'RDT Deployment Progress', 'RDT Finish')
     })
     if (`$remaining.Count) { throw ('Scheduled tasks remain: ' + (`$remaining.TaskName -join ', ')) }
     if (Test-Path -LiteralPath '$root\RDT' -ErrorAction Stop) { throw 'The RDT folder is still in use after 12 attempts.' }

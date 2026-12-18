@@ -1,0 +1,443 @@
+//! Deployment finish summaries. At the end of a deployment the client posts its summary and log to
+//! `POST /events/summary` with the event token. The server keeps them under
+//! `Logs\Deployments\<id>` for at most [`MAX_RETENTION_DAYS`] days and answers with a viewer URL
+//! `/finish/<id>?k=<key>`. The key works without the editor token; the server stores only its
+//! SHA-256, so the URL is the only way in besides the token-protected `/api/finish` routes.
+
+use std::path::{Path as FsPath, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use axum::extract::{Path, Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+
+use crate::{ApiError, AppState};
+
+pub const MAX_RETENTION_DAYS: u64 = 14;
+/// The request carries the log as JSON text, which escaping can grow.
+pub const UPLOAD_LIMIT: usize = 8 * 1024 * 1024;
+const MAX_LOG: usize = 2 * 1024 * 1024;
+const MAX_SUMMARY: usize = 256 * 1024;
+const SUMMARY: &str = "summary.json";
+const LOG: &str = "deployment.log";
+
+/// `RDT_FINISH_RETENTION_DAYS` may shorten the retention, never lengthen it.
+pub fn retention_days(setting: Option<&str>) -> u64 {
+    setting
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map_or(MAX_RETENTION_DAYS, |days| days.clamp(1, MAX_RETENTION_DAYS))
+}
+
+#[derive(Deserialize)]
+pub struct Upload {
+    summary: Map<String, Value>,
+    #[serde(default)]
+    log: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Stored {
+    received: u64,
+    key_hash: String,
+    summary: Value,
+}
+
+#[derive(Deserialize)]
+pub struct KeyQuery {
+    #[serde(default)]
+    k: String,
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn root(share: &FsPath) -> PathBuf {
+    share.join("Logs").join("Deployments")
+}
+
+/// Only server-made ids name folders: 32 lowercase hex digits.
+fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn hash(key: &str) -> String {
+    ring::digest::digest(&ring::digest::SHA256, key.as_bytes())
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// The last `max` bytes of the log, cut at a character boundary.
+fn tail(log: &str, max: usize) -> &str {
+    if log.len() <= max {
+        return log;
+    }
+    let mut start = log.len() - max;
+    while !log.is_char_boundary(start) {
+        start += 1;
+    }
+    &log[start..]
+}
+
+fn expired(received: u64, now: u64, days: u64) -> bool {
+    now.saturating_sub(received) > days * 86_400
+}
+
+/// Store one upload; returns its id and viewer key.
+fn store(share: &FsPath, upload: Upload, received: u64) -> std::io::Result<(String, String)> {
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let key = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+    let dir = root(share).join(&id);
+    let stored = Stored {
+        received,
+        key_hash: hash(&key),
+        summary: Value::Object(upload.summary),
+    };
+    crate::share::write_atomic(&dir.join(LOG), tail(&upload.log, MAX_LOG).as_bytes())?;
+    crate::share::write_atomic(&dir.join(SUMMARY), &serde_json::to_vec_pretty(&stored)?)?;
+    Ok((id, key))
+}
+
+fn read(share: &FsPath, id: &str) -> Option<Stored> {
+    if !valid_id(id) {
+        return None;
+    }
+    serde_json::from_slice(&std::fs::read(root(share).join(id).join(SUMMARY)).ok()?).ok()
+}
+
+/// Delete every stored summary older than `days`; returns how many went.
+pub fn purge(share: &FsPath, now: u64, days: u64) -> usize {
+    let Ok(entries) = std::fs::read_dir(root(share)) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !valid_id(&name) || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        // A folder without a readable summary ages by its own time.
+        let received = read(share, &name).map(|s| s.received).or_else(|| {
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            Some(modified.duration_since(UNIX_EPOCH).ok()?.as_secs())
+        });
+        if received.is_some_and(|r| expired(r, now, days)) && std::fs::remove_dir_all(entry.path()).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// Purge under the write lock; a read-only share keeps what it has.
+pub(crate) async fn purge_locked(state: &AppState) {
+    let Ok(lock) = state.writable().await else {
+        return;
+    };
+    let share = state.share.root().to_path_buf();
+    let days = state.finish_days;
+    let _ = tokio::task::spawn_blocking(move || {
+        let _lock = lock;
+        purge(&share, now(), days)
+    })
+    .await;
+}
+
+pub(crate) fn spawn_retention(state: AppState) {
+    tokio::spawn(async move {
+        // The first tick fires at once: start-up purges too.
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(3600));
+        loop {
+            tick.tick().await;
+            purge_locked(&state).await;
+        }
+    });
+}
+
+pub(crate) async fn upload(State(state): State<AppState>, headers: HeaderMap, Json(upload): Json<Upload>) -> Response {
+    if let Err(status) = crate::event_authorized(&state, &headers) {
+        return status.into_response();
+    }
+    if serde_json::to_vec(&upload.summary).map_or(true, |s| s.len() > MAX_SUMMARY) {
+        return ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "summary too large").into_response();
+    }
+    let lock = match state.writable().await {
+        Ok(lock) => lock,
+        Err(error) => return error.into_response(),
+    };
+    let share = state.share.root().to_path_buf();
+    let days = state.finish_days;
+    let stored = tokio::task::spawn_blocking(move || {
+        let _lock = lock;
+        let time = now();
+        purge(&share, time, days);
+        store(&share, upload, time)
+    })
+    .await;
+    match stored {
+        Ok(Ok((id, key))) => (
+            StatusCode::CREATED,
+            Json(json!({ "id": id, "url": format!("/finish/{id}?k={key}"), "days": days })),
+        )
+            .into_response(),
+        Ok(Err(error)) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
+        Err(error) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
+    }
+}
+
+async fn load(state: &AppState, id: String) -> Option<(Stored, String)> {
+    let share = state.share.root().to_path_buf();
+    let days = state.finish_days;
+    tokio::task::spawn_blocking(move || {
+        let stored = read(&share, &id).filter(|s| !expired(s.received, now(), days))?;
+        let log = std::fs::read(root(&share).join(&id).join(LOG)).unwrap_or_default();
+        Some((stored, String::from_utf8_lossy(&log).into_owned()))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+fn page(stored: &Stored, log: &str, days: u64) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        crate::finish_page::render(&stored.summary, log, days),
+    )
+        .into_response()
+}
+
+/// The client's finish screen. Unknown id and wrong key look the same.
+pub(crate) async fn view(State(state): State<AppState>, Path(id): Path<String>, Query(q): Query<KeyQuery>) -> Response {
+    match load(&state, id).await {
+        Some((stored, log)) if same(&stored.key_hash, &hash(&q.k)) => page(&stored, &log, state.finish_days),
+        _ => (
+            StatusCode::NOT_FOUND,
+            [(header::CACHE_CONTROL, "no-store")],
+            "not found",
+        )
+            .into_response(),
+    }
+}
+
+/// Behind the editor token: the same page for the monitoring view.
+pub(crate) async fn admin_view(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match load(&state, id).await {
+        Some((stored, log)) => page(&stored, &log, state.finish_days),
+        None => ApiError::new(StatusCode::NOT_FOUND, "summary not found").into_response(),
+    }
+}
+
+/// Stored summaries, newest first, for the monitoring view.
+pub(crate) async fn list(State(state): State<AppState>) -> Json<Vec<Value>> {
+    let share = state.share.root().to_path_buf();
+    let days = state.finish_days;
+    let list = tokio::task::spawn_blocking(move || {
+        let time = now();
+        let mut list: Vec<(u64, Value)> = std::fs::read_dir(root(&share))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| {
+                let id = entry.file_name().to_string_lossy().into_owned();
+                let s = read(&share, &id).filter(|s| !expired(s.received, time, days))?;
+                let field = |name: &str| s.summary.get(name).and_then(Value::as_str).unwrap_or("").to_owned();
+                Some((
+                    s.received,
+                    json!({ "id": id, "received": s.received, "uniqueId": field("UniqueId"),
+                        "computerName": field("ComputerName"), "taskSequence": field("TaskSequence"), "result": field("Result") }),
+                ))
+            })
+            .collect();
+        list.sort_by_key(|a| std::cmp::Reverse(a.0));
+        list.into_iter().map(|(_, v)| v).collect()
+    })
+    .await
+    .unwrap_or_default();
+    Json(list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::share::Share;
+    use axum::body::Body;
+    use axum::extract::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    fn state(dir: &FsPath) -> AppState {
+        let mut state = AppState::new(Share::new(dir).unwrap(), Some("editor".into()), false);
+        state.event_token = Some("reporter".into());
+        state
+    }
+
+    fn post(token: &str, body: &Value) -> Request {
+        Request::post("/events/summary")
+            .header("Content-Type", "application/json")
+            .header("Authorization", format!("Bearer {token}"))
+            .body(Body::from(body.to_string()))
+            .unwrap()
+    }
+
+    async fn text(response: Response) -> String {
+        String::from_utf8(response.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+    }
+
+    fn hostile() -> Value {
+        json!({
+            "summary": { "UniqueId": "{0F}", "ComputerName": "<script>alert(1)</script>", "Result": "Success",
+                "TaskSequence": "Win11 \"x\" & y", "Steps": [{ "Name": "<img src=x onerror=alert(1)>", "Status": "done", "Seconds": 75 }],
+                "Applications": [{ "Name": "App<b>", "Status": "failed" }] },
+            "log": "2026-12-18 10:00:00 [INFO] start\n2026-12-18 10:00:01 [ERROR] </pre><script>bad()</script>\n"
+        })
+    }
+
+    #[tokio::test]
+    async fn upload_needs_the_event_token_and_the_key_opens_only_its_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::router(state(dir.path()));
+        for token in ["editor", "wrong"] {
+            let status = app.clone().oneshot(post(token, &hostile())).await.unwrap().status();
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{token}");
+        }
+        let mut no_token = state(dir.path());
+        no_token.event_token = None;
+        let status = crate::router(no_token)
+            .oneshot(post("reporter", &hostile()))
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(
+            status,
+            StatusCode::NOT_FOUND,
+            "no event token configured: no upload route"
+        );
+
+        let response = app.clone().oneshot(post("reporter", &hostile())).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let created: Value = serde_json::from_str(&text(response).await).unwrap();
+        let url = created["url"].as_str().unwrap().to_owned();
+        let id = created["id"].as_str().unwrap();
+        assert!(url.starts_with(&format!("/finish/{id}?k=")) && url.len() == "/finish/?k=".len() + 32 + 64);
+        let saved = std::fs::read_to_string(dir.path().join("Logs/Deployments").join(id).join(SUMMARY)).unwrap();
+        assert!(
+            !saved.contains(url.split("k=").nth(1).unwrap()),
+            "only the key hash is stored"
+        );
+
+        let response = app
+            .clone()
+            .oneshot(Request::get(&url).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let html = text(response).await;
+        assert!(html.contains("&lt;script&gt;alert(1)&lt;/script&gt;") && !html.contains("<script"));
+        assert!(
+            !html.contains("<img src=x") && html.contains("App&lt;b&gt;") && html.contains("&quot;x&quot; &amp; y")
+        );
+        assert!(html.contains("&lt;/pre&gt;&lt;script&gt;bad()") && html.contains("1:15"));
+
+        let wrong = format!("{}0", &url[..url.len() - 1]);
+        for path in [
+            wrong.as_str(),
+            &url[..url.find('?').unwrap()],
+            "/finish/00000000000000000000000000000000?k=x",
+            "/finish/..?k=x",
+        ] {
+            let response = app
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        }
+
+        let admin = |path: String, token: &str| {
+            Request::get(path)
+                .header("Authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap()
+        };
+        let list = text(
+            app.clone()
+                .oneshot(admin("/api/finish".into(), "editor"))
+                .await
+                .unwrap(),
+        )
+        .await;
+        assert!(list.contains(id) && list.contains("\"uniqueId\":\"{0F}\"") && !list.contains("keyHash"));
+        let status = app
+            .clone()
+            .oneshot(admin(format!("/api/finish/{id}"), "reporter"))
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "the event token is no editor token");
+        let response = app.oneshot(admin(format!("/api/finish/{id}"), "editor")).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn the_log_is_capped_and_a_read_only_share_refuses_uploads() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut body = hostile();
+        body["log"] = Value::String(format!("{}{}", "\u{e9}".repeat(MAX_LOG), "last line"));
+        let response = crate::router(state(dir.path()))
+            .oneshot(post("reporter", &body))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let created: Value = serde_json::from_str(&text(response).await).unwrap();
+        let log = std::fs::read(root(dir.path()).join(created["id"].as_str().unwrap()).join(LOG)).unwrap();
+        assert!(log.len() <= MAX_LOG && std::str::from_utf8(&log).unwrap().ends_with("last line"));
+
+        let mut locked = state(dir.path());
+        locked.read_only = true;
+        let status = crate::router(locked)
+            .oneshot(post("reporter", &hostile()))
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn retention_removes_entries_past_the_limit_and_never_exceeds_fourteen_days() {
+        let dir = tempfile::tempdir().unwrap();
+        let upload = || Upload {
+            summary: Map::new(),
+            log: String::new(),
+        };
+        let day = 86_400;
+        let t = 100 * day;
+        let (old, _) = store(dir.path(), upload(), t - 15 * day).unwrap();
+        let (recent, _) = store(dir.path(), upload(), t - 13 * day).unwrap();
+        std::fs::create_dir_all(root(dir.path()).join("not-ours")).unwrap();
+        assert_eq!(purge(dir.path(), t, MAX_RETENTION_DAYS), 1);
+        assert!(!root(dir.path()).join(old).exists() && root(dir.path()).join(&recent).exists());
+        assert!(
+            root(dir.path()).join("not-ours").exists(),
+            "only summary folders are purged"
+        );
+        assert_eq!(purge(dir.path(), t, 7), 1);
+        assert_eq!(retention_days(None), 14);
+        assert_eq!(retention_days(Some("30")), 14);
+        assert_eq!(retention_days(Some("3")), 3);
+        assert_eq!(retention_days(Some("0")), 1);
+        assert_eq!(tail("ab\u{e9}cd", 3), "cd");
+    }
+}

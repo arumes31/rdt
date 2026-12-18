@@ -4,6 +4,8 @@
 //! files in place, so imported shares, the Workbench and the PS7 engine all
 //! keep working. Run it with `rdt serve <share>`.
 
+mod finish;
+mod finish_page;
 pub mod inf;
 pub mod mcp;
 pub mod model;
@@ -61,6 +63,7 @@ pub struct AppState {
     token: Option<String>,
     event_token: Option<String>,
     legacy_events: bool,
+    finish_days: u64,
     imports: osimport::Imports,
     read_only: bool,
     /// Serializes every load-edit-save of the share's control files.
@@ -78,6 +81,7 @@ impl AppState {
             token,
             event_token: None,
             legacy_events: true,
+            finish_days: finish::MAX_RETENTION_DAYS,
             imports: osimport::Imports::default(),
             read_only,
             write_lock: Arc::default(),
@@ -95,6 +99,7 @@ impl AppState {
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
         state.legacy_events = std::env::var("RDT_LEGACY_EVENTS").map_or(true, |v| v.trim() != "0");
+        state.finish_days = finish::retention_days(std::env::var("RDT_FINISH_RETENTION_DAYS").ok().as_deref());
         state
     }
 
@@ -199,6 +204,8 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/settings/{file}", get(get_settings).put(put_settings))
         .route("/monitoring", get(list_monitoring))
         .route("/monitoring/{id}", axum::routing::delete(delete_monitoring))
+        .route("/finish", get(finish::list))
+        .route("/finish/{id}", get(finish::admin_view))
         .fallback(api_fallback)
         .layer(middleware::from_fn_with_state(state.clone(), require_token));
 
@@ -211,6 +218,12 @@ pub fn router(state: AppState) -> Router<()> {
         .nest("/api", api)
         // Event-only credentials never grant editor access.
         .route("/events", axum::routing::post(verified_monitor_event))
+        .route(
+            "/events/summary",
+            axum::routing::post(finish::upload).layer(axum::extract::DefaultBodyLimit::max(finish::UPLOAD_LIMIT)),
+        )
+        // The key in the URL opens one deployment's finish page, nothing else.
+        .route("/finish/{id}", get(finish::view))
         .route("/MDTMonitorEvent/PostEvent", get(post_monitor_event))
         .fallback(static_fallback)
         .layer(middleware::from_fn(security_headers))
@@ -218,20 +231,28 @@ pub fn router(state: AppState) -> Router<()> {
         .with_state(state)
 }
 
-async fn verified_monitor_event(
-    State(state): State<AppState>,
-    headers: axum::http::HeaderMap,
-    Json(event): Json<monitor::PostEvent>,
-) -> StatusCode {
+/// Client reports carry `RDT_EVENT_TOKEN`; without one configured the routes do not exist.
+fn event_authorized(state: &AppState, headers: &axum::http::HeaderMap) -> Result<(), StatusCode> {
     let Some(token) = state.event_token.as_deref() else {
-        return StatusCode::NOT_FOUND;
+        return Err(StatusCode::NOT_FOUND);
     };
     let provided = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "));
     if provided != Some(token) {
-        return StatusCode::UNAUTHORIZED;
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(())
+}
+
+async fn verified_monitor_event(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(event): Json<monitor::PostEvent>,
+) -> StatusCode {
+    if let Err(status) = event_authorized(&state, &headers) {
+        return status;
     }
     if state.monitor.record(&event, true) {
         StatusCode::NO_CONTENT
@@ -776,6 +797,7 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
     }
     if !state.read_only {
         state.writable().await.map_err(|error| error.message.clone())?;
+        finish::spawn_retention(state.clone());
     }
     let address = local.to_string();
     println!("RDT UI: http://{address}/");

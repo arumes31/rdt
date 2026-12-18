@@ -470,6 +470,7 @@ function Write-RdtProgress {
             # Skipped in an earlier phase, runs now: it must not show as skipped after the next restart.
             $Context.Variables['RDTSkippedSteps'] = @($skipped | Where-Object { $_ -ne $Key }) -join ' '
         }
+        Update-RdtStepSeconds -Context $Context -Key $Key -Status $Status
         if (-not $Context.ProgressPath) { return }
         $current = -1
         for ($i = 0; $i -lt $Context.ProgressSteps.Count; $i++) {
@@ -811,6 +812,7 @@ function Invoke-RdtTaskSequence {
     $vars['RdtSequenceHash'] = $sequenceHash
     # The cleanup task compares it with a later deployment's handoff.
     if (-not (Get-RdtVariable $vars 'LTIGUID')) { $vars['LTIGUID'] = [guid]::NewGuid().ToString('B') }
+    if (-not (Get-RdtVariable $vars 'RdtStarted')) { $vars['RdtStarted'] = [datetime]::UtcNow.ToString('u') }
 
     # Sequence-level defaults (<globalVarList>) apply before any group runs,
     # so conditions can use them even in the first phase.
@@ -864,6 +866,7 @@ function Invoke-RdtTaskSequence {
         $stopped = $_
         # Include the failure in monitoring even when a safety guard bypasses the normal step result.
         Send-RdtMonitorEvent -Context $context -MessageId 41014 -Severity 3 -Message 'Deployment stopped by the engine. Check the deployment log.'
+        Send-RdtFinishSummary -Context $context -Message $stopped.Exception.Message
         # Like a failed exit (Complete-RdtPhase): a stopped deployment starts again, its saved secrets must not stay readable.
         if (-not $Simulate) {
             try { Remove-RdtStateSecrets -Dirs @($(if ($StatePath) { Split-Path -Parent $StatePath })) }
@@ -877,9 +880,11 @@ function Invoke-RdtTaskSequence {
     }
     if ($context.ExitCode -ne 0) {
         Send-RdtMonitorEvent -Context $context -MessageId 41014 -Severity 3 -Message "Deployment failed, exit $($context.ExitCode)"
+        Send-RdtFinishSummary -Context $context -Message "Deployment failed, exit $($context.ExitCode)"
     } elseif (-not $context.RebootRequired) {
         $context.StepNumber = $context.TotalSteps
         Send-RdtMonitorEvent -Context $context -MessageId 41015 -Message 'Deployment completed successfully'
+        Send-RdtFinishSummary -Context $context -Succeeded
     }
 
     [pscustomobject]@{
