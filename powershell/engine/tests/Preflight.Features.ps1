@@ -168,7 +168,8 @@ try {
     # Step defaults expand in order: an alias they introduce follows an earlier write, a literal before the read replaces it.
     $orderTs = Join-Path $preflightTemp 'Order.xml'
     $ordered = foreach ($defaults in '<variable name="Selected">%Picked%</variable><variable name="ImageFile">%Selected%</variable>',
-        '<variable name="Picked">chosen-missing.wim</variable><variable name="ImageFile">%Picked%</variable>') {
+        '<variable name="Picked">chosen-missing.wim</variable><variable name="ImageFile">%Picked%</variable>',
+        '<variable name="Selected">Picked</variable><variable name="ImageFile">%%Selected%%</variable>') {
         Write-TestFile $orderTs @"
 <sequence name="Ordered defaults">
   <step name="Pick image" type="SMS_TaskSequence_SetVariableAction">
@@ -185,6 +186,7 @@ try {
     }
     Assert-True (-not ($ordered[0] -match 'missing\.wim')) 'preflight defers an image a step default aliases to a variable an earlier step replaces'
     Assert-Contains $ordered[1] 'chosen-missing.wim' 'preflight checks an image whose variable a step default fixes before the image reads it'
+    Assert-True (-not ($ordered[2] -match 'missing\.wim')) 'preflight defers an image whose reference is built by expansion from a variable an earlier step replaces'
 
     $tpmTs = Join-Path $preflightTemp 'Tpm.xml'
     Write-TestFile $tpmTs '<sequence minimumTpmVersion="1.2"><globalVarList><variable name="MinimumTpmVersion">2.0</variable></globalVarList></sequence>'

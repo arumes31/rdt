@@ -117,12 +117,16 @@ function Set-RdtPreflightDefaults {
 }
 
 function Test-RdtTaintedText {
-    <# Whether $Text names a variable in $Tainted, directly or through the values of the variables it names. #>
-    param([string]$Text, $Variables, $Tainted, $Seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase))
-    foreach ($match in [regex]::Matches($Text, '%([^%]+)%')) {
-        $ref = $match.Groups[1].Value
-        if ($Tainted.Contains($ref)) { return $true }
-        if ($Seen.Add($ref) -and $Variables.ContainsKey($ref) -and (Test-RdtTaintedText ([string]$Variables[$ref]) $Variables $Tainted $Seen)) { return $true }
+    <# Whether $Text names a variable in $Tainted in any pass of Expand-RdtVariables, so a reference built by expansion counts too. #>
+    param([string]$Text, $Variables, $Tainted)
+    $current = $Text
+    for ($pass = 0; $pass -lt 10; $pass++) {
+        foreach ($match in [regex]::Matches($current, '%([^%]+)%')) {
+            if ($Tainted.Contains($match.Groups[1].Value)) { return $true }
+        }
+        $next = Expand-RdtVariables -Text $current -Variables $Variables -Passes 1
+        if ($next -ceq $current) { break }
+        $current = $next
     }
     return $false
 }
