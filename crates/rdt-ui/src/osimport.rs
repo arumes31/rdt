@@ -52,8 +52,10 @@ impl Imports {
     }
 
     pub fn cancel(&self, id: Uuid) -> bool {
-        let jobs = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut jobs = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let Some((flag, _)) = jobs.active.get(&id) else {
+            // Cancelled before its POST arrived (a slow proxy): that import must never start.
+            jobs.used.insert(id);
             return false;
         };
         flag.store(true, Ordering::Release);
@@ -346,6 +348,12 @@ mod tests {
         assert!(!dest.exists());
         assert!(!jobs.cancel(id));
         assert!(jobs.start(id).is_none(), "a retired ID stays retired");
+        let early = Uuid::new_v4();
+        assert!(!jobs.cancel(early), "nothing to cancel yet");
+        assert!(
+            jobs.start(early).is_none(),
+            "an import cancelled before its request arrived never starts"
+        );
         let id = Uuid::new_v4();
         let job = jobs.start(id).unwrap();
         fs::create_dir(&dest).unwrap();

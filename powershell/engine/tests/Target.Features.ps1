@@ -244,20 +244,29 @@ $biosRefresh = & $mod {
 Assert-Equal 'C:' $biosRefresh.BootDrive 'BIOS refresh targets the active System Reserved partition, not the Windows volume'
 Assert-True ($biosRefresh.Commands[2].Arguments -contains 'C:') 'BCDBoot receives the active system partition on BIOS refresh'
 $ambiguousActive = & $mod {
-    function Get-RdtDiskFacts { [pscustomobject]@{ Index = 1; Bus = 'SATA'; Letters = @('F:') } }
+    function Get-RdtVolumeExtent { [pscustomobject]@{ DiskNumber = 1; StartingOffset = 5 } }
     function Get-RdtMockCim { [pscustomobject]@{ BootPartition = $true; StartingOffset = 1 }; [pscustomobject]@{ BootPartition = $true; StartingOffset = 2 } }
     Set-Alias -Scope Local -Name Get-CimInstance -Value Get-RdtMockCim
-    try { Resolve-RdtBiosSystemDrive -Variables @{} } catch { $_.Exception.Message }
+    try { Resolve-RdtBiosSystemDrive -WindowsDrive 'F:' } catch { $_.Exception.Message }
 }
 Assert-Contains $ambiguousActive 'unique active partition' 'BIOS refresh refuses a disk without one active partition'
 $activeDrive = & $mod {
-    function Get-RdtDiskFacts { [pscustomobject]@{ Index = 1; Bus = 'SATA'; Letters = @('F:') } }
     function Get-RdtMockCim { [pscustomobject]@{ BootPartition = $false; StartingOffset = 1 }; [pscustomobject]@{ BootPartition = $true; StartingOffset = 2 } }
     Set-Alias -Scope Local -Name Get-CimInstance -Value Get-RdtMockCim
     function Get-RdtVolumeExtent { [pscustomobject]@{ DiskNumber = 1; StartingOffset = 2 } }
-    Resolve-RdtBiosSystemDrive -Variables @{}
+    Resolve-RdtBiosSystemDrive -WindowsDrive 'F:'
 }
 Assert-Equal ([System.IO.DriveInfo]::GetDrives()[0].Name.Substring(0, 2)) $activeDrive 'BIOS refresh returns the mounted drive of the active partition'
+$windowsDisk = & $mod {
+    # Two internal disks and a target index naming the data disk: the boot disk is still the one that holds Windows.
+    function Get-RdtDiskFacts { throw 'a refresh must not need an erase-target selection' }
+    function Get-RdtVolumeExtent { [pscustomobject]@{ DiskNumber = 0; StartingOffset = 7 } }
+    function Get-RdtMockCim { param($ClassName, $Filter) $script:biosFilter = $Filter; [pscustomobject]@{ BootPartition = $true; StartingOffset = 7 } }
+    Set-Alias -Scope Local -Name Get-CimInstance -Value Get-RdtMockCim
+    $null = Resolve-RdtBiosSystemDrive -WindowsDrive 'C:'
+    $script:biosFilter
+}
+Assert-Equal 'DiskIndex = 0' $windowsDisk 'BIOS refresh reads the active partition of the Windows disk, not the selected target disk'
 
 $oldCulture = [cultureinfo]::CurrentCulture
 $oldUiCulture = [cultureinfo]::CurrentUICulture

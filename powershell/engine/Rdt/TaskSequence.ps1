@@ -779,6 +779,9 @@ function Invoke-RdtTaskSequence {
             Write-RdtLog -Message "ignoring unreadable state ${StatePath}: $_" -Level WARN -Path $LogPath
         }
     }
+    if ($resumed -and $state.PSObject.Properties['RdtSecretsLost']) {
+        throw "the saved passwords of this deployment can no longer be read (they are removed when a deployment stops); delete $StatePath and start the deployment again"
+    }
     if ($resumed) {
         $nextNumber = $state.PSObject.Properties['NextPhaseNumber']?.Value
         Enter-RdtResumedPhase -Variables $vars -Phase $Phase -NextNumber $nextNumber

@@ -2483,6 +2483,8 @@ SkipWizard=YES
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $sKeyDir 'rdt.key.dpapi'))) 'cleanup removes the key'
     $sGone = Read-RdtPhaseState -Path $sHand.StateFile 3> $null
     Assert-Equal '' $sGone.Variables.AdminPassword 'without the key a secret reads empty, never as ciphertext'
+    Assert-True ([bool]$sGone.PSObject.Properties['RdtSecretsLost']) 'a state whose secrets cannot be decrypted is marked, so the runner refuses to resume it'
+    Assert-True (-not $sRead.PSObject.Properties['RdtSecretsLost']) 'a decrypted state is not marked'
 
     $sPanther = Join-Path $sTarget 'Windows\Panther'
     Write-TestFile (Join-Path $sPanther 'unattend.xml') '<unattend xmlns="urn:schemas-microsoft-com:unattend"><settings pass="oobeSystem"><component name="Microsoft-Windows-Shell-Setup"><AutoLogon><Password><Value>Adm1n-S3cret!</Value></Password></AutoLogon><UserAccounts><AdministratorPassword><Value>Adm1n-S3cret!</Value></AdministratorPassword></UserAccounts><TimeZone>UTC</TimeZone></component></settings></unattend>'

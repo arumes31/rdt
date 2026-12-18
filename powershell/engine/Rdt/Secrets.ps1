@@ -159,20 +159,24 @@ function ConvertFrom-RdtStateVariables {
         $value = [string]$prop.Value
         if (-not $value.StartsWith($script:RdtSecretPrefix)) { continue }
         $key = Get-RdtStateKey -Dir $Dir -ReadOnly:$ReadOnly
-        $plain = ''
+        $plain = $null
         if ($key) {
             $aes = [Security.Cryptography.Aes]::Create()
             try {
                 $aes.Key = $key
                 $blob = [Convert]::FromBase64String($value.Substring($script:RdtSecretPrefix.Length))
                 $plain = [Text.Encoding]::UTF8.GetString($aes.DecryptCbc([byte[]]$blob[16..($blob.Length - 1)], [byte[]]$blob[0..15]))
-            } catch { $plain = '' } finally {
+            } catch { $plain = $null } finally {
                 $aes.Dispose()
                 if ($ReadOnly) { [Array]::Clear($key, 0, $key.Length) }
             }
         }
-        if (-not $plain) { Write-Warning "cannot decrypt state variable $($prop.Name); it is left empty" }
-        $prop.Value = $plain
+        if ($null -eq $plain) {
+            Write-Warning "cannot decrypt state variable $($prop.Name); it is left empty"
+            # A resume must not run on with blank passwords (the key is shredded when a deployment stops).
+            $State | Add-Member -NotePropertyName RdtSecretsLost -NotePropertyValue $true -Force
+        }
+        $prop.Value = [string]$plain
     }
     $vars = @{}
     foreach ($prop in $State.Variables.PSObject.Properties) { $vars[$prop.Name] = [string]$prop.Value }

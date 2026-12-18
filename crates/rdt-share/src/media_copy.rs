@@ -253,6 +253,19 @@ impl CopyPlan {
         progress::check()?;
         // Stages live in the content tree, so the media is incomplete from their creation.
         write_atomic(&media.join(PENDING), PENDING_TEXT)?;
+        // Recovery deletes journaled stages, so a name an operator file already uses must never be journaled.
+        if let Some((_, _, stage, _)) = pending
+            .iter()
+            .find(|(_, _, stage, _)| fs::symlink_metadata(media.join(stage)).is_ok())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "{} exists; remove it before updating the media",
+                    media.join(stage).display()
+                ),
+            ));
+        }
         // Journal every stage before creating it so recovery can find the unpublished ones.
         let stages: Vec<_> = pending
             .iter()
@@ -503,6 +516,25 @@ mod tests {
         assert!(error.contains(&one.display().to_string()), "{error}");
         assert!(error.contains(&two.display().to_string()), "{error}");
         assert!(fs::read_dir(&media).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn an_operator_file_with_a_stage_name_is_never_journaled_or_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let media = dir.path().join("media");
+        let apps = media.join(DEPLOY).join("Applications");
+        fs::create_dir_all(&apps).unwrap();
+        let operator = apps.join(format!("{STAGE_PREFIX}0"));
+        fs::write(&operator, b"operator file").unwrap();
+        fs::write(dir.path().join("setup.exe"), b"app").unwrap();
+        let mut plan = CopyPlan::default();
+        plan.file(dir.path().join("setup.exe"), PathBuf::from(TARGET));
+
+        let error = plan.publish(&media, Path::new(DEPLOY)).unwrap_err();
+        CopyPlan::default().publish(&media, Path::new(DEPLOY)).unwrap();
+
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(&operator).unwrap(), b"operator file");
     }
 
     #[test]

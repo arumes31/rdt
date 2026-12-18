@@ -74,6 +74,14 @@ try {
       <action>cscript.exe ZTIApplications.wsf</action>
     </step>
   </group>
+  <step name="Disabled switch" disable="true" type="SMS_TaskSequence_SetVariableAction">
+    <defaultVarList><variable name="VariableName">Other</variable><variable name="VariableValue">NO</variable></defaultVarList>
+  </step>
+  <group name="Off" disable="true">
+    <step name="Switch in a disabled group" type="SMS_TaskSequence_SetVariableAction">
+      <defaultVarList><variable name="VariableName">Other</variable><variable name="VariableValue">NO</variable></defaultVarList>
+    </step>
+  </group>
   <group name="Other YES only">
     <condition><expression variable="Other" operator="equals" value="YES"/></condition>
     <step name="Apply fixed branch image" type="BDD_InstallOS">
@@ -90,7 +98,7 @@ try {
         @{ Image = Get-RdtTaskSequenceTargetStatus -Variables $variables -TaskSequencePath $ts -Wizard; AppFailure = $appFailure }
     } $mutableTs $preflightTemp $preflightLog
     Assert-True (-not ($mutable.Image.Reasons -match 'missing.wim')) 'preflight defers an image whose condition an earlier step can change'
-    Assert-Contains ($mutable.Image.Reasons -join ' ') 'fixed-branch.wim' 'preflight still checks a branch whose condition no earlier step changes'
+    Assert-Contains ($mutable.Image.Reasons -join ' ') 'fixed-branch.wim' 'preflight still checks a branch whose condition only disabled steps change'
     Assert-Equal '' $mutable.AppFailure 'preflight defers a mandatory app whose condition an earlier step can change'
 
     $tpmTs = Join-Path $preflightTemp 'Tpm.xml'

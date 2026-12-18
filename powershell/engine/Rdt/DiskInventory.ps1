@@ -400,13 +400,16 @@ function Resolve-RdtRefreshBootDrive {
 }
 
 function Resolve-RdtBiosSystemDrive {
-    <# Drive of the active partition on the selected disk: the BIOS system partition a refresh keeps. #>
-    param($Variables)
+    <# Drive of the active partition on the disk that holds Windows: the BIOS system partition a refresh keeps. #>
+    param([string]$WindowsDrive)
 
-    $target = Select-RdtPartitionTarget -Variables $Variables -Disks @(Get-RdtDiskFacts)
+    # The disk the BIOS boots Windows from, not the erase-target selection: a refresh usually names no target disk.
+    $windows = Get-RdtVolumeExtent -Drive $WindowsDrive
+    if ($null -eq $windows) { throw "Could not find the disk of Windows drive $WindowsDrive. Set BootPartitionDrive." }
+    $target = [pscustomobject]@{ Index = $windows.DiskNumber }
     $active = @(Get-CimInstance -ClassName Win32_DiskPartition -Filter "DiskIndex = $($target.Index)" -ErrorAction Stop | Where-Object BootPartition)
     if ($active.Count -ne 1) {
-        throw "Could not identify a unique active partition on selected disk $($target.Index). Set BootPartitionDrive."
+        throw "Could not identify a unique active partition on Windows disk $($target.Index). Set BootPartitionDrive."
     }
     foreach ($existing in [System.IO.DriveInfo]::GetDrives()) {
         $letter = $existing.Name.Substring(0, 2)
@@ -415,7 +418,7 @@ function Resolve-RdtBiosSystemDrive {
             return $letter
         }
     }
-    throw "The active partition on selected disk $($target.Index) has no drive letter. Set BootPartitionDrive."
+    throw "The active partition on Windows disk $($target.Index) has no drive letter. Set BootPartitionDrive."
 }
 
 function Assert-RdtImageTarget {

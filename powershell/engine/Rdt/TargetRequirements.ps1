@@ -116,7 +116,8 @@ function Get-RdtPrecedingVariableWrites {
     # shortcut: sees step defaults, SetVariable, next phase and gather only; add a handler here when it writes a variable conditions use.
     param($Node)
     $names = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($step in $Node.SelectNodes('preceding::step')) {
+    # A disabled step, or one in a disabled group, never runs and changes nothing.
+    foreach ($step in $Node.SelectNodes("preceding::step[not(ancestor-or-self::*[@disable='true'])]")) {
         $setter = $step.GetAttribute('type') -match 'SetVariableAction'
         $target = '*'
         foreach ($variable in $step.SelectNodes('defaultVarList/variable')) {
