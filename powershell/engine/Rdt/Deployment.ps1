@@ -597,7 +597,7 @@ function Complete-RdtDeployment {
     # An answer file without that command (Autopilot) never runs it: then it goes now, so the cleanup can finish.
     $bootstrap = "$($TargetRoot.TrimEnd('\'))\LTIBootstrap.vbs"
     $unattend = "$($TargetRoot.TrimEnd('\'))\Windows\Panther\Unattend.xml"
-    if ((Test-Path -LiteralPath $unattend) -and (Select-String -LiteralPath $unattend -Pattern '<CommandLine>[^<]*LTIBootstrap' -Quiet)) {
+    if ((Test-Path -LiteralPath $unattend) -and (Select-String -LiteralPath $unattend -Pattern '<(\w+:)?CommandLine>[^<]*LTIBootstrap' -Quiet)) {
         Set-Content -LiteralPath $bootstrap -Encoding ascii -Value 'CreateObject("Scripting.FileSystemObject").DeleteFile WScript.ScriptFullName' -ErrorAction SilentlyContinue
     } else { Remove-Item -LiteralPath $bootstrap -Force -ErrorAction SilentlyContinue }
     $finish = Get-RdtFinishCommand -FinishAction ([string](Get-RdtVariable $Variables 'FinishAction'))
