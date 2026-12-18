@@ -194,6 +194,21 @@ Environment variables: `RDT_TOKEN` enables bearer-token auth, `RDT_READ_ONLY=1`
 mounts the share read-only. The UI is a single embedded HTML/JS/CSS bundle —
 no Node build step, no CDN.
 
+### Import an operating system from an ISO
+
+**Operating Systems > Import from ISO** lists the ISO files in `<share>\ISO` on the server, or in the folder
+`RDT_ISO_DIR` names. The import copies `sources\install.wim` (or `install.esd`) into
+`Operating Systems\<folder>`, reads the editions from the image and registers the ones you tick. This works for
+every Windows setup ISO, client and server; an ISO without that file is refused. Split images (`install.swm`)
+and ARM64 editions are not supported. The server needs 7-Zip to read ISO files: `7z` on the `PATH`, the default
+Windows install folder, or `RDT_7Z`. The container image includes it. An import into a folder that already holds an image
+copies nothing and lists that image's editions, so an import whose dialog was closed can be finished later.
+
+### Watch deployments
+
+The Monitoring page refreshes every three seconds and shows, for each PC, the running step, a progress bar and
+the event log. PCs report when `EventService=http://<server>:<port>` is set in `CustomSettings.ini`.
+
 ### winget applications
 
 The Applications page searches the public winget catalog. **Refresh catalog**
@@ -270,6 +285,35 @@ The engine lives in `powershell/engine` and is deployed to `<share>\Engine`
 
 Native handlers now support partitioning, image apply/capture,
 application install, driver injection, and updates.
+
+### Technician flow and deployment wizard
+
+The technician connects the PC, boots the RDT image (PXE, USB or ISO) and answers the wizard. After that the
+deployment runs unattended: Windows is installed, signs in by itself, installs Windows updates (restarting as
+often as the updates need), then installs the applications. The progress screen comes back after every restart.
+
+| Wizard page | Variable | Default | Hide the page with |
+|---|---|---|---|
+| Operating system | `TaskSequenceID` (listed by the operating system each sequence installs) | first entry | `SkipTaskSequence=YES` |
+| Applications: customer profile | `ApplicationProfile` (GUID of a profile) | no profile | `SkipApplications=YES` |
+| Applications: additional applications | `Applications001`... | none | `SkipApplications=YES` |
+| Updates | `WindowsUpdate` (`YES` or `NO`) | `YES` | `SkipWindowsUpdate=YES` |
+| Drivers | `InstallDrivers` (`YES` or `NO`); the page names the detected vendor and model | `YES` | `SkipDriverSelection=YES` |
+
+A customer profile is an application that only lists other applications. Create one on the Applications page of
+the web UI ("New customer profile") or by posting `dependencies` to `/api/applications`.
+
+The Windows Update step repeats until no update is left. It stops with a warning after 8 rounds, or when the
+updates that are left cannot be installed, so one bad update neither keeps a PC restarting nor fails the deployment. The task sequence needs the "Install updates from Windows Update"
+option, which is on by default for new sequences.
+
+### What stays on the PC
+
+Nothing from the deployment. When the task sequence has finished, the engine removes `MININT`, the secrets and
+the automatic sign-in, and a one-time task then deletes the `RDT` folder (engine, PowerShell, state),
+`SetupComplete.cmd`, `LTIBootstrap.vbs`, Setup's copy of the answer file and the RDT scheduled tasks, and finally itself. A PC that finishes before anyone has signed in keeps the answer file (no secrets left in it) and the task until the next start after the first sign-in. The logs go too; set
+`KeepDeploymentLogs=YES` to keep them in `%WINDIR%\Temp\DeploymentLogs`. A failed deployment keeps everything
+for troubleshooting.
 
 ### Progress screen
 

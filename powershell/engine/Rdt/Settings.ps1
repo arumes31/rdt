@@ -377,6 +377,8 @@ function Set-RdtListVariable {
         $Variables[('{0}{1:000}' -f $Name, $index)] = [string]$value
     }
     $Variables[('{0}{1:000}' -f $Name, ($index + 1))] = ''
+    # The reader falls back to Name1, Name2, ...: an old unpadded entry must not extend the new list.
+    if ($Variables.ContainsKey("$Name$($index + 1)")) { $Variables["$Name$($index + 1)"] = '' }
     if ($Variables.ContainsKey($Name)) { $Variables[$Name] = '' }
 }
 

@@ -232,7 +232,10 @@ pub fn parse(input: &str) -> Result<Element, String> {
             }
             Event::GeneralRef(reference) => {
                 let name = reference.as_ref();
-                if let Some(decoded) = decode_reference(name) {
+                // &amp; &lt; &gt; &quot; &apos; first: left as text they would be escaped again on every save.
+                if let Some(decoded) = quick_xml::escape::resolve_xml_entity(name) {
+                    text.push_str(decoded);
+                } else if let Some(decoded) = decode_reference(name) {
                     text.push(decoded);
                 } else {
                     text.push('&');
@@ -350,6 +353,20 @@ mod tests {
         let written = doc.write();
         assert!(written.contains("&#xD;&#xA;"), "{written}");
         assert_eq!(parse(&written).unwrap(), doc);
+    }
+
+    #[test]
+    fn named_entities_are_read_back_so_saving_does_not_escape_them_twice() {
+        let mut doc = Element::new("applications");
+        let command = r#"cmd.exe /c echo "a" & echo 'b' > %PUBLIC%\out.txt < nul"#;
+        doc.set_child_text("CommandLine", command);
+        let mut written = doc.write();
+        for _ in 0..3 {
+            let read = parse(&written).unwrap();
+            assert_eq!(read.child_text("CommandLine"), command);
+            written = read.write();
+        }
+        assert_eq!(written.matches("&amp;").count(), 1, "{written}");
     }
 
     #[test]

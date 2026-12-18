@@ -60,6 +60,10 @@ pub struct ApplicationDto {
     pub reboot: bool,
     #[serde(default)]
     pub platforms: Vec<String>,
+    /// GUIDs this application installs first. A customer profile is an application
+    /// that only has dependencies (a bundle).
+    #[serde(default)]
+    pub dependencies: Vec<String>,
     #[serde(default)]
     pub folder_exists: bool,
 }
@@ -88,6 +92,9 @@ pub struct ApplicationInput {
     pub reboot: bool,
     #[serde(default)]
     pub platforms: Vec<String>,
+    /// Left out, an update keeps the dependencies the application has.
+    #[serde(default)]
+    pub dependencies: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

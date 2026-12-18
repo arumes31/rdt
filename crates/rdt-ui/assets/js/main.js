@@ -33,6 +33,7 @@ const actions = {
   'close-modal': () => closeModal(),
   retry: () => render(),
   'app-new': () => appForm(null),
+  'profile-new': () => profileForm(null),
   'app-edit': (element) => appForm(state.apps.find((app) => app.guid === element.dataset.guid)),
   'app-delete': (element) => {
     const app = state.apps.find((item) => item.guid === element.dataset.guid);
@@ -70,6 +71,7 @@ const actions = {
   'machine-var-add': () => $('#m-vars').insertAdjacentHTML('beforeend', machineVarRow()),
   'machine-var-remove': (element) => element.closest('.var-row').remove(),
   'os-new': () => osForm(),
+  'os-import': () => osImportForm(),
   'os-delete': (element) => deleteCatalogEntry('operating system', element.dataset.guid, element.dataset.name, 'operating-systems'),
   'driver-new': () => driverForm(),
   'driver-delete': (element) => deleteCatalogEntry('driver', element.dataset.guid, element.dataset.name, 'drivers'),

@@ -225,7 +225,8 @@ function Get-RdtDriverPlan {
         # As ZTIConfigFile: no profile or Everything selects all; otherwise profile plus groups.
         if ($selectionName -and $selectionName -ne 'Everything') {
             $keep = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-            $profileListed = $false
+            # Nothing is the empty profile: only the driver groups add to it.
+            $profileListed = $selectionName -eq 'Nothing'
             $profilesPath = Join-Path $root 'Control\SelectionProfiles.xml'
             if (Test-Path -LiteralPath $profilesPath) {
                 [xml]$profiles = Get-Content -LiteralPath $profilesPath -Raw
@@ -299,6 +300,10 @@ function Invoke-RdtInjectDrivers {
     #>
     param([hashtable]$Context)
 
+    if ((Get-RdtVariable $Context.Variables 'InstallDrivers') -ieq 'NO') {
+        Write-RdtLog -Message 'inject drivers: turned off (InstallDrivers=NO)' -Path $Context.LogPath
+        return 0
+    }
     $plan = Get-RdtDriverPlan $Context.Variables
     foreach ($n in $plan.Notes) { Write-RdtLog -Message "inject drivers: $n" -Path $Context.LogPath }
     if ($plan.Pack) {

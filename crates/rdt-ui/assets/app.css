@@ -403,3 +403,8 @@ legend { font-size: 12px; font-weight: 600; padding: 0 4px; color: var(--text); 
   .banner.warn { color: var(--warn); }
   .banner.error { color: var(--danger); }
 }
+
+/* Monitoring: progress per PC and its event log */
+.meter { height: 8px; min-width: 140px; margin-bottom: 4px; border-radius: 4px; background: rgba(128, 128, 128, 0.25); overflow: hidden; }
+.meter span { display: block; height: 100%; background: currentColor; transition: width 0.4s; }
+.event-log { margin: 6px 0 0; padding-left: 18px; max-height: 220px; overflow: auto; font-size: 13px; }

@@ -344,6 +344,17 @@ GoodKey=1
     Assert-Equal 'PC-Surface' $sim.Variables['COMPUTERNAME'] 'set-variable step expanded value'
     $simProgress = Get-Content -LiteralPath (Join-Path $temp 'RDTProgress.json') -Raw | ConvertFrom-Json
     Assert-Equal 'skipped,done,done,running,pending' (@($simProgress.Steps.Status) -join ',') 'progress: step statuses across a simulated run'
+    $resumeDir = Join-Path $temp 'resume'; New-Item -ItemType Directory -Force -Path $resumeDir | Out-Null
+    $groupTs = Join-Path $resumeDir 'group.xml'
+    Write-TestFile $groupTs '<sequence version="3.00" name="G"><group name="State Restore"><step type="x" name="A"><action>a</action></step></group><step type="x" name="B"><action>b</action></step></sequence>'
+    $groupCtx = @{ Completed = [System.Collections.Generic.HashSet[string]]::new(); Variables = @{}; TaskSequence = $groupTs; LogPath = (Join-Path $resumeDir 'rdt.log'); Phase = 'StateRestore' }
+    & (Get-Module Rdt) { param($c) Write-RdtProgress -Context $c -Key '1' -Status skipped; Write-RdtProgress -Context $c -Key '2' -Status skipped } $groupCtx
+    Assert-Equal '2' $groupCtx.Variables['RDTSkippedSteps'] 'progress: a skipped group is not remembered, it runs in a later phase'
+    # After the restart: a new context from the saved state.
+    $resumeCtx = @{ Completed = [System.Collections.Generic.HashSet[string]]::new([string[]]@('2')); Variables = @{ RDTSkippedSteps = '2' }; TaskSequence = $groupTs; LogPath = (Join-Path $resumeDir 'rdt.log'); Phase = 'StateRestore' }
+    & (Get-Module Rdt) { param($c) Write-RdtProgress -Context $c -Key '1/1' -Status running } $resumeCtx
+    $resumeProgress = Get-Content -LiteralPath (Join-Path $resumeDir 'RDTProgress.json') -Raw | ConvertFrom-Json
+    Assert-Equal 'running,skipped' (@($resumeProgress.Steps.Status) -join ',') 'progress: after a restart a skipped step stays skipped and the group runs'
     Assert-Equal 'SkippedGroup' $simProgress.Steps[0].Group 'progress: step carries its group'
     Assert-Equal 3 $simProgress.Current 'progress: current index is the reboot step'
     Assert-Equal 'rebooting' $simProgress.State 'progress: reboot state'
@@ -901,6 +912,7 @@ GoodKey=1
         OSDDiskSizeMB = '100000'
         OSDDiskIndex  = '0'
         IsUEFI        = 'FALSE'
+        AutopilotConfigurationFile = 'ap.json'; AutopilotProfileDone = 'YES'; OSVersion = 'WinPE'
     } -LogPath $diskLog -Simulate
     $diskLogText = Get-Content -LiteralPath $diskLog -Raw
     Assert-Equal 0 $diskRun.ExitCode 'partition + apply sequence succeeds in simulate mode'
@@ -911,6 +923,7 @@ GoodKey=1
     Assert-Contains $diskLogText 'Apply image: dism.exe /Apply-Image' 'apply step logs the DISM command'
     Assert-Contains $diskLogText "/Index:2 /ApplyDir:$($diskRun.Variables['OSDisk'])" 'apply targets the new OS partition'
     Assert-Equal '1' $diskRun.Variables['AFTER'] 'sequence continues past partition and apply'
+    Assert-Contains $diskLogText 'autopilot: profile' 'the Autopilot profile is placed again once the image is on the disk'
 
     # ------------------------------------------------------------------
     Write-Host "`n-- Bootstrap -> gather -> rules -> task sequence --"
@@ -2040,8 +2053,10 @@ exit $Code
     Write-Host "`n-- Deployment wizard --"
     $skipAll = @{ DeploymentType = 'NEWCOMPUTER'; SkipTaskSequence = 'YES'; SkipComputerName = 'YES'; SkipDomainMembership = 'YES'
         SkipUserData = 'YES'; SkipProductKey = 'YES'; SkipLocaleSelection = 'YES'; SkipTimeZone = 'YES'; SkipApplications = 'YES'
-        SkipAdminPassword = 'YES'; SkipCapture = 'YES'; SkipBitLocker = 'YES' }
+        SkipAdminPassword = 'YES'; SkipCapture = 'YES'; SkipBitLocker = 'YES'; SkipWindowsUpdate = 'YES'; SkipDriverSelection = 'YES' }
     Assert-Equal 0 @(Get-RdtWizardPanes -Variables $skipAll).Count 'Skip* properties hide every pane'
+    $skipOld = @{} + $skipAll; $skipOld.Remove('SkipWindowsUpdate'); $skipOld.Remove('SkipDriverSelection')
+    Assert-Equal 0 @(Get-RdtWizardPanes -Variables $skipOld).Count 'rules written before the update and driver pages still ask nothing'
     $refreshPanes = @(Get-RdtWizardPanes -Variables @{ DeploymentType = 'REFRESH' }).Id
     Assert-True ($refreshPanes -contains 'UserData' -and $refreshPanes -contains 'ComputerBackup') 'refresh asks where user data and backup go'
     Assert-True (-not ($refreshPanes -contains 'CaptureImage')) 'refresh never offers capture'
@@ -2086,6 +2101,34 @@ exit $Code
     Assert-Equal '{b}' $gvars['Applications002'] 'checked applications become the list variable'
     Assert-Equal '' (& $mod { Test-RdtWizardValue 'OSDComputerName' 'PC-%SerialNumber%' }) 'computer names with variables are not checked'
     Assert-Contains (& $mod { Test-RdtWizardValue 'OSDComputerName' '12345' }) 'digits' 'all-digit computer names are refused'
+    # Technician flow: operating system, customer profile plus single applications, updates, drivers.
+    $tvars = @{ DeploymentType = 'NEWCOMPUTER'; Make = 'LENOVO'; Model = '21CBS00000'; DEPLOYROOT = $temp }
+    $tprofiles = @([pscustomobject]@{ Value = '{p}'; Label = 'Contoso office' })
+    $tpanes = @(Get-RdtWizardPanes -Variables $tvars -TaskSequences $tsChoices -Applications $gapps -Profiles $tprofiles)
+    $tfields = @($tpanes | ForEach-Object Fields)
+    Assert-True (@('SelectTaskSequence', 'ApplicationSelection', 'WindowsUpdate', 'Drivers' | Where-Object { $tpanes.Id -notcontains $_ }).Count -eq 0) 'wizard asks for operating system, applications, updates and drivers'
+    Assert-Equal 'YES' ($tfields | Where-Object Name -EQ 'WindowsUpdate').Choices[0].Value 'updates are on by default (first choice)'
+    Assert-Equal '' ($tfields | Where-Object Name -EQ 'ApplicationProfile').Choices[0].Value 'a customer profile is optional'
+    Assert-Contains ($tfields | Where-Object Name -EQ 'InstallDrivers').Choices[0].Label 'Lenovo 21CB' 'the drivers page names the detected vendor and model'
+    [void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ ApplicationProfile = '{p}'; Applications = @('{a}'); WindowsUpdate = 'YES'; InstallDrivers = 'YES' } } $tvars $tpanes)
+    Assert-True ($tvars['ApplicationProfile'] -eq '{p}' -and $tvars['Applications001'] -eq '{a}') 'profile and additional applications are both kept'
+    [void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ ApplicationProfile = '' } } $tvars $tpanes)
+    Assert-Equal '' $tvars['ApplicationProfile'] 'the profile can be cleared again'
+    $tvars['WindowsUpdate'] = 'no'
+    [void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ WindowsUpdate = $null } } $tvars $tpanes)
+    Assert-Equal 'no' $tvars['WindowsUpdate'] 'a choice the form could not show keeps its rule value'
+    $tvars['Applications1'] = '{rule}'
+    [void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ Applications = $null } } $tvars $tpanes)
+    Assert-Equal 0 @(& $mod { param($v) Get-RdtListVariable $v 'Applications' } $tvars).Count 'unchecking every application clears the list, rule entries without zeros too'
+    $wizShare = Join-Path $temp 'wizshare'; New-Item -ItemType Directory -Force -Path (Join-Path $wizShare 'Control\W11') | Out-Null
+    Set-Content -LiteralPath (Join-Path $wizShare 'Control\TaskSequences.xml') -Value '<tss><ts guid="{t}" enable="True"><Name>Standard Client</Name><ID>W11</ID></ts></tss>'
+    Set-Content -LiteralPath (Join-Path $wizShare 'Control\W11\ts.xml') -Value '<sequence><globalVarList><variable name="OSGUID" property="OSGUID">{os}</variable></globalVarList></sequence>'
+    Set-Content -LiteralPath (Join-Path $wizShare 'Control\OperatingSystems.xml') -Value '<oss><os guid="{os}"><Name>Windows 11 Enterprise</Name></os></oss>'
+    Set-Content -LiteralPath (Join-Path $wizShare 'Control\Applications.xml') -Value '<applications><application guid="{a}" enable="True"><Name>A</Name></application><application guid="{p}" enable="True"><Name>Contoso office</Name><Dependency>{a}</Dependency></application><application guid="{d}" enable="True"><Name>Needs A</Name><CommandLine>setup.exe</CommandLine><Dependency>{a}</Dependency></application></applications>'
+    $wizChoices = & $mod { param($r) Get-RdtWizardChoices -DeployRoot $r } $wizShare
+    Assert-Contains $wizChoices.TaskSequences[0].Label 'Windows 11 Enterprise' 'task sequences are listed by their operating system'
+    Assert-True ($wizChoices.Profiles.Count -eq 1 -and $wizChoices.Profiles[0].Value -eq '{p}' -and $wizChoices.Applications.Count -eq 2) 'bundles are offered as customer profiles; an application with prerequisites stays an application'
+
     $forced = @{ WizardMode = 'Console'; SkipSummary = 'YES' } + $skipAll
     Assert-Equal 'console' (& $mod { param($v) Invoke-RdtDeploymentWizard -Variables $v 6>$null } $forced) 'WizardMode=Console forces the console wizard'
 
@@ -2142,6 +2185,8 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     Assert-Equal 'Nic,Audio' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'P'; DriverGroup001 = 'Win11' }) @()) 'profile plus DriverGroup (subfolders)'
     Assert-Equal 'Nic' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'P'; DriverGroup001 = 'Win11'; SkipGroupSubFolders = 'YES' }) @()) 'SkipGroupSubFolders'
     Assert-Equal 'Audio' (& $names ($sel + @{ DriverSelectionProfile = 'P'; DriverGroup001 = 'Win11\Lenovo' }) @('HDAUDIO\FUNC_01')) 'Auto within the group'
+    Assert-Equal '' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'Nothing' }) @()) 'Nothing: no out-of-box driver, only the vendor pack'
+    Assert-Equal 'Audio' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'Nothing'; DriverGroup001 = 'Win11' }) @()) 'Nothing plus a DriverGroup: the group drivers'
     Assert-Contains ((& $mod { param($v) Get-RdtDriverPlan $v -HardwareIds @('HDAUDIO\FUNC_01') } $sel).Notes -join '|') 'Audio matches HDAUDIO\FUNC_01' 'the log says what matched'
     Assert-Equal $packDir $plan.Sources[1] 'pack folder of the machine type'
     $drvLog = Join-Path $temp 'drivers-pack.log'
@@ -2169,13 +2214,66 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
   <application guid="{OFF}" enable="False"><CommandLine>off.cmd</CommandLine></application>
 </applications>
 '@
+    $onceShare = Join-Path $temp 'once-share'
+    Write-TestFile (Join-Path $onceShare 'Control\Applications.xml') '<applications><application guid="{C}"><CommandLine>c.cmd</CommandLine></application></applications>'
+    $onceContext = @{ Variables = @{ DEPLOYROOT = $onceShare; Applications001 = '{C}' }; Simulate = $true; LogPath = (Join-Path $temp 'once.log') }
+    Assert-Equal 0 (& $mod { param($c) Invoke-RdtInstallApplication -Context $c } $onceContext) 'chosen application installs'
+    Assert-Equal '{C}' $onceContext.Variables['InstalledApplications001'] 'the installed application is remembered'
+    Assert-Equal 0 (& $mod { param($c) Invoke-RdtInstallApplication -Context $c } $onceContext) 'a second application step succeeds'
+    $onceLog = Get-Content -LiteralPath $onceContext.LogPath -Raw
+    Assert-Equal 1 ([regex]::Matches($onceLog, 'install application: c\.cmd')).Count 'an application chosen twice runs once'
+    Assert-Contains $onceLog '{C} is already installed' 'the log says why it was skipped'
     $q = & $mod { param($c) Get-RdtApplicationQueue -Variables @{ MandatoryApplications001 = '{C}'; Applications001 = '{A}'; Applications002 = '{BUNDLE}'; Applications003 = '{GONE}' } -Catalog $c } $catalog
     Assert-Equal '{C},{B},{A},{BUNDLE}' ($q.Queue -join ',') 'mandatory first, dependencies before dependents, no repeats or cycles'
     Assert-Equal 2 $q.Skipped.Count 'disabled and unknown applications are skipped'
     $q = & $mod { param($c) Get-RdtApplicationQueue -Variables @{ ApplicationGUID = '{C}'; Applications001 = '{A}' } -Catalog $c } $catalog
     Assert-Equal '{C}' ($q.Queue -join ',') 'a step with ApplicationGUID installs only that application'
+    $q = & $mod { param($c) Get-RdtApplicationQueue -Variables @{ ApplicationProfile = '{BUNDLE}'; Applications001 = '{A}' } -Catalog $c } $catalog
+    Assert-Equal '{C},{BUNDLE},{B},{A}' ($q.Queue -join ',') 'the customer profile installs before the additional applications'
+
+    Write-Host "`n-- Windows Update rounds --"
+    $wuLog = Join-Path $temp 'wu.log'
+    $wuRun = { param($vars, $api) & $mod { param($v, $a, $l) Invoke-RdtWindowsUpdate -Context @{ Variables = $v; LogPath = $l; Simulate = $false; StepNumber = 0; TotalSteps = 0 } -Api $a } $vars $api $wuLog }
+    $wuState = @{ Left = 2; Installs = 0 }
+    $wuApi = @{ RebootPending = { $false }; Search = { , @(1..$wuState.Left | Where-Object { $wuState.Left -gt 0 }) }
+        Install = { param($u) $wuState.Installs++; $wuState.Left--; @{ ResultCode = 2; RebootRequired = $wuState.Left -eq 1; Stage = 'install' } } }
+    $wuVars = @{}
+    Assert-Equal 0 (& $wuRun $wuVars $wuApi) 'a round that needs a restart succeeds'
+    Assert-True ($wuVars['SMSTSRebootRequested'] -eq 'true' -and $wuVars['SMSTSRetryRequested'] -eq 'true') 'updates that need a restart ask for one and for a second run'
+    $wuVars['SMSTSRebootRequested'] = ''; $wuVars['SMSTSRetryRequested'] = ''
+    Assert-Equal 0 (& $wuRun $wuVars $wuApi) 'the run after the restart finishes'
+    Assert-True ($wuState.Installs -eq 2 -and -not $wuVars['SMSTSRebootRequested']) 'it installs the rest and goes on without another restart'
+    $wuVars = @{}
+    [void](& $wuRun $wuVars @{ RebootPending = { $true } })
+    Assert-Equal 'true' $wuVars['SMSTSRebootRequested'] 'a pending restart is done before searching'
+    $wuOff = @{ WindowsUpdate = 'NO' }
+    Assert-True ((& $wuRun $wuOff @{ Search = { throw 'must not search' } }) -eq 0 -and -not $wuOff['WindowsUpdateRound']) 'WindowsUpdate=NO turns the step off'
+    Assert-Equal 0 (& $wuRun @{ WindowsUpdateRound = '8' } @{ RebootPending = { throw 'must not run' } }) 'after 8 rounds the sequence goes on'
+    $wuFail = @{ WindowsUpdateRound = '7' }
+    Assert-Equal 1 (& $wuRun $wuFail @{ RebootPending = { $false }; Search = { , @(1) }; Install = { @{ ResultCode = 4; RebootRequired = $false; Stage = 'download' } } }) 'a failed download fails the step'
+    Assert-True (-not $wuFail['WindowsUpdateRound']) 'a failed step ends its rounds, so a later update step searches again'
+    $wuBad = @{}
+    Assert-Equal 0 (& $wuRun $wuBad @{ RebootPending = { $false }; Search = { , @(1) }; Install = { @{ ResultCode = 4; RebootRequired = $false; Stage = 'install' } } }) 'an update that cannot be installed does not fail the deployment'
+    Assert-True (-not $wuBad['WindowsUpdateRound'] -and -not $wuBad['SMSTSRetryRequested']) 'it ends the rounds, so a later update step starts at one'
+    $wuPart = @{}
+    [void](& $wuRun $wuPart @{ RebootPending = { $false }; Search = { , @(1, 2) }; Install = { @{ ResultCode = 4; RebootRequired = $true; Stage = 'install' } } })
+    Assert-True ($wuPart['SMSTSRebootRequested'] -eq 'true' -and -not $wuPart['SMSTSRetryRequested']) 'going on without them still restarts for the ones that need it'
+    $wuDone = @{ WindowsUpdateRound = '3' }
+    [void](& $wuRun $wuDone @{ RebootPending = { $false }; Search = { , @() } })
+    Assert-True (-not $wuDone['WindowsUpdateRound']) 'an up-to-date PC clears the round count'
+    Assert-Equal 0 (& $mod { param($l) Invoke-RdtInjectDrivers -Context @{ Variables = @{ InstallDrivers = 'NO' }; LogPath = $l } } $wuLog) 'InstallDrivers=NO skips driver injection'
 
     Write-Host "`n-- FinishAction (LTICleanup) --"
+    $cleanup = & $mod { Get-RdtCleanupScript -TargetRoot 'C:\' -RemoveBootstrap }
+    foreach ($left in "'C:\RDT'", 'SetupComplete.cmd', 'LTIBootstrap.vbs', "'RDT Deployment Progress'", "DeleteFolder('RDT'", "'RDT Cleanup'") {
+        Assert-Contains $cleanup $left "cleanup removes $left"
+    }
+    $cleanupErrors = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($cleanup, [ref]$null, [ref]$cleanupErrors)
+    Assert-Equal 0 @($cleanupErrors).Count 'the cleanup script parses'
+    $early = & $mod { Get-RdtCleanupScript -TargetRoot 'C:' }
+    Assert-True ($early -notmatch "Remove-Item -LiteralPath [^\n]*'C:\\LTIBootstrap\.vbs'") 'before the first sign-in LTIBootstrap.vbs stays (it removes itself)'
+    Assert-Contains $early "if (-not (Test-Path -LiteralPath 'C:\LTIBootstrap.vbs')) { Remove-Item -LiteralPath 'C:\Windows\Panther\Unattend.xml'" 'the answer file goes once LTIBootstrap.vbs has removed itself'
+    Assert-Contains $early "-not (Test-Path -LiteralPath 'C:\LTIBootstrap.vbs')) { Unregister-ScheduledTask -TaskName 'RDT Cleanup'" 'until then the task stays for the next start'
     Assert-True (& $mod { Test-RdtSecureBootCa -Issuer 'CN=Windows UEFI CA 2023, O=Microsoft Corporation, C=US' -Ca '2023' }) 'CA 2023 signer accepted'
     Assert-True (-not (& $mod { Test-RdtSecureBootCa -Issuer 'CN=Microsoft Windows Production PCA 2011, O=Microsoft Corporation' -Ca '2023' })) 'PCA 2011 signer rejected for SecureBootCA=2023'
     $cim = & $mod { ConvertTo-RdtCimProperties @{ DeploymentTimestamp = '20261216014007.000000+000'; DeploymentMethod = 'MEDIA' } }

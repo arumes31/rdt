@@ -235,6 +235,19 @@ impl Share {
                         message: format!("{broken} task sequence(s) reference a missing TS.xml"),
                     });
                 }
+                // Built before the wizard steps: the deployment succeeds and installs none of the chosen applications.
+                let old = ts
+                    .iter()
+                    .filter(|t| t.editable && !t.steps.iter().any(|s| s.detail == ts::WIZARD_APPLICATIONS))
+                    .count();
+                if old > 0 {
+                    checks.push(CheckDto {
+                        level: "warn",
+                        message: format!(
+                            "{old} task sequence(s) do not install the applications chosen in the deployment wizard; open and save them once"
+                        ),
+                    });
+                }
             }
             Err(e) => checks.push(CheckDto {
                 level: "warn",

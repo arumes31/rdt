@@ -50,7 +50,8 @@ function Get-RdtApplicationQueue {
 
     $single = Get-RdtVariable $Variables 'ApplicationGUID'
     $wanted = if ($single) { @($single) } else {
-        @(Get-RdtListVariable $Variables 'MandatoryApplications') + @(Get-RdtListVariable $Variables 'Applications')
+        # ApplicationProfile is the customer profile (a bundle) picked in the wizard or set by a rule.
+        @(Get-RdtListVariable $Variables 'MandatoryApplications') + @(Get-RdtVariable $Variables 'ApplicationProfile') + @(Get-RdtListVariable $Variables 'Applications')
     }
     $byGuid = @{}
     foreach ($node in $Catalog.SelectNodes('//application')) { $byGuid[[string]$node.guid] = $node }
@@ -77,7 +78,7 @@ function Invoke-RdtInstallApplication {
     $shareRoot = Get-RdtVariable $Context.Variables 'DEPLOYROOT'
     $appsPath = Join-Path $shareRoot 'Control\Applications.xml'
     if (-not (Test-Path -LiteralPath $appsPath)) {
-        $wanted = (Get-RdtVariable $Context.Variables 'ApplicationGUID') -or (Get-RdtListVariable $Context.Variables 'MandatoryApplications') -or (Get-RdtListVariable $Context.Variables 'Applications')
+        $wanted = (Get-RdtVariable $Context.Variables 'ApplicationGUID') -or (Get-RdtListVariable $Context.Variables 'MandatoryApplications') -or (Get-RdtVariable $Context.Variables 'ApplicationProfile') -or (Get-RdtListVariable $Context.Variables 'Applications')
         if (-not $wanted) { Write-RdtLog -Message 'install application: no applications selected' -Path $Context.LogPath; return 0 }
         Write-RdtLog -Message "install application: $appsPath not found" -Level ERROR -Path $Context.LogPath
         return 1
@@ -90,9 +91,14 @@ function Invoke-RdtInstallApplication {
     }
     # Like ZTIApplications, one failure does not stop the others; the step fails at the end.
     $failed = 0
+    # An application that has its own step and is also chosen in the wizard or a profile runs once.
+    $installed = @(Get-RdtListVariable $Context.Variables 'InstalledApplications')
     foreach ($guid in $plan.Queue) {
-        if ((Install-RdtApplication -Guid $guid -Context $Context) -ne 0) { $failed++ }
+        if ($installed -contains $guid) {
+            Write-RdtLog -Message "install application: $guid is already installed, skipped" -Path $Context.LogPath
+        } elseif ((Install-RdtApplication -Guid $guid -Context $Context) -ne 0) { $failed++ } else { $installed += $guid }
     }
+    Set-RdtListVariable $Context.Variables 'InstalledApplications' $installed
     if ($failed) { return 1 }
     return 0
 }
@@ -122,7 +128,8 @@ function Install-RdtApplication {
     $cmdLine = $app.SelectSingleNode('CommandLine')?.InnerText
     $workDir = $app.SelectSingleNode('WorkingDirectory')?.InnerText
     if (-not $cmdLine) {
-        Write-RdtLog -Message "install application: no CommandLine for $appGuid" -Level WARN -Path $Context.LogPath
+        # A bundle (customer profile) only lists its applications.
+        Write-RdtLog -Message "install application: no CommandLine for $appGuid" -Level $(if ($app.SelectNodes('Dependency').Count) { 'INFO' } else { 'WARN' }) -Path $Context.LogPath
         return 0
     }
 

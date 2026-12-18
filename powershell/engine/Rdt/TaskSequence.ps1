@@ -294,6 +294,14 @@ function Invoke-RdtNativeStep {
                 $oem = Get-RdtOemCommands -Variables $Context.Variables -ImageFile $plan.ImageFile
                 if ($oem) { $exit = Invoke-RdtCommandPlan -Commands $oem -Context $Context -StepName 'Apply $OEM$' }
             }
+            $osDisk = [string](Get-RdtVariable $Context.Variables 'OSDisk')
+            # Only offline, into the Windows this step just wrote (the provisioner targets OSDisk), never the running system.
+            if ($exit -eq 0 -and (Get-RdtVariable $Context.Variables 'OSVersion') -eq 'WinPE' -and
+                $osDisk -match '^[A-Za-z]:' -and "$($osDisk.Substring(0, 2).ToUpperInvariant())\" -eq $plan.Destination) {
+                # The image replaced whatever a Configure step before it provisioned: do it for the new Windows.
+                $Context.Variables['AutopilotProfileDone'] = ''; $Context.Variables['ProvisioningPackageDone'] = ''
+                $null = Invoke-RdtAutopilotProvision -Context $Context
+            }
             [void](Invoke-RdtHook -Name Apply -Phase After -Variables $Context.Variables -ScriptRoot $hookRoot)
             return $exit
         }
@@ -411,6 +419,8 @@ function Write-RdtProgress {
         # Each phase's starter sets RDT_PROGRESS; a resumed context may still carry WinPE's path.
         $Context.ProgressPath = if ($env:RDT_PROGRESS) { $env:RDT_PROGRESS }
             elseif ($Context.LogPath) { Join-Path (Split-Path -Parent $Context.LogPath) 'RDTProgress.json' } else { '' }
+        # Skipped steps also count as completed: the saved variables keep them apart for the screen after a restart.
+        $skipped = @(([string]$Context.Variables['RDTSkippedSteps']).Split(' ', [StringSplitOptions]::RemoveEmptyEntries))
         if (-not $Context.ContainsKey('ProgressSteps')) {
             $steps = [System.Collections.Generic.List[object]]::new()
             $walk = {
@@ -422,13 +432,18 @@ function Write-RdtProgress {
                     if ($n.GetAttribute('disable') -eq 'true') { continue }  # never runs: not shown
                     if ($n.LocalName -eq 'group') { & $walk $n $k $n.GetAttribute('name') }
                     else { $steps.Add([ordered]@{ Key = $k; Name = $n.GetAttribute('name'); Group = $Group
-                            Status = if ($Context.Completed.Contains($k)) { 'done' } else { 'pending' } }) }
+                            Status = if ($k -in $skipped) { 'skipped' }
+                            elseif ($Context.Completed.Contains($k)) { 'done' } else { 'pending' } }) }
                 }
             }
             $doc = Import-RdtTaskSequence -Path $Context.TaskSequence
             & $walk $doc.DocumentElement '' ''
             $Context.ProgressSteps = $steps
             $Context.ProgressName = $doc.DocumentElement.GetAttribute('name')
+        }
+        # Only steps: a skipped group is evaluated again in the next phase (State Restore runs after WinPE).
+        if ($Status -eq 'skipped' -and $Key -notin $skipped -and ($Context.ProgressSteps | Where-Object { $_.Key -eq $Key })) {
+            $Context.Variables['RDTSkippedSteps'] = @($skipped + $Key) -join ' '
         }
         if (-not $Context.ProgressPath) { return }
         $current = -1

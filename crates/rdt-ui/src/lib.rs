@@ -8,6 +8,7 @@ pub mod inf;
 pub mod mcp;
 pub mod model;
 pub mod monitor;
+pub mod osimport;
 mod server;
 pub mod share;
 pub mod ts;
@@ -158,6 +159,7 @@ pub fn router(state: AppState) -> Router<()> {
             "/operating-systems/{guid}",
             axum::routing::delete(delete_operating_system),
         )
+        .route("/os-import", get(os_import_sources).post(os_import))
         .route("/winget", get(winget_info))
         .route("/winget/refresh", axum::routing::post(winget_refresh))
         .route("/winget/search", get(winget_search))
@@ -487,6 +489,7 @@ async fn winget_add(
             uninstall_key: String::new(),
             reboot: false,
             platforms: Vec::new(),
+            dependencies: None,
         })?);
     }
     Ok(Json(WingetAddResult { added, skipped }))
@@ -504,6 +507,49 @@ async fn create_operating_system(
 ) -> Result<Json<OperatingSystemDto>, ApiError> {
     let _write = state.writable().await?;
     Ok(Json(state.share.add_operating_system(&input)?))
+}
+
+#[derive(Deserialize)]
+struct OsImportInput {
+    iso: String,
+    folder: String,
+}
+
+async fn os_import_sources(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let dir = osimport::iso_dir(state.share.root());
+    Json(json!({ "dir": dir.display().to_string(), "isos": osimport::list_isos(&dir) }))
+}
+
+/// Copies the image out of an ISO and lists its editions; the caller then registers the ones it wants.
+async fn os_import(
+    State(state): State<AppState>,
+    Json(input): Json<OsImportInput>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    // No control file changes here, and the copy takes minutes: the write lock stays free.
+    state.check_writable()?;
+    let dir = osimport::iso_dir(state.share.root());
+    // Only a file the listing shows: no path from the request reaches the file system.
+    let iso = osimport::list_isos(&dir)
+        .into_iter()
+        .find(|i| i.name == input.iso)
+        .ok_or_else(|| {
+            ApiError::new(
+                StatusCode::NOT_FOUND,
+                format!("no ISO '{}' in {}", input.iso, dir.display()),
+            )
+        })?;
+    let folder = share::validate_component(&input.folder)?;
+    let dest = state.share.root().join(osimport::OS_FOLDER).join(&folder);
+    let iso_path = dir.join(&iso.name);
+    let (file, images) = tokio::task::spawn_blocking(move || osimport::import(&iso_path, &dest))
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    Ok(Json(json!({
+        "imageFile": format!("{}\\{folder}\\{name}", osimport::OS_FOLDER),
+        "images": images,
+    })))
 }
 
 async fn delete_operating_system(

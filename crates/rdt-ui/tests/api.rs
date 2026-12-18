@@ -116,6 +116,11 @@ async fn task_sequence_create_and_xml() {
         "imageIndex": "1"
     });
     let mut app = app(dir.path());
+    // A folder an ISO import is still writing is refused.
+    std::fs::write(wim.join(".rdt-importing"), []).unwrap();
+    let res = request(&mut app, json_request("POST", "/api/operating-systems", &os_input)).await;
+    assert_eq!(res.status(), 400, "an unfinished import cannot be registered");
+    std::fs::remove_file(wim.join(".rdt-importing")).unwrap();
     let res = request(&mut app, json_request("POST", "/api/operating-systems", &os_input)).await;
     assert_eq!(res.status(), 200);
     let os: serde_json::Value = json_body(res).await;
@@ -465,6 +470,110 @@ fn winget_install_extracts_index_from_msix() {
         rdt_ui::winget::info(dir.path()).unwrap().source_url,
         "test://source2.msix"
     );
+}
+
+#[tokio::test]
+async fn os_import_lists_isos_and_only_takes_listed_ones() {
+    // RDT_ISO_DIR on a developer machine points the server away from this test's folder.
+    if std::env::var_os("RDT_ISO_DIR").is_some() {
+        return;
+    }
+    let dir = temp_share();
+    std::fs::create_dir_all(dir.path().join("ISO")).unwrap();
+    std::fs::write(dir.path().join("ISO").join("Win11.iso"), b"not an iso").unwrap();
+    std::fs::write(dir.path().join("secret.iso"), b"outside the ISO folder").unwrap();
+    let mut app = app(dir.path());
+
+    let res = request(&mut app, empty_request("GET", "/api/os-import")).await;
+    let sources: serde_json::Value = json_body(res).await;
+    assert_eq!(sources["isos"][0]["name"], "Win11.iso");
+    assert_eq!(sources["isos"].as_array().unwrap().len(), 1);
+
+    let post = |iso: &str, folder: &str| {
+        json_request(
+            "POST",
+            "/api/os-import",
+            &serde_json::json!({"iso": iso, "folder": folder}),
+        )
+    };
+    let res = request(&mut app, post("..\\secret.iso", "W11")).await;
+    assert_eq!(res.status(), 404, "a path outside the ISO folder is not found");
+    let res = request(&mut app, post("Win11.iso", "..\\Control")).await;
+    assert_eq!(res.status(), 400, "the folder is one path component");
+    // Not a real ISO (or no 7-Zip on this machine): refused, and no half-made folder stays behind.
+    let res = request(&mut app, post("Win11.iso", "W11")).await;
+    assert_eq!(res.status(), 400);
+    assert!(!dir.path().join("Operating Systems").join("W11").exists());
+
+    // A folder that already holds something is never removed by a refused import.
+    let taken = dir.path().join("Operating Systems").join("Taken");
+    std::fs::create_dir_all(&taken).unwrap();
+    std::fs::write(taken.join("install.wim"), b"still being copied").unwrap();
+    let res = request(&mut app, post("Win11.iso", "Taken")).await;
+    assert_eq!(res.status(), 400);
+    assert!(taken.join("install.wim").exists());
+}
+
+#[tokio::test]
+async fn customer_profile_is_an_application_with_dependencies() {
+    let dir = temp_share();
+    std::fs::create_dir_all(dir.path().join("Control")).unwrap();
+    let mut app = app(dir.path());
+    let input = serde_json::json!({"name": "7-Zip", "commandLine": "7z.exe /S"});
+    let res = request(&mut app, json_request("POST", "/api/applications", &input)).await;
+    let created: serde_json::Value = json_body(res).await;
+    let member = created["guid"].as_str().unwrap().to_string();
+
+    let profile = serde_json::json!({"name": "Contoso office", "dependencies": [member, member]});
+    let res = request(&mut app, json_request("POST", "/api/applications", &profile)).await;
+    assert_eq!(res.status(), 200);
+    let created: serde_json::Value = json_body(res).await;
+    assert_eq!(
+        created["dependencies"],
+        serde_json::json!([member]),
+        "duplicates are dropped"
+    );
+    assert_eq!(created["folderExists"], false, "a profile has no payload folder");
+    let guid = created["guid"].as_str().unwrap().to_string();
+
+    let res = request(&mut app, empty_request("GET", "/api/applications")).await;
+    let listed: serde_json::Value = json_body(res).await;
+    assert_eq!(
+        listed[1]["dependencies"],
+        serde_json::json!([member]),
+        "read back from Applications.xml"
+    );
+
+    for bad in [serde_json::json!(["{unknown}"]), serde_json::json!([guid])] {
+        let input = serde_json::json!({"name": "Contoso office", "dependencies": bad});
+        let res = request(
+            &mut app,
+            json_request("PUT", &format!("/api/applications/{guid}"), &input),
+        )
+        .await;
+        assert_eq!(res.status(), 400, "unknown and self dependencies are refused");
+    }
+
+    // An update that does not mention the dependencies keeps them.
+    let renamed = serde_json::json!({"name": "Contoso office 2"});
+    let res = request(
+        &mut app,
+        json_request("PUT", &format!("/api/applications/{guid}"), &renamed),
+    )
+    .await;
+    let updated: serde_json::Value = json_body(res).await;
+    assert_eq!(updated["dependencies"], serde_json::json!([member]));
+
+    // A deleted application leaves no dangling member behind.
+    let res = request(
+        &mut app,
+        empty_request("DELETE", &format!("/api/applications/{member}")),
+    )
+    .await;
+    assert!(res.status().is_success());
+    let res = request(&mut app, empty_request("GET", "/api/applications")).await;
+    let listed: serde_json::Value = json_body(res).await;
+    assert_eq!(listed[0]["dependencies"], serde_json::json!([]));
 }
 
 #[tokio::test]

@@ -26,7 +26,7 @@ LABEL org.opencontainers.image.source="https://github.com/arumes31/rdt"
 
 # Install runtime dependencies
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates \
+    ca-certificates 7zip \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy binary from build stage

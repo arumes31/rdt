@@ -9,13 +9,14 @@ async function viewOperatingSystems() {
   setPage(
     'Operating Systems',
     `${systems.length} image(s) in Control\\OperatingSystems.xml`,
-    `<button class="btn btn-primary" data-action="os-new">Register image</button>`,
+    `<button class="btn" data-action="os-new">Register image</button>
+     <button class="btn btn-primary" data-action="os-import">Import from ISO</button>`,
   );
 
   if (!systems.length) {
     view.innerHTML = emptyState(
       'No operating systems registered',
-      'Register a WIM or VHD image that already exists in the share. The UI does not copy multi-gigabyte payloads.',
+      'Use Import from ISO (page header) to take the editions of a Windows setup ISO, or register a WIM or VHD image that already exists in the share.',
       '#/operating-systems',
       'Register image',
     );
@@ -38,6 +39,99 @@ async function viewOperatingSystems() {
       )
       .join('')}</tbody>
   </table></div></div>`;
+}
+
+// Import from ISO: the server copies sources\\install.wim|esd out of the ISO, then the editions to register are chosen.
+async function osImportForm() {
+  let sources;
+  try {
+    sources = await api('/api/os-import');
+  } catch (error) {
+    toast(error.message, 'error');
+    return;
+  }
+  // The operator may have opened another dialog while the list loaded: keep it.
+  if (!modalRoot.hidden) return;
+  const gb = (bytes) => (bytes / 1073741824).toFixed(1) + ' GB';
+  const folderOf = (name) => name.replace(/\.iso$/i, '').replace(/[<>:"/\\|?*]/g, '-').slice(0, 60);
+  openModal(
+    'Import operating system from ISO',
+    sources.isos.length
+      ? `<form id="os-import-form">
+      <div class="form-grid">
+        <div class="field span-2"><label for="os-iso">ISO file</label><select id="os-iso" name="iso">${sources.isos.map((iso) => `<option value="${escapeHtml(iso.name)}">${escapeHtml(iso.name)} (${gb(iso.size)})</option>`).join('')}</select><span class="hint">ISO files in ${escapeHtml(sources.dir)} on the server (RDT_ISO_DIR).</span></div>
+        <div class="field span-2"><label for="os-folder">Folder</label><input id="os-folder" name="folder" required value="${escapeHtml(folderOf(sources.isos[0].name))}"><span class="hint">New folder under Operating Systems\\ in the share.</span></div>
+      </div>
+      <div id="os-import-result"></div>
+      <div class="modal-foot" style="padding-left:0;padding-right:0;background:none;border:0">
+        <button class="btn" type="button" data-action="close-modal">Cancel</button>
+        <button class="btn btn-primary" type="submit" id="os-import-go">Import</button>
+      </div>
+    </form>`
+      : `<p>No ISO files in <span class="mono">${escapeHtml(sources.dir)}</span> on the server.</p>
+         <p class="hint">Copy a Windows setup ISO there, or start the server with RDT_ISO_DIR set to your ISO folder.</p>`,
+    true,
+  );
+  const form = $('#os-import-form');
+  if (!form) return;
+  form.iso.addEventListener('change', () => { form.folder.value = folderOf(form.iso.value); });
+  let imported = null;
+  form.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const go = $('#os-import-go');
+    go.disabled = true;
+    try {
+      if (!imported) {
+        go.textContent = 'Copying the image, this takes a few minutes…';
+        imported = await api('/api/os-import', { method: 'POST', body: { iso: form.iso.value, folder: form.folder.value.trim() } });
+        // The dialog was closed while the image was copied: the copy is in the share, a second import of the same folder lists it.
+        if (!document.body.contains(form)) return;
+        form.iso.disabled = form.folder.disabled = true;
+        $('#os-import-result').innerHTML = `<fieldset><legend>Editions to register</legend>${imported.images
+          .map((image) => {
+            const usable = image.platform !== 'arm64';
+            const label = [image.name, image.platform, image.version && `(${image.version})`].filter(Boolean).join(' ');
+            return `<label class="check"><input type="checkbox" name="edition" value="${image.index}" data-name="${escapeHtml(label)}" data-platform="${escapeHtml(image.platform || 'x64')}" data-image="${escapeHtml(image.name)}" ${usable ? '' : 'disabled'}><span>${escapeHtml(label)}${usable ? '' : ' (not supported)'}</span></label>`;
+          })
+          .join('')}</fieldset>`;
+        go.textContent = 'Register selected';
+        return;
+      }
+      const picked = $$('input[name="edition"]:checked', form);
+      if (!picked.length) {
+        toast('Select at least one edition', 'error');
+        return;
+      }
+      // Another ISO of the same build (a second language) gives the same edition names.
+      const taken = new Set((state.os || []).map((system) => system.name.toLowerCase()));
+      for (const edition of picked) {
+        let name = edition.dataset.name;
+        for (let n = 1; taken.has(name.toLowerCase()); n++) {
+          name = `${edition.dataset.name} - ${form.folder.value.trim()}${n > 1 ? ` (${n})` : ''}`;
+        }
+        await api('/api/operating-systems', {
+          method: 'POST',
+          body: { name, platform: edition.dataset.platform, imageFile: imported.imageFile, imageIndex: edition.value, imageName: edition.dataset.image, description: '' },
+        });
+        taken.add(name.toLowerCase());
+        edition.checked = false;
+        edition.disabled = true;
+      }
+      toast(`${picked.length} operating system(s) registered`);
+      // Closed meanwhile: whatever is open now is not this dialog; with none open the list still updates.
+      if (!document.body.contains(form)) {
+        if (modalRoot.hidden) render();
+        return;
+      }
+      closeModal();
+      render();
+    } catch (error) {
+      toast(error.message, 'error');
+      if (!imported) go.textContent = 'Import';
+    } finally {
+      go.disabled = false;
+    }
+  });
 }
 
 function osForm() {
