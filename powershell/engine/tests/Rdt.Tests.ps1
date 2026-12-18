@@ -344,6 +344,17 @@ GoodKey=1
     Assert-Equal 'PC-Surface' $sim.Variables['COMPUTERNAME'] 'set-variable step expanded value'
     $simProgress = Get-Content -LiteralPath (Join-Path $temp 'RDTProgress.json') -Raw | ConvertFrom-Json
     Assert-Equal 'skipped,done,done,running,pending' (@($simProgress.Steps.Status) -join ',') 'progress: step statuses across a simulated run'
+    $resumeDir = Join-Path $temp 'resume'; New-Item -ItemType Directory -Force -Path $resumeDir | Out-Null
+    $groupTs = Join-Path $resumeDir 'group.xml'
+    Write-TestFile $groupTs '<sequence version="3.00" name="G"><group name="State Restore"><step type="x" name="A"><action>a</action></step></group><step type="x" name="B"><action>b</action></step></sequence>'
+    $groupCtx = @{ Completed = [System.Collections.Generic.HashSet[string]]::new(); Variables = @{}; TaskSequence = $groupTs; LogPath = (Join-Path $resumeDir 'rdt.log'); Phase = 'StateRestore' }
+    & (Get-Module Rdt) { param($c) Write-RdtProgress -Context $c -Key '1' -Status skipped; Write-RdtProgress -Context $c -Key '2' -Status skipped } $groupCtx
+    Assert-Equal '2' $groupCtx.Variables['RDTSkippedSteps'] 'progress: a skipped group is not remembered, it runs in a later phase'
+    # After the restart: a new context from the saved state.
+    $resumeCtx = @{ Completed = [System.Collections.Generic.HashSet[string]]::new([string[]]@('2')); Variables = @{ RDTSkippedSteps = '2' }; TaskSequence = $groupTs; LogPath = (Join-Path $resumeDir 'rdt.log'); Phase = 'StateRestore' }
+    & (Get-Module Rdt) { param($c) Write-RdtProgress -Context $c -Key '1/1' -Status running } $resumeCtx
+    $resumeProgress = Get-Content -LiteralPath (Join-Path $resumeDir 'RDTProgress.json') -Raw | ConvertFrom-Json
+    Assert-Equal 'running,skipped' (@($resumeProgress.Steps.Status) -join ',') 'progress: after a restart a skipped step stays skipped and the group runs'
     Assert-Equal 'SkippedGroup' $simProgress.Steps[0].Group 'progress: step carries its group'
     Assert-Equal 3 $simProgress.Current 'progress: current index is the reboot step'
     Assert-Equal 'rebooting' $simProgress.State 'progress: reboot state'
@@ -2126,6 +2137,9 @@ exit $Code
     $tvars['WindowsUpdate'] = 'no'
     [void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ WindowsUpdate = $null } } $tvars $tpanes)
     Assert-Equal 'no' $tvars['WindowsUpdate'] 'a choice the form could not show keeps its rule value'
+    $tvars['Applications1'] = '{rule}'
+    [void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ Applications = $null } } $tvars $tpanes)
+    Assert-Equal 0 @(& $mod { param($v) Get-RdtListVariable $v 'Applications' } $tvars).Count 'unchecking every application clears the list, rule entries without zeros too'
     $wizShare = Join-Path $temp 'wizshare'; New-Item -ItemType Directory -Force -Path (Join-Path $wizShare 'Control\W11') | Out-Null
     Set-Content -LiteralPath (Join-Path $wizShare 'Control\TaskSequences.xml') -Value '<tss><ts guid="{t}" enable="True"><Name>Standard Client</Name><ID>W11</ID></ts></tss>'
     Set-Content -LiteralPath (Join-Path $wizShare 'Control\W11\ts.xml') -Value '<sequence><globalVarList><variable name="OSGUID" property="OSGUID">{os}</variable></globalVarList></sequence>'
@@ -2255,7 +2269,9 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     $wuOff = @{ WindowsUpdate = 'NO' }
     Assert-True ((& $wuRun $wuOff @{ Search = { throw 'must not search' } }) -eq 0 -and -not $wuOff['WindowsUpdateRound']) 'WindowsUpdate=NO turns the step off'
     Assert-Equal 0 (& $wuRun @{ WindowsUpdateRound = '8' } @{ RebootPending = { throw 'must not run' } }) 'after 8 rounds the sequence goes on'
-    Assert-Equal 1 (& $wuRun @{} @{ RebootPending = { $false }; Search = { , @(1) }; Install = { @{ ResultCode = 4; RebootRequired = $false; Stage = 'download' } } }) 'a failed download fails the step'
+    $wuFail = @{ WindowsUpdateRound = '7' }
+    Assert-Equal 1 (& $wuRun $wuFail @{ RebootPending = { $false }; Search = { , @(1) }; Install = { @{ ResultCode = 4; RebootRequired = $false; Stage = 'download' } } }) 'a failed download fails the step'
+    Assert-True (-not $wuFail['WindowsUpdateRound']) 'a failed step ends its rounds, so a later update step searches again'
     $wuBad = @{}
     Assert-Equal 0 (& $wuRun $wuBad @{ RebootPending = { $false }; Search = { , @(1) }; Install = { @{ ResultCode = 4; RebootRequired = $false; Stage = 'install' } } }) 'an update that cannot be installed does not fail the deployment'
     Assert-True (-not $wuBad['WindowsUpdateRound'] -and -not $wuBad['SMSTSRetryRequested']) 'it ends the rounds, so a later update step starts at one'
@@ -2274,7 +2290,10 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     }
     $cleanupErrors = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($cleanup, [ref]$null, [ref]$cleanupErrors)
     Assert-Equal 0 @($cleanupErrors).Count 'the cleanup script parses'
-    Assert-True ((& $mod { Get-RdtCleanupScript -TargetRoot 'C:' }) -notmatch 'LTIBootstrap') 'before the first sign-in LTIBootstrap.vbs stays (it removes itself)'
+    $early = & $mod { Get-RdtCleanupScript -TargetRoot 'C:' }
+    Assert-True ($early -notmatch "Remove-Item -LiteralPath [^\n]*'C:\\LTIBootstrap\.vbs'") 'before the first sign-in LTIBootstrap.vbs stays (it removes itself)'
+    Assert-Contains $early "if (-not (Test-Path -LiteralPath 'C:\LTIBootstrap.vbs')) { Remove-Item -LiteralPath 'C:\Windows\Panther\Unattend.xml'" 'the answer file goes once LTIBootstrap.vbs has removed itself'
+    Assert-Contains $early "if (Test-Path -LiteralPath 'C:\LTIBootstrap.vbs' -ErrorAction Stop) { exit 0 }" 'until then the task stays for the next start'
     Assert-True (& $mod { Test-RdtSecureBootCa -Issuer 'CN=Windows UEFI CA 2023, O=Microsoft Corporation, C=US' -Ca '2023' }) 'CA 2023 signer accepted'
     Assert-True (-not (& $mod { Test-RdtSecureBootCa -Issuer 'CN=Microsoft Windows Production PCA 2011, O=Microsoft Corporation' -Ca '2023' })) 'PCA 2011 signer rejected for SecureBootCA=2023'
     $cim = & $mod { ConvertTo-RdtCimProperties @{ DeploymentTimestamp = '20261216014007.000000+000'; DeploymentMethod = 'MEDIA' } }

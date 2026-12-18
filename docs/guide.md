@@ -316,7 +316,9 @@ option, which is on by default for new sequences.
 
 Nothing from the deployment. When the task sequence has finished, the engine removes `MININT`, the secrets and
 the automatic sign-in, and a one-time task then deletes the `RDT` folder (engine, PowerShell, state),
-`SetupComplete.cmd`, `LTIBootstrap.vbs` and the RDT scheduled tasks, and finally itself. The logs go too; set
+`SetupComplete.cmd`, `LTIBootstrap.vbs`, Setup's copy of the answer file and the RDT scheduled tasks, and finally itself. A PC
+that finishes before anyone has signed in keeps the answer file (no secrets left in it) and the task until the next
+start after the first sign-in. The logs go too; set
 `KeepDeploymentLogs=YES` to keep them in `%WINDIR%\Temp\DeploymentLogs`. A failed deployment retains diagnostics and removes the state key.
 At completion, cleanup verifies scheduled tasks and files. If artifacts remain, it reports a warning
 on the Windows console and in the Application log (RDT event 125) and retries at startup.

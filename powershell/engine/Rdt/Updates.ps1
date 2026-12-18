@@ -247,7 +247,7 @@ function Invoke-RdtWindowsUpdate {
                 return & $giveUp "$($eligible.Count) update(s) could not be installed (result code $($r.ResultCode)), going on without them"
             } elseif ($r.ResultCode -notin 2, 3) {
                 & $log "$($r.Stage) failed with result code $($r.ResultCode)" 'ERROR'
-                return 1
+                $v['WindowsUpdateRound'] = ''; return 1
             } elseif ($r.ResultCode -eq 3) {
                 & $log 'some updates failed; they are tried again in the next round' 'WARN'
             }
@@ -255,6 +255,8 @@ function Invoke-RdtWindowsUpdate {
         }
     } catch {
         & $log "$_" 'ERROR'
+        # A failed step ends its rounds too: a later update step (continueOnError) starts at one.
+        $v['WindowsUpdateRound'] = ''
         return 1
     }
 }

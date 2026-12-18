@@ -34,6 +34,13 @@ impl Share {
                 "image '{image_file}' does not exist in the share"
             )));
         }
+        // An ISO import still copying (or abandoned mid-copy) has no complete image yet.
+        if image_path
+            .parent()
+            .is_some_and(|d| d.join(crate::osimport::IMPORTING).exists())
+        {
+            return Err(Error::Invalid(format!("image '{image_file}' is still being imported")));
+        }
         let index = if input.image_index.trim().is_empty() {
             "1".to_string()
         } else {

@@ -116,6 +116,11 @@ async fn task_sequence_create_and_xml() {
         "imageIndex": "1"
     });
     let mut app = app(dir.path());
+    // A folder an ISO import is still writing is refused.
+    std::fs::write(wim.join(".rdt-importing"), []).unwrap();
+    let res = request(&mut app, json_request("POST", "/api/operating-systems", &os_input)).await;
+    assert_eq!(res.status(), 400, "an unfinished import cannot be registered");
+    std::fs::remove_file(wim.join(".rdt-importing")).unwrap();
     let res = request(&mut app, json_request("POST", "/api/operating-systems", &os_input)).await;
     assert_eq!(res.status(), 200);
     let os: serde_json::Value = json_body(res).await;

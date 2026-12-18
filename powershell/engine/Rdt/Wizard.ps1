@@ -339,8 +339,10 @@ function Set-RdtWizardAnswers {
         })
     if ($problems) { return $problems }
     foreach ($f in $fields) {
-        if (-not $Answers.ContainsKey($f.Name) -or $null -eq $Answers[$f.Name]) { continue }
-        if ($f.Multi) { Set-RdtListVariable -Variables $Variables -Name $f.Name -Values @($Answers[$f.Name]); continue }
+        if (-not $Answers.ContainsKey($f.Name)) { continue }
+        # A checklist with nothing checked reads as $null: that clears the list.
+        if ($f.Multi) { Set-RdtListVariable -Variables $Variables -Name $f.Name -Values @($Answers[$f.Name] | Where-Object { $_ }); continue }
+        if ($null -eq $Answers[$f.Name]) { continue }
         $a = ([string]$Answers[$f.Name]).Trim()
         if ($f.Name -eq 'OSDTargetDiskIndex' -and $a) {
             $choice = $f.Choices | Where-Object Value -EQ $a | Select-Object -First 1

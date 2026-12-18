@@ -50,6 +50,8 @@ async function osImportForm() {
     toast(error.message, 'error');
     return;
   }
+  // The operator may have opened another dialog while the list loaded: keep it.
+  if (!modalRoot.hidden) return;
   const gb = (bytes) => (bytes / 1073741824).toFixed(1) + ' GB';
   const folderOf = (name) => name.replace(/\.iso$/i, '').replace(/[<>:"/\\|?*]/g, '-').slice(0, 60);
   openModal(
@@ -133,8 +135,11 @@ async function osImportForm() {
         edition.disabled = true;
       }
       toast(`${picked.length} operating system(s) registered`);
-      // Closed meanwhile: whatever is open now is not this dialog.
-      if (!document.body.contains(form)) return;
+      // Closed meanwhile: whatever is open now is not this dialog; with none open the list still updates.
+      if (!document.body.contains(form)) {
+        if (modalRoot.hidden) render();
+        return;
+      }
       closeModal();
       render();
     } catch (error) {

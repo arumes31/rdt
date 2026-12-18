@@ -634,6 +634,8 @@ function Get-RdtCleanupScript {
         engine and its pwsh run from <root>\RDT and cannot delete themselves.
         -RemoveBootstrap also deletes LTIBootstrap.vbs: only safe once the
         answer file's first-logon command has run (a user has signed in).
+        Setup's copies of the answer file go once LTIBootstrap.vbs is gone;
+        before the first sign-in the task stays for the next start.
     #>
     param([Parameter(Mandatory)][string]$TargetRoot, [switch]$RemoveBootstrap)
     $root = $TargetRoot.TrimEnd('\')
@@ -646,6 +648,7 @@ foreach (`$try in 1..12) {
     Start-Sleep -Seconds 5
 }
 Remove-Item -LiteralPath $(($files | ForEach-Object { "'$_'" }) -join ', ') -Force
+if (-not (Test-Path -LiteralPath '$root\LTIBootstrap.vbs')) { Remove-Item -LiteralPath '$root\Windows\Panther\Unattend.xml', '$root\Windows\Panther\unattend\unattend.xml' -Force }
 Unregister-ScheduledTask -TaskName 'RDT Deployment Progress' -Confirm:`$false
 Unregister-ScheduledTask -TaskPath '\RDT\' -TaskName 'Resume' -Confirm:`$false
 `$service = New-Object -ComObject Schedule.Service; `$service.Connect()
@@ -661,6 +664,8 @@ try {
     foreach (`$file in @($(($files | ForEach-Object { "'$_'" }) -join ', '))) {
         if (Test-Path -LiteralPath `$file -ErrorAction Stop) { throw "File remains: `$file" }
     }
+    # Before the first sign-in LTIBootstrap.vbs and the answer file wait for it: the task stays for the next start.
+    if (Test-Path -LiteralPath '$root\LTIBootstrap.vbs' -ErrorAction Stop) { exit 0 }
     Unregister-ScheduledTask -TaskPath '\' -TaskName 'RDT Cleanup' -Confirm:`$false -ErrorAction Stop
 } catch {
     `$warning = "RDT cleanup incomplete. `$(`$_.Exception.Message) Check Task Scheduler before handover."
@@ -718,8 +723,12 @@ function Complete-RdtDeployment {
     Set-ItemProperty -Path $winlogon -Name AutoAdminLogon -Value '0' -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path $winlogon -Name DefaultPassword, AutoLogonCount -ErrorAction SilentlyContinue
     # Finishing during setup beats the answer file's first-logon LTIBootstrap.vbs: leave one that only removes itself.
-    Set-Content -LiteralPath "$($TargetRoot.TrimEnd('\'))\LTIBootstrap.vbs" -Encoding ascii `
-        -Value 'CreateObject("Scripting.FileSystemObject").DeleteFile WScript.ScriptFullName' -ErrorAction SilentlyContinue
+    # An answer file without that command (Autopilot) never runs it: then it goes now, so the cleanup can finish.
+    $bootstrap = "$($TargetRoot.TrimEnd('\'))\LTIBootstrap.vbs"
+    $unattend = "$($TargetRoot.TrimEnd('\'))\Windows\Panther\Unattend.xml"
+    if ((Test-Path -LiteralPath $unattend) -and (Select-String -LiteralPath $unattend -Pattern '<(\w+:)?CommandLine>[^<]*LTIBootstrap' -Quiet)) {
+        Set-Content -LiteralPath $bootstrap -Encoding ascii -Value 'CreateObject("Scripting.FileSystemObject").DeleteFile WScript.ScriptFullName' -ErrorAction SilentlyContinue
+    } else { Remove-Item -LiteralPath $bootstrap -Force -ErrorAction SilentlyContinue }
     $finish = Get-RdtFinishCommand -FinishAction ([string](Get-RdtVariable $Variables 'FinishAction'))
     Register-RdtCleanup -TargetRoot $TargetRoot
     if ($finish) { & shutdown.exe @finish }

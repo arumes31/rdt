@@ -158,7 +158,7 @@ pub fn list_isos(dir: &Path) -> Vec<Iso> {
 }
 
 /// Present while an import copies into its folder.
-const IMPORTING: &str = ".rdt-importing";
+pub const IMPORTING: &str = ".rdt-importing";
 
 fn image_in(dir: &Path) -> Result<PathBuf, String> {
     let found = |wanted: &str| {
