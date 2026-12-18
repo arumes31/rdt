@@ -27,6 +27,42 @@ function Get-RdtProgressStatusStyle {
     }
 }
 
+function Get-RdtProgressEstimate {
+    <#
+        Overall share and time left of the visible steps. Steps weigh what they
+        usually take: the image and Windows Update most, each application a little.
+        No time is guessed before 90 active seconds and 5 percent.
+    #>
+    param([object[]]$Steps, [double]$ActiveSeconds, [string]$State)
+    $weight = { param($s)
+        $items = @($s.PSObject.Properties['Items']?.Value | Where-Object { $_ })
+        switch ([string]$s.PSObject.Properties['Kind']?.Value) {
+            'apply' { 30 } 'windowsupdate' { 20 } 'capture' { 20 } 'drivers' { 6 } 'userstate-capture' { 6 } 'userstate-restore' { 6 } 'patches' { 4 }
+            'application' { [Math]::Max(4, 2 * $items.Count) } default { 1 }
+        } }
+    $total = 0.0; $finished = 0.0
+    foreach ($s in $Steps) {
+        $w = & $weight $s
+        $total += $w
+        if ($s.Status -in 'done', 'failed') { $finished += $w }
+        elseif ($s.Status -eq 'running') {
+            # A running step counts its finished substeps; without any it counts as half begun.
+            $items = @($s.PSObject.Properties['Items']?.Value | Where-Object { $_ })
+            $part = if ($items.Count) { @($items | Where-Object { $_.Status -in 'done', 'failed' }).Count / $items.Count } else { .1 }
+            $finished += $w * $part
+        }
+    }
+    $percent = if ($State -eq 'succeeded') { 100 } elseif ($total) { [Math]::Min(99, [int][Math]::Floor(100 * $finished / $total)) } else { 0 }
+    $left = if ($State -eq 'succeeded') { '' }
+    elseif ($State -eq 'failed') { 'Stopped' }
+    elseif ($ActiveSeconds -lt 90 -or $percent -lt 5) { 'Estimating time left' }
+    else {
+        $minutes = [Math]::Ceiling($ActiveSeconds * (100 - $percent) / $percent / 60)
+        if ($minutes -le 1) { 'About a minute left' } else { "About $minutes min left" }
+    }
+    [pscustomobject]@{ Percent = $percent; TimeLeft = $left }
+}
+
 function ConvertTo-RdtProgressView {
     <# Screen model from the progress JSON: rows, header texts, percent. #>
     param([Parameter(Mandatory)]$Data)
@@ -37,12 +73,13 @@ function ConvertTo-RdtProgressView {
     $rows = foreach ($s in $steps) {
         $style = Get-RdtProgressStatusStyle -Status $s.Status
         [pscustomobject]@{ Name = $s.Name; Group = $s.Group; Status = $s.Status
-            Glyph = $style.Glyph; Color = $style.Color; Bold = $style.Bold }
+            Glyph = $style.Glyph; Color = $style.Color; Bold = $style.Bold; Items = @($s.PSObject.Properties['Items']?.Value | Where-Object { $_ }) }
     }
     $finished = @($steps | Where-Object { $_.Status -in 'done', 'failed' }).Count
     $current = if ($runningStep) { [array]::IndexOf($steps, $runningStep) } else { -1 }
     # A successful run can end on a hidden step, leaving no selected visible row.
     $position = if ($Data.State -eq 'succeeded') { $steps.Count } else { [Math]::Max(1, $current + 1) }
+    $estimate = Get-RdtProgressEstimate -Steps $steps -ActiveSeconds ([double]$Data.PSObject.Properties['ActiveSeconds']?.Value) -State $Data.State
     $phase = switch ($Data.Phase) { 'WinPE' { 'WinPE' } 'FullOS' { 'Windows setup / State Restore' } default { [string]$Data.Phase } }
     $title = switch ($Data.State) {
         'failed' { 'Deployment failed' } 'succeeded' { 'Deployment complete' }
@@ -59,10 +96,35 @@ function ConvertTo-RdtProgressView {
         Current  = if ($current -ge 0 -and $current -lt $steps.Count) { $steps[$current].Name } else { [string]$Data.Message }
         Index    = $current
         Counter  = if (-not $steps.Count) { '' } else { 'Step {0} of {1}' -f $position, $steps.Count }
-        Percent  = if ($steps.Count) { [int](100 * $finished / $steps.Count) } else { 0 }
+        Percent  = $estimate.Percent
+        TimeLeft = $estimate.TimeLeft
+        Done     = $finished
+        Total    = $steps.Count
+        ComputerName = [string]$Data.ComputerName
         Failed   = $Data.State -eq 'failed'
         Error    = if ($Data.State -eq 'failed') { "$($Data.Message)`nLog: $($Data.LogPath)" } else { '' }
         Rows     = @($rows)
+    }
+}
+
+function Get-RdtProgressDisplayRows {
+    <# Checklist rows: every step, and below a started applications step the six applications around the running one. #>
+    param([object[]]$Rows, [int]$Visible = 6)
+    foreach ($r in $Rows) {
+        $items = @($r.Items | Where-Object { $_ })
+        $finished = @($items | Where-Object { $_.Status -in 'done', 'failed' }).Count
+        $note = if ($items.Count -and $r.Status -eq 'running') { "$finished of $($items.Count) done" }
+        elseif ($items.Count -and $r.Status -eq 'done') { "$($items.Count) apps" } else { [string]$r.Group }
+        [pscustomobject]@{ Name = $r.Name; Status = $r.Status; Note = $note; Sub = $false }
+        if (-not $items.Count -or $r.Status -notin 'running', 'done', 'failed') { continue }
+        $now = $items.Count - 1
+        for ($i = 0; $i -lt $items.Count; $i++) { if ($items[$i].Status -in 'running', 'pending') { $now = $i; break } }
+        $first = [Math]::Max(0, [Math]::Min($now - 1, $items.Count - $Visible))
+        for ($i = $first; $i -lt [Math]::Min($items.Count, $first + $Visible); $i++) {
+            $status = [string]$items[$i].Status
+            [pscustomobject]@{ Name = "$($i + 1). $($items[$i].Name)"; Status = $status; Sub = $true
+                Note = switch ($status) { 'done' { 'Installed' } 'running' { 'Installing' } 'failed' { 'Failed' } default { 'Waiting' } } }
+        }
     }
 }
 
@@ -77,59 +139,107 @@ Add-Type -Namespace '' -Name RdtForeground -MemberDefinition @'
 [System.Windows.Forms.Application]::EnableVisualStyles()
 [void][System.Windows.Forms.Application]::SetHighDpiMode('PerMonitorV2')
 $c = { param($hex) [System.Drawing.ColorTranslator]::FromHtml($hex) }
-$bg = & $c '#1B1B1F'; $fg = & $c '#F3F3F3'; $accent = & $c '#4CC2FF'
-$font = { param($size, $style = 'Regular') [System.Drawing.Font]::new('Segoe UI', $size, [System.Drawing.FontStyle]$style) }
+$bg = & $c '#1C1C20'; $paper = & $c '#26272C'; $fg = & $c '#FFFFFF'; $muted = & $c '#9A9CA5'; $accent = & $c '#4CB8FF'; $red = & $c '#FF6B6B'
+# Sizes are pixels of a 1080-line screen, scaled to the window: WinPE often runs at 1024 x 768.
+$script:k = 1.0
+$font = { param($px, $style = 'Regular') [System.Drawing.Font]::new('Segoe UI', [float]([Math]::Max(8, $px * $script:k)), [System.Drawing.FontStyle]$style, [System.Drawing.GraphicsUnit]::Pixel) }
+$text = { param($g, $s, $f, $color, $x, $y, $flags = 'NoPadding')
+    [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$s, $f, [System.Drawing.Point]::new([int]$x, [int]$y), $color, [System.Windows.Forms.TextFormatFlags]$flags) }
+$brush = { param($color) [System.Drawing.SolidBrush]::new($color) }
 
 $form = [System.Windows.Forms.Form]@{ Text = 'RDT deployment'; BackColor = $bg; ForeColor = $fg
     FormBorderStyle = 'None'; WindowState = 'Maximized'; TopMost = $true; StartPosition = 'CenterScreen' }
-
-$header = [System.Windows.Forms.Panel]@{ Dock = 'Top'; Height = 190; Padding = '48,28,48,12' }
-$title = [System.Windows.Forms.Label]@{ Dock = 'Top'; Height = 56; Font = (& $font 26 'Bold'); Text = 'Deploying Windows' }
-$sub = [System.Windows.Forms.Label]@{ Dock = 'Top'; Height = 30; Font = (& $font 11); ForeColor = (& $c '#B0B0B0') }
-$currentLbl = [System.Windows.Forms.Label]@{ Dock = 'Top'; Height = 36; Font = (& $font 14 'Bold'); ForeColor = $accent; AutoEllipsis = $true }
-$barRow = [System.Windows.Forms.Panel]@{ Dock = 'Top'; Height = 28 }
-$counter = [System.Windows.Forms.Label]@{ Dock = 'Right'; Width = 160; Font = (& $font 10); TextAlign = 'MiddleRight' }
-$bar = [System.Windows.Forms.Panel]@{ Dock = 'Fill' }
-$script:percent = 0
-$bar.Add_Paint({
-        param($s, $e)
-        $y = [int]($s.Height / 2) - 3
-        $e.Graphics.FillRectangle([System.Drawing.SolidBrush]::new((& $c '#3A3A40')), 0, $y, $s.Width - 16, 6)
-        $e.Graphics.FillRectangle([System.Drawing.SolidBrush]::new($script:barColor), 0, $y, [int](($s.Width - 16) * $script:percent / 100), 6)
-    })
-$script:barColor = $accent
-$barRow.Controls.AddRange(@($bar, $counter))
-# Dock order: last added docks first.
-$header.Controls.AddRange(@($barRow, $currentLbl, $sub, $title))
-
+$left = [System.Windows.Forms.PictureBox]@{ Dock = 'Left'; BackColor = $paper }
+$right = [System.Windows.Forms.PictureBox]@{ Dock = 'Fill'; BackColor = $bg }
 $errorBox = [System.Windows.Forms.Label]@{ Dock = 'Bottom'; Height = 110; Visible = $false; Padding = '48,16,48,16'
-    BackColor = (& $c '#5A1D1D'); ForeColor = $fg; Font = (& $font 12) }
+    BackColor = (& $c '#5A1D1D'); ForeColor = $fg; Font = [System.Drawing.Font]::new('Segoe UI', 12) }
+$form.Controls.AddRange(@($right, $errorBox, $left))
+$form.Add_Resize({
+        $script:k = [Math]::Max(.6, [Math]::Min(1.4, $form.ClientSize.Height / 1080))
+        $left.Width = [int][Math]::Max(300, $form.ClientSize.Width * .27)
+        $left.Invalidate(); $right.Invalidate() })
+$script:view = $null
 
-$list = [System.Windows.Forms.ListBox]@{ Dock = 'Fill'; DrawMode = 'OwnerDrawFixed'; ItemHeight = 34; BorderStyle = 'None'
-    BackColor = (& $c '#232328'); ForeColor = $fg; IntegralHeight = $false; SelectionMode = 'None' }
-$listHost = [System.Windows.Forms.Panel]@{ Dock = 'Fill'; Padding = '48,8,48,24' }
-$listHost.Controls.Add($list)
-$script:rows = @()
-$list.Add_DrawItem({
+# Left: the overall progress (percent, current step, segments, step counter, time left).
+$left.Add_Paint({
         param($s, $e)
-        if ($e.Index -lt 0 -or $e.Index -ge $script:rows.Count) { return }
-        $r = $script:rows[$e.Index]
-        $g = $e.Graphics
-        $rowBg = if ($r.Status -eq 'running') { & $c '#2E3A46' } else { $s.BackColor }
-        $g.FillRectangle([System.Drawing.SolidBrush]::new($rowBg), $e.Bounds)
-        $col = & $c $r.Color
-        $style = if ($r.Bold) { 'Bold' } else { 'Regular' }
-        $y = $e.Bounds.Y + 6
-        [System.Windows.Forms.TextRenderer]::DrawText($g, $r.Glyph, (& $font 12 'Bold'), [System.Drawing.Point]::new($e.Bounds.X + 14, $y), $col)
-        $nameCol = if ($r.Status -in 'pending', 'skipped') { $col } else { $fg }
-        [System.Windows.Forms.TextRenderer]::DrawText($g, $r.Name, (& $font 12 $style), [System.Drawing.Point]::new($e.Bounds.X + 52, $y), $nameCol)
-        if ($r.Group) {
-            $gw = [System.Windows.Forms.TextRenderer]::MeasureText($r.Group, (& $font 10)).Width
-            [System.Windows.Forms.TextRenderer]::DrawText($g, $r.Group, (& $font 10), [System.Drawing.Point]::new($e.Bounds.Right - $gw - 16, $y + 3), (& $c '#808080'))
+        $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'; $k = $script:k; $v = $script:view
+        $x = [int](56 * $k); $w = $s.Width - 2 * $x
+        foreach ($i in 0..3) { $g.FillRectangle((& $brush $accent), $x + ($i % 2) * 16 * $k, 72 * $k + [Math]::Floor($i / 2) * 16 * $k, 14 * $k, 14 * $k) }
+        & $text $g 'RDT Setup' (& $font 26 'Bold') $fg ($x + 46 * $k) (68 * $k)
+        if (-not $v) { return }
+        $color = if ($v.Failed) { $red } else { $accent }
+        & $text $g 'WINDOWS SETUP' (& $font 17 'Bold') $muted $x (230 * $k)
+        $big = & $font $(if ($v.Percent -ge 100) { 124 } else { 150 }) 'Bold'
+        & $text $g "$($v.Percent)%" $big $color ($x - 6 * $k) (262 * $k)
+        $current = if ($v.Failed) { $v.Title } elseif ($v.Percent -ge 100) { 'All set' } else { $v.Current }
+        [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$current, (& $font 32 'Bold'), [System.Drawing.Rectangle]::new($x, [int](464 * $k), $w, [int](84 * $k)), $fg, [System.Windows.Forms.TextFormatFlags]'WordBreak, EndEllipsis, NoPadding')
+        # One segment per visible step while they fit, otherwise one bar.
+        $y = [int](560 * $k); $h = [Math]::Max(4, [int](10 * $k))
+        if ($v.Total -gt 0 -and $v.Total -le 24) {
+            $gap = 8 * $k; $seg = ($w - ($v.Total - 1) * $gap) / $v.Total
+            for ($i = 0; $i -lt $v.Total; $i++) {
+                $fill = if ($i -lt $v.Done) { $color } elseif ($i -eq $v.Done -and -not $v.Failed) { [System.Drawing.Color]::FromArgb(115, $color) } else { [System.Drawing.Color]::FromArgb(36, $fg) }
+                $g.FillRectangle((& $brush $fill), $x + $i * ($seg + $gap), $y, $seg, $h)
+            }
+        } else {
+            $g.FillRectangle((& $brush ([System.Drawing.Color]::FromArgb(36, $fg))), $x, $y, $w, $h)
+            $g.FillRectangle((& $brush $color), $x, $y, [int]($w * $v.Percent / 100), $h)
+        }
+        & $text $g $v.Counter (& $font 24) $muted $x (600 * $k)
+        & $text $g $v.TimeLeft (& $font 24 'Bold') $fg $x (640 * $k)
+        & $text $g 'Keep the PC powered on.' (& $font 21) $muted $x (720 * $k)
+        & $text $g $v.ComputerName (& $font 21) $muted $x ($s.Height - 90 * $k)
+    })
+
+# Right: the checklist; the running applications step opens into its applications.
+$right.Add_Paint({
+        param($s, $e)
+        $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'; $k = $script:k; $v = $script:view
+        if (-not $v) { return }
+        $x = [int](80 * $k); $w = $s.Width - $x - [int](96 * $k)
+        & $text $g 'Installation steps' (& $font 32 'Bold') $fg $x (72 * $k)
+        $done = "$($v.Done) of $($v.Total) done"
+        $dw = [System.Windows.Forms.TextRenderer]::MeasureText($done, (& $font 24)).Width
+        & $text $g $done (& $font 24) $muted ($x + $w - $dw) (78 * $k)
+        & $text $g $v.Subtitle (& $font 19) $muted $x (124 * $k)
+        $rows = @(Get-RdtProgressDisplayRows -Rows $v.Rows)
+        $top = [int](180 * $k); $rh = [int](56 * $k); $sh = [int](36 * $k)
+        # Keep the running row in view.
+        $at = 0; $y = 0; foreach ($r in $rows) { if ($r.Status -eq 'running' -and -not $r.Sub) { $at = $y }; $y += $(if ($r.Sub) { $sh } else { $rh }) }
+        $y = $top - [Math]::Max(0, [Math]::Min($at - ($s.Height - $top) / 3, $y - ($s.Height - $top - $rh)))
+        foreach ($r in $rows) {
+            $h = if ($r.Sub) { $sh } else { $rh }
+            if ($y + $h -ge $top - $rh -and $y -lt $s.Height) {
+                $style = Get-RdtProgressStatusStyle -Status $r.Status
+                $color = & $c $style.Color
+                if ($r.Sub) {
+                    $sx = $x + 64 * $k
+                    $g.DrawLine([System.Drawing.Pen]::new([System.Drawing.Color]::FromArgb(80, $muted), 2), $sx - 30 * $k, $y + $h / 2, $sx - 8 * $k, $y + $h / 2)
+                    & $text $g $style.Glyph (& $font 17 'Bold') $color $sx ($y + 8 * $k)
+                    & $text $g $r.Name (& $font 20 $(if ($r.Status -eq 'running') { 'Bold' } else { 'Regular' })) $(if ($r.Status -eq 'pending') { $muted } else { $fg }) ($sx + 34 * $k) ($y + 6 * $k)
+                    $tw = [System.Windows.Forms.TextRenderer]::MeasureText($r.Note, (& $font 18)).Width
+                    & $text $g $r.Note (& $font 18) $color ($x + $w - $tw - 24 * $k) ($y + 8 * $k)
+                } else {
+                    if ($r.Status -eq 'running') {
+                        $g.FillRectangle((& $brush ([System.Drawing.Color]::FromArgb(36, $accent))), $x, $y + 2, $w, $h - 4)
+                        $g.DrawRectangle([System.Drawing.Pen]::new($accent, [Math]::Max(1, 2 * $k)), $x, $y + 2, $w, $h - 4)
+                    }
+                    & $text $g $style.Glyph (& $font 24 'Bold') $color ($x + 28 * $k) ($y + 13 * $k)
+                    & $text $g $r.Name (& $font 27 $(if ($r.Status -eq 'pending') { 'Regular' } else { 'Bold' })) $(if ($r.Status -in 'pending', 'skipped') { $muted } else { $fg }) ($x + 74 * $k) ($y + 11 * $k)
+                    if ($r.Note) {
+                        $tw = [System.Windows.Forms.TextRenderer]::MeasureText($r.Note, (& $font 21)).Width
+                        & $text $g $r.Note (& $font 21) $(if ($r.Status -eq 'running') { $accent } else { $muted }) ($x + $w - $tw - 24 * $k) ($y + 17 * $k)
+                    }
+                }
+            }
+            $y += $h
         }
     })
-
-$form.Controls.AddRange(@($listHost, $errorBox, $header))
+foreach ($box in $left, $right) {
+    # PictureBox paints double-buffered; a resize must repaint the whole surface.
+    $box.GetType().GetProperty('ResizeRedraw', [Reflection.BindingFlags]'NonPublic, Instance').SetValue($box, $true)
+}
 
 $script:stamp = $null
 $timer = [System.Windows.Forms.Timer]@{ Interval = 500 }
@@ -164,22 +274,13 @@ $timer.Add_Tick({
             if ($d -and ($d.Close -or ($engineGone -and $d.State -ne 'failed'))) { $form.Close(); return }
             if (-not $data) { return }
             $v = ConvertTo-RdtProgressView -Data $data
-            $title.Text = $v.Title; $sub.Text = $v.Subtitle; $currentLbl.Text = $v.Current
-            $counter.Text = $v.Counter; $script:percent = $v.Percent
-            $script:barColor = if ($v.Failed) { & $c '#FF6B6B' } else { $accent }
-            $currentLbl.ForeColor = $script:barColor
+            # The share never shrinks on screen when a later phase counts its steps anew.
+            if ($script:view -and -not $v.Failed -and $v.Percent -lt $script:view.Percent) { $v.Percent = $script:view.Percent }
+            $script:view = $v
             $errorBox.Text = $v.Error; $errorBox.Visible = $v.Failed
             # On failure the technician needs the console and the failure prompt.
             if ($v.Failed) { $form.TopMost = $false }
-            $script:rows = $v.Rows
-            $list.BeginUpdate()
-            if ($list.Items.Count -ne $v.Rows.Count) { $list.Items.Clear(); foreach ($r in $v.Rows) { [void]$list.Items.Add($r.Name) } }
-            $list.EndUpdate()
-            if ($v.Index -ge 0) {
-                $visible = [int]($list.ClientSize.Height / $list.ItemHeight)
-                $list.TopIndex = [Math]::Max(0, $v.Index - [int]($visible / 2))
-            }
-            $list.Invalidate(); $bar.Invalidate()
+            $left.Invalidate(); $right.Invalidate()
         } catch {
             Write-Verbose "Progress refresh failed, retrying on next tick: $($_.Exception.GetType().Name)"
         }

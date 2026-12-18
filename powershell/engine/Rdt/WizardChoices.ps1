@@ -48,7 +48,7 @@ function Add-RdtWizardChoiceList {
                 Disabled = [bool]$_.PSObject.Properties['DisabledReason']?.Value; Details = @($_.PSObject.Properties['Details']?.Value)
                 Default = [bool]$_.PSObject.Properties['Default']?.Value }
         })
-    $list = [Windows.Forms.ListBox]@{ Width = 640; Height = 145; HorizontalScrollbar = $true; DrawMode = 'OwnerDrawFixed'; DisplayMember = 'Text' }
+    $list = [Windows.Forms.ListBox]@{ Width = 640; Height = 145; HorizontalScrollbar = $true; DrawMode = 'OwnerDrawFixed'; DisplayMember = 'Text'; ItemHeight = 30 }
     $details = [Windows.Forms.TextBox]@{ Width = 640; Height = 155; Multiline = $true; ReadOnly = $true; ScrollBars = 'Vertical'; Visible = $false }
     $selected = @{ Value = $Field.Current }
     $needsExplicitChoice = $Field.Name -eq 'OSDTargetDiskIndex' -and @($items | Where-Object { -not $_.Disabled }).Count -gt 1
@@ -57,7 +57,7 @@ function Add-RdtWizardChoiceList {
             $item = $control.Items[$e.Index]
             $color = if ($item.Disabled) { [Drawing.SystemColors]::GrayText } else { $e.ForeColor }
             $e.DrawBackground()
-            [Windows.Forms.TextRenderer]::DrawText($e.Graphics, $item.Text, $e.Font, $e.Bounds, $color)
+            [Windows.Forms.TextRenderer]::DrawText($e.Graphics, $item.Text, $e.Font, $e.Bounds, $color, [Windows.Forms.TextFormatFlags]'Left, VerticalCenter, EndEllipsis')
             $e.DrawFocusRectangle()
         })
     $list.Add_SelectedIndexChanged({

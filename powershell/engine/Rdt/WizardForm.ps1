@@ -1,0 +1,260 @@
+# Graphical deployment wizard: sidebar steps, customer combo box, application transfer. Part of the Rdt module.
+
+function Get-RdtWizardPageGroups {
+    <#
+        The sidebar pages over the wizard panes: Windows, This PC, Customer and
+        Apps, then every other pane on a page of its own, so no pane is lost.
+    #>
+    param([object[]]$Model)
+    $byPane = @{}
+    foreach ($p in $Model) { $byPane[$p.Id] = $p }
+    $grouped = 'SelectTaskSequence', 'ComputerName', 'DiskTarget', 'Drivers', 'SelectLanguageUI', 'ApplicationSelection'
+    $of = { param([string[]]$Ids) @(foreach ($id in $Ids) { if ($byPane[$id]) { $byPane[$id].Fields } }) }
+    $apps = & $of 'ApplicationSelection'
+    $pages = @(
+        [pscustomobject]@{ Title = 'Windows'; Subtitle = 'Pick the operating system for this PC.'; Fields = & $of 'SelectTaskSequence' }
+        [pscustomobject]@{ Title = 'This PC'; Subtitle = 'Name it, and choose what was not detected.'; Fields = & $of 'ComputerName', 'DiskTarget', 'Drivers', 'SelectLanguageUI' }
+        [pscustomobject]@{ Title = 'Customer'; Subtitle = 'The customer profile brings its applications.'; Fields = @($apps | Where-Object Name -EQ 'ApplicationProfile') }
+        [pscustomobject]@{ Title = 'Apps'; Subtitle = 'Add single applications from the catalog.'; Fields = @($apps | Where-Object Name -NE 'ApplicationProfile') }
+        foreach ($p in $Model | Where-Object { $_.Id -notin $grouped }) { [pscustomobject]@{ Title = $p.Title; Subtitle = ''; Fields = @($p.Fields) } }
+    )
+    @($pages | Where-Object { $_.Fields.Count })
+}
+
+function Show-RdtWizardForm {
+    <#
+        .SYNOPSIS
+            Windows Forms version of Invoke-RdtWizard over the same panes.
+        .DESCRIPTION
+            A sidebar lists the pages; Back/Next move through them and the last
+            page deploys. Cancel throws like a declined console summary.
+            -PassThru returns the built form unshown (smoke tests). Returns the
+            variables.
+    #>
+    param([Parameter(Mandatory)]$Variables, [object[]]$Panes, [switch]$PassThru)
+
+    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+    $model = @(Get-RdtWizardFormModel -Variables $Variables -Panes $Panes)
+    $pages = @(Get-RdtWizardPageGroups -Model $model)
+    # Closures lose module scope: take the module functions they need along.
+    $apply = ${function:Set-RdtWizardAnswers}
+    $validate = ${function:Test-RdtWizardValue}
+    $c = { param($hex) [Drawing.ColorTranslator]::FromHtml($hex) }
+    $ink = & $c '#FFFFFF'; $muted = & $c '#9A9CA5'; $accent = & $c '#4CB8FF'; $field = & $c '#303137'; $paper = & $c '#26272C'
+    $font = { param($size, $style = 'Regular') [Drawing.Font]::new('Segoe UI', [float]$size, [Drawing.FontStyle]$style) }
+    $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $form = [Windows.Forms.Form]@{ Text = 'RDT Setup'; BackColor = & $c '#1C1C20'; ForeColor = $ink; Font = (& $font 10); TopMost = $true
+        StartPosition = 'CenterScreen'; Size = [Drawing.Size]::new([Math]::Min(1280, $area.Width), [Math]::Min(820, $area.Height)) }
+    # WinPE runs at 1024 x 768 or similar: there the wizard takes the whole screen.
+    if ($area.Width -le 1280 -or $area.Height -le 820) { $form.FormBorderStyle = 'None'; $form.WindowState = 'Maximized' }
+    # The progress screen is TopMost too; the wizard must still come out above it.
+    $form.Add_Shown({ $this.Activate() })
+    $style = { param($control)
+        $control.BackColor = $field; $control.ForeColor = $ink
+        if ($control -is [Windows.Forms.TextBox] -or $control -is [Windows.Forms.ListBox]) { $control.BorderStyle = 'FixedSingle' }
+        if ($control -is [Windows.Forms.ComboBox]) { $control.FlatStyle = 'Flat' } }
+    $caption = { param($text) [Windows.Forms.Label]@{ Text = $text.ToUpperInvariant(); AutoSize = $true; ForeColor = $muted; Font = (& $font 8.5 'Bold'); Margin = '0,14,0,4' } }
+    $table = { param([object[]]$Columns, [object[]]$Rows)
+        $grid = [Windows.Forms.TableLayoutPanel]@{ ColumnCount = $Columns.Count; RowCount = $Rows.Count; Height = 470; Margin = '0,8,0,0' }
+        foreach ($w in $Columns) { [void]$grid.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new($(if ($w -le 1) { 'Percent' } else { 'Absolute' }), $(if ($w -le 1) { 100 * $w } else { $w }))) }
+        foreach ($h in $Rows) { [void]$grid.RowStyles.Add([Windows.Forms.RowStyle]::new($(if ($h -le 1) { 'Percent' } else { 'Absolute' }), $(if ($h -le 1) { 100 * $h } else { $h }))) }
+        $grid }
+    $read = @{}  # field name -> scriptblock returning the answer
+    $shown = @{}  # page index -> scriptblock run when the page opens
+    $state = @{ Page = 0; Visited = 0; Profile = { '' } }
+
+    $contents = foreach ($page in $pages) {
+        $flow = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Fill'; FlowDirection = 'TopDown'; WrapContents = $false; AutoScroll = $true; Visible = $false }
+        $wide = [Collections.Generic.List[object]]::new()  # controls that follow the page width
+        foreach ($f in $page.Fields) {
+            if ($f.Name -eq 'ApplicationProfile') {
+                # Customer: a filtering combo box and the profile it would bring.
+                $choices = @($f.Choices | ForEach-Object { [pscustomobject]@{ Value = [string]$_.Value; Label = [string]$_.Label; Details = @($_.PSObject.Properties['Details']?.Value | Where-Object { $_ }) } })
+                $search = [Windows.Forms.TextBox]@{ Dock = 'Fill'; PlaceholderText = "Search $(@($choices | Where-Object Value).Count) customers"; Font = (& $font 12) }
+                $list = [Windows.Forms.ListBox]@{ Dock = 'Fill'; IntegralHeight = $false; DisplayMember = 'Label'; Font = (& $font 11) }
+                $preview = [Windows.Forms.Label]@{ Dock = 'Fill'; Font = (& $font 10.5); Padding = '14,10,14,10'; BackColor = $paper; Margin = '16,3,3,3' }
+                & $style $search; & $style $list
+                $picked = @{ Value = [string]$f.Current }
+                $show = { $choice = $choices | Where-Object Value -EQ $picked.Value | Select-Object -First 1
+                    $preview.Text = if ($choice -and $choice.Value) { "$($choice.Label)`r`nProfile with $($choice.Details.Count) applications:`r`n`r`n  " + ($choice.Details -join "`r`n  ") } else { 'No customer profile: only the applications chosen next are installed.' } }.GetNewClosure()
+                $fill = { param($text)
+                    $list.BeginUpdate(); $list.Items.Clear()
+                    foreach ($choice in $choices) { if (-not $text -or $choice.Label.IndexOf($text, [StringComparison]::CurrentCultureIgnoreCase) -ge 0) { [void]$list.Items.Add($choice) } }
+                    for ($i = 0; $i -lt $list.Items.Count; $i++) { if ($list.Items[$i].Value -eq $picked.Value) { $list.SelectedIndex = $i } }
+                    $list.EndUpdate() }.GetNewClosure()
+                $search.Add_TextChanged({ & $fill $search.Text; if ($list.Items.Count -eq 1) { $list.SelectedIndex = 0 } }.GetNewClosure())
+                $list.Add_SelectedIndexChanged({ if ($list.SelectedItem) { $picked.Value = $list.SelectedItem.Value; & $show } }.GetNewClosure())
+                & $fill ''; & $show
+                # The combo box on the left, the profile it brings on the right.
+                $grid = & $table @(.55, .45) @(30, 40, 1)
+                $grid.Controls.Add((& $caption 'Customer'), 0, 0); $grid.Controls.Add((& $caption 'Profile'), 1, 0)
+                $grid.Controls.Add($search, 0, 1); $grid.Controls.Add($list, 0, 2); $grid.Controls.Add($preview, 1, 1); $grid.SetRowSpan($preview, 2)
+                $flow.Controls.Add($grid); $wide.Add($grid)
+                $read[$f.Name] = { $picked.Value }.GetNewClosure()
+                $state.Profile = { ($choices | Where-Object Value -EQ $picked.Value | Select-Object -First 1)?.Details }.GetNewClosure()
+                continue
+            }
+            if ($f.Kind -eq 'CheckList') {
+                # Apps: the catalog on the left, what this PC gets on the right.
+                $items = @($f.Choices | ForEach-Object { [pscustomobject]@{ Value = [string]$_.Value; Text = Get-RdtWizardChoiceText $_; Mandatory = [bool]$_.PSObject.Properties['Mandatory']?.Value } })
+                $checked = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+                foreach ($v in $f.Current) { [void]$checked.Add($v) }
+                $grid = & $table @(.5, 64, .5) @(30, 40, 1)
+                $catalogHead = [Windows.Forms.Label]@{ Text = "Catalog  $([char]0x00B7)  $($items.Count.ToString('N0', [cultureinfo]::InvariantCulture)) applications"; Dock = 'Fill'; ForeColor = $muted; Font = (& $font 10 'Bold') }
+                $pcHead = [Windows.Forms.Label]@{ Dock = 'Fill'; ForeColor = $accent; Font = (& $font 10 'Bold') }
+                $search = [Windows.Forms.TextBox]@{ Dock = 'Fill'; PlaceholderText = 'Search applications'; Font = (& $font 11) }
+                $catalog = [Windows.Forms.ListBox]@{ Dock = 'Fill'; IntegralHeight = $false; DisplayMember = 'Text'; SelectionMode = 'MultiExtended'; Font = (& $font 10.5) }
+                $pc = [Windows.Forms.ListBox]@{ Dock = 'Fill'; IntegralHeight = $false; DisplayMember = 'Text'; SelectionMode = 'MultiExtended'; Font = (& $font 10.5) }
+                $buttons = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Fill'; FlowDirection = 'TopDown'; Padding = '6,120,0,0' }
+                $add = [Windows.Forms.Button]@{ Text = '>'; Width = 46; Height = 40; FlatStyle = 'Flat'; BackColor = $accent; ForeColor = & $c '#1C1C20'; Font = (& $font 12 'Bold') }
+                $remove = [Windows.Forms.Button]@{ Text = '<'; Width = 46; Height = 40; FlatStyle = 'Flat'; BackColor = $field; ForeColor = $ink; Font = (& $font 12 'Bold') }
+                $tips = [Windows.Forms.ToolTip]::new(); $tips.SetToolTip($add, 'Add the selected applications to this PC'); $tips.SetToolTip($remove, 'Remove the selected applications from this PC')
+                $buttons.Controls.AddRange(@($add, $remove))
+                & $style $search; & $style $catalog; & $style $pc
+                $brings = $state.Profile
+                $refresh = {
+                    $text = $search.Text
+                    $catalog.BeginUpdate(); $catalog.Items.Clear()
+                    foreach ($i in $items) {
+                        if (-not $i.Mandatory -and -not $checked.Contains($i.Value) -and (-not $text -or $i.Text.IndexOf($text, [StringComparison]::CurrentCultureIgnoreCase) -ge 0)) { [void]$catalog.Items.Add($i) }
+                    }
+                    $catalog.EndUpdate()
+                    $pc.BeginUpdate(); $pc.Items.Clear()
+                    # Chosen here first, then what the profile and the rules require: those cannot be removed.
+                    foreach ($i in $items | Where-Object { -not $_.Mandatory -and $checked.Contains($_.Value) }) { [void]$pc.Items.Add($i) }
+                    foreach ($name in @(& $brings) | Where-Object { $_ }) { [void]$pc.Items.Add([pscustomobject]@{ Value = ''; Text = "$name  (in profile)" }) }
+                    foreach ($i in $items | Where-Object Mandatory) { [void]$pc.Items.Add([pscustomobject]@{ Value = ''; Text = "$($i.Text)  (required)" }) }
+                    $pc.EndUpdate()
+                    $pcHead.Text = "This PC  $([char]0x00B7)  $($pc.Items.Count) applications"
+                }.GetNewClosure()
+                $move = { param($from, [bool]$on)
+                    foreach ($i in @($from.SelectedItems)) { if ($i.Value) { if ($on) { [void]$checked.Add($i.Value) } else { [void]$checked.Remove($i.Value) } } }
+                    & $refresh }.GetNewClosure()
+                $add.Add_Click({ & $move $catalog $true }.GetNewClosure())
+                $remove.Add_Click({ & $move $pc $false }.GetNewClosure())
+                $catalog.Add_DoubleClick({ & $move $catalog $true }.GetNewClosure())
+                $pc.Add_DoubleClick({ & $move $pc $false }.GetNewClosure())
+                $search.Add_TextChanged({ & $refresh }.GetNewClosure())
+                $grid.Controls.Add($catalogHead, 0, 0); $grid.Controls.Add($pcHead, 2, 0); $grid.Controls.Add($search, 0, 1)
+                $grid.Controls.Add($catalog, 0, 2); $grid.Controls.Add($buttons, 1, 2); $grid.Controls.Add($pc, 2, 2)
+                $flow.Controls.Add($grid); $wide.Add($grid)
+                $shown[[array]::IndexOf($pages, $page)] = $refresh
+                # A rule may select something the catalog does not show (a profile in Applications001): it stays selected.
+                $read[$f.Name] = { @($items | Where-Object { $checked.Contains($_.Value) } | ForEach-Object Value) + @($checked | Where-Object { $_ -notin $items.Value }) }.GetNewClosure()
+                continue
+            }
+            $flow.Controls.Add((& $caption $f.Prompt))
+            if ($f.Notice) { $flow.Controls.Add([Windows.Forms.Label]@{ Text = $f.Notice -join "`r`n"; AutoSize = $true; ForeColor = & $c '#FFB454' }) }
+            switch ($f.Kind) {
+                'ChoiceList' {
+                    $before = $flow.Controls.Count
+                    $read[$f.Name] = Add-RdtWizardChoiceList -Flow $flow -Field $f
+                    for ($i = $before; $i -lt $flow.Controls.Count; $i++) { & $style $flow.Controls[$i]; $wide.Add($flow.Controls[$i]) }
+                }
+                'Combo' {
+                    $box = [Windows.Forms.ComboBox]@{ DropDownStyle = 'DropDownList'; Font = (& $font 11) }
+                    $values = @($f.Choices.Value)
+                    foreach ($choice in $f.Choices) { [void]$box.Items.Add([string]$choice.Label) }
+                    $index = -1
+                    for ($i = 0; $i -lt $values.Count; $i++) { if ([string]$values[$i] -ieq [string]$f.Current) { $index = $i; break } }
+                    # Nothing chosen yet: the first choice is the default. A rule value the list does not offer stays as it is.
+                    $box.SelectedIndex = if ($index -lt 0 -and -not $f.Current) { 0 } else { $index }
+                    & $style $box; $flow.Controls.Add($box); $wide.Add($box)
+                    $read[$f.Name] = { if ($box.SelectedIndex -ge 0) { $values[$box.SelectedIndex] } else { $null } }.GetNewClosure()
+                }
+                default {
+                    $box = [Windows.Forms.TextBox]@{ Text = $f.Current; UseSystemPasswordChar = $f.Kind -eq 'Password'; Font = (& $font 12) }
+                    & $style $box; $flow.Controls.Add($box); $wide.Add($box)
+                    if ($f.Name -eq 'OSDComputerName') {
+                        # The name is checked while it is typed.
+                        $hint = [Windows.Forms.Label]@{ AutoSize = $true; ForeColor = $muted }
+                        $check = { $problem = & $validate 'OSDComputerName' $box.Text
+                            $hint.Text = if ($problem) { $problem } elseif ($box.Text) { "$($box.Text.Length) of 15 characters" } else { 'Letters, digits and hyphens, 15 at most' }
+                            $hint.ForeColor = if ($problem) { & $c '#FF6B6B' } else { $muted } }.GetNewClosure()
+                        $box.Add_TextChanged($check); & $check
+                        $flow.Controls.Add($hint)
+                    }
+                    $read[$f.Name] = { $box.Text }.GetNewClosure()
+                }
+            }
+        }
+        $fit = { $w = [Math]::Max(300, $flow.ClientSize.Width - 28)
+            foreach ($control in $wide) { $control.Width = $w; if ($control -is [Windows.Forms.TableLayoutPanel]) { $control.Height = [Math]::Max(320, $flow.ClientSize.Height - 16) } } }.GetNewClosure()
+        $flow.Add_Resize($fit); $flow.Add_VisibleChanged($fit)
+        $flow
+    }
+
+    $main = [Windows.Forms.Panel]@{ Dock = 'Fill'; Padding = '40,24,40,16' }
+    $title = [Windows.Forms.Label]@{ Dock = 'Top'; Height = 54; Font = (& $font 24 'Bold') }
+    $sub = [Windows.Forms.Label]@{ Dock = 'Top'; Height = 34; ForeColor = $muted; Font = (& $font 11) }
+    $bar = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Bottom'; Height = 56; FlowDirection = 'RightToLeft'; Padding = '0,10,0,0' }
+    $next = [Windows.Forms.Button]@{ Text = 'Next'; Width = 130; Height = 40; FlatStyle = 'Flat'; BackColor = $accent; ForeColor = & $c '#1C1C20'; Font = (& $font 11 'Bold') }
+    $back = [Windows.Forms.Button]@{ Text = 'Back'; Width = 110; Height = 40; FlatStyle = 'Flat'; BackColor = $field; ForeColor = $ink }
+    $cancel = [Windows.Forms.Button]@{ Text = 'Cancel'; Width = 110; Height = 40; FlatStyle = 'Flat'; BackColor = $field; ForeColor = $ink; DialogResult = 'Cancel' }
+    foreach ($b in $next, $back, $cancel) { $b.FlatAppearance.BorderSize = 0 }
+    $bar.Controls.AddRange(@($next, $back, $cancel))
+    $body = [Windows.Forms.Panel]@{ Dock = 'Fill' }
+    $body.Controls.AddRange(@($contents))
+    # Dock order: last added docks first.
+    $main.Controls.AddRange(@($body, $bar, $sub, $title))
+
+    $device = "$(Get-RdtVariable $Variables 'Make') $(Get-RdtVariable $Variables 'Model')".Trim()
+    $side = [Windows.Forms.Panel]@{ Dock = 'Left'; Width = 250; BackColor = $paper }
+    $side.Add_Paint({
+            param($s, $e)
+            $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
+            foreach ($i in 0..3) { $g.FillRectangle([Drawing.SolidBrush]::new($accent), 28 + ($i % 2) * 11, 30 + [Math]::Floor($i / 2) * 11, 9, 9) }
+            [Windows.Forms.TextRenderer]::DrawText($g, 'RDT Setup', (& $font 13 'Bold'), [Drawing.Point]::new(58, 26), $ink)
+            for ($i = 0; $i -lt $pages.Count; $i++) {
+                $y = 104 + $i * 48
+                $color = if ($i -eq $state.Page) { $accent } elseif ($i -lt $state.Page) { $ink } else { $muted }
+                if ($i -lt $pages.Count - 1) { $g.DrawLine([Drawing.Pen]::new($(if ($i -lt $state.Page) { $accent } else { [Drawing.Color]::FromArgb(70, $muted) }), 2), 38, $y + 12, 38, $y + 46) }
+                if ($i -lt $state.Page) {
+                    $g.FillEllipse([Drawing.SolidBrush]::new($accent), 28, $y - 2, 20, 20)
+                    [Windows.Forms.TextRenderer]::DrawText($g, [string][char]0x2713, (& $font 9 'Bold'), [Drawing.Point]::new(31, $y), $paper)
+                } else {
+                    $g.DrawEllipse([Drawing.Pen]::new($color, 2), 29, $y - 1, 18, 18)
+                    if ($i -eq $state.Page) { $g.FillEllipse([Drawing.SolidBrush]::new($accent), 34, $y + 4, 8, 8) }
+                }
+                [Windows.Forms.TextRenderer]::DrawText($g, $pages[$i].Title, (& $font 11.5 $(if ($i -eq $state.Page) { 'Bold' } else { 'Regular' })), [Drawing.Point]::new(62, $y - 3), $color)
+            }
+            if ($device) { [Windows.Forms.TextRenderer]::DrawText($g, $device, (& $font 9.5), [Drawing.Rectangle]::new(28, $s.Height - 60, $s.Width - 40, 40), $muted, [Windows.Forms.TextFormatFlags]'WordBreak') }
+        }.GetNewClosure())
+
+    $go = { param([int]$to)
+        $contents[$state.Page].Visible = $false
+        $state.Page = $to; $state.Visited = [Math]::Max($state.Visited, $to)
+        if ($shown[$to]) { & $shown[$to] }
+        $contents[$to].Visible = $true
+        $title.Text = $pages[$to].Title; $sub.Text = $pages[$to].Subtitle
+        $back.Enabled = $to -gt 0
+        $next.Text = if ($to -eq $pages.Count - 1) { 'Deploy' } else { 'Next' }
+        $side.Invalidate() }.GetNewClosure()
+    $side.Add_MouseClick({ param($s, $e) $i = [int][Math]::Floor(($e.Y - 92) / 48); if ($i -ge 0 -and $i -lt $pages.Count -and $i -le $state.Visited) { & $go $i } }.GetNewClosure())
+    $back.Add_Click({ if ($state.Page -gt 0) { & $go ($state.Page - 1) } }.GetNewClosure())
+    $deploy = {
+        $answers = @{}; foreach ($k in $read.Keys) { $answers[$k] = & $read[$k] }
+        if ($answers['OSDTargetDiskIndex']) {
+            $disk = ($model | ForEach-Object Fields | Where-Object Name -EQ 'OSDTargetDiskIndex').Choices |
+                Where-Object Value -EQ $answers['OSDTargetDiskIndex'] | Select-Object -First 1
+            if ($disk -and -not $disk.DisabledReason) {
+                $confirm = [Windows.Forms.MessageBox]::Show(($disk.Details -join "`n"), 'Erase this disk and all listed volumes?', 'YesNo', 'Warning', 'Button2')
+                if ($confirm -ne 'Yes') { return }
+            }
+        }
+        $problems = @(& $apply -Variables $Variables -Panes $Panes -Answers $answers)
+        if ($problems) { [void][Windows.Forms.MessageBox]::Show(($problems -join "`n"), 'RDT Setup') }
+        else { $form.DialogResult = 'OK' } }.GetNewClosure()
+    $next.Add_Click({
+            # A page is checked before the next one opens; the whole set again on Deploy.
+            $problems = @(foreach ($f in $pages[$state.Page].Fields) { if ($read[$f.Name] -and $f.Kind -eq 'Text') { & $validate $f.Name ([string](& $read[$f.Name])) } }) | Where-Object { $_ }
+            if ($problems) { [void][Windows.Forms.MessageBox]::Show(($problems -join "`n"), 'RDT Setup'); return }
+            if ($state.Page -lt $pages.Count - 1) { & $go ($state.Page + 1) } else { & $deploy } }.GetNewClosure())
+    $form.Controls.AddRange(@($main, $side))
+    $form.CancelButton = $cancel
+    if ($pages.Count) { & $go 0 }
+    if ($PassThru) { return $form }
+    $result = $form.ShowDialog(); $form.Dispose()
+    if ($result -ne 'OK') { throw 'deployment cancelled in the wizard' }
+    return $Variables
+}

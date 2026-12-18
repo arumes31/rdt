@@ -192,12 +192,23 @@ function Invoke-RdtInstallApplication {
     $installed = @(Get-RdtListVariable $Context.Variables 'InstalledApplications')
     $reboot = $false
     $optionalFailures = @(Get-RdtListVariable $Context.Variables 'RdtOptionalApplicationFailures')
-    foreach ($guid in $plan.Queue) {
+    # Every application is a named substep on the progress screen.
+    $items = @(foreach ($guid in $plan.Queue) {
+            $node = $catalog.SelectSingleNode("//application[@guid='$guid']")
+            [ordered]@{ Name = if ($node) { [string]$node.SelectSingleNode('Name')?.InnerText } else { $guid }
+                Status = if ($installed -contains $guid) { 'done' } else { 'pending' } }
+        })
+    for ($i = 0; $i -lt $plan.Queue.Count; $i++) {
+        $guid = $plan.Queue[$i]
         if ($installed -contains $guid) {
             Write-RdtLog -Message "install application: $guid is already installed, skipped" -Path $Context.LogPath
             continue
         }
+        $items[$i].Status = 'running'
+        Write-RdtProgress -Context $Context -Items $items
         $code = Install-RdtApplication -Guid $guid -Context $Context
+        $items[$i].Status = if ($code -in 0, 3010) { 'done' } else { 'failed' }
+        Write-RdtProgress -Context $Context -Items $items
         if ($code -eq 3010) {
             $reboot = $true
             $Context.Variables['RdtApplicationRebootPending'] = 'YES'

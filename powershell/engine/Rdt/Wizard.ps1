@@ -57,9 +57,11 @@ function Get-RdtWizardPanes {
     if ($type -notin 'REPLACE', 'CUSTOM', 'STATERESTORE', 'UPGRADE') {
         $fields = @()
         if (-not (Test-RdtYes $v 'SkipLocaleSelection')) {
-            $fields += & $field 'UILanguage' 'Language to install'
-            $fields += & $field 'UserLocale' 'Time and currency format'
-            $fields += & $field 'KeyboardLocale' 'Keyboard layout'
+            # German unless the rules or the technician choose another.
+            $locales = @(Get-RdtWizardLocales)
+            $fields += & $field 'UILanguage' 'Windows language' -Choices $locales
+            $fields += & $field 'UserLocale' 'Time and currency format' -Choices $locales
+            $fields += & $field 'KeyboardLocale' 'Keyboard layout' -Choices $locales
         }
         if (-not (Test-RdtYes $v 'SkipTimeZone')) { $fields += & $field 'TimeZoneName' 'Time zone' }
         & $add 'SelectLanguageUI' 'Locale and time' $fields
@@ -92,9 +94,12 @@ function Get-RdtWizardPanes {
         $found = if (-not $pack) { 'model not detected, drivers of the task sequence by device ID' }
         elseif (Test-Path -LiteralPath (Join-Path ([string](Get-RdtVariable $v 'DEPLOYROOT')) "DriverPacks\$($pack.Make)\$($pack.Key)")) { "$($pack.Make) $($pack.Key), driver pack found" }
         else { "$($pack.Make) $($pack.Key), no driver pack in the share, drivers of the task sequence by device ID" }
+        # The model has no pack of its own: a pack of a similar model in the share can stand in.
+        $packs = @(if ($found -notlike '*driver pack found') { Get-RdtWizardDriverPacks ([string](Get-RdtVariable $v 'DEPLOYROOT')) })
         & $add 'Drivers' 'Drivers' @(& $field 'InstallDrivers' 'Drivers for this PC' -Choices @(
                 [pscustomobject]@{ Value = 'YES'; Label = "Automatic ($found)" }
-                [pscustomobject]@{ Value = 'NO'; Label = 'Do not install drivers' }))
+                [pscustomobject]@{ Value = 'NO'; Label = 'Do not install drivers' })
+            if ($packs.Count) { & $field 'DriverPack' 'Driver pack' -Choices (@([pscustomobject]@{ Value = ''; Label = 'None: drivers of the task sequence by device ID' }) + $packs) })
     }
     if ($type -ne 'REPLACE' -and -not (Test-RdtYes $v 'SkipAdminPassword')) {
         & $add 'AdministratorPassword' 'Administrator password' @(& $field 'AdminPassword' 'Local Administrator password' -Secret)
@@ -217,6 +222,26 @@ function Invoke-RdtWizard {
         if ($go.Trim() -and $go.Trim() -notmatch '^(?i)y') { throw 'deployment cancelled in the wizard' }
     }
     return $Variables
+}
+
+function Get-RdtWizardLocales {
+    <# Language and keyboard choices, German first: the default when nothing is set. #>
+    foreach ($name in 'de-DE', 'de-AT', 'de-CH', 'en-US', 'en-GB', 'fr-FR', 'fr-CH', 'it-IT', 'it-CH', 'nl-NL', 'es-ES', 'pl-PL', 'cs-CZ', 'hu-HU') {
+        [pscustomobject]@{ Value = $name; Label = "$([cultureinfo]::GetCultureInfo($name).DisplayName) $([char]0x00B7) $name" }
+    }
+}
+
+function Get-RdtWizardDriverPacks {
+    <# The driver packs in the share (DriverPacks\<Make>\<Key>) as choices for DriverPack. #>
+    param([string]$DeployRoot)
+    if (-not $DeployRoot) { return }
+    $root = Join-Path $DeployRoot 'DriverPacks'
+    if (-not (Test-Path -LiteralPath $root -PathType Container)) { return }
+    foreach ($make in Get-ChildItem -LiteralPath $root -Directory | Sort-Object Name) {
+        foreach ($pack in Get-ChildItem -LiteralPath $make.FullName -Directory | Sort-Object Name) {
+            [pscustomobject]@{ Value = "$($make.Name)\$($pack.Name)"; Label = "$($make.Name) $($pack.Name)" }
+        }
+    }
 }
 
 function Get-RdtWizardChoices {
@@ -352,115 +377,6 @@ function Set-RdtWizardAnswers {
         if ($a -or $f.Choices) { $Variables[$f.Name] = $a }
     }
     return @()
-}
-
-function Show-RdtWizardForm {
-    <#
-        .SYNOPSIS
-            Windows Forms version of Invoke-RdtWizard over the same panes.
-        .DESCRIPTION
-            One page per pane with Back/Next/Deploy; Cancel throws like a
-            declined console summary. -PassThru returns the built form
-            unshown (smoke tests). Returns the variables.
-    #>
-    param([Parameter(Mandatory)]$Variables, [object[]]$Panes, [switch]$PassThru)
-
-    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-    $model = @(Get-RdtWizardFormModel -Variables $Variables -Panes $Panes)
-    $form = [Windows.Forms.Form]@{ Text = 'RDT Deployment Wizard'; Size = [Drawing.Size]::new(720, 560); StartPosition = 'CenterScreen'; MinimumSize = [Drawing.Size]::new(560, 420); TopMost = $true }
-    # The progress screen is TopMost too; the wizard must still come out above it.
-    $form.Add_Shown({ $this.Activate() })
-    $tabs = [Windows.Forms.TabControl]@{ Dock = 'Fill' }
-    $apply = ${function:Set-RdtWizardAnswers}  # closures lose module scope
-    $read = @{}  # field name -> scriptblock returning the answer
-    foreach ($pane in $model) {
-        $page = [Windows.Forms.TabPage]@{ Text = $pane.Title; Padding = [Windows.Forms.Padding]::new(10) }
-        $flow = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Fill'; FlowDirection = 'TopDown'; WrapContents = $false; AutoScroll = $true }
-        foreach ($f in $pane.Fields) {
-            $flow.Controls.Add([Windows.Forms.Label]@{ Text = $f.Prompt; AutoSize = $true; Margin = [Windows.Forms.Padding]::new(0, 8, 0, 2) })
-            if ($f.Notice) {
-                $flow.Controls.Add([Windows.Forms.Label]@{ Text = $f.Notice -join "`r`n"; AutoSize = $true; MaximumSize = [Drawing.Size]::new(640, 0) })
-            }
-            switch ($f.Kind) {
-                'CheckList' {
-                    $filter = [Windows.Forms.TextBox]@{ Width = 640; PlaceholderText = 'Filter applications' }
-                    $list = [Windows.Forms.CheckedListBox]@{ Width = 640; Height = 330; CheckOnClick = $true; IntegralHeight = $false }
-                    # Checked state lives in a set so it survives filtering.
-                    $checked = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-                    foreach ($v in $f.Current) { [void]$checked.Add($v) }
-                    $items = @($f.Choices | ForEach-Object { [pscustomobject]@{
-                                Value = $_.Value; Text = Get-RdtWizardChoiceText $_; Mandatory = [bool]$_.PSObject.Properties['Mandatory']?.Value
-                            } })
-                    $fill = { param($text)
-                        $list.BeginUpdate(); $list.Items.Clear()
-                        foreach ($i in $items) {
-                            if (-not $text -or $i.Text.IndexOf($text, [StringComparison]::CurrentCultureIgnoreCase) -ge 0) {
-                                [void]$list.Items.Add($i, ($i.Mandatory -or $checked.Contains($i.Value)))
-                            }
-                        }
-                        $list.EndUpdate() }.GetNewClosure()
-                    $list.DisplayMember = 'Text'
-                    $list.add_ItemCheck({ param($s, $e)
-                            $item = $s.Items[$e.Index]
-                            if ($item.Mandatory) { $e.NewValue = [Windows.Forms.CheckState]::Checked; return }
-                            $v = $item.Value
-                            if ($e.NewValue -eq 'Checked') { [void]$checked.Add($v) } else { [void]$checked.Remove($v) } }.GetNewClosure())
-                    $filter.add_TextChanged({ & $fill $filter.Text }.GetNewClosure())
-                    & $fill ''
-                    $flow.Controls.Add($filter); $flow.Controls.Add($list)
-                    # A rule may select something the list does not show (a profile in Applications001): it stays selected.
-                    $read[$f.Name] = { @($items | Where-Object { $checked.Contains($_.Value) } | ForEach-Object Value) + @($checked | Where-Object { $_ -notin $items.Value }) }.GetNewClosure()
-                }
-                'ChoiceList' {
-                    $read[$f.Name] = Add-RdtWizardChoiceList -Flow $flow -Field $f
-                }
-                'Combo' {
-                    $box = [Windows.Forms.ComboBox]@{ Width = 640; DropDownStyle = 'DropDownList' }
-                    $values = @($f.Choices.Value)
-                    foreach ($c in $f.Choices) { [void]$box.Items.Add([string]$c.Label) }
-                    $index = -1
-                    for ($i = 0; $i -lt $values.Count; $i++) { if ([string]$values[$i] -ieq [string]$f.Current) { $index = $i; break } }
-                    # Nothing chosen yet: the first choice is the default. A rule value the list does not offer stays as it is.
-                    $box.SelectedIndex = if ($index -lt 0 -and -not $f.Current) { 0 } else { $index }
-                    $read[$f.Name] = { if ($box.SelectedIndex -ge 0) { $values[$box.SelectedIndex] } else { $null } }.GetNewClosure()
-                    $flow.Controls.Add($box)
-                }
-                default {
-                    $box = [Windows.Forms.TextBox]@{ Width = 640; Text = $f.Current; UseSystemPasswordChar = $f.Kind -eq 'Password' }
-                    $read[$f.Name] = { $box.Text }.GetNewClosure()
-                    $flow.Controls.Add($box)
-                }
-            }
-        }
-        $page.Controls.Add($flow); $tabs.TabPages.Add($page)
-    }
-    $bar = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Bottom'; Height = 44; FlowDirection = 'RightToLeft'; Padding = [Windows.Forms.Padding]::new(6) }
-    $deploy = [Windows.Forms.Button]@{ Text = 'Deploy'; Width = 90 }
-    $cancel = [Windows.Forms.Button]@{ Text = 'Cancel'; Width = 90; DialogResult = 'Cancel' }
-    $next = [Windows.Forms.Button]@{ Text = 'Next'; Width = 90 }
-    $back = [Windows.Forms.Button]@{ Text = 'Back'; Width = 90 }
-    $next.add_Click({ if ($tabs.SelectedIndex -lt $tabs.TabCount - 1) { $tabs.SelectedIndex++ } }.GetNewClosure())
-    $back.add_Click({ if ($tabs.SelectedIndex -gt 0) { $tabs.SelectedIndex-- } }.GetNewClosure())
-    $deploy.add_Click({
-            $answers = @{}; foreach ($k in $read.Keys) { $answers[$k] = & $read[$k] }
-            if ($answers['OSDTargetDiskIndex']) {
-                $disk = ($model | ForEach-Object Fields | Where-Object Name -EQ 'OSDTargetDiskIndex').Choices |
-                    Where-Object Value -EQ $answers['OSDTargetDiskIndex'] | Select-Object -First 1
-                if ($disk -and -not $disk.DisabledReason) {
-                    $confirm = [Windows.Forms.MessageBox]::Show(($disk.Details -join "`n"), 'Erase this disk and all listed volumes?', 'YesNo', 'Warning', 'Button2')
-                    if ($confirm -ne 'Yes') { return }
-                }
-            }
-            $problems = @(& $apply -Variables $Variables -Panes $Panes -Answers $answers)
-            if ($problems) { [void][Windows.Forms.MessageBox]::Show(($problems -join "`n"), 'RDT Deployment Wizard') }
-            else { $form.DialogResult = 'OK' } }.GetNewClosure())
-    $bar.Controls.AddRange(@($deploy, $cancel, $next, $back))
-    $form.Controls.Add($tabs); $form.Controls.Add($bar)
-    $form.AcceptButton = $deploy; $form.CancelButton = $cancel
-    if ($PassThru) { return $form }
-    $result = $form.ShowDialog(); $form.Dispose()
-    if ($result -ne 'OK') { throw 'deployment cancelled in the wizard' }
-    return $Variables
 }
 
 function Invoke-RdtDeploymentWizard {

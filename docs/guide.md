@@ -297,6 +297,16 @@ The technician connects the PC, boots the RDT image (PXE, USB or ISO) and answer
 deployment runs unattended: Windows is installed, signs in by itself, installs Windows updates (restarting as
 often as the updates need), then installs the applications. The progress screen comes back after every restart.
 
+The graphical wizard shows its pages in a sidebar: Windows, This PC (computer name, the disk to erase when more
+than one fits, drivers, language and keyboard), Customer (a search box over the customer profiles and the
+applications the chosen profile brings) and Apps (the catalog on the left, what this PC gets on the right; profile
+and mandatory applications cannot be removed). Every other page the rules leave on follows in the sidebar.
+
+The progress screen shows the overall share on the left, weighted by how long each kind of step usually takes
+(image, Windows Update and capture most, each application a little), the current step, the step counter and
+the time left from the active time of every boot. The checklist on the right opens the applications step into
+the named applications as they install.
+
 | Wizard page | Variable | Default | Hide the page with |
 |---|---|---|---|
 | Operating system | `TaskSequenceID` (listed by the operating system each sequence installs) | first entry | `SkipTaskSequence=YES` |
@@ -304,6 +314,8 @@ often as the updates need), then installs the applications. The progress screen 
 | Applications: additional applications | `Applications001`... | none | `SkipApplications=YES` |
 | Updates | `WindowsUpdate` (`YES` or `NO`) | `YES` | `SkipWindowsUpdate=YES` |
 | Drivers | `InstallDrivers` (`YES` or `NO`); the page names the detected vendor and model | `YES` | `SkipDriverSelection=YES` |
+| Driver pack (only when the model has none in the share) | `DriverPack` (`<Make>\<Key>` under `DriverPacks`) | none | `SkipDriverSelection=YES` |
+| Language, format, keyboard | `UILanguage`, `UserLocale`, `KeyboardLocale` | `de-DE` in the graphical wizard | `SkipLocaleSelection=YES` |
 
 A customer profile is an application that only lists other applications. Create one on the Applications page of
 the web UI ("New customer profile") or by posting `dependencies` to `/api/applications`.
