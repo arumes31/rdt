@@ -901,7 +901,7 @@ GoodKey=1
         OSDDiskSizeMB = '100000'
         OSDDiskIndex  = '0'
         IsUEFI        = 'FALSE'
-        AutopilotConfigurationFile = 'ap.json'; AutopilotProfileDone = 'YES'
+        AutopilotConfigurationFile = 'ap.json'; AutopilotProfileDone = 'YES'; OSVersion = 'WinPE'
     } -LogPath $diskLog -Simulate
     $diskLogText = Get-Content -LiteralPath $diskLog -Raw
     Assert-Equal 0 $diskRun.ExitCode 'partition + apply sequence succeeds in simulate mode'
@@ -2239,6 +2239,9 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     $wuBad = @{}
     Assert-Equal 0 (& $wuRun $wuBad @{ RebootPending = { $false }; Search = { , @(1) }; Install = { @{ ResultCode = 4; RebootRequired = $false; Stage = 'install' } } }) 'an update that cannot be installed does not fail the deployment'
     Assert-True (-not $wuBad['WindowsUpdateRound'] -and -not $wuBad['SMSTSRetryRequested']) 'it ends the rounds, so a later update step starts at one'
+    $wuPart = @{}
+    [void](& $wuRun $wuPart @{ RebootPending = { $false }; Search = { , @(1, 2) }; Install = { @{ ResultCode = 4; RebootRequired = $true; Stage = 'install' } } })
+    Assert-True ($wuPart['SMSTSRebootRequested'] -eq 'true' -and -not $wuPart['SMSTSRetryRequested']) 'going on without them still restarts for the ones that need it'
     $wuDone = @{ WindowsUpdateRound = '3' }
     [void](& $wuRun $wuDone @{ RebootPending = { $false }; Search = { , @() } })
     Assert-True (-not $wuDone['WindowsUpdateRound']) 'an up-to-date PC clears the round count'

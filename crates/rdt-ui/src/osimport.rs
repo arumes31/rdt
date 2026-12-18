@@ -63,6 +63,9 @@ pub fn list_isos(dir: &Path) -> Vec<Iso> {
     isos
 }
 
+/// Present while an import copies into its folder.
+const IMPORTING: &str = ".rdt-importing";
+
 fn image_in(dir: &Path) -> Result<PathBuf, String> {
     let found = |wanted: &str| {
         fs::read_dir(dir)
@@ -94,17 +97,26 @@ pub fn import(iso: &Path, dest: &Path) -> Result<(PathBuf, Vec<WimImage>), Strin
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             let busy = |e: String| format!("the folder '{}' already exists: {e}", dest.display());
+            // A readable header does not mean the copy is complete.
+            if dest.join(IMPORTING).exists() {
+                return Err(busy("an import into it is still running".to_string()));
+            }
             let file = image_in(dest).map_err(busy)?;
             let images = wim_images(&file).map_err(|e| busy(format!("{e} (is an import still running?)")))?;
             return Ok((file, images));
         }
         Err(e) => return Err(format!("create {}: {e}", dest.display())),
     }
-    let result = run_7z(iso, dest).and_then(|()| {
-        let file = image_in(dest)?;
-        let images = wim_images(&file)?;
-        Ok((file, images))
-    });
+    let marker = dest.join(IMPORTING);
+    let result = fs::write(&marker, b"")
+        .map_err(|e| format!("create {}: {e}", marker.display()))
+        .and_then(|()| run_7z(iso, dest))
+        .and_then(|()| {
+            let file = image_in(dest)?;
+            let images = wim_images(&file)?;
+            fs::remove_file(&marker).map_err(|e| format!("remove {}: {e}", marker.display()))?;
+            Ok((file, images))
+        });
     if result.is_err() {
         let _ = fs::remove_dir_all(dest);
     }
@@ -267,5 +279,13 @@ mod tests {
             dir.path().join("a.iso").exists(),
             "a folder this call did not make is left alone"
         );
+        let busy = dir.path().join("busy");
+        fs::create_dir(&busy).unwrap();
+        fs::write(busy.join("install.wim"), b"half").unwrap();
+        fs::write(busy.join(IMPORTING), b"").unwrap();
+        assert!(import(&dir.path().join("a.iso"), &busy)
+            .unwrap_err()
+            .contains("still running"));
+        assert!(busy.join("install.wim").exists());
     }
 }

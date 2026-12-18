@@ -5,6 +5,7 @@
 
 let monitorTimer = null;
 let monitorShown = '';
+let monitorNode = null;
 
 async function viewMonitoring(refresh) {
   const deployments = await api('/api/monitoring');
@@ -17,7 +18,8 @@ async function viewMonitoring(refresh) {
   }, 3000);
   // Nothing new: the page stays as it is, with its scroll position and keyboard focus.
   const shown = JSON.stringify(deployments);
-  if (refresh && shown === monitorShown) return;
+  // Skipped only while this page's table is still what the view shows (an error page may have replaced it).
+  if (refresh && shown === monitorShown && monitorNode && view.contains(monitorNode)) return;
   monitorShown = shown;
   setPage(
     'Monitoring',
@@ -32,6 +34,7 @@ async function viewMonitoring(refresh) {
       '#/settings',
       'Edit settings',
     );
+    monitorNode = view.firstElementChild;
     return;
   }
   const status = (d) =>
@@ -59,4 +62,5 @@ async function viewMonitoring(refresh) {
       )
       .join('')}</tbody>
   </table></div></div>`;
+  monitorNode = view.firstElementChild;
 }

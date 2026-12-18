@@ -294,7 +294,10 @@ function Invoke-RdtNativeStep {
                 $oem = Get-RdtOemCommands -Variables $Context.Variables -ImageFile $plan.ImageFile
                 if ($oem) { $exit = Invoke-RdtCommandPlan -Commands $oem -Context $Context -StepName 'Apply $OEM$' }
             }
-            if ($exit -eq 0) {
+            $osDisk = [string](Get-RdtVariable $Context.Variables 'OSDisk')
+            # Only offline, into the Windows this step just wrote (the provisioner targets OSDisk), never the running system.
+            if ($exit -eq 0 -and (Get-RdtVariable $Context.Variables 'OSVersion') -eq 'WinPE' -and
+                $osDisk -match '^[A-Za-z]:' -and "$($osDisk.Substring(0, 2).ToUpperInvariant())\" -eq $plan.Destination) {
                 # The image replaced whatever a Configure step before it provisioned: do it for the new Windows.
                 $Context.Variables['AutopilotProfileDone'] = ''; $Context.Variables['ProvisioningPackageDone'] = ''
                 $null = Invoke-RdtAutopilotProvision -Context $Context

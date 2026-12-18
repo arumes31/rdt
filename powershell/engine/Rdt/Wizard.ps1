@@ -313,7 +313,8 @@ function Show-RdtWizardForm {
                     $filter.add_TextChanged({ & $fill $filter.Text }.GetNewClosure())
                     & $fill ''
                     $flow.Controls.Add($filter); $flow.Controls.Add($list)
-                    $read[$f.Name] = { @($items | Where-Object { $checked.Contains($_.Value) } | ForEach-Object Value) }.GetNewClosure()
+                    # A rule may select something the list does not show (a profile in Applications001): it stays selected.
+                    $read[$f.Name] = { @($items | Where-Object { $checked.Contains($_.Value) } | ForEach-Object Value) + @($checked | Where-Object { $_ -notin $items.Value }) }.GetNewClosure()
                 }
                 'Combo' {
                     $box = [Windows.Forms.ComboBox]@{ Width = 640; DropDownStyle = 'DropDownList' }

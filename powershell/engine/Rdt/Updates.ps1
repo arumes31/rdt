@@ -141,6 +141,8 @@ function Invoke-RdtWindowsUpdate {
             & $log "installing $($updates.Count) update(s)"
             $r = & $Api.Install $updates
             if ($r.Stage -eq 'install' -and $r.ResultCode -in 4, 5) {
+                # Updates that did install may still need their restart.
+                if ($r.RebootRequired) { $v['SMSTSRebootRequested'] = 'true' }
                 # What is left would fail again in every round: one bad update must not fail the deployment.
                 return & $giveUp "$($updates.Count) update(s) could not be installed (result code $($r.ResultCode)), going on without them"
             }
