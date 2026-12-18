@@ -525,12 +525,13 @@ function Get-RdtCleanupScript {
         Windows PowerShell script that removes what the deployment left on the
         PC. It runs as its own task after the engine has ended, because the
         engine and its pwsh run from <root>\RDT and cannot delete themselves.
-        -RemoveBootstrap also deletes LTIBootstrap.vbs: only safe once the
-        answer file's first-logon command has run (a user has signed in).
+        -RemoveBootstrap also deletes LTIBootstrap.vbs and Setup's copies of the
+        answer file: only safe once its first-logon command has run (a user has signed in).
     #>
     param([Parameter(Mandatory)][string]$TargetRoot, [switch]$RemoveBootstrap)
     $root = $TargetRoot.TrimEnd('\')
-    $files = @("$root\Windows\Setup\Scripts\SetupComplete.cmd"; if ($RemoveBootstrap) { "$root\LTIBootstrap.vbs" })
+    $files = @("$root\Windows\Setup\Scripts\SetupComplete.cmd"
+        if ($RemoveBootstrap) { "$root\LTIBootstrap.vbs"; "$root\Windows\Panther\Unattend.xml"; "$root\Windows\Panther\unattend\unattend.xml" })
     @"
 `$ErrorActionPreference = 'SilentlyContinue'
 foreach (`$try in 1..12) {
