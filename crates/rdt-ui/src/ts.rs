@@ -327,6 +327,8 @@ fn post_apply_step() -> Node {
 
 /// No out-of-box drivers: the driver step then only adds the vendor pack of the detected model.
 const NO_DRIVER_PROFILE: &str = "Nothing";
+/// Summary text of the step that installs what the technician picks in the wizard.
+pub const WIZARD_APPLICATIONS: &str = "Applications chosen in the deployment wizard";
 
 /// Installs what the deployment wizard and the rules chose: the customer
 /// profile, `Applications` and `MandatoryApplications`.
@@ -570,10 +572,18 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
         capture,
     };
     let original = rdt_core::ts::write(ts);
-    [true, false]
-        .into_iter()
-        .any(|wizard_steps| rdt_core::ts::write(&build_sequence(&request, &apps, wizard_steps)) == original)
-        .then_some(request)
+    let same = |request: &TaskSequenceRequest, wizard_steps| {
+        rdt_core::ts::write(&build_sequence(request, &apps, wizard_steps)) == original
+    };
+    if same(&request, true) || same(&request, false) {
+        return Some(request);
+    }
+    // Before the wizard steps, a driver step with "Nothing" was that selection profile picked by hand.
+    let by_hand = TaskSequenceRequest {
+        driver_profile: Some(NO_DRIVER_PROFILE.to_string()),
+        ..request
+    };
+    same(&by_hand, false).then_some(by_hand)
 }
 
 /// Human-readable step list for the UI. Unknown steps show their command line
@@ -628,7 +638,7 @@ fn summarize_step(step: &Step, apps: &HashMap<String, String>) -> StepDto {
         "BDD_InstallApplication" => {
             let guid = step_var(step, "ApplicationGUID").unwrap_or_default();
             let name = match guid.trim() {
-                "" => "Applications chosen in the deployment wizard".to_string(),
+                "" => WIZARD_APPLICATIONS.to_string(),
                 _ => apps
                     .get(&normalize_guid(&guid))
                     .cloned()
@@ -743,6 +753,24 @@ mod tests {
         // A sequence from before these steps existed stays editable.
         let old = build_sequence(&plain, &[], false);
         assert!(analyze(&parse(&write(&old)).unwrap()).is_some());
+        let wizard_apps = |ts| {
+            summarize(ts, &HashMap::new())
+                .iter()
+                .any(|s| s.detail == WIZARD_APPLICATIONS)
+        };
+        assert!(
+            wizard_apps(&ts) && !wizard_apps(&old),
+            "the share check tells them apart"
+        );
+        let nothing = TaskSequenceRequest {
+            driver_profile: Some("Nothing".into()),
+            ..plain.clone()
+        };
+        let old = build_sequence(&nothing, &[], false);
+        assert!(
+            analyze(&parse(&write(&old)).unwrap()).is_some(),
+            "also with the Nothing profile"
+        );
     }
 
     #[test]

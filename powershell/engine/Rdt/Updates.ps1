@@ -125,14 +125,21 @@ function Invoke-RdtWindowsUpdate {
         if (-not $Api) { $Api = Get-RdtWindowsUpdateApi }
         while ($true) {
             $round = 0; [void][int]::TryParse([string](Get-RdtVariable $v 'WindowsUpdateRound'), [ref]$round)
-            if ($round -ge 8) { & $log 'still not finished after 8 rounds, going on' 'WARN'; return 0 }
+            # The count ends with the step, so a second update step starts its own.
+            if ($round -ge 8) { & $log 'still not finished after 8 rounds, going on' 'WARN'; $v['WindowsUpdateRound'] = ''; return 0 }
             $v['WindowsUpdateRound'] = [string]($round + 1)
             if (& $Api.RebootPending) { return & $restart 'a restart is pending' }
             & $log "searching for updates (round $($round + 1))"
             $updates = & $Api.Search
-            if (-not $updates -or $updates.Count -eq 0) { & $log 'Windows is up to date'; return 0 }
+            if (-not $updates -or $updates.Count -eq 0) { & $log 'Windows is up to date'; $v['WindowsUpdateRound'] = ''; return 0 }
             & $log "installing $($updates.Count) update(s)"
             $r = & $Api.Install $updates
+            if ($r.Stage -eq 'install' -and $r.ResultCode -in 4, 5) {
+                # What is left would fail again in every round: one bad update must not fail the deployment.
+                & $log "$($updates.Count) update(s) could not be installed (result code $($r.ResultCode)), going on without them" 'WARN'
+                $v['WindowsUpdateRound'] = ''
+                return 0
+            }
             if ($r.ResultCode -notin 2, 3) {
                 & $log "$($r.Stage) failed with result code $($r.ResultCode)" 'ERROR'
                 return 1

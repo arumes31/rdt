@@ -489,7 +489,7 @@ async fn winget_add(
             uninstall_key: String::new(),
             reboot: false,
             platforms: Vec::new(),
-            dependencies: Vec::new(),
+            dependencies: None,
         })?);
     }
     Ok(Json(WingetAddResult { added, skipped }))
@@ -541,16 +541,10 @@ async fn os_import(
     let folder = share::validate_component(&input.folder)?;
     let dest = state.share.root().join(osimport::OS_FOLDER).join(&folder);
     let iso_path = dir.join(&iso.name);
-    let (file, images) = tokio::task::spawn_blocking(move || {
-        let file = osimport::extract_image(&iso_path, &dest)?;
-        let images = osimport::wim_images(&file).inspect_err(|_| {
-            let _ = std::fs::remove_dir_all(&dest);
-        })?;
-        Ok::<_, String>((file, images))
-    })
-    .await
-    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    let (file, images) = tokio::task::spawn_blocking(move || osimport::import(&iso_path, &dest))
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     Ok(Json(json!({
         "imageFile": format!("{}\\{folder}\\{name}", osimport::OS_FOLDER),

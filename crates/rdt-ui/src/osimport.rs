@@ -63,28 +63,47 @@ pub fn list_isos(dir: &Path) -> Vec<Iso> {
     isos
 }
 
-/// Copy `sources\install.wim|esd` out of `iso` into the new folder `dest`.
-/// Returns the image file. `dest` is removed again when nothing usable came out.
-pub fn extract_image(iso: &Path, dest: &Path) -> Result<PathBuf, String> {
-    if dest.exists() {
-        return Err(format!("the folder '{}' already exists", dest.display()));
+fn image_in(dir: &Path) -> Result<PathBuf, String> {
+    let found = |wanted: &str| {
+        fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(wanted)))
+    };
+    if found("install.swm").is_some() {
+        return Err("this ISO holds a split image (install.swm); join it to install.wim first".to_string());
     }
-    fs::create_dir_all(dest).map_err(|e| format!("create {}: {e}", dest.display()))?;
-    let result = run_7z(iso, dest).and_then(|()| {
-        let found = |wanted: &str| {
-            fs::read_dir(dest)
-                .into_iter()
-                .flatten()
-                .flatten()
-                .map(|e| e.path())
-                .find(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case(wanted)))
-        };
-        if found("install.swm").is_some() {
-            return Err("this ISO holds a split image (install.swm); join it to install.wim first".to_string());
+    found("install.wim")
+        .or_else(|| found("install.esd"))
+        .ok_or_else(|| "no sources\\install.wim or install.esd in this ISO: not a Windows setup ISO".to_string())
+}
+
+/// Copy `sources\install.wim|esd` out of `iso` into the folder `dest` and
+/// list its editions. A folder that already holds an image is read instead of
+/// copied again, so an import whose answer never arrived (closed dialog,
+/// proxy timeout) can be repeated. Only a folder this call made is removed
+/// when it fails.
+pub fn import(iso: &Path, dest: &Path) -> Result<(PathBuf, Vec<WimImage>), String> {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
+    }
+    // create_dir claims the folder: of two imports into one folder only one copies.
+    match fs::create_dir(dest) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+            let busy = |e: String| format!("the folder '{}' already exists: {e}", dest.display());
+            let file = image_in(dest).map_err(busy)?;
+            let images = wim_images(&file).map_err(|e| busy(format!("{e} (is an import still running?)")))?;
+            return Ok((file, images));
         }
-        found("install.wim")
-            .or_else(|| found("install.esd"))
-            .ok_or_else(|| "no sources\\install.wim or install.esd in this ISO: not a Windows setup ISO".to_string())
+        Err(e) => return Err(format!("create {}: {e}", dest.display())),
+    }
+    let result = run_7z(iso, dest).and_then(|()| {
+        let file = image_in(dest)?;
+        let images = wim_images(&file)?;
+        Ok((file, images))
     });
     if result.is_err() {
         let _ = fs::remove_dir_all(dest);
@@ -241,8 +260,12 @@ mod tests {
         let names: Vec<String> = list_isos(dir.path()).into_iter().map(|i| i.name).collect();
         assert_eq!(names, ["a.iso", "b.ISO"]);
         assert!(list_isos(&dir.path().join("missing")).is_empty());
-        assert!(extract_image(&dir.path().join("a.iso"), dir.path())
+        assert!(import(&dir.path().join("a.iso"), dir.path())
             .unwrap_err()
             .contains("already exists"));
+        assert!(
+            dir.path().join("a.iso").exists(),
+            "a folder this call did not make is left alone"
+        );
     }
 }

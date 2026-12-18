@@ -82,6 +82,8 @@ async function osImportForm() {
       if (!imported) {
         go.textContent = 'Copying the image, this takes a few minutes…';
         imported = await api('/api/os-import', { method: 'POST', body: { iso: form.iso.value, folder: form.folder.value.trim() } });
+        // The dialog was closed while the image was copied: the copy is in the share, a second import of the same folder lists it.
+        if (!document.body.contains(form)) return;
         form.iso.disabled = form.folder.disabled = true;
         $('#os-import-result').innerHTML = `<fieldset><legend>Editions to register</legend>${imported.images
           .map((image) => {
@@ -98,10 +100,12 @@ async function osImportForm() {
         toast('Select at least one edition', 'error');
         return;
       }
+      // Another ISO of the same build (a second language) gives the same edition names.
+      const taken = new Set((state.os || []).map((system) => system.name.toLowerCase()));
       for (const edition of picked) {
         await api('/api/operating-systems', {
           method: 'POST',
-          body: { name: edition.dataset.name, platform: edition.dataset.platform, imageFile: imported.imageFile, imageIndex: edition.value, imageName: edition.dataset.image, description: '' },
+          body: { name: taken.has(edition.dataset.name.toLowerCase()) ? `${edition.dataset.name} - ${form.folder.value.trim()}` : edition.dataset.name, platform: edition.dataset.platform, imageFile: imported.imageFile, imageIndex: edition.value, imageName: edition.dataset.image, description: '' },
         });
         edition.checked = false;
         edition.disabled = true;

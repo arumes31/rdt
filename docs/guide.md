@@ -201,7 +201,8 @@ no Node build step, no CDN.
 `Operating Systems\<folder>`, reads the editions from the image and registers the ones you tick. This works for
 every Windows setup ISO, client and server; an ISO without that file is refused. Split images (`install.swm`)
 and ARM64 editions are not supported. The server needs 7-Zip to read ISO files: `7z` on the `PATH`, the default
-Windows install folder, or `RDT_7Z`. The container image includes it.
+Windows install folder, or `RDT_7Z`. The container image includes it. An import into a folder that already holds an image
+copies nothing and lists that image's editions, so an import whose dialog was closed can be finished later.
 
 ### Watch deployments
 
@@ -302,8 +303,8 @@ often as the updates need), then installs the applications. The progress screen 
 A customer profile is an application that only lists other applications. Create one on the Applications page of
 the web UI ("New customer profile") or by posting `dependencies` to `/api/applications`.
 
-The Windows Update step repeats until no update is left. It stops after 8 rounds with a warning, so an update
-that never settles cannot keep a PC restarting. The task sequence needs the "Install updates from Windows Update"
+The Windows Update step repeats until no update is left. It stops with a warning after 8 rounds, or when the
+updates that are left cannot be installed, so one bad update neither keeps a PC restarting nor fails the deployment. The task sequence needs the "Install updates from Windows Update"
 option, which is on by default for new sequences.
 
 ### What stays on the PC

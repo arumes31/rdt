@@ -2042,6 +2042,8 @@ exit $Code
         SkipUserData = 'YES'; SkipProductKey = 'YES'; SkipLocaleSelection = 'YES'; SkipTimeZone = 'YES'; SkipApplications = 'YES'
         SkipAdminPassword = 'YES'; SkipCapture = 'YES'; SkipBitLocker = 'YES'; SkipWindowsUpdate = 'YES'; SkipDriverSelection = 'YES' }
     Assert-Equal 0 @(Get-RdtWizardPanes -Variables $skipAll).Count 'Skip* properties hide every pane'
+    $skipOld = @{} + $skipAll; $skipOld.Remove('SkipWindowsUpdate'); $skipOld.Remove('SkipDriverSelection')
+    Assert-Equal 0 @(Get-RdtWizardPanes -Variables $skipOld).Count 'rules written before the update and driver pages still ask nothing'
     $refreshPanes = @(Get-RdtWizardPanes -Variables @{ DeploymentType = 'REFRESH' }).Id
     Assert-True ($refreshPanes -contains 'UserData' -and $refreshPanes -contains 'ComputerBackup') 'refresh asks where user data and backup go'
     Assert-True (-not ($refreshPanes -contains 'CaptureImage')) 'refresh never offers capture'
@@ -2099,14 +2101,17 @@ exit $Code
     Assert-True ($tvars['ApplicationProfile'] -eq '{p}' -and $tvars['Applications001'] -eq '{a}') 'profile and additional applications are both kept'
     [void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ ApplicationProfile = '' } } $tvars $tpanes)
     Assert-Equal '' $tvars['ApplicationProfile'] 'the profile can be cleared again'
+    $tvars['WindowsUpdate'] = 'no'
+    [void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ WindowsUpdate = $null } } $tvars $tpanes)
+    Assert-Equal 'no' $tvars['WindowsUpdate'] 'a choice the form could not show keeps its rule value'
     $wizShare = Join-Path $temp 'wizshare'; New-Item -ItemType Directory -Force -Path (Join-Path $wizShare 'Control\W11') | Out-Null
     Set-Content -LiteralPath (Join-Path $wizShare 'Control\TaskSequences.xml') -Value '<tss><ts guid="{t}" enable="True"><Name>Standard Client</Name><ID>W11</ID></ts></tss>'
     Set-Content -LiteralPath (Join-Path $wizShare 'Control\W11\ts.xml') -Value '<sequence><globalVarList><variable name="OSGUID" property="OSGUID">{os}</variable></globalVarList></sequence>'
     Set-Content -LiteralPath (Join-Path $wizShare 'Control\OperatingSystems.xml') -Value '<oss><os guid="{os}"><Name>Windows 11 Enterprise</Name></os></oss>'
-    Set-Content -LiteralPath (Join-Path $wizShare 'Control\Applications.xml') -Value '<applications><application guid="{a}" enable="True"><Name>A</Name></application><application guid="{p}" enable="True"><Name>Contoso office</Name><Dependency>{a}</Dependency></application></applications>'
+    Set-Content -LiteralPath (Join-Path $wizShare 'Control\Applications.xml') -Value '<applications><application guid="{a}" enable="True"><Name>A</Name></application><application guid="{p}" enable="True"><Name>Contoso office</Name><Dependency>{a}</Dependency></application><application guid="{d}" enable="True"><Name>Needs A</Name><CommandLine>setup.exe</CommandLine><Dependency>{a}</Dependency></application></applications>'
     $wizChoices = & $mod { param($r) Get-RdtWizardChoices -DeployRoot $r } $wizShare
     Assert-Contains $wizChoices.TaskSequences[0].Label 'Windows 11 Enterprise' 'task sequences are listed by their operating system'
-    Assert-True ($wizChoices.Profiles.Count -eq 1 -and $wizChoices.Profiles[0].Value -eq '{p}' -and $wizChoices.Applications.Count -eq 1) 'bundles are offered as customer profiles, not as single applications'
+    Assert-True ($wizChoices.Profiles.Count -eq 1 -and $wizChoices.Profiles[0].Value -eq '{p}' -and $wizChoices.Applications.Count -eq 2) 'bundles are offered as customer profiles; an application with prerequisites stays an application'
 
     $forced = @{ WizardMode = 'Console'; SkipSummary = 'YES' } + $skipAll
     Assert-Equal 'console' (& $mod { param($v) Invoke-RdtDeploymentWizard -Variables $v 6>$null } $forced) 'WizardMode=Console forces the console wizard'
@@ -2165,6 +2170,7 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     Assert-Equal 'Nic' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'P'; DriverGroup001 = 'Win11'; SkipGroupSubFolders = 'YES' }) @()) 'SkipGroupSubFolders'
     Assert-Equal 'Audio' (& $names ($sel + @{ DriverSelectionProfile = 'P'; DriverGroup001 = 'Win11\Lenovo' }) @('HDAUDIO\FUNC_01')) 'Auto within the group'
     Assert-Equal '' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'Nothing' }) @()) 'Nothing: no out-of-box driver, only the vendor pack'
+    Assert-Equal 'Audio' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'Nothing'; DriverGroup001 = 'Win11' }) @()) 'Nothing plus a DriverGroup: the group drivers'
     Assert-Contains ((& $mod { param($v) Get-RdtDriverPlan $v -HardwareIds @('HDAUDIO\FUNC_01') } $sel).Notes -join '|') 'Audio matches HDAUDIO\FUNC_01' 'the log says what matched'
     Assert-Equal $packDir $plan.Sources[1] 'pack folder of the machine type'
     $drvLog = Join-Path $temp 'drivers-pack.log'
@@ -2228,6 +2234,12 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     Assert-True ((& $wuRun $wuOff @{ Search = { throw 'must not search' } }) -eq 0 -and -not $wuOff['WindowsUpdateRound']) 'WindowsUpdate=NO turns the step off'
     Assert-Equal 0 (& $wuRun @{ WindowsUpdateRound = '8' } @{ RebootPending = { throw 'must not run' } }) 'after 8 rounds the sequence goes on'
     Assert-Equal 1 (& $wuRun @{} @{ RebootPending = { $false }; Search = { , @(1) }; Install = { @{ ResultCode = 4; RebootRequired = $false; Stage = 'download' } } }) 'a failed download fails the step'
+    $wuBad = @{}
+    Assert-Equal 0 (& $wuRun $wuBad @{ RebootPending = { $false }; Search = { , @(1) }; Install = { @{ ResultCode = 4; RebootRequired = $false; Stage = 'install' } } }) 'an update that cannot be installed does not fail the deployment'
+    Assert-True (-not $wuBad['WindowsUpdateRound'] -and -not $wuBad['SMSTSRetryRequested']) 'it ends the rounds, so a later update step starts at one'
+    $wuDone = @{ WindowsUpdateRound = '3' }
+    [void](& $wuRun $wuDone @{ RebootPending = { $false }; Search = { , @() } })
+    Assert-True (-not $wuDone['WindowsUpdateRound']) 'an up-to-date PC clears the round count'
     Assert-Equal 0 (& $mod { param($l) Invoke-RdtInjectDrivers -Context @{ Variables = @{ InstallDrivers = 'NO' }; LogPath = $l } } $wuLog) 'InstallDrivers=NO skips driver injection'
 
     Write-Host "`n-- FinishAction (LTICleanup) --"

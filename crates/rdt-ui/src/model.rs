@@ -92,8 +92,9 @@ pub struct ApplicationInput {
     pub reboot: bool,
     #[serde(default)]
     pub platforms: Vec<String>,
+    /// Left out, an update keeps the dependencies the application has.
     #[serde(default)]
-    pub dependencies: Vec<String>,
+    pub dependencies: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

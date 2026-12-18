@@ -7,6 +7,8 @@ let monitorTimer = null;
 
 async function viewMonitoring() {
   const deployments = await api('/api/monitoring');
+  // The refresh timer calls this directly: the technician may have left the page meanwhile.
+  if (currentRoute().name !== 'monitoring') return;
   setPage(
     'Monitoring',
     `${deployments.length} deployment(s) reporting (set EventService=${escapeHtml(location.origin)})`,
@@ -15,7 +17,8 @@ async function viewMonitoring() {
   clearTimeout(monitorTimer);
   // Refresh while the page is open; navigating away stops it.
   monitorTimer = setTimeout(() => {
-    if (currentRoute().name === 'monitoring') render();
+    // Not render(): that closes dialogs and scrolls to the top every time.
+    if (currentRoute().name === 'monitoring') viewMonitoring().catch(() => {});
   }, 3000);
 
   if (!deployments.length) {

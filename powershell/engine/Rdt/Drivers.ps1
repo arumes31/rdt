@@ -222,11 +222,11 @@ function Get-RdtDriverPlan {
         [xml]$drivers = Get-Content -LiteralPath $driversPath -Raw
         $selected = @($drivers.SelectNodes('//driver') | Where-Object { $_.GetAttribute('enable') -ne 'False' })
         $selectionName = [string](Get-RdtVariable $Variables 'DriverSelectionProfile')
-        # As ZTIConfigFile: no profile or Everything selects all; Nothing selects none; otherwise profile plus groups.
-        if ($selectionName -eq 'Nothing') { $selected = @() }
-        elseif ($selectionName -and $selectionName -ne 'Everything') {
+        # As ZTIConfigFile: no profile or Everything selects all; otherwise profile plus groups.
+        if ($selectionName -and $selectionName -ne 'Everything') {
             $keep = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-            $profileListed = $false
+            # Nothing is the empty profile: only the driver groups add to it.
+            $profileListed = $selectionName -eq 'Nothing'
             $profilesPath = Join-Path $root 'Control\SelectionProfiles.xml'
             if (Test-Path -LiteralPath $profilesPath) {
                 [xml]$profiles = Get-Content -LiteralPath $profilesPath -Raw

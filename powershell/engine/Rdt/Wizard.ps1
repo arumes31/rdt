@@ -100,6 +100,8 @@ function Get-RdtWizardPanes {
             & $field 'BdeInstall' 'Enable BitLocker (TPM, TPMPIN, TPMKEY, KEY or empty for no)'
             & $field 'BdePin' 'BitLocker PIN (TPMPIN only)' -Secret)
     }
+    # Updates and drivers work with their defaults: alone they do not stop a deployment that asks nothing else.
+    if (-not ($panes | Where-Object { $_.Id -notin 'WindowsUpdate', 'Drivers' })) { return @() }
     return $panes.ToArray()
 }
 
@@ -191,7 +193,8 @@ function Get-RdtWizardChoices {
                 $c = $_.SelectSingleNode('Comments')
                 [pscustomobject]@{ Value = $_.GetAttribute('guid'); Label = $_.SelectSingleNode('Name').InnerText
                     Winget = [bool]($c -and $c.InnerText -like 'winget:*'); Hidden = $_.GetAttribute('hide') -eq 'True'; Enabled = $_.GetAttribute('enable') -ne 'False'
-                    Bundle = $_.SelectNodes('Dependency').Count -gt 0 } })
+                    # As in the admin UI: a profile has members and nothing to run itself.
+                    Bundle = $_.SelectNodes('Dependency').Count -gt 0 -and -not ([string]$_.SelectSingleNode('CommandLine')?.InnerText).Trim() } })
         $apps = @($all | Where-Object { -not $_.Bundle })
         $profiles = @($all | Where-Object { $_.Bundle -and $_.Enabled })
     }
@@ -258,7 +261,7 @@ function Set-RdtWizardAnswers {
         })
     if ($problems) { return $problems }
     foreach ($f in $fields) {
-        if (-not $Answers.ContainsKey($f.Name)) { continue }
+        if (-not $Answers.ContainsKey($f.Name) -or $null -eq $Answers[$f.Name]) { continue }
         if ($f.Multi) { Set-RdtListVariable -Variables $Variables -Name $f.Name -Values @($Answers[$f.Name]); continue }
         $a = ([string]$Answers[$f.Name]).Trim()
         # A choice can be cleared (no profile); free text left empty keeps the current value.
@@ -315,9 +318,11 @@ function Show-RdtWizardForm {
                     $box = [Windows.Forms.ComboBox]@{ Width = 640; DropDownStyle = 'DropDownList' }
                     $values = @($f.Choices.Value)
                     foreach ($c in $f.Choices) { [void]$box.Items.Add([string]$c.Label) }
-                    # Nothing chosen yet: the first choice is the default.
-                    $box.SelectedIndex = [Math]::Max(0, [array]::IndexOf($values, $f.Current))
-                    $read[$f.Name] = { if ($box.SelectedIndex -ge 0) { $values[$box.SelectedIndex] } else { '' } }.GetNewClosure()
+                    $index = -1
+                    for ($i = 0; $i -lt $values.Count; $i++) { if ([string]$values[$i] -ieq [string]$f.Current) { $index = $i; break } }
+                    # Nothing chosen yet: the first choice is the default. A rule value the list does not offer stays as it is.
+                    $box.SelectedIndex = if ($index -lt 0 -and -not $f.Current) { 0 } else { $index }
+                    $read[$f.Name] = { if ($box.SelectedIndex -ge 0) { $values[$box.SelectedIndex] } else { $null } }.GetNewClosure()
                     $flow.Controls.Add($box)
                 }
                 default {

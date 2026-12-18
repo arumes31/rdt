@@ -495,6 +495,14 @@ async fn os_import_lists_isos_and_only_takes_listed_ones() {
     let res = request(&mut app, post("Win11.iso", "W11")).await;
     assert_eq!(res.status(), 400);
     assert!(!dir.path().join("Operating Systems").join("W11").exists());
+
+    // A folder that already holds something is never removed by a refused import.
+    let taken = dir.path().join("Operating Systems").join("Taken");
+    std::fs::create_dir_all(&taken).unwrap();
+    std::fs::write(taken.join("install.wim"), b"still being copied").unwrap();
+    let res = request(&mut app, post("Win11.iso", "Taken")).await;
+    assert_eq!(res.status(), 400);
+    assert!(taken.join("install.wim").exists());
 }
 
 #[tokio::test]
@@ -536,6 +544,27 @@ async fn customer_profile_is_an_application_with_dependencies() {
         .await;
         assert_eq!(res.status(), 400, "unknown and self dependencies are refused");
     }
+
+    // An update that does not mention the dependencies keeps them.
+    let renamed = serde_json::json!({"name": "Contoso office 2"});
+    let res = request(
+        &mut app,
+        json_request("PUT", &format!("/api/applications/{guid}"), &renamed),
+    )
+    .await;
+    let updated: serde_json::Value = json_body(res).await;
+    assert_eq!(updated["dependencies"], serde_json::json!([member]));
+
+    // A deleted application leaves no dangling member behind.
+    let res = request(
+        &mut app,
+        empty_request("DELETE", &format!("/api/applications/{member}")),
+    )
+    .await;
+    assert!(res.status().is_success());
+    let res = request(&mut app, empty_request("GET", "/api/applications")).await;
+    let listed: serde_json::Value = json_body(res).await;
+    assert_eq!(listed[0]["dependencies"], serde_json::json!([]));
 }
 
 #[tokio::test]

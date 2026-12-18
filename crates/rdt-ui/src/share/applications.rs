@@ -56,7 +56,7 @@ impl Share {
             short
         };
 
-        let dependencies = checked_dependencies(&doc, &input.dependencies, "")?;
+        let dependencies = checked_dependencies(&doc, input.dependencies.as_deref().unwrap_or_default(), "")?;
         // A profile has no payload of its own, so it gets no folder.
         if dependencies.is_empty() || !input.command_line.trim().is_empty() {
             fs::create_dir_all(self.root.join(APPLICATIONS).join(&short))?;
@@ -101,7 +101,10 @@ impl Share {
     pub fn update_application(&self, guid: &str, input: &ApplicationInput) -> Result<ApplicationDto> {
         let name = require_text(&input.name, "application name")?;
         let mut doc = self.load_doc("Applications.xml", "applications")?;
-        let dependencies = checked_dependencies(&doc, &input.dependencies, guid)?;
+        let dependencies = match &input.dependencies {
+            Some(wanted) => Some(checked_dependencies(&doc, wanted, guid)?),
+            None => None,
+        };
         let element = doc
             .children
             .iter_mut()
@@ -129,7 +132,9 @@ impl Share {
         element.set_child_text("UninstallKey", input.uninstall_key.trim());
         element.set_child_text("Reboot", bool_text(input.reboot));
         set_platforms(element, &input.platforms);
-        element.set_child_list("Dependency", &dependencies);
+        if let Some(dependencies) = &dependencies {
+            element.set_child_list("Dependency", dependencies);
+        }
 
         let dto = self.application_dto(element);
         self.save_doc("Applications.xml", &doc)?;
@@ -146,6 +151,15 @@ impl Share {
         });
         if doc.children.len() == before {
             return Err(Error::NotFound(format!("application {guid} not found")));
+        }
+        // Profiles and prerequisites must not keep pointing at an application that is gone.
+        for node in &mut doc.children {
+            let Node::Element(other) = node else { continue };
+            let all: Vec<String> = other.children_named("Dependency").map(Element::text).collect();
+            let kept: Vec<String> = all.iter().filter(|d| !d.eq_ignore_ascii_case(guid)).cloned().collect();
+            if kept.len() != all.len() {
+                other.set_child_list("Dependency", &kept);
+            }
         }
         self.save_doc("Applications.xml", &doc)
     }
