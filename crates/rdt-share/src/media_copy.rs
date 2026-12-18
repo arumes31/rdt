@@ -19,6 +19,9 @@ const STAGES: &str = "stages.json";
 const STAGE_PREFIX: &str = ".rdt-media-stage-";
 const PENDING_TEXT: &[u8] = b"Run rdt media update again to complete this media.\n";
 
+/// Stale published files, then folders with children before parents.
+type Stale = (Vec<PathBuf>, Vec<PathBuf>);
+
 enum Source {
     File(PathBuf),
     /// Bytes derived from a share file, published with that file's permissions.
@@ -137,10 +140,11 @@ impl CopyPlan {
         }
         // Checked before the stale layout is cleared, so a refused plan leaves the media as it was.
         // Stage names are reserved: a planned file with one would be overwritten by another payload's stage.
+        // Folded like path_key, since a case-insensitive destination aliases every spelling of a stage name.
         if let Some(target) = self.files.values().map(|(target, _)| target).find(|target| {
             target
                 .file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with(STAGE_PREFIX))
+                .is_some_and(|name| name.to_string_lossy().to_lowercase().starts_with(STAGE_PREFIX))
         }) {
             return Err(io::Error::other(format!(
                 "{} uses a name reserved for media staging; rename it in the share",
@@ -163,13 +167,13 @@ impl CopyPlan {
             fs::remove_dir_all(&work)?;
         }
         let was_pending = media.join(PENDING).try_exists()?;
-        let was_pending = self.clear_stale_layout(media, deploy)? || was_pending;
+        let stale = self.stale_layout(media, deploy)?;
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&work)?;
-        let reused = self.publish_into(media, deploy, &work).inspect_err(|_| {
+        let reused = self.publish_into(media, deploy, &work, &stale).inspect_err(|_| {
             // Nothing was published yet: leave the media as complete as it was.
             if matches!(work.join(REPLACEMENTS).try_exists(), Ok(false))
                 && journaled_stages(media, &work)
@@ -187,10 +191,9 @@ impl CopyPlan {
         Ok(reused)
     }
 
-    /// Remove stale published entries where the new layout swaps a file and a folder.
-    /// Fails without removing anything when an entry the media did not publish is in the way.
-    /// Returns whether it removed anything.
-    fn clear_stale_layout(&self, media: &Path, deploy: &Path) -> io::Result<bool> {
+    /// Stale published files and folders where the new layout swaps a file and a folder.
+    /// Fails when an entry the media did not publish is in the way.
+    fn stale_layout(&self, media: &Path, deploy: &Path) -> io::Result<Stale> {
         let ownership = Ownership::load(media, deploy)?;
         let stale = |path: &Path| -> io::Result<bool> {
             Ok(!self.files.contains_key(&path_key(path)) && ownership.previously_owned(media, path)?)
@@ -234,24 +237,10 @@ impl CopyPlan {
                 stale_tree(media, target, target, &stale, &mut files, &mut dirs)?;
             }
         }
-        if files.is_empty() && dirs.is_empty() {
-            return Ok(false);
-        }
-        write_atomic(&media.join(PENDING), PENDING_TEXT)?;
-        for file in files {
-            let path = media.join(file);
-            make_writable(&path)?;
-            fs::remove_file(&path)?;
-            progress::checkpoint(&path);
-        }
-        // Children were collected before their parents.
-        for dir in dirs {
-            fs::remove_dir(media.join(dir))?;
-        }
-        Ok(true)
+        Ok((files, dirs))
     }
 
-    fn publish_into(&self, media: &Path, deploy: &Path, work: &Path) -> io::Result<u64> {
+    fn publish_into(&self, media: &Path, deploy: &Path, work: &Path, stale: &Stale) -> io::Result<u64> {
         let mut ownership = Ownership::load(media, deploy)?;
         let mut pending = Vec::new();
         let mut reused = 0;
@@ -260,7 +249,9 @@ impl CopyPlan {
             ensure_plain(media, target)?;
             let dest = media.join(target);
             let bytes = source.len()?;
-            let matches = source.matches(&dest, bytes)?;
+            // A stale folder at the target, or a stale file above it, is removed before publication.
+            let replaced = stale.1.contains(target) || stale.0.iter().any(|file| target.starts_with(file));
+            let matches = !replaced && source.matches(&dest, bytes)?;
             // A new file is claimed through the replacement journal once its rename publishes it.
             ownership.plan_file(deploy, target, matches);
             if matches {
@@ -304,6 +295,17 @@ impl CopyPlan {
         }
         ownership.mark_pending(media)?;
         Ownership::record_replacements(work, deploy, pending.iter().map(|(target, _, _, _)| target.as_path()))?;
+        // Only now, with every stage reserved and the replacements journaled, does the old layout go.
+        for file in &stale.0 {
+            let path = media.join(file);
+            make_writable(&path)?;
+            fs::remove_file(&path)?;
+            progress::checkpoint(&path);
+        }
+        // Children were collected before their parents.
+        for dir in &stale.1 {
+            fs::remove_dir(media.join(dir))?;
+        }
         for dir in self.dirs.values() {
             fs::create_dir_all(media.join(dir))?;
         }
@@ -594,6 +596,15 @@ mod tests {
         assert!(!media.join(PENDING).exists());
         assert!(!media.join(TARGET).exists());
 
+        // Another spelling names the same stage file on a case-insensitive destination.
+        let mut plan = CopyPlan::default();
+        plan.file(dir.path().join("setup.exe"), PathBuf::from(TARGET));
+        let reserved = format!("Content/Deploy/Applications/{}1", STAGE_PREFIX.to_uppercase());
+        plan.file(dir.path().join("setup.exe"), PathBuf::from(&reserved));
+        let error = plan.publish(&media, Path::new(DEPLOY)).unwrap_err().to_string();
+        assert!(error.contains("reserved"), "{error}");
+        assert!(!media.join(TARGET).exists());
+
         // An owned file that would become a folder holding a reserved name stays in place.
         let app = "Content/Deploy/Applications/App";
         fs::write(media.join(app), b"old").unwrap();
@@ -717,6 +728,31 @@ mod tests {
         assert!(error.contains("notes.txt"), "{error}");
         assert_eq!(fs::read(media.join(&setup)).unwrap(), b"published");
         assert!(crate::media::require_complete(&media).is_ok());
+    }
+
+    #[test]
+    fn a_refused_stage_leaves_the_old_layout_of_a_file_folder_swap_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let media = dir.path().join("media");
+        let apps = media.join(DEPLOY).join("Applications");
+        fs::create_dir_all(&apps).unwrap();
+        fs::write(apps.join("App"), b"old").unwrap();
+        fs::write(
+            media.join(".rdt-media-files.json"),
+            r#"["Content/Deploy/Applications/App"]"#,
+        )
+        .unwrap();
+        // The new App/setup.exe would stage at this operator file's name.
+        fs::write(apps.join(format!("{STAGE_PREFIX}0")), b"operator file").unwrap();
+        fs::write(dir.path().join("payload"), b"new").unwrap();
+        let mut plan = CopyPlan::default();
+        plan.file(dir.path().join("payload"), PathBuf::from(TARGET));
+
+        let error = plan.publish(&media, Path::new(DEPLOY)).unwrap_err();
+
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read(apps.join("App")).unwrap(), b"old");
+        assert!(!media.join(PENDING).exists());
     }
 
     #[cfg(unix)]
