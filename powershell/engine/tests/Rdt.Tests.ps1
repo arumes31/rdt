@@ -352,6 +352,13 @@ GoodKey=1
     $view = ConvertTo-RdtProgressView -Data $simProgress
     Assert-Equal 'Step 3 of 4' $view.Counter 'progress UI: step counter (skipped steps hidden)'
     Assert-Equal 50 $view.Percent 'progress UI: percent of finished steps'
+    $successProgress = $simProgress | ConvertTo-Json -Depth 10 | ConvertFrom-Json
+    $successProgress.State = 'succeeded'
+    $successProgress.Current = 0 # the last reported index belongs to a hidden row
+    foreach ($row in $successProgress.Steps) { if ($row.Status -ne 'skipped') { $row.Status = 'done' } }
+    $successView = ConvertTo-RdtProgressView -Data $successProgress
+    Assert-Equal 'Step 4 of 4' $successView.Counter 'progress UI: a hidden final index never resets a successful run to step one'
+    Assert-Equal 100 $successView.Percent 'progress UI: completed run with hidden steps shows 100 percent'
     Assert-True (-not ($view.Rows.Name -contains 'ShouldNotRun')) 'progress UI: skipped step hidden'
     Assert-Equal 'Restart' $view.Current 'progress UI: current step name'
     Assert-Equal ([string][char]0x2713) $view.Rows[0].Glyph 'progress UI: done glyph'
