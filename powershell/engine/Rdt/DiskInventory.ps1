@@ -144,6 +144,26 @@ function Select-RdtPartitionTarget {
     return $candidates[0]
 }
 
+function Assert-RdtMediaOffVolumes {
+    <# A refresh keeps the disk, so only the volumes it rewrites must not hold the deployment media. #>
+    param($Variables, [string[]]$Drives)
+    $media = @('DeployRoot', 'ResourceRoot' | ForEach-Object { Get-RdtVariable $Variables $_ } | Where-Object { $_ })
+    if (-not $media) { return }
+    $targets = @($Drives | Where-Object { $_ } | ForEach-Object { Get-RdtVolumeRoot ($_.TrimEnd('\') + '\') })
+    foreach ($path in $media) {
+        if ($path -match '\A\\\\(?![?.]\\)') { continue } # A network share is on no local volume.
+        $root = Get-RdtVolumeRoot $path
+        if (-not $root) { throw "Cannot verify which volume holds the deployment media ($path)." }
+        if ($targets -contains $root) { throw "The deployment media ($path) is on a volume this refresh rewrites." }
+    }
+}
+
+function Get-RdtVolumeRoot {
+    param([string]$Path)
+    Initialize-RdtVolumeDiskApi
+    return [RdtVolumeDisk]::ResolveVolumeRoot($Path)
+}
+
 function Get-RdtDeploymentMediaOwners {
     param([string]$DeployRoot, [string]$ResourceRoot, $Disks)
 
@@ -428,6 +448,7 @@ function Assert-RdtImageTarget {
         # A refresh keeps the disk that holds Windows; the checks below still verify both drives on it.
         $owner = Get-RdtVolumeDiskIndex -Drive $windows
         if ($null -eq $owner) { throw "Could not find the disk of Windows drive $windows." }
+        Assert-RdtMediaOffVolumes -Variables $Variables -Drives @($Plan.Destination, $Plan.BootDrive)
         [pscustomobject]@{ Index = $owner }
     } else {
         Select-RdtPartitionTarget -Variables $Variables -Disks @(Get-RdtDiskFacts)

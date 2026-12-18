@@ -13,8 +13,13 @@ use std::path::Path;
 const MANIFEST: &str = ".rdt-media-files.json";
 pub(super) const REPLACEMENTS: &str = "replacements.json";
 
-// Values use portable separators so the same media can be updated on either OS.
-type Files = BTreeMap<String, String>;
+// Folded key -> every exact spelling: on case-sensitive media a case-only rename leaves two files to track.
+// Spellings use portable separators so the same media can be updated on either OS.
+type Files = BTreeMap<String, BTreeSet<String>>;
+
+fn add(files: &mut Files, path: &Path, name: String) {
+    files.entry(path_key(path)).or_default().insert(name);
+}
 
 pub(super) struct Ownership {
     previous: Files,
@@ -52,7 +57,7 @@ impl Ownership {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
             }
-            previous.insert(path_key(&path), name);
+            add(&mut previous, &path, name);
         }
         Ok(Self {
             during_update: previous.clone(),
@@ -63,23 +68,22 @@ impl Ownership {
 
     pub(super) fn plan_file(&mut self, deploy: &Path, path: &Path, owned_before_copy: bool) {
         if let Some(name) = manifest_name(path).filter(|_| managed(deploy, path)) {
-            let key = path_key(path);
-            self.current.insert(key.clone(), name.clone());
+            add(&mut self.current, path, name.clone());
             if owned_before_copy {
-                self.during_update.insert(key, name);
+                add(&mut self.during_update, path, name);
             }
         }
     }
 
     /// Whether the last completed update published this file, and not only a file whose name differs in case.
     pub(super) fn previously_owned(&self, media: &Path, path: &Path) -> io::Result<bool> {
-        match self.previous.get(&path_key(path)) {
-            Some(recorded) => {
-                Ok(manifest_name(path).as_ref() == Some(recorded)
-                    || same_file(&media.join(recorded), &media.join(path))?)
+        let name = manifest_name(path);
+        for recorded in self.previous.get(&path_key(path)).into_iter().flatten() {
+            if name.as_ref() == Some(recorded) || same_file(&media.join(recorded), &media.join(path))? {
+                return Ok(true);
             }
-            None => Ok(false),
         }
+        Ok(false)
     }
 
     pub(super) fn mark_pending(&self, media: &Path) -> io::Result<()> {
@@ -115,7 +119,7 @@ impl Ownership {
                 // Every staged file existed before recording its target. Its
                 // rename publishes the payload and consumes the staging file.
                 if !work.join(index.to_string()).try_exists()? && media.join(path).is_file() {
-                    ownership.during_update.insert(path_key(path), target);
+                    add(&mut ownership.during_update, path, target.clone());
                 }
             }
         }
@@ -126,12 +130,21 @@ impl Ownership {
 
     pub(super) fn finish(self, media: &Path, deploy: &Path, plan: &CopyPlan) -> io::Result<()> {
         let mut dirs = BTreeSet::new();
-        for (key, target) in self.previous {
+        for (key, target) in self
+            .previous
+            .into_iter()
+            .flat_map(|(key, names)| names.into_iter().map(move |name| (key.clone(), name)))
+        {
             // On case-sensitive media a case-only rename leaves the old spelling as a separate file.
-            if let Some(current) = self.current.get(&key) {
+            let mut kept = false;
+            for current in self.current.get(&key).into_iter().flatten() {
                 if *current == target || same_file(&media.join(current), &media.join(&target))? {
-                    continue;
+                    kept = true;
+                    break;
                 }
+            }
+            if kept {
+                continue;
             }
             progress::check()?;
             let target = Path::new(&target);
@@ -229,7 +242,7 @@ fn manifest_name(path: &Path) -> Option<String> {
 }
 
 fn save(media: &Path, files: &Files) -> io::Result<()> {
-    let paths: Vec<_> = files.values().collect();
+    let paths: Vec<_> = files.values().flatten().collect();
     let bytes = serde_json::to_vec(&paths).map_err(io::Error::other)?;
     write_atomic(&media.join(MANIFEST), &bytes)
 }
@@ -249,8 +262,8 @@ mod tests {
         let file = |name: &str| format!("Content/Deploy/Applications/App/{name}");
         let key = path_key(Path::new(&file("setup.exe")));
         let ownership = Ownership {
-            previous: Files::from([(key.clone(), file("setup.exe"))]),
-            current: Files::from([(key, file("SETUP.exe"))]),
+            previous: Files::from([(key.clone(), BTreeSet::from([file("setup.exe")]))]),
+            current: Files::from([(key, BTreeSet::from([file("SETUP.exe")]))]),
             during_update: Files::new(),
         };
         ownership.finish(media.path(), &deploy, &CopyPlan::default()).unwrap();
@@ -260,5 +273,25 @@ mod tests {
             .collect();
         assert_eq!(names.len(), 1, "{names:?}");
         assert_eq!(fs::read_to_string(folder.join("SETUP.exe")).unwrap(), "new");
+    }
+
+    #[test]
+    fn both_spellings_of_a_case_only_rename_stay_tracked_while_it_is_pending() {
+        let media = tempfile::tempdir().unwrap();
+        let deploy = Path::new("Content").join("Deploy");
+        let folder = media.path().join("Content/Deploy/Applications/App");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("setup.exe"), "old").unwrap();
+        let file = |name: &str| format!("Content/Deploy/Applications/App/{name}");
+        fs::write(media.path().join(MANIFEST), format!(r#"["{}"]"#, file("setup.exe"))).unwrap();
+        let mut ownership = Ownership::load(media.path(), &deploy).unwrap();
+        // The new spelling is recorded as owned before its copy, as an interrupted update would leave it.
+        ownership.plan_file(&deploy, Path::new(&file("SETUP.exe")), true);
+        ownership.mark_pending(media.path()).unwrap();
+
+        let saved: BTreeSet<String> = serde_json::from_slice(&fs::read(media.path().join(MANIFEST)).unwrap()).unwrap();
+
+        assert!(saved.contains(&file("setup.exe")), "{saved:?}");
+        assert!(saved.contains(&file("SETUP.exe")), "{saved:?}");
     }
 }

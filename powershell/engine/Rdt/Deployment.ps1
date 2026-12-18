@@ -585,7 +585,12 @@ function Complete-RdtPhase {
     # Before the state names the next phase: Resume-RdtDeployment waits until the computer has restarted.
     # Only this computer's own boot: WinPE's registry, or the running OS whose volume is the target.
     if (-not $Simulate -and (($Phase -eq 'WinPE' -and (Get-RdtCurrentPhase) -eq 'WinPE') -or ($Phase -ne 'WinPE' -and $isHostOs))) {
-        Set-RdtRestartPending
+        try { Set-RdtRestartPending } catch {
+            # Request-RdtPhaseReboot already reported the restart; monitoring must see that it was cancelled.
+            $report = @{ Variables = $vars; LogPath = ''; Simulate = $false; StepNumber = 0; TotalSteps = 0 }
+            Send-RdtMonitorEvent -Context $report -MessageId 41014 -Severity 3 -Message 'Cannot mark the restart as pending. Restart cancelled.'
+            throw
+        }
     }
     $handoff = Start-RdtPhaseHandoff -TargetRoot $TargetRoot -TaskSequence $TaskSequence `
         -DeployRoot $DeployRoot -EngineRoot $engineRoot -Phase $Phase -NextPhase $nextPhase `

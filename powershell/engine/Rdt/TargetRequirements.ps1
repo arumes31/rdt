@@ -146,8 +146,25 @@ function Get-RdtPreflightStepInputs {
                 if (-not $name) { $name = $node.GetAttribute('property') }
                 if ($name -and $node.InnerText -notmatch '%') { $name }
             })
+        # An input that names another variable (ImageFile=%ChosenImage%) changes when that one does, through every link.
+        $texts = [System.Collections.Generic.List[string]]::new()
+        foreach ($node in $Step.SelectNodes('defaultVarList/variable')) {
+            $name = $node.GetAttribute('name')
+            if (-not $name) { $name = $node.GetAttribute('property') }
+            if ($name -and @($Replaceable | Where-Object { $name -like $_ }).Count) { $texts.Add($node.InnerText) }
+        }
+        foreach ($key in @($Variables.Keys)) {
+            if (@($Replaceable | Where-Object { $key -like $_ }).Count) { $texts.Add([string]$Variables[$key]) }
+        }
+        $referenced = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        for ($i = 0; $i -lt $texts.Count; $i++) {
+            foreach ($match in [regex]::Matches($texts[$i], '%([^%]+)%')) {
+                $ref = $match.Groups[1].Value
+                if ($referenced.Add($ref) -and $Variables.ContainsKey($ref)) { $texts.Add([string]$Variables[$ref]) }
+            }
+        }
         $written = Get-RdtPrecedingVariableWrites $Step
-        $replaced = @($written | Where-Object { $name = $_; $name -notin $own -and @($Replaceable | Where-Object { $name -like $_ }).Count })
+        $replaced = @($written | Where-Object { $name = $_; $referenced.Contains($name) -or ($name -notin $own -and @($Replaceable | Where-Object { $name -like $_ }).Count) })
         if ($written.Contains('*') -or $replaced.Count) { return }
     }
     foreach ($node in $Step.SelectNodes('ancestor-or-self::*[self::group or self::step]')) {

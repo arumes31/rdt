@@ -80,7 +80,7 @@ function editConditions() {
     actions.className = 'inline-actions';
     if (!root) {
       actions.append(field('Group operator', node.getAttribute('type').toLowerCase(), ['and', 'or'],
-        value => node.setAttribute('type', value)));
+        value => { edited.add(node); node.setAttribute('type', value); }));
       actions.append(button('Remove group', () => { edited.add(node.parentNode); node.remove(); }));
     }
     function append(child) {

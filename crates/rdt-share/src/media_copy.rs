@@ -135,6 +135,18 @@ impl CopyPlan {
                 ),
             ));
         }
+        // Checked before the stale layout is cleared, so a refused plan leaves the media as it was.
+        // Stage names are reserved: a planned file with one would be overwritten by another payload's stage.
+        if let Some(target) = self.files.values().map(|(target, _)| target).find(|target| {
+            target
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(STAGE_PREFIX))
+        }) {
+            return Err(io::Error::other(format!(
+                "{} uses a name reserved for media staging; rename it in the share",
+                target.display()
+            )));
+        }
         let work = media.join(WORK);
         ensure_plain(media, Path::new(WORK))?;
         ensure_plain(media, Path::new(PENDING))?;
@@ -240,17 +252,6 @@ impl CopyPlan {
     }
 
     fn publish_into(&self, media: &Path, deploy: &Path, work: &Path) -> io::Result<u64> {
-        // Stage names are reserved: a planned file with one would be overwritten by another payload's stage.
-        if let Some(target) = self.files.values().map(|(target, _)| target).find(|target| {
-            target
-                .file_name()
-                .is_some_and(|name| name.to_string_lossy().starts_with(STAGE_PREFIX))
-        }) {
-            return Err(io::Error::other(format!(
-                "{} uses a name reserved for media staging; rename it in the share",
-                target.display()
-            )));
-        }
         let mut ownership = Ownership::load(media, deploy)?;
         let mut pending = Vec::new();
         let mut reused = 0;
@@ -592,6 +593,22 @@ mod tests {
         assert!(error.contains("reserved"), "{error}");
         assert!(!media.join(PENDING).exists());
         assert!(!media.join(TARGET).exists());
+
+        // An owned file that would become a folder holding a reserved name stays in place.
+        let app = "Content/Deploy/Applications/App";
+        fs::write(media.join(app), b"old").unwrap();
+        fs::write(media.join(".rdt-media-files.json"), format!(r#"["{app}"]"#)).unwrap();
+        let mut plan = CopyPlan::default();
+        plan.file(
+            dir.path().join("setup.exe"),
+            PathBuf::from(format!("{app}/{STAGE_PREFIX}1")),
+        );
+
+        let error = plan.publish(&media, Path::new(DEPLOY)).unwrap_err().to_string();
+
+        assert!(error.contains("reserved"), "{error}");
+        assert_eq!(fs::read(media.join(app)).unwrap(), b"old");
+        assert!(!media.join(PENDING).exists());
     }
 
     #[test]

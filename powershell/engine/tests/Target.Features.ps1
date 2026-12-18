@@ -286,6 +286,18 @@ $refreshTarget = & $mod {
     try { Assert-RdtImageTarget -Variables @{ DeploymentType = 'REFRESH'; IsUEFI = 'TRUE'; OSDTargetDiskIndex = '1' } -Plan @{ Destination = 'F:\'; BootDrive = 'S:' }; 'ok' } catch { $_.Exception.Message }
 }
 Assert-Equal 'ok' $refreshTarget 'a refresh verifies its drives on the Windows disk even when the target index names a data disk'
+$refreshMedia = & $mod {
+    function Get-RdtVolumeDiskIndex { 0 }
+    function Test-RdtCleanDriveTarget { }
+    function Test-RdtEfiVolume { param($Drive, $DiskIndex) $Drive -eq 'S:' }
+    function Get-RdtVolumeRoot { param($Path) '\\?\Volume{' + $Path.Substring(0, 1).ToUpperInvariant() + '}\' }
+    foreach ($root in 'F:\Media', 'D:\Media', '\\server\deploy') {
+        try { Assert-RdtImageTarget -Variables @{ DeploymentType = 'REFRESH'; IsUEFI = 'TRUE'; DeployRoot = $root } -Plan @{ Destination = 'F:\'; BootDrive = 'S:' }; 'ok' } catch { $_.Exception.Message }
+    }
+}
+Assert-Contains $refreshMedia[0] 'this refresh rewrites' 'a refresh refuses deployment media on the Windows volume it rewrites'
+Assert-Equal 'ok' $refreshMedia[1] 'a refresh keeps deployment media on another volume of the Windows disk'
+Assert-Equal 'ok' $refreshMedia[2] 'a refresh from a network share needs no volume check'
 
 $oldCulture = [cultureinfo]::CurrentCulture
 $oldUiCulture = [cultureinfo]::CurrentUICulture
