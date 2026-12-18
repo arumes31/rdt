@@ -344,6 +344,12 @@ GoodKey=1
     Assert-Equal 'PC-Surface' $sim.Variables['COMPUTERNAME'] 'set-variable step expanded value'
     $simProgress = Get-Content -LiteralPath (Join-Path $temp 'RDTProgress.json') -Raw | ConvertFrom-Json
     Assert-Equal 'skipped,done,done,running,pending' (@($simProgress.Steps.Status) -join ',') 'progress: step statuses across a simulated run'
+    $resumeDir = Join-Path $temp 'resume'; New-Item -ItemType Directory -Force -Path $resumeDir | Out-Null
+    $resumeCtx = @{ Completed = [System.Collections.Generic.HashSet[string]]::new([string[]]@('1', '2')); Variables = @{ RDTSkippedSteps = $sim.Variables['RDTSkippedSteps'] }
+        TaskSequence = $simTs; LogPath = (Join-Path $resumeDir 'rdt.log'); Phase = 'StateRestore' }
+    & (Get-Module Rdt) { param($c) Write-RdtProgress -Context $c -Key '3' -Status running } $resumeCtx
+    $resumeProgress = Get-Content -LiteralPath (Join-Path $resumeDir 'RDTProgress.json') -Raw | ConvertFrom-Json
+    Assert-Equal 'skipped,done,running' (@($resumeProgress.Steps.Status)[0..2] -join ',') 'progress: after a restart a skipped step still shows as skipped'
     Assert-Equal 'SkippedGroup' $simProgress.Steps[0].Group 'progress: step carries its group'
     Assert-Equal 3 $simProgress.Current 'progress: current index is the reboot step'
     Assert-Equal 'rebooting' $simProgress.State 'progress: reboot state'
