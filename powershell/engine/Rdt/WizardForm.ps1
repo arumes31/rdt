@@ -48,6 +48,10 @@ function Show-RdtWizardForm {
     $apply = ${function:Set-RdtWizardAnswers}
     $validate = ${function:Test-RdtWizardValue}
     $catalogOf = ${function:Get-RdtWizardCatalog}
+    $netRead = ${function:Get-RdtNetworkStatus}; $netFormat = ${function:Format-RdtNetworkStatus}
+    $networkOf = { & $netFormat -Status @(& $netRead) }.GetNewClosure()
+    $logoPath = Join-Path $PSScriptRoot 'logo.png'
+    $logo = if (Test-Path -LiteralPath $logoPath) { [Drawing.Image]::FromFile($logoPath) }
     $c = { param($hex) [Drawing.ColorTranslator]::FromHtml($hex) }
     $ink = & $c '#FFFFFF'; $muted = & $c '#9A9CA5'; $accent = & $c '#4CB8FF'; $field = & $c '#303137'; $paper = & $c '#26272C'
     $font = { param($size, $style = 'Regular') [Drawing.Font]::new('Segoe UI', [float]$size, [Drawing.FontStyle]$style) }
@@ -70,7 +74,7 @@ function Show-RdtWizardForm {
         $grid }
     $read = @{}  # field name -> scriptblock returning the answer
     $shown = @{}  # page index -> scriptblock run when the page opens
-    $state = @{ Page = 0; Visited = 0; Profile = { '' } }
+    $state = @{ Page = 0; Visited = 0; Profile = { '' }; Network = @(& $networkOf) }
 
     $contents = foreach ($page in $pages) {
         $flow = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Fill'; FlowDirection = 'TopDown'; WrapContents = $false; AutoScroll = $true; Visible = $false }
@@ -212,8 +216,9 @@ function Show-RdtWizardForm {
     $side.Add_Paint({
             param($s, $e)
             $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
-            foreach ($i in 0..3) { $g.FillRectangle([Drawing.SolidBrush]::new($accent), 28 + ($i % 2) * 11, 30 + [Math]::Floor($i / 2) * 11, 9, 9) }
-            [Windows.Forms.TextRenderer]::DrawText($g, 'RDT Setup', (& $font 13 'Bold'), [Drawing.Point]::new(58, 26), $ink)
+            if ($logo) { $g.InterpolationMode = 'HighQualityBicubic'; $g.DrawImage($logo, 22, 18, 44, 44) }
+            else { foreach ($i in 0..3) { $g.FillRectangle([Drawing.SolidBrush]::new($accent), 28 + ($i % 2) * 11, 30 + [Math]::Floor($i / 2) * 11, 9, 9) } }
+            [Windows.Forms.TextRenderer]::DrawText($g, 'RDT Setup', (& $font 13 'Bold'), [Drawing.Point]::new($(if ($logo) { 74 } else { 58 }), 28), $ink)
             for ($i = 0; $i -lt $pages.Count; $i++) {
                 $y = 104 + $i * 48
                 $color = if ($i -eq $state.Page) { $accent } elseif ($i -lt $state.Page) { $ink } else { $muted }
@@ -228,7 +233,14 @@ function Show-RdtWizardForm {
                 [Windows.Forms.TextRenderer]::DrawText($g, $pages[$i].Title, (& $font 11.5 $(if ($i -eq $state.Page) { 'Bold' } else { 'Regular' })), [Drawing.Point]::new(62, $y - 3), $color)
             }
             if ($device) { [Windows.Forms.TextRenderer]::DrawText($g, $device, (& $font 9.5), [Drawing.Rectangle]::new(28, $s.Height - 60, $s.Width - 40, 40), $muted, [Windows.Forms.TextFormatFlags]'WordBreak') }
+            # The network, so a technician sees at once an address without DHCP or gateway.
+            $ny = $s.Height - 110
+            foreach ($line in $state.Network) { [Windows.Forms.TextRenderer]::DrawText($g, $line, (& $font 9), [Drawing.Point]::new(28, $ny), $muted); $ny += 20 }
         }.GetNewClosure())
+    $netTimer = [Windows.Forms.Timer]@{ Interval = 5000 }
+    $netTimer.Add_Tick({ $state.Network = @(& $networkOf); $side.Invalidate() }.GetNewClosure())
+    $form.Add_Shown({ $netTimer.Start() }.GetNewClosure())
+    $form.Add_FormClosed({ $netTimer.Dispose(); if ($logo) { $logo.Dispose() } }.GetNewClosure())
 
     $go = { param([int]$to)
         $contents[$state.Page].Visible = $false

@@ -151,6 +151,8 @@ function Get-RdtProgressDisplayRows {
     }
 }
 
+. (Join-Path $PSScriptRoot 'Rdt\NetworkStatus.ps1')
+
 if (-not $ProgressPath) { return }
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -186,15 +188,67 @@ $script:view = $null
 # Step times are deployment seconds (ActiveSeconds of the file) plus the time since the file was written.
 $script:live = ''; $script:stepKey = $null; $script:stepStart = 0.0; $script:stepOffset = 0.0
 $script:dataClock = [Diagnostics.Stopwatch]::StartNew(); $script:clock = [Diagnostics.Stopwatch]::StartNew()
-$script:barRect = $null; $script:liveRect = $null
+$script:barRect = $null; $script:dotRect = $null; $script:network = @()
 
-# Left: the overall progress (percent, current step, segments, step counter, time left).
+# Left: the overall progress (percent, current step, segments, step counter, time left, live box, network).
+# The animation repaints only the bar or the live dot: those paints draw nothing else, so a frame stays cheap.
+$drawBar = { param($g, $v, $k, $x, $w)
+    $color = if ($v.Failed) { $red } else { $accent }
+    # One segment per visible step while they fit, otherwise one bar.
+    $y = [int](560 * $k); $h = [Math]::Max(4, [int](10 * $k))
+    $g.FillRectangle((& $brush $paper), $x, $y, $w + 1, $h + 1)
+    $shine = $null
+    if ($v.Total -gt 0 -and $v.Total -le 24) {
+        $gap = 8 * $k; $seg = ($w - ($v.Total - 1) * $gap) / $v.Total
+        for ($i = 0; $i -lt $v.Total; $i++) {
+            $fill = if ($i -lt $v.Done) { $color } elseif ($i -eq $v.Done -and -not $v.Failed) { [System.Drawing.Color]::FromArgb(115, $color) } else { [System.Drawing.Color]::FromArgb(36, $fg) }
+            $g.FillRectangle((& $brush $fill), $x + $i * ($seg + $gap), $y, $seg, $h)
+        }
+        if ($v.Done -lt $v.Total) { $shine = [System.Drawing.RectangleF]::new($x + $v.Done * ($seg + $gap), $y, $seg, $h) }
+    } else {
+        $g.FillRectangle((& $brush ([System.Drawing.Color]::FromArgb(36, $fg))), $x, $y, $w, $h)
+        $g.FillRectangle((& $brush $color), $x, $y, [int]($w * $v.Percent / 100), $h)
+        $shine = [System.Drawing.RectangleF]::new($x, $y, [Math]::Max(1, $w * $v.Percent / 100), $h)
+    }
+    # A light sweeps over the running segment, so a long step never looks stuck.
+    if (-not $v.Failed -and $v.Percent -lt 100 -and $shine) {
+        $band = [Math]::Max($shine.Width * .5, 24 * $k); $t = ($script:clock.ElapsedMilliseconds % 1800) / 1800
+        $sweep = [System.Drawing.RectangleF]::new($shine.X - $band + ($shine.Width + $band) * $t, $y, $band, $h)
+        $light = [System.Drawing.Drawing2D.LinearGradientBrush]::new($sweep, [System.Drawing.Color]::Transparent, [System.Drawing.Color]::Transparent, 0.0)
+        try {
+            $light.InterpolationColors = $script:sweepBlend
+            $g.SetClip($shine); $g.FillRectangle($light, $sweep); $g.ResetClip()
+        } finally { $light.Dispose() }
+    }
+    $script:barRect = [System.Drawing.Rectangle]::new($x, $y, $w + 1, $h + 1)
+}
+$script:sweepBlend = [System.Drawing.Drawing2D.ColorBlend]::new(3)
+$script:sweepBlend.Colors = @([System.Drawing.Color]::FromArgb(0, $fg), [System.Drawing.Color]::FromArgb(150, $fg), [System.Drawing.Color]::FromArgb(0, $fg))
+$script:sweepBlend.Positions = @(0.0, 0.5, 1.0)
+$drawDot = { param($g)
+    $r = $script:dotRect
+    $g.FillRectangle((& $brush $paper), $r); $g.FillRectangle((& $brush ([System.Drawing.Color]::FromArgb(14, $fg))), $r)
+    $pulse = [int](90 + 165 * (.5 + .5 * [Math]::Sin($script:clock.ElapsedMilliseconds / 1400 * 2 * [Math]::PI)))
+    $g.FillEllipse((& $brush ([System.Drawing.Color]::FromArgb($pulse, $accent))), $r.X + 1, $r.Y + 1, $r.Width - 2, $r.Height - 2)
+}
+$logoPath = Join-Path $PSScriptRoot 'Rdt\logo.png'
+$script:logo = if (Test-Path -LiteralPath $logoPath) { [System.Drawing.Image]::FromFile($logoPath) }
 $left.Add_Paint({
         param($s, $e)
         $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'; $k = $script:k; $v = $script:view
         $x = [int](56 * $k); $w = $s.Width - 2 * $x
-        foreach ($i in 0..3) { $g.FillRectangle((& $brush $accent), $x + ($i % 2) * 16 * $k, 72 * $k + [Math]::Floor($i / 2) * 16 * $k, 14 * $k, 14 * $k) }
-        & $text $g 'RDT Setup' (& $font 26 'Bold') $fg ($x + 46 * $k) (68 * $k)
+        if ($v -and $script:barRect -and $script:barRect.Contains($e.ClipRectangle)) { & $drawBar $g $v $k $x $w; return }
+        if ($script:dotRect -and $script:dotRect.Contains($e.ClipRectangle)) { & $drawDot $g; return }
+        if ($script:logo) {
+            $g.InterpolationMode = 'HighQualityBicubic'
+            $g.DrawImage($script:logo, $x - 4 * $k, 50 * $k, 64 * $k, 64 * $k)
+        } else {
+            foreach ($i in 0..3) { $g.FillRectangle((& $brush $accent), $x + ($i % 2) * 16 * $k, 72 * $k + [Math]::Floor($i / 2) * 16 * $k, 14 * $k, 14 * $k) }
+        }
+        & $text $g 'RDT Setup' (& $font 26 'Bold') $fg ($x + 70 * $k) (66 * $k)
+        # The network, also before the first progress: an address without DHCP or gateway explains a stuck share or download.
+        $ny = $s.Height - 82 * $k
+        foreach ($line in $script:network) { & $text $g $line (& $font 17) $muted $x $ny; $ny += 28 * $k }
         if (-not $v) { return }
         $color = if ($v.Failed) { $red } else { $accent }
         & $text $g 'WINDOWS SETUP' (& $font 17 'Bold') $muted $x (230 * $k)
@@ -202,54 +256,26 @@ $left.Add_Paint({
         & $text $g "$($v.Percent)%" $big $color ($x - 6 * $k) (262 * $k)
         $current = if ($v.Failed) { $v.Title } elseif ($v.Percent -ge 100) { 'All set' } else { $v.Current }
         [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$current, (& $font 32 'Bold'), [System.Drawing.Rectangle]::new($x, [int](464 * $k), $w, [int](84 * $k)), $fg, [System.Windows.Forms.TextFormatFlags]'WordBreak, EndEllipsis, NoPadding')
-        # One segment per visible step while they fit, otherwise one bar.
-        $y = [int](560 * $k); $h = [Math]::Max(4, [int](10 * $k))
-        if ($v.Total -gt 0 -and $v.Total -le 24) {
-            $gap = 8 * $k; $seg = ($w - ($v.Total - 1) * $gap) / $v.Total
-            for ($i = 0; $i -lt $v.Total; $i++) {
-                $fill = if ($i -lt $v.Done) { $color } elseif ($i -eq $v.Done -and -not $v.Failed) { [System.Drawing.Color]::FromArgb(115, $color) } else { [System.Drawing.Color]::FromArgb(36, $fg) }
-                $g.FillRectangle((& $brush $fill), $x + $i * ($seg + $gap), $y, $seg, $h)
-            }
-            $shine = if ($v.Done -lt $v.Total) { [System.Drawing.RectangleF]::new($x + $v.Done * ($seg + $gap), $y, $seg, $h) }
-        } else {
-            $g.FillRectangle((& $brush ([System.Drawing.Color]::FromArgb(36, $fg))), $x, $y, $w, $h)
-            $g.FillRectangle((& $brush $color), $x, $y, [int]($w * $v.Percent / 100), $h)
-            $shine = [System.Drawing.RectangleF]::new($x, $y, [Math]::Max(1, $w * $v.Percent / 100), $h)
-        }
-        $running = -not $v.Failed -and $v.Percent -lt 100
-        # A light sweeps over the running segment, so a long step never looks stuck.
-        if ($running -and $shine) {
-            $band = [Math]::Max($shine.Width * .5, 24 * $k); $t = ($script:clock.ElapsedMilliseconds % 1800) / 1800
-            $sweep = [System.Drawing.RectangleF]::new($shine.X - $band + ($shine.Width + $band) * $t, $y, $band, $h)
-            $light = [System.Drawing.Drawing2D.LinearGradientBrush]::new($sweep, [System.Drawing.Color]::Transparent, [System.Drawing.Color]::Transparent, 0.0)
-            try {
-                $blend = [System.Drawing.Drawing2D.ColorBlend]::new(3)
-                $blend.Colors = @([System.Drawing.Color]::FromArgb(0, $fg), [System.Drawing.Color]::FromArgb(150, $fg), [System.Drawing.Color]::FromArgb(0, $fg))
-                $blend.Positions = @(0.0, 0.5, 1.0); $light.InterpolationColors = $blend
-                $g.SetClip($shine); $g.FillRectangle($light, $sweep); $g.ResetClip()
-            } finally { $light.Dispose() }
-        }
-        $script:barRect = [System.Drawing.Rectangle]::new($x, $y, $w + 1, $h + 1)
+        & $drawBar $g $v $k $x $w
         & $text $g $v.Counter (& $font 24) $muted $x (600 * $k)
         & $text $g $v.TimeLeft (& $font 24 'Bold') $fg $x (640 * $k)
         & $text $g 'Keep the PC powered on.' (& $font 21) $muted $x (720 * $k)
         # Live box: a pulsing dot, the time in the current step and the newest log message.
-        $script:liveRect = $null
-        if ($running) {
+        $script:dotRect = $null
+        if (-not $v.Failed -and $v.Percent -lt 100) {
             $by = [int](790 * $k); $bh = [int](150 * $k); $pad = [int](16 * $k)
             $g.FillRectangle((& $brush ([System.Drawing.Color]::FromArgb(14, $fg))), $x, $by, $w, $bh)
-            $pulse = [int](90 + 165 * (.5 + .5 * [Math]::Sin($script:clock.ElapsedMilliseconds / 1400 * 2 * [Math]::PI)))
             $dot = [int](10 * $k)
-            $g.FillEllipse((& $brush ([System.Drawing.Color]::FromArgb($pulse, $accent))), $x + $pad, $by + $pad + 2 * $k, $dot, $dot)
+            $script:dotRect = [System.Drawing.Rectangle]::new($x + $pad - 1, [int]($by + $pad + 2 * $k) - 1, $dot + 2, $dot + 2)
+            & $drawDot $g
             & $text $g 'LIVE' (& $font 15 'Bold') $muted ($x + $pad + $dot + 10 * $k) ($by + $pad - 2 * $k)
             $sec = [int]($script:stepOffset + $script:dataClock.Elapsed.TotalSeconds)
             $for = 'this step {0}:{1:00}' -f [Math]::Floor($sec / 60), ($sec % 60)
             $fw = [System.Windows.Forms.TextRenderer]::MeasureText($for, (& $font 15)).Width
             & $text $g $for (& $font 15) $muted ($x + $w - $pad - $fw) ($by + $pad - 2 * $k)
             [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$script:live, (& $font 17), [System.Drawing.Rectangle]::new($x + $pad, $by + [int](46 * $k), $w - 2 * $pad, $bh - [int](56 * $k)), $fg, [System.Windows.Forms.TextFormatFlags]'WordBreak, EndEllipsis, NoPadding')
-            $script:liveRect = [System.Drawing.Rectangle]::new($x, $by, $w + 1, $bh + 1)
         }
-        & $text $g $v.ComputerName (& $font 21) $muted $x ($s.Height - 90 * $k)
+        & $text $g $v.ComputerName (& $font 21) $muted $x ($s.Height - 120 * $k)
     })
 
 # Right: the checklist; the running applications step opens into its applications.
@@ -335,6 +361,7 @@ $timer.Add_Tick({
                 $script:stepOffset = [double]$data.PSObject.Properties['ActiveSeconds']?.Value - $script:stepStart
             }
             $d = $script:data
+            if ($script:ticks % 20 -eq 1) { $script:network = @(Format-RdtNetworkStatus -Status @(Get-RdtNetworkStatus)); $left.Invalidate() }
             if ($d -and $script:ticks % 2 -eq 0) { $script:live = Get-RdtProgressLogTail -Path ([string]$d.PSObject.Properties['LogPath']?.Value) }
             if ($d -and ($d.Close -or ($engineGone -and $d.State -ne 'failed'))) { $form.Close(); return }
             if (-not $d) { return }
@@ -347,13 +374,18 @@ $timer.Add_Tick({
             $errorBox.Text = $v.Error; $errorBox.Visible = $v.Failed
             # On failure the technician needs the console and the failure prompt.
             if ($v.Failed) { $form.TopMost = $false }
-            $left.Invalidate(); if ($data) { $right.Invalidate() }
+            # Text changes at most once a second (time left, step time): no full repaint on the other ticks.
+            if ($data -or $script:ticks % 2 -eq 0) { $left.Invalidate() }
+            if ($data) { $right.Invalidate() }
         } catch {
             Write-Verbose "Progress refresh failed, retrying on next tick: $($_.Exception.GetType().Name)"
         }
     })
-# The animation repaints only the bar and the live box, 20 times a second.
-$animation = [System.Windows.Forms.Timer]@{ Interval = 50 }
-$animation.Add_Tick({ foreach ($r in $script:barRect, $script:liveRect) { if ($r) { $left.Invalidate($r) } } })
+# The animation repaints only the bar and the live dot, 10 times a second.
+$animation = [System.Windows.Forms.Timer]@{ Interval = 100 }
+$animation.Add_Tick({
+        $v = $script:view
+        if (-not $v -or $v.Failed -or $v.Percent -ge 100 -or $form.WindowState -eq 'Minimized') { return }
+        foreach ($r in $script:barRect, $script:dotRect) { if ($r) { $left.Invalidate($r) } } })
 $form.Add_Shown({ $form.Activate(); $timer.Start(); $animation.Start() })
 [void]$form.ShowDialog()

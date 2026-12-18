@@ -389,6 +389,11 @@ GoodKey=1
     Assert-Equal 40 ([int](& $paced 30)) 'progress estimate: half the expected step time done leaves half the step plus the rest'
     Assert-Equal 'Estimating time left' (Get-RdtProgressEstimate -Steps @((& $mk 'apply' 'done' @()), (& $mk 'other' 'pending' @())) -ActiveSeconds 60 -State running).TimeLeft 'progress estimate: no guess in the first 90 seconds'
     Assert-Equal 99 (Get-RdtProgressEstimate -Steps @((& $mk 'apply' 'done' @())) -ActiveSeconds 600 -State running).Percent 'progress estimate: 100 percent only once the run succeeded'
+    $mkNic = { param($ip, $dhcp, $speed, $gw) [pscustomobject]@{ Name = 'eth'; Address = $ip; Prefix = 24; Dhcp = $dhcp; Speed = $speed; Gateway = $gw } }
+    Assert-Equal "IP 10.77.0.5/24 $([char]0x00B7) DHCP|10 Gbit/s $([char]0x00B7) gateway 10.77.0.1" ((Format-RdtNetworkStatus -Status @((& $mkNic '192.168.9.9' $false 0 ''), (& $mkNic '10.77.0.5' $true 10e9 '10.77.0.1'))) -join '|') 'network lines: the adapter with a gateway, its address, DHCP, speed and gateway'
+    Assert-Equal "IP 169.254.3.4/24 $([char]0x00B7) no DHCP answer|100 Mbit/s $([char]0x00B7) no gateway" ((Format-RdtNetworkStatus -Status @(& $mkNic '169.254.3.4' $true 100e6 '')) -join '|') 'network lines: a self-assigned address says DHCP did not answer'
+    Assert-Equal 'No network connection' (Format-RdtNetworkStatus -Status @()) 'network lines: no adapter'
+    Assert-True (@(Get-RdtNetworkStatus).Count -ge 0) 'network status reads the adapters without failing'
     $liveLog = Join-Path ([IO.Path]::GetTempPath()) "rdt-live-$PID.log"
     Set-Content -LiteralPath $liveLog -Value @(('x' * 5000), '2026-12-18 10:00:00 [INFO] Applying image 1 of install.wim', '2026-12-18 10:00:01 [DEBUG] noise', '') -Encoding utf8
     Assert-Equal 'Applying image 1 of install.wim' (Get-RdtProgressLogTail -Path $liveLog) 'live box: newest INFO line of the log tail, without time, level or debug lines'

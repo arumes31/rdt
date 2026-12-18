@@ -1,4 +1,4 @@
-<div align="center"><a name="readme-top"></a>
+<div align="center"><a name="readme-top"></a><img alt="RDT logo: an owl in a gear holding {rDT}" src=".github/assets/logo.png" width="160"><br>
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset=".github/assets/banner-dark.svg">
   <img alt="RDT — Build, simulate and monitor Windows deployments." src=".github/assets/banner-light.svg" width="100%">

@@ -51,6 +51,8 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("main.js", include_str!("../assets/js/main.js")),
 ];
 const APP_CSS: &str = include_str!("../assets/app.css");
+const LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
+const FAVICON_ICO: &[u8] = include_bytes!("../assets/favicon.ico");
 
 #[derive(Clone)]
 pub struct AppState {
@@ -204,7 +206,8 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/", get(index))
         .route("/js/{file}", get(script))
         .route("/app.css", get(stylesheet))
-        .route("/favicon.ico", get(favicon))
+        .route("/favicon.ico", get(|| image("image/x-icon", FAVICON_ICO)))
+        .route("/logo.png", get(|| image("image/png", LOGO_PNG)))
         .nest("/api", api)
         // Event-only credentials never grant editor access.
         .route("/events", axum::routing::post(verified_monitor_event))
@@ -730,8 +733,11 @@ async fn stylesheet() -> impl IntoResponse {
     )
 }
 
-async fn favicon() -> StatusCode {
-    StatusCode::NO_CONTENT
+async fn image(kind: &'static str, body: &'static [u8]) -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, kind), (header::CACHE_CONTROL, "max-age=86400")],
+        body,
+    )
 }
 
 async fn api_fallback() -> ApiError {
