@@ -61,6 +61,8 @@ try {
   await page.addInitScript(key => localStorage.setItem('rdt-token', key), token);
   await page.goto(url + '/#/task-sequences/TEST');
   assert.equal(await page.inputValue('#ts-tpm'), '2.0');
+  // An empty condition the dialog does not edit stays, with its comment.
+  await page.$eval('#ts-xml', e => { e.value = e.value.replace(/(<step\b[^>]*>)/, '$1<condition><!-- keep --></condition>'); });
   await page.click('[data-action="conditions"]');
   await page.selectOption('#condition-target', {label: '2. step · Gather local only'});
   await page.getByText('Add group', { exact: true }).click();
@@ -74,6 +76,7 @@ try {
   const xml = await page.inputValue('#ts-xml');
   assert.match(xml, /<operator type="or">.*<operator type="and">/s);
   assert.match(xml, /Lab &amp; Test/);
+  assert.match(xml, /<condition><!-- keep --><\/condition>/);
   assert.match(xml, /RdtValidatedTpmVersion/);
   const saved = page.waitForResponse(r => r.url().endsWith('/xml') && r.request().method() === 'PUT');
   await page.click('[data-action="save-xml"]');

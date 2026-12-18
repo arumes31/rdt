@@ -165,6 +165,27 @@ try {
     Assert-Equal '' $aliasApps.AppFailure 'preflight defers a mandatory app whose step default names a variable an earlier step replaces'
     Assert-Contains ($aliasApps.Image.Reasons -join ' ') 'fixed-missing.wim' 'a literal step default is still checked when the startup value it replaces names a changing variable'
 
+    # Step defaults expand in order: an alias they introduce follows an earlier write, a literal before the read replaces it.
+    $orderTs = Join-Path $preflightTemp 'Order.xml'
+    $ordered = foreach ($defaults in '<variable name="Selected">%Picked%</variable><variable name="ImageFile">%Selected%</variable>',
+        '<variable name="Picked">chosen-missing.wim</variable><variable name="ImageFile">%Picked%</variable>') {
+        Write-TestFile $orderTs @"
+<sequence name="Ordered defaults">
+  <step name="Pick image" type="SMS_TaskSequence_SetVariableAction">
+    <defaultVarList><variable name="VariableName">Picked</variable><variable name="VariableValue">later.wim</variable></defaultVarList>
+  </step>
+  <step name="Apply" type="BDD_InstallOS"><action>cscript.exe LTIApply.wsf</action><defaultVarList>$defaults</defaultVarList></step>
+</sequence>
+"@
+        & $preflightModule {
+            param($ts, $root)
+            $variables = @{ DeployRoot = $root; Selected = 'stale-missing.wim'; Picked = 'startup-missing.wim' }
+            (Get-RdtTaskSequenceTargetStatus -Variables $variables -TaskSequencePath $ts -Wizard).Reasons -join ' '
+        } $orderTs $preflightTemp
+    }
+    Assert-True (-not ($ordered[0] -match 'missing\.wim')) 'preflight defers an image a step default aliases to a variable an earlier step replaces'
+    Assert-Contains $ordered[1] 'chosen-missing.wim' 'preflight checks an image whose variable a step default fixes before the image reads it'
+
     $tpmTs = Join-Path $preflightTemp 'Tpm.xml'
     Write-TestFile $tpmTs '<sequence minimumTpmVersion="1.2"><globalVarList><variable name="MinimumTpmVersion">2.0</variable></globalVarList></sequence>'
     $tpmConflict = & $preflightModule { param($ts) Get-RdtTaskSequenceTargetStatus -Variables @{} -TaskSequencePath $ts -TpmVersion '2.0' } $tpmTs

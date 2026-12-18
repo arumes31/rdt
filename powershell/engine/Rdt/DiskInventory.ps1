@@ -152,9 +152,11 @@ function Assert-RdtMediaOffVolumes {
     $targets = @($Drives | Where-Object { $_ } | ForEach-Object { Get-RdtVolumeRoot ($_.TrimEnd('\') + '\') })
     foreach ($path in $media) {
         if ($path -match '\A\\\\(?![?.]\\)') { continue } # A network share is on no local volume.
-        $root = Get-RdtVolumeRoot $path
-        if (-not $root) { throw "Cannot verify which volume holds the deployment media ($path)." }
-        if ($targets -contains $root) { throw "The deployment media ($path) is on a volume this refresh rewrites." }
+        # Also the volume the path starts on: a link or mount folder there to other media is deleted by CleanDrive.
+        foreach ($root in (Get-RdtVolumeRoot $path), (Get-RdtVolumeRoot ([IO.Path]::GetPathRoot($path)))) {
+            if (-not $root) { throw "Cannot verify which volume holds the deployment media ($path)." }
+            if ($targets -contains $root) { throw "The deployment media ($path) is on a volume this refresh rewrites." }
+        }
     }
 }
 
