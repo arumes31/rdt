@@ -84,15 +84,19 @@ pub fn update_share(share: &Path, templates: &Path) -> io::Result<ShareUpdate> {
         let dest = share.join("Control").join(name);
         let src = templates.join(name);
         if !dest.exists() && src.exists() {
-            seeds.push((dest, fs::read(src)?));
+            let mut input = fs::File::open(src)?;
+            let permissions = input.metadata()?.permissions();
+            let mut bytes = Vec::new();
+            input.read_to_end(&mut bytes)?;
+            seeds.push((dest, bytes, permissions));
         }
     }
     if !seeds.is_empty() {
         let changes: Vec<_> = seeds
             .iter()
-            .map(|(path, bytes)| (path.as_path(), Some(bytes.as_slice())))
+            .map(|(path, bytes, permissions)| (path.as_path(), Some((bytes.as_slice(), Some(permissions)))))
             .collect();
-        crate::mutation::write_control(share, &changes)?;
+        crate::mutation::write_control_with_permissions(share, &changes)?;
         crate::progress::checkpoint(&share.join("Control"));
     }
 

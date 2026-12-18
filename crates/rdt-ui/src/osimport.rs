@@ -58,6 +58,9 @@ impl Import {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         if dest.exists() {
             let busy = |e: String| format!("the folder '{}' already exists: {e}", dest.display());
+            if dest.join(IMPORTING).try_exists().map_err(|e| e.to_string())? {
+                return Err(busy("an import into it is still running".to_string()));
+            }
             let file = image_in(dest).map_err(busy)?;
             let images = wim_images(&file).map_err(busy)?;
             self.commit(|| Ok(()))?;
@@ -153,6 +156,9 @@ pub fn list_isos(dir: &Path) -> Vec<Iso> {
     isos.sort_by_key(|i| i.name.to_ascii_lowercase());
     isos
 }
+
+/// Present while an import copies into its folder.
+const IMPORTING: &str = ".rdt-importing";
 
 fn image_in(dir: &Path) -> Result<PathBuf, String> {
     let found = |wanted: &str| {
@@ -395,5 +401,13 @@ mod tests {
             dir.path().join("a.iso").exists(),
             "a folder this call did not make is left alone"
         );
+        let busy = dir.path().join("busy");
+        fs::create_dir(&busy).unwrap();
+        fs::write(busy.join("install.wim"), b"half").unwrap();
+        fs::write(busy.join(IMPORTING), b"").unwrap();
+        assert!(import(&dir.path().join("a.iso"), &busy)
+            .unwrap_err()
+            .contains("still running"));
+        assert!(busy.join("install.wim").exists());
     }
 }

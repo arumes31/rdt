@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 #[path = "media_ownership.rs"]
 mod ownership;
 
-use ownership::Ownership;
+use ownership::{Ownership, REPLACEMENTS};
 
 pub(crate) const PENDING: &str = ".rdt-media-incomplete";
 const WORK: &str = ".rdt-media-work";
@@ -103,13 +103,16 @@ impl CopyPlan {
         ensure_plain(media, Path::new(WORK))?;
         ensure_plain(media, Path::new(PENDING))?;
         if work.try_exists()? {
+            Ownership::recover_pending(media, deploy, &work)?;
             fs::remove_dir_all(&work)?;
         }
         fs::create_dir(&work)?;
-        let result = self.publish_into(media, deploy, &work);
-        let cleanup = fs::remove_dir_all(&work);
-        let reused = result?;
-        cleanup?;
+        let reused = self.publish_into(media, deploy, &work).inspect_err(|_| {
+            if matches!(work.join(REPLACEMENTS).try_exists(), Ok(false)) {
+                let _ = fs::remove_dir_all(&work);
+            }
+        })?;
+        fs::remove_dir_all(&work)?;
         fs::remove_file(media.join(PENDING))?;
         progress::checkpoint(&media.join("Content"));
         Ok(reused)
@@ -145,6 +148,7 @@ impl CopyPlan {
             b"Run rdt media update again to complete this media.\n",
         )?;
         ownership.mark_pending(media)?;
+        Ownership::record_replacements(work, deploy, pending.iter().map(|(target, _, _, _)| target.as_path()))?;
         for dir in self.dirs.values() {
             fs::create_dir_all(media.join(dir))?;
         }

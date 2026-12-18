@@ -107,6 +107,7 @@ async function viewMonitoring() {
       draw();
     } catch (error) {
       if (!active()) return;
+      if (previous !== undefined) draw();
       failures = Math.min(failures + 1, 4);
       $('#monitor-error').innerHTML = banner('warn', `${escapeHtml(error.message)} · Last results may be stale. Retrying in ${3 * 2 ** failures} s.`);
     }

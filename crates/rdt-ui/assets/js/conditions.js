@@ -57,7 +57,8 @@ function editConditions() {
     const parts = ['Variable', 'Operator', 'Value'].map(key =>
       [...node.children].find(c => c.nodeName === 'variable' && c.getAttribute('name')?.toLowerCase() === key.toLowerCase()));
     const op = operators.find(x => x.toLowerCase() === parts[1]?.textContent.toLowerCase());
-    if (node.getAttribute('type') === 'SMS_TaskSequence_VariableConditionExpression' && op && parts.every(Boolean)) {
+    const hasOverrides = ['variable', 'operator', 'value'].some(key => node.hasAttribute(key));
+    if (!hasOverrides && node.getAttribute('type') === 'SMS_TaskSequence_VariableConditionExpression' && op && parts.every(Boolean)) {
       parts.forEach((v, i) => row.append(field(v.getAttribute('name'), i === 1 ? op : v.textContent,
         i === 1 ? operators : null, x => { v.textContent = x; touched.add(node); })));
     } else {

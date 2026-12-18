@@ -3,7 +3,16 @@
 function ConvertTo-RdtInvariantDouble {
     param([string]$Text, [ref]$Value)
     return [double]::TryParse($Text, [Globalization.NumberStyles]::Float, [cultureinfo]::InvariantCulture, $Value) -and
-        [double]::IsFinite($Value.Value)
+        [double]::IsFinite($Value.Value) -and $Value.Value -ge 0
+}
+
+function Get-RdtValidateNumber {
+    param($Variables, [string]$Name, [int]$FailureCode, $Failures, [switch]$Positive)
+    $text = Get-RdtVariable $Variables $Name
+    if (-not $text) { return }
+    $number = 0.0
+    if ((ConvertTo-RdtInvariantDouble -Text $text -Value ([ref]$number)) -and (-not $Positive -or $number -gt 0)) { return $number }
+    $Failures.Add(@{ Code = $FailureCode; Message = "Invalid $Name setting '$text'. Use an invariant decimal number." })
 }
 
 function Get-RdtValidatePlan {
@@ -98,52 +107,47 @@ function Get-RdtValidatePlan {
     }
 
     # Minimum memory: ImageMemory minus 64MB shared video, default 448MB.
-    $memoryRaw = Get-RdtVariable $Variables 'Memory'
-    if (-not $memoryRaw) { $memoryRaw = [string]$Facts['MemoryMB'] }
-    $memoryMb = 0.0
-    if (ConvertTo-RdtInvariantDouble -Text $memoryRaw -Value ([ref]$memoryMb)) {
-        $requiredMb = 448.0
-        $imageMemoryRaw = Get-RdtVariable $Variables 'ImageMemory'
-        $imageMemoryMb = 0.0
-        if (ConvertTo-RdtInvariantDouble -Text $imageMemoryRaw -Value ([ref]$imageMemoryMb)) {
-            $requiredMb = $imageMemoryMb - 64
-        }
-        if ($memoryMb -lt $requiredMb) {
-            $failures.Add(@{ Code = 9804; Message = "$([int]$memoryMb)MB of memory is not sufficient. At least $([int]$requiredMb)MB of memory is required." })
-        }
+    $memoryMb = Get-RdtValidateNumber $Variables 'Memory' 9804 $failures
+    $imageMemoryMb = Get-RdtValidateNumber $Variables 'ImageMemory' 9804 $failures
+    if ($null -eq $memoryMb) {
+        $detectedMemory = 0.0
+        if (ConvertTo-RdtInvariantDouble -Text $Facts['MemoryMB'] -Value ([ref]$detectedMemory)) {
+            $memoryMb = $detectedMemory
+            if (Get-RdtVariable $Variables 'Memory') { $notes.Add('Using detected memory because the Memory override is invalid.') }
+        } else { $notes.Add('Unable to detect physical memory.') }
+    }
+    $requiredMb = if ($null -ne $imageMemoryMb) { $imageMemoryMb - 64 } else { 448.0 }
+    if ($null -ne $memoryMb -and $memoryMb -lt $requiredMb) {
+        $failures.Add(@{ Code = 9804; Message = "${memoryMb}MB of memory is not sufficient. At least ${requiredMb}MB of memory is required." })
     }
 
     # Minimum CPU speed (skipped on VMs); ImageProcessorSpeed minus 10MHz, default 790.
     $isVmRaw = Get-RdtVariable $Variables 'IsVM'
     if (-not $isVmRaw) { $isVmRaw = [string]$Facts['IsVM'] }
-    $cpuRaw = Get-RdtVariable $Variables 'ProcessorSpeed'
-    if (-not $cpuRaw) { $cpuRaw = [string]$Facts['ProcessorSpeedMHz'] }
-    $cpuMhz = 0.0
-    if ($isVmRaw -ine 'True' -and (ConvertTo-RdtInvariantDouble -Text $cpuRaw -Value ([ref]$cpuMhz))) {
-        $requiredMhz = 790.0
-        $imageSpeedRaw = Get-RdtVariable $Variables 'ImageProcessorSpeed'
-        $imageSpeedMhz = 0.0
-        if (ConvertTo-RdtInvariantDouble -Text $imageSpeedRaw -Value ([ref]$imageSpeedMhz)) {
-            $requiredMhz = $imageSpeedMhz - 10
+    $cpuMhz = Get-RdtValidateNumber $Variables 'ProcessorSpeed' 9805 $failures
+    $imageSpeedMhz = Get-RdtValidateNumber $Variables 'ImageProcessorSpeed' 9805 $failures
+    if ($isVmRaw -ine 'True') {
+        if ($null -eq $cpuMhz) {
+            $detectedSpeed = 0.0
+            if (ConvertTo-RdtInvariantDouble -Text $Facts['ProcessorSpeedMHz'] -Value ([ref]$detectedSpeed)) {
+                $cpuMhz = $detectedSpeed
+                if (Get-RdtVariable $Variables 'ProcessorSpeed') { $notes.Add('Using detected processor speed because the ProcessorSpeed override is invalid.') }
+            } else { $notes.Add('Unable to detect processor speed.') }
         }
-        if ($cpuMhz -lt $requiredMhz) {
-            $failures.Add(@{ Code = 9805; Message = "Processor speed of $([int]$cpuMhz)MHz is insufficient. At least $([int]$requiredMhz)MHz is required. Ensure the machine is connected to AC power." })
+        $requiredMhz = if ($null -ne $imageSpeedMhz) { $imageSpeedMhz - 10 } else { 790.0 }
+        if ($null -ne $cpuMhz -and $cpuMhz -lt $requiredMhz) {
+            $failures.Add(@{ Code = 9805; Message = "Processor speed of ${cpuMhz}MHz is insufficient. At least ${requiredMhz}MHz is required. Ensure the machine is connected to AC power." })
         }
     }
 
     # Disk space for refresh/upgrade: image + 150MB (PE/logs) + 3000MB (setup).
     if ($deploymentType -ieq 'REFRESH' -or $deploymentType -ieq 'UPGRADE') {
-        $imageMb = 0.0
+        $imageMb = Get-RdtValidateNumber $Variables 'ImageSize' 9807 $failures
         $wimMb = 0.0
-        $multiplier = 2.5
-        $hasImage = ConvertTo-RdtInvariantDouble -Text (Get-RdtVariable $Variables 'ImageSize') -Value ([ref]$imageMb)
         $hasWim = ConvertTo-RdtInvariantDouble -Text $Facts['ImageWimSizeMB'] -Value ([ref]$wimMb)
-        $configuredMultiplier = 0.0
-        if (ConvertTo-RdtInvariantDouble -Text (Get-RdtVariable $Variables 'ImageSizeMultiplier') -Value ([ref]$configuredMultiplier)) {
-            $multiplier = $configuredMultiplier
-        }
+        $multiplier = (Get-RdtValidateNumber $Variables 'ImageSizeMultiplier' 9807 $failures -Positive) ?? 2.5
 
-        if ($hasImage) {
+        if ($null -ne $imageMb) {
             $notes.Add("Using specified ImageSize = $imageMb")
         }
         elseif ($hasWim) {
@@ -156,10 +160,12 @@ function Get-RdtValidatePlan {
         }
 
         $neededMb = $imageMb + 150 + 3000
-        $driveRaw = Get-RdtVariable $Variables 'DriveSizeMB'
-        if (-not $driveRaw) { $driveRaw = [string]$Facts['DriveSizeMB'] }
-        $driveMb = 0.0
-        if (ConvertTo-RdtInvariantDouble -Text $driveRaw -Value ([ref]$driveMb)) {
+        $driveMb = Get-RdtValidateNumber $Variables 'DriveSizeMB' 9807 $failures
+        if ($null -eq $driveMb) {
+            $detectedDrive = 0.0
+            if (ConvertTo-RdtInvariantDouble -Text $Facts['DriveSizeMB'] -Value ([ref]$detectedDrive)) { $driveMb = $detectedDrive }
+        }
+        if ($null -ne $driveMb) {
             $totalMb = [math]::Floor($driveMb) - 1
             if ($totalMb -gt $neededMb) {
                 $notes.Add("Enough space is available on the target drive.")
@@ -169,7 +175,7 @@ function Get-RdtValidatePlan {
                 $failures.Add(@{ Code = 9807; Message = "Insufficient space is available on the target drive. An additional ${shortfall}MB is required." })
             }
         }
-        else {
+        elseif (-not (Get-RdtVariable $Variables 'DriveSizeMB')) {
             $notes.Add('WARNING - Unable to detect size of the target drive, assuming enough space is available.')
         }
     }
@@ -204,7 +210,8 @@ function Invoke-RdtValidate {
     $variables = $Context.Variables
     $facts = @{}
 
-    if (-not (Get-RdtVariable $variables 'Memory')) {
+    $override = 0.0
+    if (-not (ConvertTo-RdtInvariantDouble -Text (Get-RdtVariable $variables 'Memory') -Value ([ref]$override))) {
         try {
             $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
             if ($null -ne $cs.TotalPhysicalMemory) {
@@ -213,7 +220,7 @@ function Invoke-RdtValidate {
         }
         catch { Write-Verbose "validate: Win32_ComputerSystem failed: $_" }
     }
-    if (-not (Get-RdtVariable $variables 'ProcessorSpeed')) {
+    if (-not (ConvertTo-RdtInvariantDouble -Text (Get-RdtVariable $variables 'ProcessorSpeed') -Value ([ref]$override))) {
         try {
             $cpu = Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop | Select-Object -First 1
             if ($null -ne $cpu.MaxClockSpeed) { $facts['ProcessorSpeedMHz'] = [string]$cpu.MaxClockSpeed }

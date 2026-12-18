@@ -186,8 +186,7 @@ function Invoke-RdtVendorUpdate {
                     $vars['SMSTSRetryRequested'] = 'true'
                     return 0
                 }
-                $vars['SMSTSRebootRequested'] = ''
-                Write-RdtLog -Message "vendor update: local installer still requests a restart; trying winget if needed" -Level WARN -Path $Context.LogPath
+                Write-RdtLog -Message "vendor update: local installer still requests a restart; retaining the restart without another retry" -Level WARN -Path $Context.LogPath
             } elseif ($install.ExitCode -ne 0) {
                 Write-RdtLog -Message "vendor update: local installer exited $($install.ExitCode)" -Level WARN -Path $Context.LogPath
             }

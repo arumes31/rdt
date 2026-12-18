@@ -57,7 +57,7 @@ A completed folder can be opened again to register additional editions.
 
 Set `RDT_EVENT_TOKEN` on the server to a dedicated random reporting token. On the client, set
 `EventService=https://deploy.example.org` and `EventToken` to the matching secret in protected
-deployment rules. Use a TLS proxy for remote access. The client sends JSON to `POST /events`
+deployment rules. The client refuses to send its token over HTTP outside loopback. Use a TLS proxy for remote access. The client sends JSON to `POST /events`
 with a bearer token. A failed authenticated request never falls back to the legacy route.
 The token only grants reporting access. Protect the plaintext rules and any media carrying them.
 

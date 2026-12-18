@@ -9,8 +9,10 @@ function Get-RdtProfileApplicationNames {
             if (-not $seen.Add($id)) { continue }
             $app = $Catalog[$id]
             if (-not $app) { "$id [missing]" }
-            elseif (-not $app.Dependencies.Count -or -not $app.Enabled) { Get-RdtWizardChoiceText $app }
-            else { & $visit $app }
+            else {
+                if ($app.Enabled -and $app.Dependencies.Count) { & $visit $app }
+                if (-not $app.Bundle -or -not $app.Enabled) { Get-RdtWizardChoiceText $app }
+            }
         }
     }
     & $visit $Bundle

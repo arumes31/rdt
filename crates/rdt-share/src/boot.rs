@@ -414,19 +414,26 @@ pub fn execute_plan(plan: &BootPlan, content: Option<MountContent<'_>>, runner: 
     runner.run(&plan.unmount)?;
     // DISM /Export-Image appends to an existing WIM, and WinPE boots index 1,
     // so a rebuild must replace the old image instead of adding a second one.
-    if let Some(parent) = plan.dest_wim.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    if let Ok(meta) = fs::metadata(&plan.dest_wim) {
-        let mut perms = meta.permissions();
-        if perms.readonly() {
-            #[allow(clippy::permissions_set_readonly_false)]
-            perms.set_readonly(false);
-            fs::set_permissions(&plan.dest_wim, perms)?;
-        }
-        fs::remove_file(&plan.dest_wim)?;
-    }
-    runner.run(&plan.export)?;
+    let parent = plan
+        .dest_wim
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let staging = tempfile::Builder::new().prefix(".rdt-wim-").tempdir_in(parent)?;
+    let staged = staging.path().join("export.wim");
+    let mut export = plan.export.clone();
+    let destination_arg = export
+        .args
+        .iter_mut()
+        .find(|arg| arg.starts_with("/DestinationImageFile:"))
+        .ok_or_else(|| io::Error::other("WIM export plan has no destination"))?;
+    *destination_arg = format!("/DestinationImageFile:{}", staged.display());
+    runner.run(&export)?;
+    fs::File::options().write(true).open(&staged)?.sync_all()?;
+    crate::progress::check()?;
+    crate::share::make_writable(&plan.dest_wim)?;
+    fs::rename(staged, &plan.dest_wim)?;
     Ok(())
 }
 
@@ -627,6 +634,25 @@ mod tests {
     impl Runner for RecordingRunner {
         fn run(&self, invocation: &Invocation) -> io::Result<()> {
             self.0.borrow_mut().push(invocation.clone());
+            if let Some(path) = invocation
+                .args
+                .iter()
+                .find_map(|arg| arg.strip_prefix("/DestinationImageFile:"))
+            {
+                assert!(!Path::new(path).exists(), "DISM export appends to existing images");
+                fs::write(path, b"new build")?;
+            }
+            Ok(())
+        }
+    }
+
+    struct CancelExport;
+
+    impl Runner for CancelExport {
+        fn run(&self, invocation: &Invocation) -> io::Result<()> {
+            if invocation.args[0] == "/Export-Image" {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "interrupted"));
+            }
             Ok(())
         }
     }
@@ -689,9 +715,14 @@ mod tests {
         let runner = RecordingRunner(std::cell::RefCell::new(Vec::new()));
         execute_plan(&plan, None, &runner).unwrap();
 
-        // The recording runner never writes the export, so the old file must be gone.
-        assert!(!dest.exists(), "export would append to the old image");
+        assert_eq!(fs::read(&dest).unwrap(), b"new build");
         assert_eq!(runner.0.borrow().last().unwrap().args[0], "/Export-Image");
+
+        assert_eq!(
+            execute_plan(&plan, None, &CancelExport).unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+        assert_eq!(fs::read(&dest).unwrap(), b"new build");
 
         // DISM /Export-Image cannot create the destination folder itself.
         let nested = dir.join("new").join("base.wim");

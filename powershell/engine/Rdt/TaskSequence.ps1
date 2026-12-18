@@ -264,14 +264,15 @@ function Invoke-RdtNativeStep {
                 Write-RdtLog -Message 'apply image: skipped by hook' -Level WARN -Path $Context.LogPath
                 return 0
             }
-            $verifyTarget = -not $Context.Simulate -and ($Context['Phase'] -eq 'WinPE' -or
-                (Get-RdtVariable $Context.Variables 'OSVersion') -eq 'WinPE' -or (Get-RdtCurrentPhase) -eq 'WinPE')
+            $winPEPlan = ($Context['Phase'] -eq 'WinPE' -or
+                (Get-RdtVariable $Context.Variables 'OSVersion') -eq 'WinPE' -or (-not $Context.Simulate -and (Get-RdtCurrentPhase) -eq 'WinPE'))
+            $verifyTarget = $winPEPlan -and -not $Context.Simulate
             try {
                 if (-not $Context.Simulate) {
                     $issues = Get-RdtInstallImageIssues -Variables $Context.Variables
                     if ($issues.Reasons.Count) { throw ($issues.Reasons -join '; ') }
                 }
-                $plan = Get-RdtApplyImagePlan -Variables $Context.Variables -WinPE:$verifyTarget
+                $plan = Get-RdtApplyImagePlan -Variables $Context.Variables -WinPE:$winPEPlan -ResolveRefreshBoot:$verifyTarget
             } catch {
                 Write-RdtLog -Message "apply image: $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
                 return 1
@@ -312,7 +313,10 @@ function Invoke-RdtNativeStep {
                 $oem = Get-RdtOemCommands -Variables $Context.Variables -ImageFile $plan.ImageFile
                 if ($oem) { $exit = Invoke-RdtCommandPlan -Commands $oem -Context $Context -StepName 'Apply $OEM$' }
             }
-            if ($exit -eq 0) {
+            $osDisk = [string](Get-RdtVariable $Context.Variables 'OSDisk')
+            # Only offline, into the Windows this step just wrote (the provisioner targets OSDisk), never the running system.
+            if ($exit -eq 0 -and (Get-RdtVariable $Context.Variables 'OSVersion') -eq 'WinPE' -and
+                $osDisk -match '^[A-Za-z]:' -and "$($osDisk.Substring(0, 2).ToUpperInvariant())\" -eq $plan.Destination) {
                 # The image replaced whatever a Configure step before it provisioned: do it for the new Windows.
                 $Context.Variables['AutopilotProfileDone'] = ''; $Context.Variables['ProvisioningPackageDone'] = ''
                 $null = Invoke-RdtAutopilotProvision -Context $Context
@@ -769,12 +773,11 @@ function Invoke-RdtTaskSequence {
         Enter-RdtResumedPhase -Variables $vars -Phase $Phase -NextNumber $nextNumber
     }
     foreach ($key in $Overrides.Keys) { $vars[[string]$key] = [string]$Overrides[$key] }
-    if (-not $vars['OSDTargetDiskIndex'] -and $vars['OSDDiskIndex']) { $vars['OSDTargetDiskIndex'] = $vars['OSDDiskIndex'] }
 
     # Sequence-level defaults (<globalVarList>) apply before any group runs,
     # so conditions can use them even in the first phase.
     $globalVars = $doc.DocumentElement.SelectSingleNode('globalVarList')
-    if ($null -ne $globalVars) {
+    if (-not $resumed -and $null -ne $globalVars) {
         foreach ($variable in (Get-RdtChildElements $globalVars)) {
             if ($variable.LocalName -ne 'variable') { continue }
             $varName = $variable.GetAttribute('name')
@@ -804,14 +807,24 @@ function Invoke-RdtTaskSequence {
 
     $rootChildren = @(Get-RdtChildElements $doc.DocumentElement |
         Where-Object { $_.LocalName -in @('group', 'step') })
-    if (-not $resumed) {
-        Get-RdtApplicationPreflight -Variables $vars -Sequence $doc -Context $context
-        if (-not $Simulate) {
-            $problems = @(Get-RdtTargetRequirements -Variables $vars -TaskSequencePath $Path -DeployRoot (Get-RdtVariable $vars 'DeployRoot'))
-            if ($problems.Count) { throw ($problems -join '; ') }
+    try {
+        if ($resumed) {
+            Send-RdtMonitorEvent -Context $context -MessageId 41018 -Message "Resumed in $Phase"
+        } else {
+            $vars['RdtValidatedTpmVersion'] = ''
+            Get-RdtApplicationPreflight -Variables $vars -Sequence $doc -Context $context
+            if (-not $Simulate) {
+                $problems = @(Get-RdtTargetRequirements -Variables $vars -TaskSequencePath $Path -DeployRoot (Get-RdtVariable $vars 'DeployRoot'))
+                if ($problems.Count) { throw ($problems -join '; ') }
+                $vars['RdtValidatedTpmVersion'] = Get-RdtVariable $vars 'MinimumTpmVersion'
+            }
         }
+        Invoke-RdtSequencePhases -Nodes $rootChildren -Context $context -SimulateReboots:($Simulate -and $SimulateReboots)
+    } catch {
+        # Include the failure in monitoring even when a safety guard bypasses the normal step result.
+        Send-RdtMonitorEvent -Context $context -MessageId 41014 -Severity 3 -Message 'Deployment stopped by the engine. Check the deployment log.'
+        throw
     }
-    Invoke-RdtSequencePhases -Nodes $rootChildren -Context $context -SimulateReboots:($Simulate -and $SimulateReboots)
 
     if ($context.ExitCode -eq 0) {
         Write-RdtProgress -Context $context -State $(if ($context.RebootRequired) { 'rebooting' } else { 'succeeded' })

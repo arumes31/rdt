@@ -23,7 +23,10 @@ For example, stage the driver into the boot image and set
 mandatory application list are validated before the first task sequence action.
 The engine checks that each required application and dependency exists in
 `Control\Applications.xml`, is enabled, and has an installer or dependencies.
-Optional application IDs missing from the catalog produce warnings.
+The check includes applicable step defaults. Requirements that depend on values
+only available at runtime are checked at installation. An explicit single-app
+step fails if its catalog is missing. Optional application IDs missing from
+the catalog produce warnings.
 
 Specify `<EstimatedInstallSeconds>180</EstimatedInstallSeconds>` on an
 application to estimate installer time. RDT totals the selected application
@@ -80,6 +83,10 @@ advance the phase number. Logs and progress JSON include the current number.
 The handoff snapshot records the current and next numbers, including a FullOS
 to FullOS restart. Older snapshots can still be resumed. Monitoring event
 41016 announces a planned restart with the current and next phase numbers.
+Event 41018 clears that state when execution resumes. For a restart of the
+running full OS, RDT registers and queries the resume task before handing
+control back to the launcher. If either operation fails, the restart stops
+and the client reports a deployment failure.
 
 ```powershell
 pwsh -NoProfile -File .\powershell\engine\Start-Rdt.ps1 -Share D:\DeploymentShare -TaskSequenceId W11 -Phase WinPE -Simulate

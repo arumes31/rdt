@@ -62,6 +62,7 @@ try {
   await page.goto(url + '/#/task-sequences/TEST');
   assert.equal(await page.inputValue('#ts-tpm'), '2.0');
   await page.click('[data-action="conditions"]');
+  await page.selectOption('#condition-target', {label: '2. step · Gather local only'});
   await page.getByText('Add group', { exact: true }).click();
   await page.locator('#condition-tree input').first().fill('Model');
   await page.locator('#condition-tree input').last().fill('Lab & Test');
@@ -73,6 +74,7 @@ try {
   const xml = await page.inputValue('#ts-xml');
   assert.match(xml, /<operator type="or">.*<operator type="and">/s);
   assert.match(xml, /Lab &amp; Test/);
+  assert.match(xml, /RdtValidatedTpmVersion/);
   const saved = page.waitForResponse(r => r.url().endsWith('/xml') && r.request().method() === 'PUT');
   await page.click('[data-action="save-xml"]');
   assert.equal((await saved).status(), 200);

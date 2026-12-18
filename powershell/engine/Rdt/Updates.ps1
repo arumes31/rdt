@@ -243,6 +243,7 @@ function Invoke-RdtWindowsUpdate {
                 }
                 $v['WindowsUpdateFailures'] = ConvertTo-Json -InputObject $failures -Compress
             } elseif ($r.Stage -eq 'install' -and $r.ResultCode -in 4, 5) {
+                if ($r.RebootRequired) { $v['SMSTSRebootRequested'] = 'true' }
                 return & $giveUp "$($eligible.Count) update(s) could not be installed (result code $($r.ResultCode)), going on without them"
             } elseif ($r.ResultCode -notin 2, 3) {
                 & $log "$($r.Stage) failed with result code $($r.ResultCode)" 'ERROR'

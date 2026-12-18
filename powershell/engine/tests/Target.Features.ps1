@@ -22,14 +22,20 @@ $changedDisk = & $mod { param($disks) try {
         Select-RdtPartitionTarget -Variables @{ OSDTargetDiskIndex = '0'; OSDTargetDiskIdentity = 'previewed-disk' } -Disks $disks
     } catch { $_.Exception.Message } } $targetDisks
 Assert-Contains $changedDisk 'changed since the erase preview' 'an explicit wizard selection is bound to the previewed disk'
-$unique = & $mod { param($disks) Select-RdtPartitionTarget -Variables @{ ResourceRoot = 'C:\Media' } -Disks $disks } $targetDisks
+$unique = & $mod { param($disks)
+    function Get-RdtDeploymentRootDiskIndex { 0 }
+    Select-RdtPartitionTarget -Variables @{ ResourceRoot = 'D:\Mount\Deploy' } -Disks $disks
+} $targetDisks
 Assert-Equal 1 $unique.Index 'the local resource disk and USB disk are excluded from auto-selection'
 $empty = & $mod { try { Select-RdtPartitionTarget -Variables @{ OSDTargetDiskIndex = '0' } -Disks @() } catch { $_.Exception.Message } }
 Assert-Contains $empty 'missing' 'missing inventory prevents explicit erasure'
 $diskPreview = & $mod { param($disk) (Get-RdtDiskPreview $disk) -join "`n" } $zero
 Assert-Contains $diskPreview '60 GiB total, 10 GiB used' 'erase preview includes volume usage'
 Assert-Contains $diskPreview 'BITLOCKER LOCKED' 'erase preview identifies a locked volume even without a letter'
-$diskTargets = & $mod { param($disks) Get-RdtWizardDiskTargets -Variables @{ DeployRoot = 'E:\Media' } -Disks $disks } $targetDisks
+$diskTargets = & $mod { param($disks)
+    function Get-RdtDeploymentRootDiskIndex { 2 }
+    Get-RdtWizardDiskTargets -Variables @{ DeployRoot = 'E:\Media' } -Disks $disks
+} $targetDisks
 Assert-Contains $diskTargets.Notice[0] 'BitLocker locked' 'wizard warns before disk selection'
 Assert-Contains $diskTargets.Choices[2].DisabledReason 'deployment media' 'wizard shows why the media disk cannot be selected'
 
@@ -37,7 +43,7 @@ $wipeCases = @(
     @{ Variables = @{ OSDDiskIndex = '0' }; Error = 'ambiguous' }
     @{ Variables = @{ OSDTargetDiskIndex = '*' }; Error = 'Invalid target disk index' }
     @{ Variables = @{ OSDTargetDiskIndex = '4' }; Error = 'missing' }
-    @{ Variables = @{ OSDTargetDiskIndex = '0'; DeployRoot = 'C:\Media' }; Error = 'deployment media' }
+    @{ Variables = @{ OSDTargetDiskIndex = '0'; DeployRoot = 'D:\Mount\Deploy' }; Error = 'deployment media' }
     @{ Variables = @{ OSDTargetDiskIndex = '2'; ResourceRoot = 'E:\Media'; OSDAllowUsbDisk = 'YES' }; Error = 'deployment media' }
     @{ Variables = @{ OSDTargetDiskIndex = '2' }; Error = 'USB disk' }
     @{ Variables = @{ OSDTargetDiskIndex = '0'; ResourceRoot = 'F:\Media' }; Error = 'Cannot verify which disk' }
@@ -46,6 +52,14 @@ $wipeCases = @(
 foreach ($case in $wipeCases) {
     $failure = & $mod { param($inventory, $variables)
         function Get-RdtDiskFacts { $inventory }
+        function Get-RdtDeploymentRootDiskIndex {
+            param($Path)
+            switch ($Path) {
+                'D:\Mount\Deploy' { 0 }
+                'E:\Media' { 2 }
+                default { throw "Cannot verify which disk holds the deployment media ($Path)." }
+            }
+        }
         function Get-RdtMockCim { @([pscustomobject]@{ DeviceID = 'F:'; DriveType = 3 }) }
         Set-Alias -Scope Local -Name Get-CimInstance -Value Get-RdtMockCim
         function Invoke-RdtCommandPlan { throw 'The destructive action was reached.' }
@@ -58,6 +72,7 @@ foreach ($case in $wipeCases) {
 
 $wipeCommands = @(& $mod { param($inventory)
     function Get-RdtDiskFacts { $inventory }
+    function Get-RdtDeploymentRootDiskIndex { param($Path) if ($Path -eq 'E:\Media') { 2 } }
     function Get-RdtMockCim {
         foreach ($letter in @('C:', 'D:', 'E:', 'X:', 'Z:')) { [pscustomobject]@{ DeviceID = $letter; DriveType = 3 } }
         [pscustomobject]@{ DeviceID = 'F:'; DriveType = 5 }
@@ -108,6 +123,20 @@ Assert-True ($legacyPlan.Lines -contains 'ASSIGN LETTER=G') 'DiskPart assigns th
 $legacyDestination['OSDPartitions0VolumeLetterVariable'] = 'DestinationDrive'
 $alternatePlan = Get-RdtPartitionPlan -Variables $legacyDestination -DiskSizeMB 100000 -AvailableDrives @('E:', 'F:', 'G:')
 Assert-Equal 'F:' $alternatePlan.AssignedVariables['OSDisk'] 'DestinationDrive also updates OSDisk'
+$legacyDestination['OSDPartitions0VolumeLetterVariable'] = 'WindowsVolume'
+$customPlan = Get-RdtPartitionPlan -Variables $legacyDestination -DiskSizeMB 100000 -AvailableDrives @('E:', 'F:', 'G:')
+Assert-Equal 'F:' $customPlan.AssignedVariables['WindowsVolume'] 'GPT correction preserves the custom Windows export'
+Assert-Equal 'F:' $customPlan.AssignedVariables['OSDisk'] 'the assigned Windows partition also provides OSDisk'
+$fractionalLayout = @{
+    IsUEFI = 'TRUE'; OSDPartitionStyle = 'MBR'; OSDPartitions = '2'
+    OSDPartitions0Size = '19680.5'; OSDPartitions0SizeUnits = 'MB'; OSDPartitions1Type = 'Recovery'
+}
+$fractionalFailure = try {
+    Get-RdtPartitionPlan -Variables $fractionalLayout -DiskSizeMB 20000.75 -AvailableDrives @('C:', 'D:', 'E:', 'F:')
+} catch { $_.Exception.Message }
+Assert-Contains $fractionalFailure 'does not fit' 'GPT planning rejects insufficient space after flooring disk capacity'
+$fractionalPlan = Get-RdtPartitionPlan -Variables $fractionalLayout -DiskSizeMB 20001.75 -AvailableDrives @('C:', 'D:', 'E:', 'F:')
+Assert-Equal 1 @($fractionalPlan.Lines | Where-Object { $_ -eq 'CREATE PARTITION PRIMARY' }).Count 'a fitting GPT layout has only one remainder partition'
 foreach ($key in $legacyPlan.AssignedVariables.Keys) { $legacyDestination[$key] = $legacyPlan.AssignedVariables[$key] }
 $legacyDestination['BootPartitionDrive'] = $legacyPlan.BootDrive
 $legacyApply = Get-RdtApplyImagePlan -Variables $legacyDestination -WinPE
@@ -118,6 +147,8 @@ $applyCases = @(
     @{ Windows = 'C:'; Boot = 'G:'; Error = 'Drive C: could not be verified on selected disk 1.'; Calls = '' }
     @{ Windows = 'F:'; Boot = 'C:'; Error = 'Drive C: could not be verified on selected disk 1.'; Calls = '' }
     @{ Windows = 'F:'; Boot = 'H:'; Error = 'Drive H: could not be verified on selected disk 1.'; Calls = '' }
+    @{ Windows = 'F:'; Boot = 'F:'; Error = 'The UEFI boot drive F: must be distinct from the Windows volume.'; Calls = '' }
+    @{ Windows = 'F:'; Boot = 'I:'; Error = 'Drive I: is not a verified EFI System Partition on selected disk 1.'; Calls = '' }
     @{ Windows = 'F:'; Boot = 'G:'; MoveAfterClean = $true; Error = 'Drive F: could not be verified on selected disk 1.'; Calls = 'clean F:\' }
     @{ Windows = 'F:'; Boot = 'G:'; Error = ''; Calls = 'clean F:\,dism F:' }
 )
@@ -135,8 +166,10 @@ foreach ($case in $applyCases) {
                 'C:' { 0 }
                 'F:' { if ($testCase['MoveAfterClean'] -and $calls.Count) { 0 } else { 1 } }
                 'G:' { 1 } # Windows' partition inventory can omit the mounted EFI letter.
+                'I:' { 1 }
             }
         }
+        function Test-RdtEfiVolume { param($Drive, $DiskIndex) $Drive -eq 'G:' -and $DiskIndex -eq 1 }
         function Clear-RdtTargetDrive {
             param($Context, $Drive)
             if ($Context.Simulate) { throw 'Expected to test the real apply path.' }
@@ -159,6 +192,21 @@ foreach ($case in $applyCases) {
     Assert-Equal $case.Error $result.Error "WinPE validates Windows $($case.Windows) and EFI $($case.Boot)"
     Assert-Equal $case.Calls $result.Calls 'only verified volumes reach CleanDrive and DISM'
 }
+
+$refreshPlan = & $mod {
+    function Resolve-RdtRefreshBootDrive { param($Variables, $WindowsDrive) if ($WindowsDrive -eq 'F:') { 'S:' } }
+    Get-RdtApplyImagePlan -Variables @{ DeploymentType = 'REFRESH'; IsUEFI = 'TRUE'; OSDisk = 'F:'; ImageFile = 'install.wim' } -WinPE -ResolveRefreshBoot
+}
+Assert-Equal 'S:' $refreshPlan.BootDrive 'UEFI refresh plans use the verified existing ESP without an explicit assignment'
+Assert-True ($refreshPlan.Commands[1].Arguments -contains 'S:') 'BCDBoot receives the discovered ESP drive'
+$ambiguousEsp = & $mod {
+    function Get-RdtDiskFacts { [pscustomobject]@{ Index = 1; Bus = 'SATA'; Letters = @('F:') } }
+    function Get-RdtVolumeExtent { [pscustomobject]@{ DiskNumber = 1; StartingOffset = 100 } }
+    function Get-RdtEfiPartitions { @([pscustomobject]@{ Offset = 1 }, [pscustomobject]@{ Offset = 2 }) }
+    function diskpart.exe { throw 'Mounting an ambiguous ESP is unsafe.' }
+    try { Resolve-RdtRefreshBootDrive -Variables @{} -WindowsDrive 'F:' } catch { $_.Exception.Message }
+}
+Assert-Contains $ambiguousEsp 'unique EFI System Partition' 'UEFI refresh refuses an ambiguous ESP before mounting a volume'
 
 $oldCulture = [cultureinfo]::CurrentCulture
 $oldUiCulture = [cultureinfo]::CurrentUICulture

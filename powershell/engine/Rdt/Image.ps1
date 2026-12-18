@@ -57,7 +57,7 @@ function Get-RdtApplyImagePlan {
         DISM /Apply-Image plan plus the boot-sector/BCD commands the legacy format's
         LTIApply performs after applying a full OS image.
     #>
-    param($Variables, [switch]$WinPE)
+    param($Variables, [switch]$WinPE, [switch]$ResolveRefreshBoot)
 
     $source = Find-RdtOsImage -Variables $Variables
     $destination = Get-RdtVariable $Variables 'OSDisk'
@@ -79,13 +79,17 @@ function Get-RdtApplyImagePlan {
     })
 
     $isUefi = (Get-RdtVariable $Variables 'IsUEFI') -ieq 'TRUE'
-    # The bootable partition created by the partition step; the LTIApply
-    # locates it through GetBootDriveEx and uses it for BCD creation.
+    # A refresh reuses the EFI partition without running the partition step.
     $boot = Get-RdtVariable $Variables 'BootPartitionDrive'
     if ($WinPE) {
-        if (-not $boot -and $isUefi) { throw 'WinPE requires an explicitly assigned EFI system partition drive.' }
-        if (-not $boot) { $boot = $drive }
-        if ($boot -notmatch '\A[A-Za-z]:\\?\z') { throw "Invalid boot partition drive '$boot'." }
+        if (-not $boot -and $isUefi) {
+            if ((Get-RdtVariable $Variables 'DeploymentType') -ine 'REFRESH') {
+                throw 'WinPE requires an explicitly assigned EFI system partition drive.'
+            }
+            if ($ResolveRefreshBoot) { $boot = Resolve-RdtRefreshBootDrive -Variables $Variables -WindowsDrive $drive }
+        }
+        if (-not $boot -and -not $isUefi) { $boot = $drive }
+        if ($boot -and $boot -notmatch '\A[A-Za-z]:\\?\z') { throw "Invalid boot partition drive '$boot'." }
     }
     $system = if ($boot) { $boot.Substring(0, 2).ToUpperInvariant() } else { '' }
 

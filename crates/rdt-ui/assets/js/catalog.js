@@ -75,12 +75,19 @@ async function osImportForm() {
   form.iso.addEventListener('change', () => { form.folder.value = folderOf(form.iso.value); });
   let imported = null;
   let activeJob = null;
-  form.addEventListener('dismiss', () => {
-    if (!activeJob) return;
+  form.addEventListener('dismiss', async () => {
     const id = activeJob;
-    activeJob = null;
-    api('/api/os-import/' + id, { method: 'DELETE' }).catch(error => toast(error.message, 'error'));
-  });
+    // DELETE can arrive before POST registers the job. Stop retrying when POST settles.
+    for (let delay = 50; id && activeJob === id; delay = Math.min(delay * 2, 1000)) {
+      try {
+        await api('/api/os-import/' + id, { method: 'DELETE' });
+        return;
+      } catch (error) {
+        if (error.status !== 404) { toast(error.message, 'error'); return; }
+        await new Promise(resolve => setTimeout(resolve, delay));
+      }
+    }
+  }, { once: true });
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     const go = $('#os-import-go');
@@ -113,10 +120,15 @@ async function osImportForm() {
       // Another ISO of the same build (a second language) gives the same edition names.
       const taken = new Set((state.os || []).map((system) => system.name.toLowerCase()));
       for (const edition of picked) {
+        let name = edition.dataset.name;
+        for (let n = 1; taken.has(name.toLowerCase()); n++) {
+          name = `${edition.dataset.name} - ${form.folder.value.trim()}${n > 1 ? ` (${n})` : ''}`;
+        }
         await api('/api/operating-systems', {
           method: 'POST',
-          body: { name: taken.has(edition.dataset.name.toLowerCase()) ? `${edition.dataset.name} - ${form.folder.value.trim()}` : edition.dataset.name, platform: edition.dataset.platform, imageFile: imported.imageFile, imageIndex: edition.value, imageName: edition.dataset.image, description: '' },
+          body: { name, platform: edition.dataset.platform, imageFile: imported.imageFile, imageIndex: edition.value, imageName: edition.dataset.image, description: '' },
         });
+        taken.add(name.toLowerCase());
         edition.checked = false;
         edition.disabled = true;
       }

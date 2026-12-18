@@ -133,6 +133,13 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(dir)?;
+    let mut temp = atomic_temp(dir)?;
+    write_staged(temp.as_file_mut(), path, data, None)?;
+    temp.persist(path)?;
+    Ok(())
+}
+
+fn atomic_temp(dir: &Path) -> io::Result<tempfile::NamedTempFile> {
     let mut builder = tempfile::Builder::new();
     builder.prefix(".rdt-atomic-");
     #[cfg(unix)]
@@ -140,18 +147,51 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(fs::Permissions::from_mode(0o666));
     }
-    let mut temp = builder.tempfile_in(dir)?;
-    reserve(temp.as_file(), data.len() as u64, path)?;
-    temp.write_all(data)?;
-    temp.as_file().sync_all()?;
-    temp.persist(path)?;
-    Ok(())
+    builder.tempfile_in(dir)
+}
+
+fn write_staged(file: &mut File, path: &Path, data: &[u8], permissions: Option<&fs::Permissions>) -> io::Result<()> {
+    #[cfg(unix)]
+    if let Some(permissions) = permissions {
+        file.set_permissions(permissions.clone())?;
+    }
+    reserve(file, data.len() as u64, path)?;
+    file.write_all(data)?;
+    #[cfg(not(unix))]
+    if let Some(permissions) = permissions {
+        file.set_permissions(permissions.clone())?;
+    }
+    file.sync_all()
 }
 
 #[derive(Deserialize, Serialize)]
 struct Change {
     path: PathBuf,
     replace: bool,
+    #[serde(default)]
+    staged: Option<PathBuf>,
+}
+
+impl Change {
+    fn staged_path(&self, root: &Path, journal: &Path, index: usize) -> io::Result<PathBuf> {
+        match &self.staged {
+            Some(name)
+                if matches!(name.components().next(), Some(Component::Normal(_)))
+                    && name.components().count() == 1
+                    && name.to_string_lossy().starts_with(".rdt-atomic-") =>
+            {
+                let relative = self.path.parent().expect("validated control path").join(name);
+                ensure_plain(root, &relative)?;
+                Ok(root.join(relative))
+            }
+            Some(_) => Err(io::Error::other("invalid staged control file name")),
+            None => {
+                let relative = index.to_string();
+                ensure_plain(journal, Path::new(&relative))?;
+                Ok(journal.join(relative))
+            }
+        }
+    }
 }
 
 /// Stage every replacement before publishing any changes. After the manifest
@@ -160,6 +200,19 @@ struct Change {
 ///
 /// The caller must hold the share lock for the entire read-edit-write cycle.
 pub fn write_control(root: &Path, writes: &[(&Path, Option<&[u8]>)]) -> io::Result<()> {
+    let writes: Vec<_> = writes
+        .iter()
+        .map(|&(path, data)| (path, data.map(|data| (data, None))))
+        .collect();
+    write_control_with_permissions(root, &writes)
+}
+
+type ControlData<'a> = (&'a [u8], Option<&'a fs::Permissions>);
+
+pub(crate) fn write_control_with_permissions(
+    root: &Path,
+    writes: &[(&Path, Option<ControlData<'_>>)],
+) -> io::Result<()> {
     let journal = root.join(STATE).join("control");
     recover_control(root)?;
     let mut changes = Vec::new();
@@ -168,20 +221,31 @@ pub fn write_control(root: &Path, writes: &[(&Path, Option<&[u8]>)]) -> io::Resu
         let change = Change {
             path: relative.to_path_buf(),
             replace: data.is_some(),
+            staged: None,
         };
         validate_control(root, &change)?;
         changes.push(change);
     }
     fs::create_dir_all(&journal)?;
-    for (index, (_, data)) in writes.iter().enumerate() {
-        if let Some(data) = data {
-            write_atomic(&journal.join(index.to_string()), data)?;
+    let mut staged = Vec::new();
+    for (change, &(path, data)) in changes.iter_mut().zip(writes) {
+        if let Some((bytes, permissions)) = data {
+            let parent = path.parent().expect("validated control path");
+            fs::create_dir_all(parent)?;
+            let temp = atomic_temp(parent)?;
+            change.staged = temp.path().file_name().map(PathBuf::from);
+            staged.push((temp, path, bytes, permissions));
         }
     }
-    write_atomic(
-        &journal.join("ready.json"),
-        &serde_json::to_vec(&changes).map_err(io::Error::other)?,
-    )?;
+    // Record the empty sibling files before filling them so recovery can
+    // discard their contents if the writer exits before the journal is ready.
+    let preparing = journal.join("preparing.json");
+    write_atomic(&preparing, &serde_json::to_vec(&changes).map_err(io::Error::other)?)?;
+    for (mut temp, path, bytes, permissions) in staged {
+        write_staged(temp.as_file_mut(), path, bytes, permissions)?;
+        temp.keep()?;
+    }
+    fs::rename(preparing, journal.join("ready.json"))?;
     recover_control(root)
 }
 
@@ -221,11 +285,22 @@ fn recover_control(root: &Path) -> io::Result<()> {
             validate_control(root, change)?;
             let path = root.join(&change.path);
             if change.replace {
-                let staged = journal.join(index.to_string());
-                ensure_plain(&journal, Path::new(&index.to_string()))?;
+                let staged = change.staged_path(root, &journal, index)?;
                 if staged.try_exists()? {
                     fs::create_dir_all(path.parent().expect("validated control path"))?;
-                    fs::rename(staged, path)?;
+                    if let Err(error) = fs::rename(&staged, &path) {
+                        if change.staged.is_some() || error.kind() != io::ErrorKind::CrossesDevices {
+                            return Err(error);
+                        }
+                        // Transactions from older versions staged on the share root.
+                        // Replay them through a sibling temporary file across mounts.
+                        let input = fs::read(&staged)?;
+                        let permissions = fs::metadata(&staged)?.permissions();
+                        let mut temp = atomic_temp(path.parent().expect("validated control path"))?;
+                        write_staged(temp.as_file_mut(), &path, &input, Some(&permissions))?;
+                        temp.persist(&path)?;
+                        fs::remove_file(staged)?;
+                    }
                 } else if !path.is_file() {
                     return Err(io::Error::other(format!(
                         "missing staged control file {}",
@@ -241,8 +316,35 @@ fn recover_control(root: &Path) -> io::Result<()> {
             }
         }
         fs::remove_file(ready)?;
+    } else {
+        let preparing = relative.join("preparing.json");
+        ensure_plain(root, &preparing)?;
+        match fs::read(root.join(preparing)) {
+            Ok(bytes) => {
+                let changes: Vec<Change> = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+                for (index, change) in changes.iter().enumerate() {
+                    if change.replace {
+                        validate_control(root, change)?;
+                        let staged = change.staged_path(root, &journal, index)?;
+                        #[cfg(windows)]
+                        crate::share::make_writable(&staged)?;
+                        remove_file_if_present(&staged)?;
+                    }
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
     }
     match fs::remove_dir_all(journal) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn remove_file_if_present(path: &Path) -> io::Result<()> {
+    match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error),
@@ -311,10 +413,12 @@ mod tests {
             Change {
                 path: body,
                 replace: true,
+                staged: None,
             },
             Change {
                 path: index.clone(),
                 replace: true,
+                staged: None,
             },
         ];
         write_atomic(&journal.join("1"), b"recovered catalog").unwrap();
@@ -341,5 +445,34 @@ mod tests {
         let result = write_control(root, &[(&body, Some(b"new body")), (&index, Some(b"catalog"))]);
         assert!(result.is_err());
         assert_eq!(fs::read(body).unwrap(), b"old body");
+    }
+
+    #[test]
+    fn recovery_only_publishes_prepared_destination_local_staging() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let journal = root.join(STATE).join("control");
+        let body = PathBuf::from("Control/SEQ/TS.xml");
+        let staged = PathBuf::from(".rdt-atomic-test");
+        let sibling = root.join(body.with_file_name(&staged));
+        write_atomic(&root.join(&body), b"published").unwrap();
+
+        let changes = vec![Change {
+            path: body.clone(),
+            replace: true,
+            staged: Some(staged),
+        }];
+        let bytes = serde_json::to_vec(&changes).unwrap();
+        for (marker, expected) in [
+            ("preparing.json", b"published".as_slice()),
+            ("ready.json", b"replacement".as_slice()),
+        ] {
+            write_atomic(&sibling, b"replacement").unwrap();
+            write_atomic(&journal.join(marker), &bytes).unwrap();
+            let _lock = ShareLock::acquire(root).unwrap();
+            assert_eq!(fs::read(root.join(&body)).unwrap(), expected);
+            assert!(!sibling.exists());
+            assert!(!journal.exists());
+        }
     }
 }

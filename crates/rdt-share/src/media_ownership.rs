@@ -8,9 +8,10 @@ use crate::share::{make_writable, CONTENT_DIRS};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const MANIFEST: &str = ".rdt-media-files.json";
+pub(super) const REPLACEMENTS: &str = "replacements.json";
 
 // Values use portable separators so the same media can be updated on either OS.
 type Files = BTreeMap<String, String>;
@@ -30,19 +31,7 @@ impl Ownership {
                 let paths: Vec<String> = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
                 paths
                     .into_iter()
-                    .map(|path| {
-                        if path
-                            .split('/')
-                            .any(|part| part.is_empty() || matches!(part, "." | "..") || part.contains(['\\', ':']))
-                            || !managed(deploy, Path::new(&path))
-                        {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                format!("invalid media ownership path '{path}' in {}", manifest.display()),
-                            ));
-                        }
-                        Ok(PathBuf::from(path))
-                    })
+                    .map(|path| validate_name(deploy, &path, &manifest).map(Path::to_path_buf))
                     .collect::<io::Result<Vec<_>>>()?
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => legacy_owned_files(media, deploy)?,
@@ -84,6 +73,44 @@ impl Ownership {
         save(media, &self.during_update)
     }
 
+    pub(super) fn record_replacements<'a>(
+        work: &Path,
+        deploy: &Path,
+        targets: impl Iterator<Item = &'a Path>,
+    ) -> io::Result<()> {
+        let targets: Vec<_> = targets
+            .map(|target| manifest_name(target).filter(|_| managed(deploy, target)))
+            .collect();
+        let bytes = serde_json::to_vec(&targets).map_err(io::Error::other)?;
+        write_atomic(&work.join(REPLACEMENTS), &bytes)
+    }
+
+    pub(super) fn recover_pending(media: &Path, deploy: &Path, work: &Path) -> io::Result<()> {
+        ensure_plain(work, Path::new(REPLACEMENTS))?;
+        let journal = work.join(REPLACEMENTS);
+        let bytes = match fs::read(&journal) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let targets: Vec<Option<String>> = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        let mut ownership = Self::load(media, deploy)?;
+        for (index, target) in targets.into_iter().enumerate() {
+            if let Some(target) = target {
+                let path = validate_name(deploy, &target, &journal)?;
+                ensure_plain(media, path)?;
+                // Every staged file existed before recording its target. Its
+                // rename publishes the payload and consumes the staging file.
+                if !work.join(index.to_string()).try_exists()? && media.join(path).is_file() {
+                    ownership.during_update.insert(path_key(path), target);
+                }
+            }
+        }
+        ownership.mark_pending(media)?;
+        // Retire the record before the caller removes any unconsumed staging files.
+        fs::remove_file(journal)
+    }
+
     pub(super) fn finish(self, media: &Path, deploy: &Path, plan: &CopyPlan) -> io::Result<()> {
         let mut dirs = BTreeSet::new();
         for (key, target) in self.previous {
@@ -118,6 +145,21 @@ impl Ownership {
         }
         save(media, &self.current)
     }
+}
+
+fn validate_name<'a>(deploy: &Path, name: &'a str, manifest: &Path) -> io::Result<&'a Path> {
+    let path = Path::new(name);
+    if name
+        .split('/')
+        .any(|part| part.is_empty() || matches!(part, "." | "..") || part.contains(['\\', ':']))
+        || !managed(deploy, path)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid media ownership path '{name}' in {}", manifest.display()),
+        ));
+    }
+    Ok(path)
 }
 
 fn managed(deploy: &Path, path: &Path) -> bool {

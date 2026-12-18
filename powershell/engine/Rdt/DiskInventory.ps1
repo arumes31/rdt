@@ -107,6 +107,7 @@ function Select-RdtPartitionTarget {
     if ($duplicate) { throw "The disk inventory contains duplicate disk numbers ($($duplicate.Name -join ', '))." }
     $root = Get-RdtVariable $Variables 'DeployRoot'
     $media = Get-RdtVariable $Variables 'ResourceRoot'
+    $mediaOwners = Get-RdtDeploymentMediaOwners -DeployRoot $root -ResourceRoot $media -Disks $Disks
     $allowUsb = (Get-RdtVariable $Variables 'OSDAllowUsbDisk') -ieq 'YES'
     $requested = Get-RdtVariable $Variables 'OSDTargetDiskIndex'
     $legacy = Get-RdtVariable $Variables 'OSDDiskIndex'
@@ -122,27 +123,61 @@ function Select-RdtPartitionTarget {
         if ($identity -and $identity -ne $disk.PSObject.Properties['Identity']?.Value) {
             throw "Target disk $index has changed since the erase preview. Reopen deployment and select the target again."
         }
-        $why = Test-RdtPartitionTarget -DiskIndex $index -Disks $Disks -DeployRoot $root -ResourceRoot $media -AllowUsb:$allowUsb
+        $why = Test-RdtPartitionTarget -DiskIndex $index -Disks $Disks -MediaOwners $mediaOwners -AllowUsb:$allowUsb
         if ($why) { throw $why }
         return $disk
     }
     $candidates = @($Disks | Where-Object { $null -ne $_.Index -and $_.Bus -ne 'USB' -and
-            -not (Test-RdtPartitionTarget -DiskIndex $_.Index -Disks $Disks -DeployRoot $root -ResourceRoot $media) })
+            -not (Test-RdtPartitionTarget -DiskIndex $_.Index -Disks $Disks -MediaOwners $mediaOwners) })
     if ($candidates.Count -ne 1) {
         throw "The internal target disk is ambiguous or unavailable ($($candidates.Count) candidates). Set OSDTargetDiskIndex to select a disk explicitly."
     }
     return $candidates[0]
 }
 
-function Get-RdtVolumeDiskIndex {
-    param([string]$Drive)
+function Get-RdtDeploymentMediaOwners {
+    param([string]$DeployRoot, [string]$ResourceRoot, $Disks)
 
-    # WinPE CIM may omit the mounted EFI partition. Query the actual volume
-    # device without requesting read or write access, or loading Storage cmdlets.
-    if (-not ('RdtVolumeDisk' -as [type])) {
-        Add-Type -Name RdtVolumeDisk -Namespace '' -UsingNamespace Microsoft.Win32.SafeHandles -MemberDefinition @'
+    $owners = @{}
+    foreach ($path in @($DeployRoot, $ResourceRoot) | Where-Object { $_ } | Select-Object -Unique) {
+        $owner = Get-RdtDeploymentRootDiskIndex -Path $path
+        if ($null -eq $owner) { continue } # Verified network, optical or RAM media.
+        if ($owner -notin @($Disks | ForEach-Object Index)) {
+            throw "Cannot verify which disk holds the deployment media ($path). Disk $owner is missing from the inventory."
+        }
+        $owners[[int]$owner] = $path
+    }
+    return $owners
+}
+
+function Get-RdtDeploymentRootDiskIndex {
+    param([string]$Path)
+
+    if ($Path -match '\A\\\\(?:\?\\UNC\\|(?![?.]\\))[^\\]+\\[^\\]+(?:\\|\z)') { return }
+    if ($Path -match '\A[A-Za-z]:\z') { $Path += '\' }
+    if ($Path -match '\A(?:[A-Za-z]:\\|\\\\\?\\Volume\{[0-9a-f-]{36}\}\\)') {
+        Initialize-RdtVolumeDiskApi
+        $volume = [RdtVolumeDisk]::ResolveVolumeRoot($Path)
+        if ($volume) {
+            $owner = Get-RdtVolumeDiskIndex -Drive $volume.TrimEnd('\')
+            if ($null -ne $owner) { return $owner }
+            if ($volume.StartsWith('\\?\UNC\') -or [RdtVolumeDisk]::GetDriveType($volume) -in 4, 5, 6) { return }
+        }
+    }
+    throw "Cannot verify which disk holds the deployment media ($Path)."
+}
+
+function Initialize-RdtVolumeDiskApi {
+    # WinPE can lack the Storage provider or omit EFI volumes from CIM.
+    if ('RdtVolumeDisk' -as [type]) { return }
+    Add-Type -Name RdtVolumeDisk -Namespace '' -UsingNamespace Microsoft.Win32.SafeHandles,System.Text,System.Collections.Generic -MemberDefinition @'
+private const uint OpenExisting = 3;
+private const uint ShareReadWriteDelete = 7;
+private const uint BackupSemantics = 0x02000000;
+private static readonly Guid EfiType = new Guid("c12a7328-f81f-11d2-ba4b-00a0c93ec93b");
+
 [StructLayout(LayoutKind.Sequential)]
-private struct DiskExtent {
+public struct DiskExtent {
     public uint DiskNumber;
     public long StartingOffset;
     public long ExtentLength;
@@ -154,37 +189,217 @@ private struct VolumeExtent {
     public DiskExtent Extent;
 }
 
+[StructLayout(LayoutKind.Sequential)]
+private struct GptLayout {
+    public Guid DiskId;
+    public long StartingUsableOffset;
+    public long UsableLength;
+    public uint MaxPartitionCount;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+private struct GptPartition {
+    public Guid Type;
+    public Guid Id;
+    public ulong Attributes;
+    [MarshalAs(UnmanagedType.ByValArray, SizeConst = 36)]
+    public ushort[] Name;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+private struct Partition {
+    public uint Style;
+    public long StartingOffset;
+    public long Length;
+    public uint Number;
+    public byte RewritePartition;
+    public byte IsServicePartition;
+    public GptPartition Gpt;
+}
+
+[StructLayout(LayoutKind.Sequential)]
+private struct DriveLayout {
+    public uint Style;
+    public uint Count;
+    public GptLayout Gpt;
+    public Partition FirstPartition;
+}
+
+public class EfiPartition {
+    public uint Number;
+    public long Offset;
+}
+
 [DllImport("kernel32.dll", EntryPoint = "CreateFileW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
 private static extern SafeFileHandle CreateFile(string path, uint access, uint share,
     IntPtr security, uint disposition, uint flags, IntPtr template);
+
+[DllImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+private static extern uint GetFinalPathNameByHandle(SafeFileHandle file, StringBuilder path, uint size, uint flags);
+
+[DllImport("kernel32.dll", EntryPoint = "GetVolumePathNameW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+private static extern bool GetVolumePathName(string path, StringBuilder root, uint size);
+
+[DllImport("kernel32.dll", EntryPoint = "GetDriveTypeW", CharSet = CharSet.Unicode, ExactSpelling = true)]
+public static extern uint GetDriveType(string root);
 
 [DllImport("kernel32.dll", SetLastError = true)]
 private static extern bool DeviceIoControl(SafeFileHandle device, uint controlCode,
     IntPtr input, uint inputSize, out VolumeExtent output, uint outputSize,
     out uint returned, IntPtr overlapped);
 
-public static uint? GetDiskNumber(string drive) {
-    const uint OpenExisting = 3;
-    const uint ShareReadWrite = 3;
+[DllImport("kernel32.dll", SetLastError = true)]
+private static extern bool DeviceIoControl(SafeFileHandle device, uint controlCode,
+    IntPtr input, uint inputSize, IntPtr output, uint outputSize,
+    out uint returned, IntPtr overlapped);
+
+private static SafeFileHandle Open(string path, uint flags = 0) {
+    return CreateFile(path, 0, ShareReadWriteDelete, IntPtr.Zero, OpenExisting, flags, IntPtr.Zero);
+}
+
+public static string ResolveVolumeRoot(string path) {
+    using (var file = Open(path, BackupSemantics)) {
+        if (file.IsInvalid) return null;
+        var finalPath = new StringBuilder(32768);
+        // The GUID form resolves directory mount points and followed reparse
+        // points. Optical, remote and RAM volumes can require the DOS form.
+        const uint VolumeNameGuid = 1;
+        uint length = GetFinalPathNameByHandle(file, finalPath, (uint)finalPath.Capacity, VolumeNameGuid);
+        if (length > 0 && length < finalPath.Capacity) {
+            string value = finalPath.ToString();
+            int rootEnd = value.IndexOf('}');
+            if (value.StartsWith(@"\\?\Volume{", StringComparison.OrdinalIgnoreCase) && rootEnd >= 0)
+                return value.Substring(0, rootEnd + 1) + @"\";
+        }
+        length = GetFinalPathNameByHandle(file, finalPath, (uint)finalPath.Capacity, 0);
+        if (length == 0 || length >= finalPath.Capacity) return null;
+        var root = new StringBuilder(32768);
+        return GetVolumePathName(finalPath.ToString(), root, (uint)root.Capacity) ? root.ToString() : null;
+    }
+}
+
+public static DiskExtent? GetVolumeExtent(string drive) {
     const uint VolumeGetVolumeDiskExtents = 0x00560000;
-    using (var volume = CreateFile(@"\\.\" + drive, 0, ShareReadWrite, IntPtr.Zero,
-        OpenExisting, 0, IntPtr.Zero)) {
+    string device = drive.StartsWith(@"\\?\", StringComparison.Ordinal) ? drive : @"\\.\" + drive;
+    using (var volume = Open(device)) {
         if (volume.IsInvalid) return null;
         uint size = (uint)Marshal.SizeOf<VolumeExtent>();
         if (!DeviceIoControl(volume, VolumeGetVolumeDiskExtents, IntPtr.Zero, 0,
             out var extent, size, out var returned, IntPtr.Zero)) return null;
-        return returned == size && extent.Count == 1 ? extent.Extent.DiskNumber : (uint?)null;
+        return returned == size && extent.Count == 1 ? extent.Extent : (DiskExtent?)null;
+    }
+}
+
+public static EfiPartition[] GetEfiPartitions(int diskNumber) {
+    const uint DiskGetDriveLayoutEx = 0x00070050;
+    const int GptStyle = 1;
+    const int InsufficientBuffer = 122;
+    const int MoreData = 234;
+    using (var disk = Open(@"\\.\PhysicalDrive" + diskNumber)) {
+        if (disk.IsInvalid) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        for (int length = 32768; length <= 1048576; length *= 2) {
+            IntPtr buffer = Marshal.AllocHGlobal(length);
+            try {
+                if (!DeviceIoControl(disk, DiskGetDriveLayoutEx, IntPtr.Zero, 0, buffer, (uint)length,
+                    out var returned, IntPtr.Zero)) {
+                    int error = Marshal.GetLastWin32Error();
+                    if (error == InsufficientBuffer || error == MoreData) continue;
+                    throw new System.ComponentModel.Win32Exception(error);
+                }
+                int first = Marshal.OffsetOf<DriveLayout>(nameof(DriveLayout.FirstPartition)).ToInt32();
+                int size = Marshal.SizeOf<Partition>();
+                int count = Marshal.ReadInt32(buffer, sizeof(int));
+                if (returned < first || count < 0 || count > (returned - first) / size)
+                    throw new InvalidOperationException("The disk returned an invalid partition table.");
+                var esp = new List<EfiPartition>();
+                if (Marshal.ReadInt32(buffer) != GptStyle) return esp.ToArray();
+                for (int index = 0; index < count; index++) {
+                    var part = Marshal.PtrToStructure<Partition>(IntPtr.Add(buffer, first + index * size));
+                    if (part.Style == GptStyle && part.Gpt.Type == EfiType && part.Number != 0)
+                        esp.Add(new EfiPartition { Number = part.Number, Offset = part.StartingOffset });
+                }
+                return esp.ToArray();
+            } finally { Marshal.FreeHGlobal(buffer); }
+        }
+        throw new InvalidOperationException("The disk partition table exceeds the supported size.");
     }
 }
 '@ -ErrorAction Stop
+}
+
+function Get-RdtVolumeExtent {
+    param([string]$Drive)
+    Initialize-RdtVolumeDiskApi
+    return [RdtVolumeDisk]::GetVolumeExtent($Drive)
+}
+
+function Get-RdtVolumeDiskIndex {
+    param([string]$Drive)
+    $extent = Get-RdtVolumeExtent -Drive $Drive
+    if ($null -ne $extent) { return $extent.DiskNumber }
+}
+
+function Get-RdtEfiPartitions {
+    param([int]$DiskIndex)
+    Initialize-RdtVolumeDiskApi
+    [RdtVolumeDisk]::GetEfiPartitions($DiskIndex)
+}
+
+function Test-RdtEfiVolume {
+    param([string]$Drive, [int]$DiskIndex)
+    $extent = Get-RdtVolumeExtent -Drive $Drive
+    return $null -ne $extent -and $extent.DiskNumber -eq $DiskIndex -and
+        $extent.StartingOffset -in @(Get-RdtEfiPartitions -DiskIndex $DiskIndex | ForEach-Object Offset)
+}
+
+function Resolve-RdtRefreshBootDrive {
+    param($Variables, [string]$WindowsDrive)
+
+    $target = Select-RdtPartitionTarget -Variables $Variables -Disks @(Get-RdtDiskFacts)
+    $reason = Test-RdtCleanDriveTarget -Drive $WindowsDrive
+    if ($reason) { throw $reason }
+    $windows = Get-RdtVolumeExtent -Drive $WindowsDrive
+    if ($null -eq $windows -or $windows.DiskNumber -ne $target.Index) {
+        throw "Drive $WindowsDrive could not be verified on selected disk $($target.Index)."
     }
-    return [RdtVolumeDisk]::GetDiskNumber($Drive)
+    $efi = @(Get-RdtEfiPartitions -DiskIndex $target.Index)
+    if ($efi.Count -ne 1 -or $efi[0].Offset -eq $windows.StartingOffset) {
+        throw "Could not identify a unique EFI System Partition separate from Windows on selected disk $($target.Index)."
+    }
+    foreach ($existing in [System.IO.DriveInfo]::GetDrives()) {
+        $letter = $existing.Name.Substring(0, 2)
+        $extent = Get-RdtVolumeExtent -Drive $letter
+        if ($null -ne $extent -and $extent.DiskNumber -eq $target.Index -and $extent.StartingOffset -eq $efi[0].Offset) {
+            return $letter
+        }
+    }
+
+    $drive = Get-RdtAvailableDrives | Select-Object -Last 1
+    if (-not $drive) { throw 'No drive letter is available for the EFI System Partition.' }
+    $scriptPath = Join-Path ([System.IO.Path]::GetTempPath()) ('rdt-esp-' + [guid]::NewGuid().ToString('N') + '.txt')
+    try {
+        @("SELECT DISK $($target.Index)", "SELECT PARTITION $($efi[0].Number)", "ASSIGN LETTER=$($drive[0])", 'EXIT') |
+            Set-Content -LiteralPath $scriptPath -Encoding ascii -ErrorAction Stop
+        & diskpart.exe /s $scriptPath *> $null
+        if ($LASTEXITCODE -ne 0) { throw "DiskPart could not mount the EFI System Partition on selected disk $($target.Index)." }
+    } finally { Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue }
+    $extent = Get-RdtVolumeExtent -Drive $drive
+    if ($null -eq $extent -or $extent.DiskNumber -ne $target.Index -or $extent.StartingOffset -ne $efi[0].Offset) {
+        throw "Drive $drive could not be verified as the EFI System Partition on selected disk $($target.Index)."
+    }
+    return $drive
 }
 
 function Assert-RdtImageTarget {
     param($Variables, $Plan)
 
     $target = Select-RdtPartitionTarget -Variables $Variables -Disks @(Get-RdtDiskFacts)
+    $windows = ([string]$Plan.Destination).TrimEnd('\')
+    $boot = ([string]$Plan.BootDrive).TrimEnd('\')
+    $uefi = (Get-RdtVariable $Variables 'IsUEFI') -ieq 'TRUE'
+    if ($uefi -and $windows -ieq $boot) {
+        throw "The UEFI boot drive $boot must be distinct from the Windows volume."
+    }
     foreach ($drive in @($Plan.Destination, $Plan.BootDrive) | Select-Object -Unique) {
         if ($drive -notmatch '\A([A-Za-z]:)\\?\z') { throw "Invalid image target drive '$drive'." }
         $letter = $Matches[1].ToUpperInvariant()
@@ -194,5 +409,11 @@ function Assert-RdtImageTarget {
         }
         $reason = Test-RdtCleanDriveTarget -Drive $letter
         if ($reason) { throw $reason }
+    }
+    if ($uefi -and -not (Test-RdtEfiVolume -Drive $boot -DiskIndex $target.Index)) {
+        throw "Drive $boot is not a verified EFI System Partition on selected disk $($target.Index)."
+    }
+    if ($uefi -and (Test-RdtEfiVolume -Drive $windows -DiskIndex $target.Index)) {
+        throw "The Windows drive $windows must be distinct from the EFI System Partition."
     }
 }

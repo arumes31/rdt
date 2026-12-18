@@ -30,7 +30,7 @@ function ConvertTo-RdtPartitionSizeMB {
 }
 
 function ConvertTo-RdtUefiPartitionLayout {
-    param($Variables, [int]$Count, [double]$DiskSizeMB)
+    param($Variables, [int]$Count, [double]$DiskSizeMB, [ref]$WindowsPartition)
     if ($DiskSizeMB -lt 320) { throw 'The target disk is too small for a UEFI/GPT layout.' }
     $converted = New-RdtVariableTable -Initial $Variables
     $converted['OSDPartitionStyle'] = 'GPT'
@@ -83,7 +83,7 @@ function ConvertTo-RdtUefiPartitionLayout {
         foreach ($suffix in @('VolumeName', 'FileSystem', 'Size', 'SizeUnits', 'QuickFormat', 'VolumeLetterVariable')) {
             $converted["OSDPartitions${next}$suffix"] = Get-RdtVariable $Variables "$prefix$suffix"
         }
-        if ($i -eq $os[0] -and -not $volumeVariable) { $converted["OSDPartitions${next}VolumeLetterVariable"] = 'OSDisk' }
+        if ($i -eq $os[0]) { $WindowsPartition.Value = $next }
         $converted["OSDPartitions${next}Type"] = if ($type -eq 'Logical') { 'Primary' } else { $type }
         $converted["OSDPartitions${next}Bootable"] = 'FALSE'
         $next++
@@ -156,9 +156,11 @@ function Get-RdtPartitionPlan {
     if ($style -notin @('MBR', 'GPT')) {
         throw "unknown partition style '$style'"
     }
+    $DiskSizeMB = [math]::Floor($DiskSizeMB)
+    $windowsPartition = -1
     $corrected = $style -eq 'MBR' -and (Get-RdtVariable $Variables 'IsUEFI') -ieq 'TRUE'
     if ($corrected) {
-        $Variables = ConvertTo-RdtUefiPartitionLayout -Variables $Variables -Count $count -DiskSizeMB $DiskSizeMB
+        $Variables = ConvertTo-RdtUefiPartitionLayout -Variables $Variables -Count $count -DiskSizeMB $DiskSizeMB -WindowsPartition ([ref]$windowsPartition)
         $count = [int]$Variables['OSDPartitions']
         $style = 'GPT'
     }
@@ -179,8 +181,9 @@ function Get-RdtPartitionPlan {
     [void]$lines.Add($(if ($corrected) { 'CONVERT GPT' } else { "CONVERT $style NOERR" }))
 
     $assigned = New-RdtOrderedMap
-    $remaining = [math]::Floor($DiskSizeMB) - $(if ($corrected) { 2 } else { 0 })
+    $remaining = $DiskSizeMB - $(if ($corrected) { 2 } else { 0 })
     $bootLetter = ''
+    $windowsLetter = ''
 
     for ($i = 0; $i -lt $count; $i++) {
         $prefix = "OSDPartitions$i"
@@ -228,6 +231,7 @@ function Get-RdtPartitionPlan {
             if ($letterVariable) {
                 $assigned[$letterVariable] = $letter
             }
+            if ($i -eq $windowsPartition) { $windowsLetter = $letter }
 
             $fileSystem = Get-RdtVariable $Variables "${prefix}FileSystem" $(if ($type -ieq 'EFI') { 'FAT32' } else { 'NTFS' })
             if ($fileSystem -ine 'NONE') {
@@ -257,7 +261,8 @@ function Get-RdtPartitionPlan {
 
     $windowsDrives = @($assigned.Keys | Where-Object { $_ -in @('OSDisk', 'DestinationOSDriveLetter', 'DestinationDrive') } |
         ForEach-Object { $assigned[$_] } | Select-Object -Unique)
-    if ($windowsDrives.Count -eq 1) { $assigned['OSDisk'] = $windowsDrives[0] }
+    if ($windowsLetter) { $assigned['OSDisk'] = $windowsLetter }
+    elseif ($windowsDrives.Count -eq 1) { $assigned['OSDisk'] = $windowsDrives[0] }
 
     [pscustomobject]@{
         Script            = ($lines -join "`r`n")
@@ -285,15 +290,15 @@ function Wait-RdtVolumes {
 
 function Test-RdtPartitionTarget {
     <# Return the reason a disk is protected, or an empty string when it may be targeted. #>
-    param([int]$DiskIndex, $Disks, [string]$DeployRoot, [string]$ResourceRoot, [switch]$AllowUsb)
+    param([int]$DiskIndex, $Disks, [string]$DeployRoot, [string]$ResourceRoot, [switch]$AllowUsb, $MediaOwners)
     $disk = $Disks | Where-Object { $null -ne $_.Index -and $_.Index -eq $DiskIndex } | Select-Object -First 1
     if (-not $disk) { return '' }
     if ($disk.Letters -contains 'X:') { return "disk $DiskIndex holds the WinPE boot volume (X:)" }
-    foreach ($root in @($DeployRoot, $ResourceRoot)) {
-        if ($root -match '^([A-Za-z]:)' -and $disk.Letters -contains $Matches[1].ToUpperInvariant()) {
-            return "disk $DiskIndex holds the deployment media ($($Matches[1]))"
-        }
+    if ($null -eq $MediaOwners) {
+        try { $MediaOwners = Get-RdtDeploymentMediaOwners -DeployRoot $DeployRoot -ResourceRoot $ResourceRoot -Disks $Disks }
+        catch { return $_.Exception.Message }
     }
+    if ($MediaOwners.ContainsKey($DiskIndex)) { return "disk $DiskIndex holds the deployment media ($($MediaOwners[$DiskIndex]))" }
     if ($disk.Bus -eq 'USB' -and -not $AllowUsb) { return "disk $DiskIndex is a USB disk (OSDAllowUsbDisk=YES overrides)" }
     return ''
 }
@@ -395,14 +400,6 @@ function Get-RdtWipeDiskPlan {
     }
 
     $target = Select-RdtPartitionTarget -Variables $Variables -Disks $Disks
-    foreach ($root in @((Get-RdtVariable $Variables 'DeployRoot'), (Get-RdtVariable $Variables 'ResourceRoot'))) {
-        if ($root -notmatch '^([A-Za-z]:)') { continue }
-        $letter = $Matches[1]
-        if ($letter -eq 'X:' -or ($Disks | Where-Object { $null -ne $_.Index -and $_.Letters -contains $letter })) { continue }
-        $nonDisk = $Drives | Where-Object { $_.DeviceID -eq $letter -and $_.DriveType -in @(4, 5) }
-        if (-not $nonDisk) { throw "Cannot verify which disk holds the deployment media ($letter)." }
-    }
-
     $targets = @($Drives | Where-Object { $null -ne $_ -and $_.DriveType -eq 3 -and
             $_.DeviceID -match '\A[A-Za-z]:\z' -and $_.DeviceID -ine 'X:' -and $target.Letters -contains $_.DeviceID })
     foreach ($drive in $targets) {

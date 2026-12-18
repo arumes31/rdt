@@ -234,7 +234,7 @@ function Get-RdtWizardChoices {
                 $os = Get-RdtTaskSequenceOsName -DeployRoot $DeployRoot -Id $id
                 $label = if ($os) { "$os  -  $($_.SelectSingleNode('Name').InnerText) ($id)" } else { "$id  $($_.SelectSingleNode('Name').InnerText)" }
                 try {
-                    $status = Get-RdtTaskSequenceTargetStatus -Variables $Variables -TaskSequencePath (Join-Path $DeployRoot "Control/$id/ts.xml") -DeployRoot $DeployRoot -ImageCache $imageCache -Wizard
+                    $status = Get-RdtTaskSequenceTargetStatus -Variables $Variables -TaskSequencePath (Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $id) -DeployRoot $DeployRoot -ImageCache $imageCache -Wizard
                     if (-not $status.ArchitectureMismatch) { [pscustomobject]@{ Value = $id; Label = $label; DisabledReason = $status.Reasons -join ' ' } }
                 } catch { [pscustomobject]@{ Value = $id; Label = $label; DisabledReason = $_.Exception.Message } }
             })
@@ -264,9 +264,9 @@ function Get-RdtWizardChoices {
 function Get-RdtTaskSequenceOsName {
     <# Name of the operating system a task sequence installs (its OSGUID in OperatingSystems.xml), or ''. #>
     param([Parameter(Mandatory)][string]$DeployRoot, [Parameter(Mandatory)][string]$Id)
-    $tsPath = Join-Path $DeployRoot "Control\$Id\ts.xml"
+    $tsPath = Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $Id
     $osPath = Join-Path $DeployRoot 'Control\OperatingSystems.xml'
-    if (-not (Test-Path -LiteralPath $tsPath) -or -not (Test-Path -LiteralPath $osPath)) { return '' }
+    if (-not $tsPath -or -not (Test-Path -LiteralPath $osPath)) { return '' }
     try {
         $guid = ([xml](Get-Content -LiteralPath $tsPath -Raw)).SelectSingleNode("//*[@name='OSGUID']")?.InnerText
         if (-not $guid) { return '' }
@@ -406,7 +406,8 @@ function Show-RdtWizardForm {
                     $filter.add_TextChanged({ & $fill $filter.Text }.GetNewClosure())
                     & $fill ''
                     $flow.Controls.Add($filter); $flow.Controls.Add($list)
-                    $read[$f.Name] = { @($items | Where-Object { $checked.Contains($_.Value) } | ForEach-Object Value) }.GetNewClosure()
+                    # A rule may select something the list does not show (a profile in Applications001): it stays selected.
+                    $read[$f.Name] = { @($items | Where-Object { $checked.Contains($_.Value) } | ForEach-Object Value) + @($checked | Where-Object { $_ -notin $items.Value }) }.GetNewClosure()
                 }
                 'ChoiceList' {
                     $read[$f.Name] = Add-RdtWizardChoiceList -Flow $flow -Field $f

@@ -169,7 +169,7 @@ pub(crate) fn filter_catalogs(
             _ => {}
         }
     }
-    filter_machines(share, deploy, plan, &applications, &sequences)
+    filter_machines(share, deploy, plan, &applications, &sequences, warnings)
 }
 
 fn filter_machines(
@@ -178,6 +178,7 @@ fn filter_machines(
     plan: &mut CopyPlan,
     applications: &BTreeSet<String>,
     sequences: &BTreeSet<String>,
+    warnings: &mut Vec<String>,
 ) -> io::Result<()> {
     let relative = Path::new("Control").join(MACHINES);
     ensure_plain(share, &relative)?;
@@ -187,6 +188,7 @@ fn filter_machines(
     let doc = parse(&xml, MACHINES)?;
     let mut edits = Vec::new();
     for machine in doc.root_element().children().filter(|node| named(*node, "machine")) {
+        let mut removed_mandatory = BTreeMap::new();
         let variables: Vec<_> = machine
             .children()
             .filter(|node| named(*node, "variables"))
@@ -204,12 +206,10 @@ fn filter_machines(
                     .map(str::trim)
                     .filter(|id| !id.is_empty())
                     .collect();
-                let selected: Vec<_> = values
-                    .iter()
-                    .copied()
-                    .filter(|id| applications.contains(&guid_key(id)))
-                    .collect();
-                if selected.len() != values.len() {
+                let (selected, removed): (Vec<_>, Vec<_>) =
+                    values.into_iter().partition(|id| applications.contains(&guid_key(id)));
+                if !removed.is_empty() {
+                    removed_mandatory.extend(removed.into_iter().map(|id| (guid_key(id), id)));
                     let replacement = if selected.is_empty() {
                         String::new()
                     } else {
@@ -236,11 +236,16 @@ fn filter_machines(
                 })
                 .collect();
             indexed.sort_by_key(|(index, _)| *index);
-            let selected: Vec<_> = indexed
+            let (selected, removed): (Vec<_>, Vec<_>) = indexed
                 .iter()
-                .filter(|(_, node)| applications.contains(&guid_key(node.text().unwrap_or_default())))
-                .collect();
-            if selected.len() != indexed.len() {
+                .partition(|(_, node)| applications.contains(&guid_key(node.text().unwrap_or_default())));
+            if prefix == "MandatoryApplications" {
+                removed_mandatory.extend(removed.iter().filter_map(|(_, node)| {
+                    let id = node.text()?.trim();
+                    (!id.is_empty()).then(|| (guid_key(id), id))
+                }));
+            }
+            if !removed.is_empty() {
                 let mut selected = selected.into_iter();
                 for (offset, (_, node)) in indexed.iter().enumerate() {
                     let replacement = selected
@@ -253,6 +258,10 @@ fn filter_machines(
                 }
             }
         }
+        let machine_id = machine.attribute("guid").unwrap_or("unknown");
+        warnings.extend(removed_mandatory.into_values().map(|id| {
+            format!("machine '{machine_id}' assignment to mandatory application {id} removed because it is unavailable on the media")
+        }));
         for node in machine
             .children()
             .filter(|node| named(*node, "applications"))
@@ -380,6 +389,13 @@ fn unavailable_reference(
 ) -> Option<String> {
     doc.descendants()
         .filter(|node| named(*node, "variable"))
+        .filter(|node| {
+            !node.ancestors().any(|ancestor| {
+                ancestor
+                    .attribute("disable")
+                    .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+            })
+        })
         .find_map(|node| {
             let name = node.attribute("name").unwrap_or_default();
             let value = node.text().unwrap_or("").trim();

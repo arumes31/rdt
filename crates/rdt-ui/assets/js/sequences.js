@@ -119,7 +119,7 @@ async function viewSequenceForm(id) {
         .join('')
     : '<option value="">No operating systems registered</option>';
 
-  const profileOptions = [`<option value="">No driver step</option>`]
+  const profileOptions = [`<option value="">Vendor driver pack only</option>`]
     .concat(
       profiles.map(
         (profile) => `<option value="${escapeHtml(profile)}" ${String(request.driverProfile || '').toLowerCase() === profile.toLowerCase() ? 'selected' : ''}>${escapeHtml(profile)}</option>`,
@@ -168,7 +168,7 @@ async function viewSequenceForm(id) {
             </div>
             <div class="field"><label for="ts-driver">Driver selection profile</label>
               <select id="ts-driver" name="driverProfile">${profileOptions}</select>
-              <span class="hint">Use a selection profile to limit drivers, or All Drivers for every registered driver.</span>
+              <span class="hint">The driver pack of the PC's vendor and model is always installed. A selection profile adds the registered drivers that match the PC's devices; All Drivers offers every registered driver.</span>
             </div>
           </fieldset>
 

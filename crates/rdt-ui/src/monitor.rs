@@ -150,7 +150,9 @@ impl Monitor {
             entry.mac_address = clip(event.mac_address.trim());
         }
         // A download can report its own label within a named task sequence step.
-        if !event.step_name.trim().is_empty() && (message_id != 41017 || entry.step_name.is_empty()) {
+        if message_id == 41001
+            || (!event.step_name.trim().is_empty() && (message_id != 41017 || entry.step_name.is_empty()))
+        {
             let step = clip(event.step_name.trim());
             if step != entry.step_name || message_id == 41001 {
                 entry.step_started = time;
@@ -172,7 +174,7 @@ impl Monitor {
             3 => entry.errors += 1,
             _ => {}
         }
-        if matches!(message_id, 41001 | 41014..=41016) {
+        if matches!(message_id, 41001 | 41014..=41016 | 41018) {
             entry.reboot_pending = message_id == 41016;
         }
         // legacy: 41014 = deployment failed, 41015 = deployment completed.
@@ -246,6 +248,19 @@ mod tests {
         progress.step_name = "Windows Update".into();
         m.post(&progress);
         assert_eq!(m.list()[0].step_name, "Apply");
+    }
+
+    #[test]
+    fn resume_ends_reboot_wait_and_unnamed_steps_clear_the_old_label() {
+        let m = Monitor::default();
+        m.post(&event("a", "41016", "2", "3"));
+        assert!(m.list()[0].reboot_pending);
+        m.post(&event("a", "41018", "2", "3"));
+        assert!(!m.list()[0].reboot_pending);
+        let mut next = event("a", "41001", "3", "3");
+        next.step_name.clear();
+        m.post(&next);
+        assert!(m.list()[0].step_name.is_empty());
     }
 
     #[test]

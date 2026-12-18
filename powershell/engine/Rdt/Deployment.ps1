@@ -41,6 +41,12 @@ function Send-RdtMonitorEvent {
     if ($token) {
         $service = Get-RdtVariable $Context.Variables 'EventService'
         if (-not $service) { return }
+        $endpoint = $null
+        if (-not [uri]::TryCreate($service, [UriKind]::Absolute, [ref]$endpoint) -or
+            ($endpoint.Scheme -ne 'https' -and -not ($endpoint.Scheme -eq 'http' -and $endpoint.IsLoopback))) {
+            Write-RdtLog -Message 'monitoring: EventToken requires HTTPS outside loopback' -Level WARN -Path $Context.LogPath
+            return
+        }
         $fields = Get-RdtMonitorFields -Variables $Context.Variables -MessageId $MessageId -Severity $Severity -Message $Message -StepName $StepName -CurrentStep $Context.StepNumber -TotalSteps $Context.TotalSteps
         foreach ($key in @($fields.Keys)) { $fields[$key] = [string]$fields[$key] }
         try {
@@ -316,6 +322,21 @@ function Merge-RdtMachineRecord {
     }
 }
 
+function Resolve-RdtSequenceFile {
+    param([string]$DeployRoot, [string]$Id)
+    $standard = Join-Path $DeployRoot "Control\$Id\TS.xml"
+    if (Test-Path -LiteralPath $standard -PathType Leaf) { return $standard }
+    $legacy = Join-Path $DeployRoot 'Task Sequences'
+    $folder = Join-Path $legacy $Id
+    if (Test-Path -LiteralPath $folder -PathType Container) {
+        $body = Get-ChildItem -LiteralPath $folder -Filter '*.xml' -File | Select-Object -First 1
+        if ($body) { return $body.FullName }
+    }
+    foreach ($candidate in @("$folder.xml", $folder)) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
+}
+
 function Start-RdtDeployment {
     <#
         Resolve bootstrap rules, gather local data, resolve CustomSettings
@@ -482,27 +503,8 @@ function Start-RdtDeployment {
         if (-not $id) {
             throw 'no task sequence: pass -TaskSequenceId/-TaskSequencePath or set TaskSequenceID in CustomSettings.ini'
         }
-        # RDT keeps each sequence at Control\<ID>\TS.xml.
-        $sequencePath = Join-Path (Join-Path $controlRoot $id) 'TS.xml'
-        $tsRoot = Join-Path $deployRoot 'Task Sequences'
-        $dir = Join-Path $tsRoot $id
-        if (Test-Path -LiteralPath $sequencePath -PathType Leaf) {
-            $TaskSequencePath = $sequencePath
-        } elseif (Test-Path -LiteralPath $dir) {
-            $found = Get-ChildItem -LiteralPath $dir -Filter '*.xml' -File |
-                Select-Object -First 1
-            if ($found) { $TaskSequencePath = $found.FullName }
-        } else {
-            foreach ($candidate in @((Join-Path $tsRoot "$id.xml"), (Join-Path $tsRoot $id))) {
-                if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-                    $TaskSequencePath = $candidate
-                    break
-                }
-            }
-        }
-        if (-not $TaskSequencePath) {
-            throw "task sequence '$id' not found under $tsRoot"
-        }
+        $TaskSequencePath = Resolve-RdtSequenceFile -DeployRoot $deployRoot -Id $id
+        if (-not $TaskSequencePath) { throw "task sequence '$id' not found under $deployRoot" }
     }
 
     $statePath = Join-Path (Split-Path -Parent $LogPath) 'RDT-state.json'
@@ -585,7 +587,16 @@ function Complete-RdtPhase {
         -Variables $vars -Completed $Result.Completed -Simulate:$Simulate
     if ($Phase -ne 'WinPE' -and -not $Simulate -and $isHostOs) {
         # SetupComplete.cmd only fires after OS setup; later full-OS reboots need the task.
-        & schtasks.exe /Create /XML $handoff.ResumeTaskFile /TN 'RDT\Resume' /F *> $null
+        try {
+            & schtasks.exe /Create /XML $handoff.ResumeTaskFile /TN 'RDT\Resume' /F *> $null
+            if ($LASTEXITCODE -ne 0) { throw "Resume task registration failed (schtasks exit $LASTEXITCODE)." }
+            & schtasks.exe /Query /TN 'RDT\Resume' *> $null
+            if ($LASTEXITCODE -ne 0) { throw "Resume task verification failed (schtasks exit $LASTEXITCODE)." }
+        } catch {
+            $report = @{ Variables = $vars; LogPath = ''; Simulate = $false; StepNumber = 0; TotalSteps = 0 }
+            Send-RdtMonitorEvent -Context $report -MessageId 41014 -Severity 3 -Message 'Cannot confirm the resume task. Restart cancelled.'
+            throw
+        }
     }
     return $handoff
 }

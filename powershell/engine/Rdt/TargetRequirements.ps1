@@ -44,15 +44,21 @@ function Get-RdtWimImageArchitecture {
 }
 
 function Get-RdtInstallImageIssues {
-    param($Variables, [hashtable]$ImageCache, [string]$TargetArchitecture, [scriptblock]$Probe)
+    param($Variables, [hashtable]$ImageCache, [string]$TargetArchitecture, [scriptblock]$Probe, [switch]$Preflight)
     $issues = [System.Collections.Generic.List[string]]::new()
     $result = [pscustomobject]@{ ArchitectureMismatch = $false; Reasons = @() }
     try {
+        if ($Preflight) {
+            foreach ($name in 'DeployRoot', 'OSGUID', 'ImageFile', 'ImagePath', 'ImageIndex') {
+                if ((Get-RdtVariable $Variables $name) -match '%[^%]+%') { return $result }
+            }
+        }
         $catalog = Get-RdtOperatingSystemCatalogEntry $Variables
         if ($catalog -and $catalog.GetAttribute('enable') -eq 'False') {
             throw "Operating system '$($catalog.SelectSingleNode('Name')?.InnerText)' is disabled in the share."
         }
         $source = Find-RdtOsImage -Variables $Variables
+        if ($Preflight -and ($source.ImageFile -match '%[^%]+%' -or $source.ImageIndex -match '%[^%]+%')) { return $result }
         if (-not (Test-Path -LiteralPath $source.ImageFile -PathType Leaf -ErrorAction Stop)) {
             throw "Image file is missing or inaccessible: $($source.ImageFile)"
         }
@@ -96,19 +102,42 @@ function Get-RdtOperatingSystemCatalogEntry {
     }
 }
 
+function Set-RdtPreflightDefaults {
+    param($Variables, $Nodes)
+    foreach ($node in $Nodes) {
+        $name = $node.GetAttribute('name')
+        if (-not $name) { $name = $node.GetAttribute('property') }
+        if ($name) { $Variables[$name] = Expand-RdtVariables -Text $node.InnerText -Variables $Variables }
+    }
+}
+
+function Get-RdtPreflightStepInputs {
+    param($Variables, $Step)
+    foreach ($node in $Step.SelectNodes('ancestor-or-self::*[self::group or self::step]')) {
+        if ($node.GetAttribute('disable') -eq 'true') { return }
+        $condition = $node.SelectSingleNode('condition')
+        if (-not $condition) { continue }
+        foreach ($expression in $condition.SelectNodes('.//expression')) {
+            if ($expression.GetAttribute('type') -eq 'SMS_TaskSequence_RegistryConditionExpression') { return }
+            $fields = Get-RdtConditionFields $expression
+            $name = $expression.GetAttribute('variable')
+            if (-not $name) { $name = $fields['variable'] }
+            if (-not $name -or -not $Variables.ContainsKey($name) -or $Variables[$name] -match '%[^%]+%') { return }
+        }
+        if (-not (Test-RdtCondition -Condition $condition -Variables $Variables)) { return }
+    }
+
+    $inputs = New-RdtVariableTable -Initial $Variables
+    Set-RdtPreflightDefaults $inputs $Step.SelectNodes('defaultVarList/variable')
+    return $inputs
+}
+
 function Get-RdtTaskSequenceTargetStatus {
     param($Variables, [string]$TaskSequencePath, [string]$DeployRoot, [hashtable]$ImageCache, [switch]$Wizard, [switch]$GlobalsApplied, [string]$TpmVersion)
     $doc = Import-RdtTaskSequence -Path $TaskSequencePath
     $base = New-RdtVariableTable -Initial $Variables
     if ($DeployRoot) { $base['DeployRoot'] = $DeployRoot }
-    $setDefaults = { param($table, $nodes)
-        foreach ($node in $nodes) {
-            $name = $node.GetAttribute('name')
-            if (-not $name) { $name = $node.GetAttribute('property') }
-            if ($name) { $table[$name] = Expand-RdtVariables -Text $node.InnerText -Variables $table }
-        }
-    }
-    if (-not $GlobalsApplied) { & $setDefaults $base $doc.SelectNodes('/sequence/globalVarList/variable') }
+    if (-not $GlobalsApplied) { Set-RdtPreflightDefaults $base $doc.SelectNodes('/sequence/globalVarList/variable') }
     $minimum = $doc.DocumentElement.GetAttribute('minimumTpmVersion')
     if (-not $minimum) { $minimum = Get-RdtVariable $base 'MinimumTpmVersion' }
     $reasons = @(if ($minimum) {
@@ -116,15 +145,14 @@ function Get-RdtTaskSequenceTargetStatus {
             $reason = Test-RdtTpmRequirement -Minimum $minimum -Actual $TpmVersion
             if ($reason) { $reason }
         })
-    $imageInputs = @(foreach ($step in $doc.SelectNodes('//step')) {
-            if ($step.SelectSingleNode('ancestor-or-self::*[@disable="true" or @disable="True"]')) { continue }
+    $applySteps = @(foreach ($step in $doc.SelectNodes('//step')) {
             $action = [string]$step.SelectSingleNode('action')?.InnerText
-            if ((Get-RdtNativeHandler -Type $step.GetAttribute('type') -Action $action) -ne 'apply') { continue }
-            $inputVars = New-RdtVariableTable -Initial $base
-            & $setDefaults $inputVars $step.SelectNodes('defaultVarList/variable')
-            ,$inputVars
+            if ((Get-RdtNativeHandler -Type $step.GetAttribute('type') -Action $action) -eq 'apply') { $step }
         })
-    if ($Wizard -and -not $imageInputs.Count -and (Get-RdtVariable $base 'OSGUID')) { $imageInputs = @(,$base) }
+    $imageInputs = @(foreach ($step in $applySteps) {
+            Get-RdtPreflightStepInputs $base $step
+        })
+    if ($Wizard -and -not $applySteps.Count -and (Get-RdtVariable $base 'OSGUID')) { $imageInputs = @(,$base) }
     $arch = if ($imageInputs.Count) {
         if ($Wizard) { ConvertTo-RdtArchitecture (Get-RdtVariable $base 'Architecture') }
         else { Get-RdtTargetArchitecture }
@@ -133,8 +161,8 @@ function Get-RdtTaskSequenceTargetStatus {
     foreach ($inputVars in $imageInputs) {
         $guid = Get-RdtVariable $inputVars 'OSGUID'
         $image = Get-RdtVariable $inputVars 'ImageFile' (Get-RdtVariable $inputVars 'ImagePath')
-        if (-not $guid -and -not $image -and -not $Wizard) { continue } # Runtime input is checked at apply.
-        $status = Get-RdtInstallImageIssues -Variables $inputVars -ImageCache $ImageCache -TargetArchitecture $arch
+        if (-not $guid -and -not $image) { continue } # Runtime input is checked at apply.
+        $status = Get-RdtInstallImageIssues -Variables $inputVars -ImageCache $ImageCache -TargetArchitecture $arch -Preflight
         $reasons += $status.Reasons
         $mismatch = $mismatch -or $status.ArchitectureMismatch
     }

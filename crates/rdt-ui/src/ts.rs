@@ -481,6 +481,27 @@ fn build_sequence(req: &TaskSequenceRequest, apps: &[(String, String)], wizard_s
     };
     if let Some(minimum) = &req.minimum_tpm_version {
         sequence.global_vars.push(var("MinimumTpmVersion", minimum));
+        // Older boot images accept unknown globals. Stop them before partitioning if
+        // their runner did not confirm the requested TPM policy during preflight.
+        sequence.nodes.insert(
+            0,
+            step(
+                Some("SMS_TaskSequence_RunCommandLineAction"),
+                "Stop if the deployment engine did not validate TPM",
+                "cmd.exe /d /c exit 1",
+                vec![],
+                Some(Condition {
+                    items: vec![CondItem::Expr(VarExpr {
+                        variable: "RdtValidatedTpmVersion".to_string(),
+                        operator: "notEquals".to_string(),
+                        value: minimum.clone(),
+                    })],
+                }),
+                None,
+                None,
+                &[0],
+            ),
+        );
     }
     sequence
 }
@@ -513,6 +534,7 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
         let action = step.action.to_ascii_lowercase();
 
         match step_type {
+            "SMS_TaskSequence_RunCommandLineAction" if action == "cmd.exe /d /c exit 1" => {}
             "BDD_Gather" | "SMS_TaskSequence_PartitionDiskAction" | "SMS_TaskSequence_RebootAction" => {}
             "BDD_InstallOS" => {
                 apply_count += 1;
@@ -712,6 +734,12 @@ mod tests {
         let xml = write(&ts);
         let parsed = parse(&xml).unwrap();
         let recovered = analyze(&parsed).expect("builder output must analyze");
+        assert_eq!(recovered.minimum_tpm_version.as_deref(), Some("2.0"));
+        let Node::Step(first) = &parsed.nodes[0] else {
+            panic!("missing TPM guard")
+        };
+        assert_eq!(first.action, "cmd.exe /d /c exit 1");
+        assert!(xml.contains("RdtValidatedTpmVersion"));
         assert_eq!(recovered.name, "Windows 10 Standard");
         assert_eq!(recovered.os_guid, "{ABC}");
         assert_eq!(recovered.applications, vec!["{APP1}"]);

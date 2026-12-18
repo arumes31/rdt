@@ -66,7 +66,7 @@ async function api(path, options = {}) {
     } catch {
       /* body was not JSON */
     }
-    throw new Error(message);
+    throw Object.assign(new Error(message), { status: response.status });
   }
   if (response.status === 204) return null;
   return response.json();

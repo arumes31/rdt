@@ -119,6 +119,15 @@ fn update_share_seeds_skeleton_and_keeps_control_edits() {
     templates.write("Settings.xml", b"<Settings />");
     templates.write("SelectionProfiles.xml", PROFILES.as_bytes());
     templates.write("Unattend_x64.xml", b"<unattend />");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(
+            templates.path().join("Bootstrap.ini"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+    }
 
     let share = TempDir::new("fresh-share");
     share.write("Control/CustomSettings.ini", b"operator-rules");
@@ -129,6 +138,14 @@ fn update_share_seeds_skeleton_and_keeps_control_edits() {
     assert_eq!(result.tools.files, 1);
     assert_eq!(share.read("Control/CustomSettings.ini"), "operator-rules");
     assert_eq!(share.read("Control/Bootstrap.ini"), "bootstrap-template");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let permissions = fs::metadata(share.path().join("Control/Bootstrap.ini"))
+            .unwrap()
+            .permissions();
+        assert_eq!(permissions.mode() & 0o777, 0o600);
+    }
     assert_eq!(share.read("Control/SelectionProfiles.xml"), PROFILES);
     assert!(share.exists("Scripts/LiteTouch.vbs"));
     assert!(share.exists("Tools/x64/tool.exe"));
@@ -195,7 +212,7 @@ fn media_catalogs_sequence_references_and_stale_payload_follow_the_profile() {
     );
     share.write(
         "Control/W11/TS.xml",
-        br#"<sequence><variable name="OSGUID">{x86}</variable></sequence>"#,
+        br#"<sequence><variable name="OSGUID">{x86}</variable><group disable="True"><step><variable name="OSGUID">{x64}</variable></step></group><step disable="true"><variable name="ApplicationGUID">{no}</variable></step></sequence>"#,
     );
     share.write(
         "Control/WIDE/TS.xml",
@@ -213,6 +230,7 @@ fn media_catalogs_sequence_references_and_stale_payload_follow_the_profile() {
   <machine guid="{a}"><SerialNumber>PC-A</SerialNumber><variables>
     <variable name="TaskSequenceID">wide</variable><variable name="ApplicationProfile">{bundle}</variable>
     <variable name="MandatoryApplications">{yes};{no}</variable>
+    <variable name="MandatoryApplications001">{missing}</variable><variable name="MandatoryApplications002">{yes}</variable>
     <variable name="Applications001">{no}</variable><variable name="Applications002">{yes}</variable>
     <variable name="OSDComputerName">FIELD-A</variable>
   </variables><applications><application>{YES}</application><application>{no}</application></applications></machine>
@@ -273,10 +291,17 @@ fn media_catalogs_sequence_references_and_stale_payload_follow_the_profile() {
     assert!(machines.contains("PC-A") && machines.contains("FIELD-A"));
     assert!(machines.contains(r#"<variable name="TaskSequenceID">w11</variable>"#));
     assert!(machines.contains(r#"<variable name="MandatoryApplications">{yes}</variable>"#));
+    assert!(machines.contains(r#"<variable name="MandatoryApplications001">{yes}</variable>"#));
     assert!(machines.contains(r#"<variable name="Applications001">{yes}</variable>"#));
     assert!(machines.contains("<application>{YES}</application>"));
     assert!(!machines.contains("wide") && !machines.contains("{bundle}") && !machines.contains("{no}"));
     assert!(result.warnings.iter().any(|message| message.contains("WIDE")));
+    for id in ["{no}", "{missing}"] {
+        assert!(result
+            .warnings
+            .iter()
+            .any(|message| message.contains("machine '{a}'") && message.contains(id)));
+    }
 }
 
 #[test]
@@ -403,6 +428,36 @@ fn unfinished_media_reuses_completed_files_and_replaces_wrong_same_size_files() 
     assert_eq!(media.read(wrong), "x86");
     assert!(!media.exists(".rdt-media-work"));
     assert!(media::require_complete(media.path()).is_ok());
+}
+
+#[test]
+fn narrower_media_retry_removes_a_replacement_only_if_it_was_published() {
+    let share = sample_share();
+    let media_dir = TempDir::new("recover-replacements");
+    let published = "Content/Deploy/Applications/Studio/App/setup.exe";
+    let operator_file = "Content/Deploy/Applications/Studio/App/operator.exe";
+    media_dir.write(published, b"published replacement");
+    media_dir.write(operator_file, b"operator's original file");
+    media_dir.write(".rdt-media-files.json", b"[]");
+    media_dir.write(".rdt-media-incomplete", b"resume");
+    media_dir.write(
+        ".rdt-media-work/replacements.json",
+        format!(r#"["{published}","{operator_file}"]"#).as_bytes(),
+    );
+    media_dir.write(".rdt-media-work/1", b"unpublished replacement");
+    let mut profile = media_profile();
+    profile.entries.extend(
+        rdt_core::profile::parse_definition(
+            r#"<SelectionProfile><Exclude path="Applications\Studio\App"/></SelectionProfile>"#,
+        )
+        .unwrap(),
+    );
+
+    media::update_media(share.path(), media_dir.path(), &profile).unwrap();
+
+    assert!(!media_dir.exists(published));
+    assert_eq!(media_dir.read(operator_file), "operator's original file");
+    assert!(media::require_complete(media_dir.path()).is_ok());
 }
 
 #[test]

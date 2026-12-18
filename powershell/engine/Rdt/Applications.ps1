@@ -105,17 +105,12 @@ function Get-RdtRequiredApplicationQueue {
 function Get-RdtApplicationPreflight {
     param($Variables, [xml]$Sequence, [hashtable]$Context)
 
-    $required = @(Get-RdtMandatoryApplicationIds $Variables)
+    $required = @()
     $selections = foreach ($step in $Sequence.SelectNodes('//step')) {
-        if ($step.SelectSingleNode('ancestor-or-self::*[translate(@disable,"TRUE","true")="true"]')) { continue }
         $handler = Get-RdtNativeHandler -Type $step.GetAttribute('type') -Action $step.SelectSingleNode('action')?.InnerText
         if ($handler -ne 'application') { continue }
-        $selection = New-RdtVariableTable -Initial $Variables
-        foreach ($entry in $step.SelectNodes('defaultVarList/variable')) {
-            $key = $entry.GetAttribute('name')
-            if (!$key) { $key = $entry.GetAttribute('property') }
-            if ($key) { $selection[$key] = Expand-RdtVariables -Text $entry.InnerText -Variables $selection }
-        }
+        $selection = Get-RdtPreflightStepInputs $Variables $step
+        if ($null -eq $selection) { continue }
         # A previous step can provide these references at runtime. Check again at installation.
         $required += @(Get-RdtMandatoryApplicationIds $selection | Where-Object { $_ -notmatch '%[^%]+%' })
         $selection
@@ -170,12 +165,13 @@ function Invoke-RdtInstallApplication {
     $shareRoot = Get-RdtVariable $Context.Variables 'DEPLOYROOT'
     $appsPath = if ($shareRoot) { Join-Path $shareRoot 'Control\Applications.xml' }
     $mandatory = @(Get-RdtMandatoryApplicationIds $Context.Variables)
+    $explicit = Get-RdtVariable $Context.Variables 'ApplicationGUID'
     if (-not $appsPath -or -not (Test-Path -LiteralPath $appsPath -PathType Leaf)) {
-        if ($mandatory.Count) {
-            Write-RdtLog -Message 'install application: Control\Applications.xml is missing for mandatory applications' -Level ERROR -Path $Context.LogPath
+        if ($mandatory.Count -or $explicit) {
+            Write-RdtLog -Message 'install application: Control\Applications.xml is missing for required applications' -Level ERROR -Path $Context.LogPath
             return 1
         }
-        $wanted = (Get-RdtVariable $Context.Variables 'ApplicationGUID') -or (Get-RdtListVariable $Context.Variables 'Applications') -or (Get-RdtVariable $Context.Variables 'ApplicationProfile')
+        $wanted = (Get-RdtListVariable $Context.Variables 'Applications') -or (Get-RdtVariable $Context.Variables 'ApplicationProfile')
         if ($wanted) { Write-RdtLog -Message 'install application: optional selections skipped because Control\Applications.xml is missing' -Level WARN -Path $Context.LogPath }
         return 0
     }
@@ -208,7 +204,7 @@ function Invoke-RdtInstallApplication {
         }
         $optionalFailures = @($optionalFailures | Where-Object { $_ -ine $guid })
         if ($code -in 0, 3010) { $installed += $guid; continue }
-        if ($required -contains $guid -or (Get-RdtVariable $Context.Variables 'ApplicationGUID')) { $failed++ }
+        if ($required -contains $guid -or $explicit) { $failed++ }
         else {
             $optionalFailures += $guid
             $Context.Variables['RdtOptionalApplicationsOffered'] = ''
@@ -257,11 +253,14 @@ function Complete-RdtOptionalApplications {
         }
         return
     }
+    $installed = @(Get-RdtListVariable $vars 'InstalledApplications')
     $remaining = @(foreach ($id in $failed) {
         $code = Install-RdtApplication -Guid $id -Context $Context
         if ($code -eq 3010) { $vars['RdtApplicationRebootPending'] = 'YES' }
-        elseif ($code -ne 0) { $id }
+        if ($code -notin 0, 3010) { $id }
+        elseif ($installed -notcontains $id) { $installed += $id }
     })
+    Set-RdtListVariable -Variables $vars -Name 'InstalledApplications' -Values $installed
     Set-RdtListVariable -Variables $vars -Name 'RdtOptionalApplicationFailures' -Values $remaining
     if ($remaining.Count) { Write-RdtLog -Message "optional applications still failing after retry: $($remaining -join ', ')" -Level WARN -Path $Context.LogPath }
 }

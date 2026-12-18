@@ -364,6 +364,9 @@ fn pxe_serve(
     if cfg!(windows) {
         eprintln!("rdt: warning: Docker Desktop's VM does not see the clients' DHCP broadcasts; run this on a Linux Docker host on the client network");
     }
+    if progress::interrupted() {
+        return ExitCode::from(130);
+    }
     let built = std::process::Command::new("docker")
         .args(["build", "-t", rdt_share::pxe::IMAGE, "-"])
         .stdin(std::process::Stdio::piped())
@@ -380,6 +383,9 @@ fn pxe_serve(
     if !matches!(built, Ok(s) if s.success()) {
         eprintln!("rdt: docker build of {} failed", rdt_share::pxe::IMAGE);
         return ExitCode::FAILURE;
+    }
+    if progress::interrupted() {
+        return ExitCode::from(130);
     }
     match std::process::Command::new("docker").args(&run).status() {
         Ok(s) if s.success() => ExitCode::SUCCESS,

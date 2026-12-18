@@ -908,7 +908,7 @@ GoodKey=1
         OSDDiskSizeMB = '100000'
         OSDDiskIndex  = '0'
         IsUEFI        = 'FALSE'
-        AutopilotConfigurationFile = 'ap.json'; AutopilotProfileDone = 'YES'
+        AutopilotConfigurationFile = 'ap.json'; AutopilotProfileDone = 'YES'; OSVersion = 'WinPE'
     } -LogPath $diskLog -Simulate
     $diskLogText = Get-Content -LiteralPath $diskLog -Raw
     Assert-Equal 0 $diskRun.ExitCode 'partition + apply sequence succeeds in simulate mode'
@@ -1857,8 +1857,14 @@ exit $Code
     $disks = @([pscustomobject]@{ Index = 0; Bus = 'USB'; Letters = @('D:') }, [pscustomobject]@{ Index = 1; Bus = 'SCSI'; Letters = @() }, [pscustomobject]@{ Index = 2; Bus = 'SCSI'; Letters = @('E:') })
     Assert-Contains (& $mod { param($d) Test-RdtPartitionTarget -DiskIndex 0 -Disks $d -DeployRoot '\\srv\Deploy' } $disks) 'USB disk' 'partition refuses a USB disk'
     Assert-Equal '' (& $mod { param($d) Test-RdtPartitionTarget -DiskIndex 0 -Disks $d -DeployRoot '\\srv\Deploy' -AllowUsb } $disks) 'partition allows a USB disk with OSDAllowUsbDisk'
-    Assert-Contains (& $mod { param($d) Test-RdtPartitionTarget -DiskIndex 2 -Disks $d -DeployRoot 'e:\Deploy' } $disks) 'deployment media' 'partition refuses the disk that holds the media'
-    Assert-Equal '' (& $mod { param($d) Test-RdtPartitionTarget -DiskIndex 1 -Disks $d -DeployRoot 'E:\Deploy' } $disks) 'partition accepts the internal disk'
+    Assert-Contains (& $mod { param($d)
+        function Get-RdtDeploymentRootDiskIndex { 2 }
+        Test-RdtPartitionTarget -DiskIndex 2 -Disks $d -DeployRoot 'e:\Deploy'
+    } $disks) 'deployment media' 'partition refuses the disk that holds the media'
+    Assert-Equal '' (& $mod { param($d)
+        function Get-RdtDeploymentRootDiskIndex { 2 }
+        Test-RdtPartitionTarget -DiskIndex 1 -Disks $d -DeployRoot 'E:\Deploy'
+    } $disks) 'partition accepts the internal disk'
     Assert-Equal '' (& $mod { Test-RdtPartitionTarget -DiskIndex 0 -Disks @() -DeployRoot 'E:\Deploy' }) 'partition proceeds when disk facts are unavailable'
 
     $bdeLog = Join-Path $temp 'bde-redact.log'
@@ -2246,6 +2252,9 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     $wuBad = @{}
     Assert-Equal 0 (& $wuRun $wuBad @{ RebootPending = { $false }; Search = { , @(1) }; Install = { @{ ResultCode = 4; RebootRequired = $false; Stage = 'install' } } }) 'an update that cannot be installed does not fail the deployment'
     Assert-True (-not $wuBad['WindowsUpdateRound'] -and -not $wuBad['SMSTSRetryRequested']) 'it ends the rounds, so a later update step starts at one'
+    $wuPart = @{}
+    [void](& $wuRun $wuPart @{ RebootPending = { $false }; Search = { , @(1, 2) }; Install = { @{ ResultCode = 4; RebootRequired = $true; Stage = 'install' } } })
+    Assert-True ($wuPart['SMSTSRebootRequested'] -eq 'true' -and -not $wuPart['SMSTSRetryRequested']) 'going on without them still restarts for the ones that need it'
     $wuDone = @{ WindowsUpdateRound = '3' }
     [void](& $wuRun $wuDone @{ RebootPending = { $false }; Search = { , @() } })
     Assert-True (-not $wuDone['WindowsUpdateRound']) 'an up-to-date PC clears the round count'
