@@ -77,15 +77,16 @@ async function osImportForm() {
   form.iso.addEventListener('change', () => { form.folder.value = folderOf(form.iso.value); });
   let imported = null;
   let activeJob = null;
+  let postSettled = false;
   form.addEventListener('dismiss', async () => {
     const id = activeJob;
-    // DELETE can arrive before POST registers the job. Stop retrying when POST settles.
+    // DELETE can arrive before POST registers the job: retry 404 until POST settles, then a 404 means the job is gone.
     for (let delay = 50; id && activeJob === id; delay = Math.min(delay * 2, 1000)) {
       try {
         await api('/api/os-import/' + id, { method: 'DELETE' });
         return;
       } catch (error) {
-        if (error.status !== 404) { toast(error.message, 'error'); return; }
+        if (error.status !== 404 || postSettled) { if (error.status !== 404) toast(error.message, 'error'); return; }
         await new Promise(resolve => setTimeout(resolve, delay));
       }
     }
@@ -94,6 +95,7 @@ async function osImportForm() {
     event.preventDefault();
     const go = $('#os-import-go');
     go.disabled = true;
+    let locked = false;
     try {
       if (!imported) {
         go.textContent = 'Copying the image, this takes a few minutes…';
@@ -144,6 +146,14 @@ async function osImportForm() {
       render();
     } catch (error) {
       toast(error.message, 'error');
+      // Only a 4xx proves no import started. After a lost answer (network, proxy timeout) the copy may still run:
+      // keep its ID so closing the dialog cancels it, and block a second import into the same folder.
+      if (!imported && activeJob && !(error.status >= 400 && error.status < 500)) {
+        postSettled = true;
+        locked = true;
+        go.textContent = 'Outcome unknown: close the dialog to cancel the import';
+        return;
+      }
       activeJob = null;
       if (!imported) {
         form.iso.disabled = form.folder.disabled = false;
@@ -151,7 +161,7 @@ async function osImportForm() {
         go.textContent = 'Import';
       }
     } finally {
-      go.disabled = false;
+      go.disabled = locked;
     }
   });
 }

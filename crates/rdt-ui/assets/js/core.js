@@ -56,7 +56,7 @@ async function api(path, options = {}) {
 
   if (response.status === 401) {
     promptToken();
-    throw new Error('Authentication required. Enter the server token.');
+    throw Object.assign(new Error('Authentication required. Enter the server token.'), { status: 401 });
   }
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`;
