@@ -344,6 +344,12 @@ GoodKey=1
     Assert-Equal 'PC-Surface' $sim.Variables['COMPUTERNAME'] 'set-variable step expanded value'
     $simProgress = Get-Content -LiteralPath (Join-Path $temp 'RDTProgress.json') -Raw | ConvertFrom-Json
     Assert-Equal 'skipped,done,done,running,pending' (@($simProgress.Steps.Status) -join ',') 'progress: step statuses across a simulated run'
+    $wuDir = Join-Path $temp 'wu-off'; New-Item -ItemType Directory -Force -Path $wuDir | Out-Null
+    $wuTs = Join-Path $wuDir 'ts.xml'
+    Write-TestFile $wuTs '<sequence version="3.00" name="W"><step type="SMS_TaskSequence_RunCommandLineAction" name="Windows Update"><action>cscript.exe "%SCRIPTROOT%\ZTIWindowsUpdate.wsf"</action></step><step type="SMS_TaskSequence_RunCommandLineAction" name="Echo"><action>cmd.exe /c echo x</action></step></sequence>'
+    $null = Invoke-RdtTaskSequence -Path $wuTs -Variables @{ WindowsUpdate = 'NO' } -LogPath (Join-Path $wuDir 'rdt.log') -Simulate
+    $wuProgress = Get-Content -LiteralPath (Join-Path $wuDir 'RDTProgress.json') -Raw | ConvertFrom-Json
+    Assert-Equal 'skipped,done' (@($wuProgress.Steps.Status) -join ',') 'progress: Windows Update turned off in the wizard shows as skipped, not done'
     $resumeDir = Join-Path $temp 'resume'; New-Item -ItemType Directory -Force -Path $resumeDir | Out-Null
     $groupTs = Join-Path $resumeDir 'group.xml'
     Write-TestFile $groupTs '<sequence version="3.00" name="G"><group name="State Restore"><step type="x" name="A"><action>a</action></step></group><step type="x" name="B"><action>b</action></step></sequence>'
