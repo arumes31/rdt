@@ -582,12 +582,15 @@ function Complete-RdtPhase {
     # WinPE resumes in the applied OS; a full OS only reboots into WinPE when
     # LTIApply /PE staged it (BootPE), otherwise it restarts into itself.
     $nextPhase = Get-RdtNextBootPhase -Phase $Phase -Variables $vars
+    # Before the state names the next phase: Resume-RdtDeployment waits until the computer has restarted.
+    # Only this computer's own boot: WinPE's registry, or the running OS whose volume is the target.
+    if (-not $Simulate -and (($Phase -eq 'WinPE' -and (Get-RdtCurrentPhase) -eq 'WinPE') -or ($Phase -ne 'WinPE' -and $isHostOs))) {
+        Set-RdtRestartPending
+    }
     $handoff = Start-RdtPhaseHandoff -TargetRoot $TargetRoot -TaskSequence $TaskSequence `
         -DeployRoot $DeployRoot -EngineRoot $engineRoot -Phase $Phase -NextPhase $nextPhase `
         -Variables $vars -Completed $Result.Completed -Simulate:$Simulate
     if ($Phase -ne 'WinPE' -and -not $Simulate -and $isHostOs) {
-        # The saved state already names the next phase: Resume-RdtDeployment waits until Windows has restarted.
-        Set-RdtRestartPending
         # SetupComplete.cmd only fires after OS setup; later full-OS reboots need the task.
         try {
             & schtasks.exe /Create /XML $handoff.ResumeTaskFile /TN 'RDT\Resume' /F *> $null

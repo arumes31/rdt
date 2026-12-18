@@ -66,6 +66,19 @@ try {
         } $failAt $reviewDir
         Assert-Contains ($failure -join ',') 'marked,41014,Resume task' "a failed resume task $failAt stops a full OS reboot after marking the restart as pending"
     }
+    $unmarked = & $reviewModule {
+        param($root)
+        $script:saved = $false
+        function Start-RdtPhaseHandoff { $script:saved = $true; @{ ResumeTaskFile = 'fixture.xml' } }
+        function Set-RdtRestartPending { throw 'cannot mark the pending restart' }
+        function Get-RdtCurrentPhase { 'WinPE' }
+        $message = try {
+            Complete-RdtPhase -Result @{ Variables = @{}; Completed = @(); RebootRequired = $true } -Phase WinPE -TaskSequence 'fixture' -DeployRoot $root -TargetRoot $root
+            ''
+        } catch { $_.Exception.Message }
+        "$message|$script:saved"
+    } $reviewDir
+    Assert-Equal 'cannot mark the pending restart|False' $unmarked 'a WinPE handoff marks its restart first and saves no state when it cannot'
     $early = & $reviewModule {
         param($ts,$path,$resume)
         function Test-RdtRestartPending { $true }

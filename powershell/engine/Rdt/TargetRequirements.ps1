@@ -137,7 +137,19 @@ function Get-RdtPrecedingVariableWrites {
 }
 
 function Get-RdtPreflightStepInputs {
-    param($Variables, $Step)
+    <# The step's variables as preflight sees them; nothing when the check at run time must decide. #>
+    param($Variables, $Step, [string[]]$Replaceable)
+    if ($Replaceable) {
+        # A preceding step can replace these inputs before the step runs, unless the step sets a fixed value itself.
+        $own = @(foreach ($node in $Step.SelectNodes('defaultVarList/variable')) {
+                $name = $node.GetAttribute('name')
+                if (-not $name) { $name = $node.GetAttribute('property') }
+                if ($name -and $node.InnerText -notmatch '%') { $name }
+            })
+        $written = Get-RdtPrecedingVariableWrites $Step
+        $replaced = @($written | Where-Object { $name = $_; $name -notin $own -and @($Replaceable | Where-Object { $name -like $_ }).Count })
+        if ($written.Contains('*') -or $replaced.Count) { return }
+    }
     foreach ($node in $Step.SelectNodes('ancestor-or-self::*[self::group or self::step]')) {
         if ($node.GetAttribute('disable') -eq 'true') { return }
         $condition = $node.SelectSingleNode('condition')
@@ -181,7 +193,7 @@ function Get-RdtTaskSequenceTargetStatus {
             if ((Get-RdtNativeHandler -Type $step.GetAttribute('type') -Action $action) -eq 'apply') { $step }
         })
     $imageInputs = @(foreach ($step in $applySteps) {
-            Get-RdtPreflightStepInputs $base $step
+            Get-RdtPreflightStepInputs $base $step -Replaceable 'OSGUID', 'ImageFile', 'ImagePath', 'ImageIndex'
         })
     if ($Wizard -and -not $applySteps.Count -and (Get-RdtVariable $base 'OSGUID')) { $imageInputs = @(,$base) }
     $arch = if ($imageInputs.Count) {

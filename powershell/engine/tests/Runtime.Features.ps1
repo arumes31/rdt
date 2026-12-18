@@ -216,6 +216,14 @@ exit 42
     } $runtimeLog
     Assert-True ($wuGiveUp.Code -eq 0 -and -not $wuGiveUp.Vars['WindowsUpdateRound']) 'giving up after 8 rounds ends the rounds'
     Assert-Equal '{"wu-bad":2}' $wuGiveUp.Vars['WindowsUpdateFailures'] 'giving up keeps the failed updates excluded for a later update step'
+    $wuEmpty = & $runtimeModule {
+        param($log)
+        $vars = @{ WindowsUpdateRound = '3'; WindowsUpdateFailures = '{"wu-bad":2}' }
+        $code = Invoke-RdtWindowsUpdate -Context @{ Variables = $vars; LogPath = $log; Simulate = $false } -Api @{ RebootPending = { $false }; Search = { @() } }
+        @{ Code = $code; Vars = $vars }
+    } $runtimeLog
+    Assert-True ($wuEmpty.Code -eq 0 -and -not $wuEmpty.Vars['WindowsUpdateRound']) 'an empty search ends the rounds'
+    Assert-Equal '{"wu-bad":2}' $wuEmpty.Vars['WindowsUpdateFailures'] 'an empty search keeps the failed updates excluded for a later update step'
 
     $download = & $runtimeModule {
         $calls = [System.Collections.Generic.List[string]]::new()

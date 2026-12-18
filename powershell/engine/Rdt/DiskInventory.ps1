@@ -364,13 +364,12 @@ function Test-RdtEfiVolume {
 function Resolve-RdtRefreshBootDrive {
     param($Variables, [string]$WindowsDrive)
 
-    $target = Select-RdtPartitionTarget -Variables $Variables -Disks @(Get-RdtDiskFacts)
     $reason = Test-RdtCleanDriveTarget -Drive $WindowsDrive
     if ($reason) { throw $reason }
+    # A refresh keeps the disk that holds Windows; it selects no erase target.
     $windows = Get-RdtVolumeExtent -Drive $WindowsDrive
-    if ($null -eq $windows -or $windows.DiskNumber -ne $target.Index) {
-        throw "Drive $WindowsDrive could not be verified on selected disk $($target.Index)."
-    }
+    if ($null -eq $windows) { throw "Could not find the disk of Windows drive $WindowsDrive. Set BootPartitionDrive." }
+    $target = [pscustomobject]@{ Index = $windows.DiskNumber }
     $efi = @(Get-RdtEfiPartitions -DiskIndex $target.Index)
     if ($efi.Count -ne 1 -or $efi[0].Offset -eq $windows.StartingOffset) {
         throw "Could not identify a unique EFI System Partition separate from Windows on selected disk $($target.Index)."
@@ -424,8 +423,15 @@ function Resolve-RdtBiosSystemDrive {
 function Assert-RdtImageTarget {
     param($Variables, $Plan)
 
-    $target = Select-RdtPartitionTarget -Variables $Variables -Disks @(Get-RdtDiskFacts)
     $windows = ([string]$Plan.Destination).TrimEnd('\')
+    $target = if ((Get-RdtVariable $Variables 'DeploymentType') -ieq 'REFRESH') {
+        # A refresh keeps the disk that holds Windows; the checks below still verify both drives on it.
+        $owner = Get-RdtVolumeDiskIndex -Drive $windows
+        if ($null -eq $owner) { throw "Could not find the disk of Windows drive $windows." }
+        [pscustomobject]@{ Index = $owner }
+    } else {
+        Select-RdtPartitionTarget -Variables $Variables -Disks @(Get-RdtDiskFacts)
+    }
     $boot = ([string]$Plan.BootDrive).TrimEnd('\')
     $uefi = (Get-RdtVariable $Variables 'IsUEFI') -ieq 'TRUE'
     if ($uefi -and $windows -ieq $boot) {

@@ -267,6 +267,25 @@ $windowsDisk = & $mod {
     $script:biosFilter
 }
 Assert-Equal 'DiskIndex = 0' $windowsDisk 'BIOS refresh reads the active partition of the Windows disk, not the selected target disk'
+$uefiRefresh = & $mod {
+    # Two internal disks and no target index: the ESP is looked up on the disk that holds Windows.
+    function Get-RdtDiskFacts { throw 'a refresh must not need an erase-target selection' }
+    function Test-RdtCleanDriveTarget { }
+    function Get-RdtVolumeExtent { param($Drive) [pscustomobject]@{ DiskNumber = 0; StartingOffset = $(if ($Drive -eq 'S:') { 1 } else { 100 }) } }
+    function Get-RdtEfiPartitions { param($DiskIndex) if ($DiskIndex -eq 0) { [pscustomobject]@{ Offset = 1; Number = 1 } } }
+    function Get-RdtAvailableDrives { 'S:' }
+    function diskpart.exe { $global:LASTEXITCODE = 0 }
+    Resolve-RdtRefreshBootDrive -Variables @{ OSDTargetDiskIndex = '1' } -WindowsDrive 'F:'
+}
+Assert-Equal 'S:' $uefiRefresh 'UEFI refresh finds the ESP on the Windows disk, not on the selected or an ambiguous target disk'
+$refreshTarget = & $mod {
+    function Get-RdtDiskFacts { throw 'a refresh must not need an erase-target selection' }
+    function Get-RdtVolumeDiskIndex { 0 }
+    function Test-RdtCleanDriveTarget { }
+    function Test-RdtEfiVolume { param($Drive, $DiskIndex) $Drive -eq 'S:' -and $DiskIndex -eq 0 }
+    try { Assert-RdtImageTarget -Variables @{ DeploymentType = 'REFRESH'; IsUEFI = 'TRUE'; OSDTargetDiskIndex = '1' } -Plan @{ Destination = 'F:\'; BootDrive = 'S:' }; 'ok' } catch { $_.Exception.Message }
+}
+Assert-Equal 'ok' $refreshTarget 'a refresh verifies its drives on the Windows disk even when the target index names a data disk'
 
 $oldCulture = [cultureinfo]::CurrentCulture
 $oldUiCulture = [cultureinfo]::CurrentUICulture

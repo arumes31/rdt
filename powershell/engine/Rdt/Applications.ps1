@@ -109,7 +109,7 @@ function Get-RdtApplicationPreflight {
     $selections = foreach ($step in $Sequence.SelectNodes('//step')) {
         $handler = Get-RdtNativeHandler -Type $step.GetAttribute('type') -Action $step.SelectSingleNode('action')?.InnerText
         if ($handler -ne 'application') { continue }
-        $selection = Get-RdtPreflightStepInputs $Variables $step
+        $selection = Get-RdtPreflightStepInputs $Variables $step -Replaceable 'MandatoryApplications*', 'Applications*', 'ApplicationGUID', 'ApplicationProfile'
         if ($null -eq $selection) { continue }
         # A previous step can provide these references at runtime. Check again at installation.
         $required += @(Get-RdtMandatoryApplicationIds $selection | Where-Object { $_ -notmatch '%[^%]+%' })

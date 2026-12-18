@@ -97,7 +97,8 @@ pub(crate) fn ensure_plain(root: &Path, relative: &Path) -> io::Result<()> {
                 return Err(io::Error::other(format!("linked destination {}", path.display())));
             }
             Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+            // Nothing exists below a missing entry or a file, so no link can either.
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => break,
             Err(error) => return Err(error),
         }
     }

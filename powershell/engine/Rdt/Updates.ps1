@@ -222,7 +222,7 @@ function Invoke-RdtWindowsUpdate {
             if (& $Api.RebootPending) { return & $restart 'a restart is pending' }
             & $log "searching for updates (round $($round + 1))"
             $updates = & $Api.Search
-            if (-not $updates -or @($updates).Count -eq 0) { & $log 'Windows is up to date'; $v['WindowsUpdateRound'] = ''; $v['WindowsUpdateFailures'] = '{}'; return 0 }
+            if (-not $updates -or @($updates).Count -eq 0) { & $log 'Windows is up to date'; $v['WindowsUpdateRound'] = ''; return 0 }
             $eligible = @(foreach ($update in $updates) {
                 $id = $update.PSObject.Properties['Identity']?.Value?.UpdateID
                 if ($id -and [int]$failures[$id] -ge 2) {

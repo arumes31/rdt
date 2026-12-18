@@ -21,6 +21,7 @@ function editConditions() {
   const target = $('#condition-target');
   const tree = $('#condition-tree');
   const touched = new Set();
+  const edited = new Set(); // Groups created or changed in this dialog.
   const operators = ['equals', 'notEquals', 'greaterThan', 'lessThan', 'greaterThanOrEquals', 'lessThanOrEquals'];
   function button(label, fn) {
     const b = document.createElement('button');
@@ -61,7 +62,8 @@ function editConditions() {
     });
     const op = operators.find(x => x.toLowerCase() === parts[1]?.textContent.toLowerCase());
     const hasOverrides = ['variable', 'operator', 'value'].some(key => node.hasAttribute(key));
-    if (!hasOverrides && node.getAttribute('type') === 'SMS_TaskSequence_VariableConditionExpression' && op && parts.every(Boolean)) {
+    // The engine evaluates fields only on an <expression>; any other item stays XML.
+    if (!hasOverrides && node.nodeName === 'expression' && node.getAttribute('type') === 'SMS_TaskSequence_VariableConditionExpression' && op && parts.every(Boolean)) {
       parts.forEach((v, i) => row.append(field(v.getAttribute('name'), i === 1 ? op : v.textContent,
         i === 1 ? operators : null, x => { v.textContent = x; touched.add(node); })));
     } else {
@@ -69,7 +71,7 @@ function editConditions() {
       pre.textContent = new XMLSerializer().serializeToString(node);
       row.append(pre);
     }
-    row.append(button('Remove rule', () => node.remove()));
+    row.append(button('Remove rule', () => { edited.add(node.parentNode); node.remove(); }));
     parent.append(row);
   }
   function drawGroup(node, parent, root) {
@@ -79,15 +81,17 @@ function editConditions() {
     if (!root) {
       actions.append(field('Group operator', node.getAttribute('type').toLowerCase(), ['and', 'or'],
         value => node.setAttribute('type', value)));
-      actions.append(button('Remove group', () => node.remove()));
+      actions.append(button('Remove group', () => { edited.add(node.parentNode); node.remove(); }));
     }
     function append(child) {
       if (!node.parentNode) targets[target.value].append(node);
       node.append(child);
+      edited.add(node);
     }
     actions.append(button('Add rule', () => append(expression())), button('Add group', () => {
       const group = doc.createElement('operator');
       group.setAttribute('type', 'or');
+      edited.add(group);
       group.append(expression());
       append(group);
     }));
@@ -106,11 +110,14 @@ function editConditions() {
   target.onchange = draw;
   $('#condition-apply').onclick = () => {
     for (const rule of touched) {
-      if (rule.isConnected && ![...rule.children].find(x => x.getAttribute('name')?.toLowerCase() === 'variable').textContent.trim()) {
+      // The same child drawRule edits: a <variable> named Variable.
+      const name = [...rule.children].find(x => x.nodeName === 'variable' && x.getAttribute('name')?.toLowerCase() === 'variable');
+      if (rule.isConnected && !name?.textContent.trim()) {
         return toast('Enter a variable for every new rule.', 'error');
       }
     }
-    if ($$('condition operator', doc).some(op => !op.childElementCount)) return toast('Remove empty groups or add a rule.', 'error');
+    // An untouched empty group is valid (it evaluates to false); only one edited here is a mistake.
+    if ([...edited].some(op => op.isConnected && op.nodeName === 'operator' && !op.childElementCount)) return toast('Remove empty groups or add a rule.', 'error');
     $$('condition', doc).filter(c => !c.childElementCount && !c.textContent.trim()).forEach(c => c.remove());
     editor.value = new XMLSerializer().serializeToString(doc);
     closeModal();

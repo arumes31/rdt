@@ -8,9 +8,10 @@
 $script:RdtRestartKey = 'SOFTWARE\RDTRestartPending'
 
 function Set-RdtRestartPending {
-    <# A volatile key: Windows drops it at the next start, so while it exists the requested restart has not happened. #>
+    <# A volatile key: Windows (and WinPE, whose registry lives in RAM) drops it at the next start, so while it exists the requested restart has not happened. #>
+    # Without it a resume on the same boot would skip the restart, so the handoff must not go ahead.
     try { [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($script:RdtRestartKey, $true, [Microsoft.Win32.RegistryOptions]::Volatile).Dispose() }
-    catch { Write-Warning "cannot mark the pending restart: $($_.Exception.Message)" }
+    catch { throw "cannot mark the pending restart, so the restart is cancelled: $($_.Exception.Message)" }
 }
 
 function Test-RdtRestartPending {

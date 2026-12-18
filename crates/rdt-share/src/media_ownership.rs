@@ -47,6 +47,8 @@ impl Ownership {
             match fs::metadata(media.join(&path)) {
                 Ok(metadata) if !metadata.is_file() => continue,
                 Ok(_) => {}
+                // An interrupted folder-to-file swap left the old file's folder a file: the entry is simply gone.
+                Err(error) if error.kind() == io::ErrorKind::NotADirectory => continue,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
             }
@@ -69,9 +71,15 @@ impl Ownership {
         }
     }
 
-    /// Whether the last completed update published this file.
-    pub(super) fn previously_owned(&self, path: &Path) -> bool {
-        self.previous.contains_key(&path_key(path))
+    /// Whether the last completed update published this file, and not only a file whose name differs in case.
+    pub(super) fn previously_owned(&self, media: &Path, path: &Path) -> io::Result<bool> {
+        match self.previous.get(&path_key(path)) {
+            Some(recorded) => {
+                Ok(manifest_name(path).as_ref() == Some(recorded)
+                    || same_file(&media.join(recorded), &media.join(path))?)
+            }
+            None => Ok(false),
+        }
     }
 
     pub(super) fn mark_pending(&self, media: &Path) -> io::Result<()> {

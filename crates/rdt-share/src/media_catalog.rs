@@ -180,11 +180,15 @@ fn filter_machines(
     sequences: &BTreeSet<String>,
     warnings: &mut Vec<String>,
 ) -> io::Result<()> {
-    let Some(xml) = control_xml(share, MACHINES)? else {
+    let Some(origin) = control_path(share, MACHINES)? else {
+        return Ok(());
+    };
+    let Some(xml) = source_xml(&origin)? else {
         return Ok(());
     };
     let xml = filter_machine_xml(&xml, applications, sequences, warnings)?;
-    plan.bytes(deploy.join("Control").join(MACHINES), xml);
+    // Machine records can hold credentials: keep the share file's permissions.
+    plan.bytes_from(&origin, deploy.join("Control").join(MACHINES), xml);
     Ok(())
 }
 
@@ -365,7 +369,9 @@ impl SequenceGroups {
 
     fn selected(&self, sequence: Node<'_, '_>, id: &str, profile: &Profile) -> io::Result<bool> {
         let key = guid(sequence).unwrap_or_default();
-        self.selected_at(&key, id, profile, &mut BTreeSet::new(), &mut BTreeSet::new())
+        Ok(self
+            .selected_at(&key, id, profile, &mut BTreeSet::new(), &mut BTreeSet::new())?
+            .0)
     }
 
     fn selected_at(
@@ -375,16 +381,22 @@ impl SequenceGroups {
         profile: &Profile,
         ancestors: &mut BTreeSet<String>,
         seen: &mut BTreeSet<(String, String)>,
-    ) -> io::Result<bool> {
+    ) -> io::Result<(bool, bool)> {
+        // Returns (matched, the failure holds on every route): a route the ancestor guard cut short may match elsewhere.
         progress::check()?;
         if key == ROOT_GROUP || !self.parents.contains_key(key) {
-            return Ok(profile.is_included(&format!("Task Sequences/{suffix}")));
+            return Ok((profile.is_included(&format!("Task Sequences/{suffix}")), true));
         }
         // A match ends the whole search, so a state seen before has already failed.
         // shortcut: distinct folder names on many shared parents still give distinct paths; bound by profile prefixes if real data needs it.
-        if !seen.insert((key.to_string(), suffix.to_lowercase())) || !ancestors.insert(key.to_string()) {
-            return Ok(false);
+        let state = (key.to_string(), suffix.to_lowercase());
+        if seen.contains(&state) {
+            return Ok((false, true));
         }
+        if !ancestors.insert(key.to_string()) {
+            return Ok((false, false));
+        }
+        let mut settled = true;
         for parent in self.parents.get(key).into_iter().flatten() {
             let folder = self.names.get(parent).map(String::as_str).unwrap_or_default();
             let suffix = if parent == ROOT_GROUP || folder.is_empty() {
@@ -392,12 +404,17 @@ impl SequenceGroups {
             } else {
                 format!("{folder}/{suffix}")
             };
-            if self.selected_at(parent, &suffix, profile, ancestors, seen)? {
-                return Ok(true);
+            let (matched, holds) = self.selected_at(parent, &suffix, profile, ancestors, seen)?;
+            if matched {
+                return Ok((true, true));
             }
+            settled &= holds;
         }
         ancestors.remove(key);
-        Ok(false)
+        if settled {
+            seen.insert(state);
+        }
+        Ok((false, settled))
     }
 }
 
@@ -458,6 +475,14 @@ fn safe_relative(value: &str) -> Option<PathBuf> {
 
 /// Read a share catalog whose on-disk spelling may differ in case, as Workbench treats names.
 fn control_xml(share: &Path, name: &str) -> io::Result<Option<String>> {
+    match control_path(share, name)? {
+        Some(path) => source_xml(&path),
+        None => Ok(None),
+    }
+}
+
+/// The share's control file with this name in any case.
+fn control_path(share: &Path, name: &str) -> io::Result<Option<PathBuf>> {
     ensure_plain(share, Path::new("Control"))?;
     let entries = match fs::read_dir(share.join("Control")) {
         Ok(entries) => entries,
@@ -480,7 +505,7 @@ fn control_xml(share: &Path, name: &str) -> io::Result<Option<String>> {
     let Some(file) = found else { return Ok(None) };
     let relative = Path::new("Control").join(file);
     ensure_plain(share, &relative)?;
-    source_xml(&share.join(relative))
+    Ok(Some(share.join(relative)))
 }
 
 fn source_xml(path: &Path) -> io::Result<Option<String>> {
@@ -611,6 +636,30 @@ mod tests {
         }
         groups.parents.insert("ts".into(), vec!["0a".into(), "0b".into()]);
         let found = groups.selected_at("ts", "ID", &profile(), &mut BTreeSet::new(), &mut BTreeSet::new());
-        assert!(!found.unwrap());
+        assert!(!found.unwrap().0);
+    }
+
+    #[test]
+    fn a_route_cut_short_by_a_cycle_is_not_cached_as_failed() {
+        // s -> a -> x -> a is cut by the cycle guard; s -> b -> x -> a -> ROOT gives Task Sequences/a/x/a/ID.
+        let mut groups = SequenceGroups::default();
+        for (key, name, parents) in [
+            ("a", "a", vec!["x", ROOT_GROUP]),
+            ("b", "a", vec!["x"]),
+            ("x", "x", vec!["a"]),
+        ] {
+            groups.names.insert(key.into(), name.into());
+            groups
+                .parents
+                .insert(key.into(), parents.into_iter().map(String::from).collect());
+        }
+        groups.parents.insert("s".into(), vec!["a".into(), "b".into()]);
+        let mut only = profile();
+        only.entries.push(rdt_core::profile::Entry {
+            include: true,
+            path: "task sequences\\a\\x\\a\\id".into(),
+        });
+        let found = groups.selected_at("s", "ID", &only, &mut BTreeSet::new(), &mut BTreeSet::new());
+        assert!(found.unwrap().0);
     }
 }
