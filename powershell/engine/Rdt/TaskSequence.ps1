@@ -584,6 +584,8 @@ function Invoke-RdtStep {
     $exitCode = 0
     $reboot = $false
     $message = ''
+    # A step turned off by its own setting (WindowsUpdate=NO) sets this: it shows as skipped, not done.
+    $Context.StepSkipped = $false
 
     switch -Regex ($type) {
         'SetVariableAction' {
@@ -677,7 +679,7 @@ function Invoke-RdtStep {
     }
 
     [void]$Context.Completed.Add($Key)
-    Write-RdtProgress -Context $Context -Key $Key -Status done
+    Write-RdtProgress -Context $Context -Key $Key -Status $(if ($Context.StepSkipped) { 'skipped' } else { 'done' })
     if (-not $Context.Simulate) {
         Save-RdtState -Path $Context.StatePath -TaskSequence $Context.TaskSequence `
             -Completed $Context.Completed -Variables $variables

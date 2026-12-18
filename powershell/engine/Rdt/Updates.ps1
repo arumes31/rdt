@@ -192,7 +192,11 @@ function Invoke-RdtWindowsUpdate {
 
     $v = $Context.Variables
     $log = { param($m, $level = 'INFO') Write-RdtLog -Message "windows update: $m" -Level $level -Path $Context.LogPath }
-    if ((Get-RdtVariable $v 'WindowsUpdate') -ieq 'NO') { & $log 'turned off (WindowsUpdate=NO)'; return 0 }
+    if ((Get-RdtVariable $v 'WindowsUpdate') -ieq 'NO') {
+        & $log 'turned off (WindowsUpdate=NO)'
+        $Context.StepSkipped = $true
+        return 0
+    }
     if ($Context.Simulate) { & $log 'simulate mode, skipping actual update'; return 0 }
     # Going on without all updates: the admin sees it in Monitoring, because the log leaves with the cleanup.
     $giveUp = { param($why)
