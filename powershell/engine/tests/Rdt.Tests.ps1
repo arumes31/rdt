@@ -2117,8 +2117,9 @@ exit $Code
     $tvars['WindowsUpdate'] = 'no'
     [void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ WindowsUpdate = $null } } $tvars $tpanes)
     Assert-Equal 'no' $tvars['WindowsUpdate'] 'a choice the form could not show keeps its rule value'
+    $tvars['Applications1'] = '{rule}'
     [void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ Applications = $null } } $tvars $tpanes)
-    Assert-Equal '' ([string]$tvars['Applications001']) 'unchecking every application clears the list'
+    Assert-Equal 0 @(& $mod { param($v) Get-RdtListVariable $v 'Applications' } $tvars).Count 'unchecking every application clears the list, rule entries without zeros too'
     $wizShare = Join-Path $temp 'wizshare'; New-Item -ItemType Directory -Force -Path (Join-Path $wizShare 'Control\W11') | Out-Null
     Set-Content -LiteralPath (Join-Path $wizShare 'Control\TaskSequences.xml') -Value '<tss><ts guid="{t}" enable="True"><Name>Standard Client</Name><ID>W11</ID></ts></tss>'
     Set-Content -LiteralPath (Join-Path $wizShare 'Control\W11\ts.xml') -Value '<sequence><globalVarList><variable name="OSGUID" property="OSGUID">{os}</variable></globalVarList></sequence>'
@@ -2270,7 +2271,7 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     $cleanupErrors = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($cleanup, [ref]$null, [ref]$cleanupErrors)
     Assert-Equal 0 @($cleanupErrors).Count 'the cleanup script parses'
     $early = & $mod { Get-RdtCleanupScript -TargetRoot 'C:' }
-    Assert-True ($early -notmatch "Force[^\n]*'C:\\LTIBootstrap.vbs'") 'before the first sign-in LTIBootstrap.vbs stays (it removes itself)'
+    Assert-True ($early -notmatch "Remove-Item -LiteralPath [^\n]*'C:\\LTIBootstrap\.vbs'") 'before the first sign-in LTIBootstrap.vbs stays (it removes itself)'
     Assert-Contains $early "if (-not (Test-Path -LiteralPath 'C:\LTIBootstrap.vbs')) { Remove-Item -LiteralPath 'C:\Windows\Panther\Unattend.xml'" 'the answer file goes once LTIBootstrap.vbs has removed itself'
     Assert-Contains $early "-not (Test-Path -LiteralPath 'C:\LTIBootstrap.vbs')) { Unregister-ScheduledTask -TaskName 'RDT Cleanup'" 'until then the task stays for the next start'
     Assert-True (& $mod { Test-RdtSecureBootCa -Issuer 'CN=Windows UEFI CA 2023, O=Microsoft Corporation, C=US' -Ca '2023' }) 'CA 2023 signer accepted'

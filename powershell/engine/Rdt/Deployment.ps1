@@ -594,8 +594,12 @@ function Complete-RdtDeployment {
     Set-ItemProperty -Path $winlogon -Name AutoAdminLogon -Value '0' -ErrorAction SilentlyContinue
     Remove-ItemProperty -Path $winlogon -Name DefaultPassword, AutoLogonCount -ErrorAction SilentlyContinue
     # Finishing during setup beats the answer file's first-logon LTIBootstrap.vbs: leave one that only removes itself.
-    Set-Content -LiteralPath "$($TargetRoot.TrimEnd('\'))\LTIBootstrap.vbs" -Encoding ascii `
-        -Value 'CreateObject("Scripting.FileSystemObject").DeleteFile WScript.ScriptFullName' -ErrorAction SilentlyContinue
+    # An answer file without that command (Autopilot) never runs it: then it goes now, so the cleanup can finish.
+    $bootstrap = "$($TargetRoot.TrimEnd('\'))\LTIBootstrap.vbs"
+    $unattend = "$($TargetRoot.TrimEnd('\'))\Windows\Panther\Unattend.xml"
+    if ((Test-Path -LiteralPath $unattend) -and (Select-String -LiteralPath $unattend -SimpleMatch 'LTIBootstrap' -Quiet)) {
+        Set-Content -LiteralPath $bootstrap -Encoding ascii -Value 'CreateObject("Scripting.FileSystemObject").DeleteFile WScript.ScriptFullName' -ErrorAction SilentlyContinue
+    } else { Remove-Item -LiteralPath $bootstrap -Force -ErrorAction SilentlyContinue }
     $finish = Get-RdtFinishCommand -FinishAction ([string](Get-RdtVariable $Variables 'FinishAction'))
     Register-RdtCleanup -TargetRoot $TargetRoot
     if ($finish) { & shutdown.exe @finish }
