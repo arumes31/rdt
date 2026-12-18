@@ -81,12 +81,12 @@ Test the boot media in a disposable VM before deploying to hardware.
 ## Quick start
 
 With Docker Compose and OpenSSL, run these commands in a new directory.
-The second command writes a fresh local token to `.env`.
+The second command creates `.env` and refuses to replace an existing token.
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/arumes31/rdt/main/docker-compose.yml
-(umask 077 && printf 'RDT_TOKEN=%s\n' "$(openssl rand -hex 32)" > .env)
-docker compose up -d
+(umask 077; set -C; token=$(openssl rand -hex 32) && printf 'RDT_TOKEN=%s\n' "$token" > .env)
+docker compose up -d --wait
 ```
 
 Open [127.0.0.1:8080](http://127.0.0.1:8080) and paste the value after `RDT_TOKEN=`.
