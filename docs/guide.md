@@ -220,8 +220,10 @@ status and duration, the applications (installed or failed), the warning and err
 is the whole deployment's (WinPE's part included), at most its last 2 MB.
 On a signed-in Windows desktop the engine then opens the server's finish page in a small Edge window
 (`msedge --app`, the default browser without Edge). The page comes from the server: nothing of the summary is
-written on the PC, which the cleanup leaves empty as before. WinPE, `-Simulate` and a PC without a desktop send the
-summary but open nothing. A summary that cannot be sent is a warning in the log, never a failed deployment.
+written on the PC, which the cleanup leaves empty as before. WinPE and a PC without a desktop send the
+summary but open nothing; `-Simulate` sends nothing. A summary that cannot be sent is a warning in the log, never a failed
+deployment. It needs `EventToken` and HTTPS (plain HTTP only on loopback): legacy or plain-HTTP reporting shows no
+finish screen. Anyone who can read `Logs` on the share can read the kept logs.
 
 The server keeps each summary and log in `<share>\Logs\Deployments\<id>` for 14 days at most and deletes older
 ones at start, on every upload and every hour. `RDT_FINISH_RETENTION_DAYS` (1 to 14) shortens that, never lengthens

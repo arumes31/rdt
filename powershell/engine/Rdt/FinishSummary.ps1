@@ -14,9 +14,19 @@ function ConvertFrom-RdtStepSeconds {
     $map
 }
 
-function Update-RdtStepSeconds {
-    <# A step's run time goes into RdtStepSeconds, which the saved state carries across restarts. #>
-    param([Parameter(Mandatory)][hashtable]$Context, [string]$Key, [string]$Status)
+function Update-RdtFinishRecord {
+    <#
+        What the summary needs and the progress screen forgets at a restart, kept in variables the saved
+        state carries: each step's run time (RdtStepSeconds) and each application's result
+        (RdtApplicationResults, JSON, latest status per name).
+    #>
+    param([Parameter(Mandatory)][hashtable]$Context, [string]$Key, [string]$Status, [object[]]$Items)
+    if ($null -ne $Items) {
+        $results = [ordered]@{}
+        foreach ($r in @(ConvertFrom-RdtApplicationResults (Get-RdtVariable $Context.Variables 'RdtApplicationResults'))) { $results[$r.Name] = $r.Status }
+        foreach ($item in $Items) { $results[[string]$item['Name']] = [string]$item['Status'] }
+        $Context.Variables['RdtApplicationResults'] = ConvertTo-Json -Compress -InputObject @($results.Keys | ForEach-Object { [ordered]@{ Name = $_; Status = $results[$_] } })
+    }
     if (-not $Key) { return }
     if (-not $Context.ContainsKey('StepStarted')) { $Context.StepStarted = @{} }
     if ($Status -eq 'running') { $Context.StepStarted[$Key] = [Environment]::TickCount64; return }
@@ -26,11 +36,18 @@ function Update-RdtStepSeconds {
     $Context.Variables['RdtStepSeconds'] = @($map.Keys | ForEach-Object { "$_=$($map[$_])" }) -join ' '
 }
 
+function ConvertFrom-RdtApplicationResults {
+    param([string]$Text)
+    if (-not $Text) { return @() }
+    try { @($Text | ConvertFrom-Json -ErrorAction Stop | ForEach-Object { [ordered]@{ Name = [string]$_.Name; Status = [string]$_.Status } }) }
+    catch { @() }
+}
+
 function New-RdtFinishSummary {
     <#
         The summary the server's finish page shows. Only these fields: never the variables
         themselves, which hold passwords. Steps are the progress screen's steps (Key, Name, Group,
-        Status, Items); their applications are the Items.
+        Status); durations and applications come from the variables Update-RdtFinishRecord keeps.
     #>
     param([Parameter(Mandatory)]$Variables, [object[]]$Steps = @(), [switch]$Succeeded, [int]$ExitCode, [string]$Message,
         [string]$LogText = '', [string]$OperatingSystem, [string]$ProfileName, [object[]]$Network = @(),
@@ -54,8 +71,7 @@ function New-RdtFinishSummary {
         Steps           = @(foreach ($s in $Steps) {
                 [ordered]@{ Name = $s['Name']; Group = $s['Group']; Status = $s['Status']
                     Seconds = if ($seconds.Contains([string]$s['Key'])) { $seconds[[string]$s['Key']] } else { $null } } })
-        Applications    = @(foreach ($s in $Steps) {
-                if ($s.Contains('Items')) { foreach ($item in @($s['Items'])) { [ordered]@{ Name = $item['Name']; Status = $item['Status'] } } } })
+        Applications    = @(ConvertFrom-RdtApplicationResults (Get-RdtVariable $v 'RdtApplicationResults'))
         Network         = @($Network | ForEach-Object { [ordered]@{ Name = $_.Name; Address = $_.Address; Prefix = $_.Prefix
                     Dhcp = $_.Dhcp; Speed = $_.Speed; Gateway = $_.Gateway } })
     }

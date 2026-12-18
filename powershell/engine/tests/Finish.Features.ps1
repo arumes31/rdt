@@ -7,7 +7,12 @@ try {
     $steps = @(
         [ordered]@{ Key = '1/1'; Name = 'Format disk'; Group = 'Install'; Status = 'done' },
         [ordered]@{ Key = '1/2'; Name = 'Apply'; Group = 'Install'; Status = 'failed' },
-        [ordered]@{ Key = '2'; Name = 'Apps'; Group = ''; Status = 'done'; Items = @([ordered]@{ Name = '7-Zip'; Status = 'done' }, [ordered]@{ Name = 'Bad'; Status = 'failed' }) })
+        [ordered]@{ Key = '2'; Name = 'Apps'; Group = ''; Status = 'done' })
+    # Applications reported in an earlier phase: the summary's steps (rebuilt after a restart) carry none.
+    $appCtx = @{ Variables = $vars }
+    & $finishModule { param($c)
+        Update-RdtFinishRecord -Context $c -Items @([ordered]@{ Name = '7-Zip'; Status = 'running' }, [ordered]@{ Name = 'Bad'; Status = 'pending' })
+        Update-RdtFinishRecord -Context $c -Items @([ordered]@{ Name = '7-Zip'; Status = 'done' }, [ordered]@{ Name = 'Bad'; Status = 'failed' }) } $appCtx
     $logText = "2026-12-18 09:00:00 [INFO] go`n2026-12-18 09:00:01 [WARN] w1`n2026-12-18 09:00:02 [ERROR] e1`n2026-12-18 09:00:03 [WARN] w2`n"
     $summary = & $finishModule { param($v, $s, $l) Register-RdtSecrets $v; New-RdtFinishSummary -Variables $v -Steps $s -ExitCode 5 -Message 'failed with Sup3rSecret!' -LogText $l -OperatingSystem 'Windows 11 Pro' -ProfileName 'Office' -Network @([pscustomobject]@{ Name = 'Ethernet'; Address = '10.0.0.5'; Prefix = 24; Dhcp = $true; Speed = 1e9; Gateway = '10.0.0.1' }) -Finished ([datetime]::new(2026, 12, 18, 9, 30, 0, [DateTimeKind]::Utc)) } $vars $steps $logText
     Assert-Equal 'Failed' $summary.Result 'a failed deployment reports Failed'
@@ -15,7 +20,7 @@ try {
     Assert-Equal '2026-12-18 09:30:00Z|1830|5' ("$($summary.Finished)|$($summary.ActiveSeconds)|$($summary.ExitCode)") 'summary carries the end time, deployment time and exit code'
     Assert-Equal '2|1' ("$($summary.Warnings)|$($summary.Errors)") 'warnings and errors are counted from the log'
     Assert-Equal '75||3' (($summary.Steps | ForEach-Object { $_.Seconds }) -join '|') 'each step carries its recorded duration'
-    Assert-Equal '7-Zip=done Bad=failed' (($summary.Applications | ForEach-Object { "$($_.Name)=$($_.Status)" }) -join ' ') 'applications come from the step items'
+    Assert-Equal '7-Zip=done Bad=failed' (($summary.Applications | ForEach-Object { "$($_.Name)=$($_.Status)" }) -join ' ') 'applications keep their latest result across a restart'
     Assert-Equal '10.0.0.5' $summary.Network[0].Address 'the network is in the summary'
     $json = $summary | ConvertTo-Json -Depth 6
     Assert-True (-not $json.Contains('Sup3rSecret!') -and -not $json.Contains('evt-secret-1')) 'the summary carries no passwords or tokens'
@@ -23,9 +28,9 @@ try {
     Assert-True ($ok.Result -eq 'Success' -and $null -eq $ok.ExitCode -and $ok.Steps.Count -eq 0) 'a success without steps still builds'
 
     $ctx = @{ Variables = @{}; }
-    & $finishModule { param($c) Update-RdtStepSeconds -Context $c -Key '3' -Status running; $c.StepStarted['3'] -= 4200; Update-RdtStepSeconds -Context $c -Key '3' -Status done } $ctx
+    & $finishModule { param($c) Update-RdtFinishRecord -Context $c -Key '3' -Status running; $c.StepStarted['3'] -= 4200; Update-RdtFinishRecord -Context $c -Key '3' -Status done } $ctx
     Assert-Equal '3=4' $ctx.Variables['RdtStepSeconds'] 'a finished step records its seconds'
-    & $finishModule { param($c) Update-RdtStepSeconds -Context $c -Key '4' -Status done } $ctx
+    & $finishModule { param($c) Update-RdtFinishRecord -Context $c -Key '4' -Status done } $ctx
     Assert-Equal '3=4' $ctx.Variables['RdtStepSeconds'] 'a step never seen running records nothing'
 
     $url = 'https://rdt.example/finish/0123456789abcdef0123456789abcdef?k=' + ('a' * 64)

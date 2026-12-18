@@ -470,7 +470,7 @@ function Write-RdtProgress {
             # Skipped in an earlier phase, runs now: it must not show as skipped after the next restart.
             $Context.Variables['RDTSkippedSteps'] = @($skipped | Where-Object { $_ -ne $Key }) -join ' '
         }
-        Update-RdtStepSeconds -Context $Context -Key $Key -Status $Status
+        Update-RdtFinishRecord -Context $Context -Key $Key -Status $Status -Items $Items
         if (-not $Context.ProgressPath) { return }
         $current = -1
         for ($i = 0; $i -lt $Context.ProgressSteps.Count; $i++) {
