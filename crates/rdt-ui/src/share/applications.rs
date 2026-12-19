@@ -118,9 +118,24 @@ impl Share {
             })
             .ok_or_else(|| Error::NotFound(format!("application {guid} not found")))?;
 
-        if !input.short_name.trim().is_empty() {
-            let short = validate_component(&input.short_name)?;
-            element.set_child_text("ShortName", &short);
+        // The short name is the payload folder that <Source> points at, so it stays as created.
+        let short = element.child_text("ShortName");
+        if !input.short_name.trim().is_empty() && !input.short_name.trim().eq_ignore_ascii_case(&short) {
+            return Err(Error::Invalid(format!(
+                "the short name of an application cannot change (it is '{short}')"
+            )));
+        }
+        // Refresh a DisplayName that add_application generated; keep one written by hand.
+        let generated = |publisher: &str, name: &str| match publisher {
+            "" => String::new(),
+            _ => format!("{publisher} {name}"),
+        };
+        if element.child_text("DisplayName") == generated(&element.child_text("Publisher"), &element.child_text("Name"))
+        {
+            let display = generated(input.publisher.trim(), &name);
+            if !display.is_empty() || element.child("DisplayName").is_some() {
+                element.set_child_text("DisplayName", &display);
+            }
         }
         element.set_child_text("Name", &name);
         element.set_child_text("Comments", input.comments.trim());

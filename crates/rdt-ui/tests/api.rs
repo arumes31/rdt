@@ -68,6 +68,7 @@ async fn state_and_catalog_crud() {
     let app_input = serde_json::json!({
         "name": "7-Zip",
         "shortName": "7-Zip",
+        "publisher": "Igor Pavlov",
         "commandLine": "setup.exe /S",
         "platforms": ["x64"]
     });
@@ -86,6 +87,7 @@ async fn state_and_catalog_crud() {
     let update_input = serde_json::json!({
         "name": "7-Zip Updated",
         "shortName": "7-Zip",
+        "publisher": "Igor Pavlov",
         "version": "24.09"
     });
     let res = request(
@@ -94,6 +96,22 @@ async fn state_and_catalog_crud() {
     )
     .await;
     assert_eq!(res.status(), 200, "update app: {:?}", res.status());
+    let updated: serde_json::Value = json_body(res).await;
+    assert_eq!(updated["displayName"], "Igor Pavlov 7-Zip Updated");
+    // The short name names the payload folder and <Source>, so an update cannot change it.
+    let renamed = serde_json::json!({"name": "7-Zip", "shortName": "Other"});
+    let res = request(
+        &mut app,
+        json_request("PUT", &format!("/api/applications/{guid}"), &renamed),
+    )
+    .await;
+    assert_eq!(res.status(), 400, "a changed short name is refused");
+    let res = request(&mut app, empty_request("GET", "/api/applications")).await;
+    let list: serde_json::Value = json_body(res).await;
+    assert_eq!(
+        (&list[0]["shortName"], &list[0]["name"]),
+        (&"7-Zip".into(), &"7-Zip Updated".into())
+    );
 
     // Delete application
     let res = request(&mut app, empty_request("DELETE", &format!("/api/applications/{guid}"))).await;
