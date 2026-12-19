@@ -285,7 +285,7 @@ The engine lives in `powershell/engine` and is deployed to `<share>\Engine`
 - TS XML v3.00 parsing, `equals`/`notequals`/numeric conditions, `or`/`and`
 - sequential step execution, success codes, `continueOnError`, per-step
   conditions, `SMS_TaskSequence_SetVariableAction`, reboot requests
-- JSON state + log for reboot/resume across phases
+- JSON state + log for reboot/resume across phases; a deployment runs and resumes from a copy of TS.xml taken at its start, so saving the sequence on the share does not affect running deployments
 - `-Simulate` mode for dry runs
 
 Native handlers now support partitioning, image apply/capture,
@@ -328,6 +328,7 @@ On new-computer deployments, RDT tags `TempAccount` and any additional accounts 
 At successful completion it disables and deletes only matching accounts with this run's marker, using
 their local SIDs. It retains the built-in administrator and keeps a temporary account if it cannot
 confirm a separate enabled, permanent local administrator. A matching name alone never authorizes removal.
+On a refresh with a custom answer file that creates `TempAccount`, the account is not removed.
 
 ### Progress screen
 

@@ -508,7 +508,13 @@ function Start-RdtDeployment {
     }
 
     $statePath = Join-Path (Split-Path -Parent $LogPath) 'RDT-state.json'
-    $result = Invoke-RdtTaskSequence -Path $TaskSequencePath -Variables $vars `
+    $runSequence = $TaskSequencePath
+    if (-not $Simulate) {
+        # Run (and later resume) the sequence as it was at the start: a save on the share must not stop this deployment.
+        $runSequence = Join-Path (Split-Path -Parent $LogPath) 'RDT-TS.xml'
+        Copy-Item -LiteralPath $TaskSequencePath -Destination $runSequence -Force
+    }
+    $result = Invoke-RdtTaskSequence -Path $runSequence -Variables $vars `
         -LogPath $LogPath -StatePath $statePath -Phase $Phase -Simulate:$Simulate -SimulateReboots:$Simulate
 
     # Hook point PostApply/After: post-deployment tasks run once the sequence
@@ -522,7 +528,7 @@ function Start-RdtDeployment {
         }
         [void](Invoke-RdtHook -Name PostApply -Phase After -Variables $result.Variables -ScriptRoot $postRoot)
     }
-    $handoff = Complete-RdtPhase -Result $result -Phase $Phase -TaskSequence $TaskSequencePath `
+    $handoff = Complete-RdtPhase -Result $result -Phase $Phase -TaskSequence $runSequence `
         -DeployRoot $deployRoot -TargetRoot $TargetRoot -Simulate:$Simulate
 
     [pscustomobject]@{
@@ -772,6 +778,9 @@ function Resume-RdtDeployment {
     $state = Read-RdtPhaseState -Path $StatePath -ReadOnly:$Simulate
     if (-not $state) { throw "no readable handoff state at $StatePath" }
     if (-not $state.TaskSequence) { throw "handoff state at $StatePath has no TaskSequence" }
+    # The handoff carries its copy of the sequence; this phase can see its volume under another drive letter.
+    $sequenceCopy = Join-Path (Split-Path -Parent $StatePath) 'TS.xml'
+    if (Test-Path -LiteralPath $sequenceCopy) { $state.TaskSequence = [IO.Path]::GetFullPath($sequenceCopy) }
     # The environment we actually booted into decides, not the planted NextPhase.
     $resolvedPhase = if ($Phase) { $Phase } else { Get-RdtCurrentPhase }
 
