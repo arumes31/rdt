@@ -79,7 +79,7 @@ impl Import {
             return Ok((file, images));
         }
         let stage = tempfile::Builder::new()
-            .prefix(".rdt-import-")
+            .prefix(rdt_share::media::IMPORT_PREFIX)
             .tempdir_in(parent)
             .map_err(|e| e.to_string())?;
         run_7z(iso, stage.path(), &self.cancelled)?;

@@ -534,6 +534,8 @@ function Start-RdtDeployment {
         if ($savedSequence -ne $runSequence -or -not (Test-Path -LiteralPath $runSequence -PathType Leaf)) {
             Copy-Item -LiteralPath $TaskSequencePath -Destination $runSequence -Force -ErrorAction Stop
         }
+        # The finish removes exactly these, also after restarts: LOGPATH can change, and other files in the folder are not ours.
+        $vars['RdtStartFiles'] = "$statePath|$runSequence"
     }
     $result = Invoke-RdtTaskSequence -Path $runSequence -Variables $vars `
         -LogPath $LogPath -StatePath $statePath -Phase $Phase -Simulate:$Simulate -SimulateReboots:$Simulate
@@ -598,12 +600,11 @@ function Complete-RdtPhase {
     # The resume task belongs to the running OS, so only touch it for that volume.
     $isHostOs = $TargetRoot.TrimEnd('\') -eq $sysDrive.TrimEnd('\')
     if (-not $Result.RebootRequired) {
-        $logDir = [string](Get-RdtVariable $vars 'LOGPATH')
-        if ($Result.ExitCode -eq 0 -and -not $Simulate -and $logDir) {
+        $startFiles = [string](Get-RdtVariable $vars 'RdtStartFiles')
+        if ($Result.ExitCode -eq 0 -and -not $Simulate -and $startFiles) {
             # Finished, here or after restarts: the next start with the start's log folder is a new deployment
-            # of the share's sequence, not a resume of this one's state and copy.
-            Remove-Item -LiteralPath (Join-Path $logDir 'RDT-state.json') -Force -ErrorAction SilentlyContinue
-            Get-ChildItem -LiteralPath $logDir -Filter 'RDT-TS-*.xml' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+            # of the share's sequence, not a resume of this one's state and copy. Only paths: WinPE's X: is gone after it.
+            Remove-Item -LiteralPath ($startFiles -split '\|') -Force -ErrorAction SilentlyContinue
         }
         if ($Result.ExitCode -eq 0 -and $Phase -ne 'WinPE' -and -not $Simulate) {
             if ($isHostOs) { & schtasks.exe /Delete /TN 'RDT\Resume' /F *> $null }

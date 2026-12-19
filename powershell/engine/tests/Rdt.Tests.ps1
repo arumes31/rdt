@@ -2065,7 +2065,8 @@ exit $Code
     $rtJson = Get-Content -LiteralPath $rtState -Raw | ConvertFrom-Json
     $rtJson.Variables.LOGPATH = "$($rtGone):\MININT\SMSOSD\OSDLOGS"
     $rtJson | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $rtState -Encoding utf8
-    $rtLog = Join-Path $rt 'logs\resume.log'
+    # Another folder than the start's: the finish still removes the start's state and copy.
+    $rtLog = Join-Path $rt 'resumed\rdt.log'
     $rtResumed = Resume-RdtDeployment -StatePath $rtState -Phase FullOS -LogPath $rtLog
     Assert-Equal 0 $rtResumed.ExitCode 'round trip: resumed half exits 0 although the share sequence was saved again'
     Assert-True (-not $rtResumed.RebootRequired) 'round trip: resumed half finishes'
@@ -2084,6 +2085,12 @@ exit $Code
     $rerun = Start-RdtDeployment -Share $rtShare -TaskSequencePath $rtOther -Phase WinPE -SkipGather -LogPath $rerunLog -TargetRoot (Join-Path $rt 'rerun-target')
     Assert-Equal '1' $rerun.Variables['OTHER'] 'rerun: another sequence starts fresh instead of resuming the first one'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $rt 'rerun\RDT-state.json'))) 'rerun: a finished deployment leaves no state for the next start to resume'
+    # The finish removes the start's own files only: a caller's RDT-TS-*.xml stays, and a moved LOGPATH changes nothing.
+    $ownDir = Join-Path $rt 'own'
+    $ownTs = Join-Path $ownDir 'RDT-TS-Lab.xml'
+    Write-TestFile $ownTs ('<sequence version="3.00" name="Own"><step type="SMS_TaskSequence_SetVariableAction" name="Move logs"><defaultVarList><variable name="VariableName">LOGPATH</variable><variable name="VariableValue">' + (Join-Path $rt 'elsewhere') + '</variable></defaultVarList><action>legacy</action></step></sequence>')
+    $null = Start-RdtDeployment -Share $rtShare -TaskSequencePath $ownTs -Phase WinPE -SkipGather -LogPath (Join-Path $ownDir 'rdt.log') -TargetRoot (Join-Path $rt 'own-target')
+    Assert-Equal 'RDT-TS-Lab.xml' ((Get-ChildItem -LiteralPath $ownDir -Filter 'RDT-*' -File).Name -join ',') 'finish: removes its own state and copy, keeps the caller sequence, although a step moved LOGPATH'
     # A retry of an interrupted deployment resumes from the copy it started with, although the share copy was saved since.
     $resumeTs = Join-Path $rtShare 'retry.xml'
     Write-TestFile $resumeTs ($(Get-Content -LiteralPath $rtTs -Raw).Replace('name="RT"', 'name="Retry"'))

@@ -411,11 +411,15 @@ fn pxe_serve(
                     return;
                 };
                 let id = id.trim();
-                let stopped = std::process::Command::new("docker").args(["stop", id]).output();
-                // With --rm the container may already be gone: Ctrl+C reaches it through the client too.
-                let gone = |out: &std::process::Output| String::from_utf8_lossy(&out.stderr).contains("No such container");
-                if !matches!(&stopped, Ok(out) if out.status.success() || gone(out)) {
-                    eprintln!("rdt: PXE container {id} may still be serving DHCP and boot files; stop it with: docker stop {id}");
+                // rm, not stop: a container created but never started keeps the name rdt-pxe, and --rm only removes a
+                // started one. With --rm it may already be gone: Ctrl+C reaches it through the client too.
+                let removed = std::process::Command::new("docker").args(["rm", "-f", id]).output();
+                let gone = |out: &std::process::Output| {
+                    let error = String::from_utf8_lossy(&out.stderr);
+                    error.contains("No such container") || error.contains("already in progress")
+                };
+                if !matches!(&removed, Ok(out) if out.status.success() || gone(out)) {
+                    eprintln!("rdt: PXE container {id} may still be serving DHCP and boot files; remove it with: docker rm -f {id}");
                 }
             })
         });

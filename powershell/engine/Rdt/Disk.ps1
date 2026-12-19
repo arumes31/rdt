@@ -315,39 +315,28 @@ function Invoke-RdtPartitionDisk {
 
     $variables = $Context.Variables
     $sizeMB = 0.0
-    $stepError = $null
     try {
-        $chosen = Get-RdtVariable $variables 'OSDTargetDiskIndex'
+        # The step that creates Windows (it names the Windows drive) keeps the technician's or rules' OS disk over its own
+        # OSDDiskIndex and is sized on it; any other step keeps its own disk, also when that is missing or protected.
+        $count = 0; [void][int]::TryParse((Get-RdtVariable $variables 'OSDPartitions'), [ref]$count)
+        $createsWindows = [bool](@(for ($i = 0; $i -lt $count; $i++) { Get-RdtVariable $variables "OSDPartitions${i}VolumeLetterVariable" }) |
+                Where-Object { $_ -in 'OSDisk', 'DestinationOSDriveLetter', 'DestinationDrive' })
         if (-not $Context.Simulate) {
             $inventory = @(Get-RdtDiskFacts)
             foreach ($disk in $inventory) {
                 foreach ($line in Get-RdtDiskPreview $disk) { Write-RdtLog -Message "disk preview: $line" -Path $Context.LogPath }
             }
-            try { $target = Select-RdtPartitionTarget -Variables $variables -Disks $inventory -Step }
-            catch {
-                # The step that creates Windows uses the OS disk (below), so its own OSDDiskIndex may name a missing disk.
-                if (-not $chosen) { throw }
-                $stepError = $_
-                try { $target = Select-RdtPartitionTarget -Variables $variables -Disks $inventory } catch { throw $stepError }
-            }
+            $target = Select-RdtPartitionTarget -Variables $variables -Disks $inventory -Step:(-not $createsWindows)
             $variables['OSDDiskIndex'] = [string]$target.Index
             $sizeMB = [double]$target.Size / 1MB
             $firmware = Get-RdtFirmwareMode
             if ($firmware) { $variables['IsUEFI'] = $firmware }
         } elseif (-not (ConvertTo-RdtInvariantDouble -Text (Get-RdtVariable $variables 'OSDDiskSizeMB') -Value ([ref]$sizeMB))) {
-            $index = [int](Get-RdtRequestedDiskIndex $variables -Step)
+            $index = [int](Get-RdtRequestedDiskIndex $variables -Step:(-not $createsWindows))
             $disk = Get-CimInstance -ClassName Win32_DiskDrive -Filter "Index = $index" -ErrorAction Stop
             $sizeMB = [double]$disk.Size / 1MB
         }
         $plan = Get-RdtPartitionPlan -Variables $variables -DiskSizeMB $sizeMB
-        # A data disk step keeps its own disk, also when that is missing or protected.
-        if ($stepError -and -not $plan.AssignedVariables.Contains('OSDisk')) { throw $stepError }
-        if (-not $Context.Simulate -and $plan.AssignedVariables.Contains('OSDisk') -and $chosen -and $chosen -ne [string]$target.Index) {
-            # The step that creates Windows keeps the technician's or rules' OS disk over its own OSDDiskIndex.
-            $target = Select-RdtPartitionTarget -Variables $variables -Disks $inventory
-            $variables['OSDDiskIndex'] = [string]$target.Index
-            $plan = Get-RdtPartitionPlan -Variables $variables -DiskSizeMB ([double]$target.Size / 1MB)
-        }
         if (-not $Context.Simulate -and $plan.DiskIndex -ne $target.Index) {
             throw "The DiskPart script selects disk $($plan.DiskIndex), not the target disk $($target.Index)."
         }
