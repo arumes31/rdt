@@ -22,6 +22,8 @@ try {
     Write-TestFile $diskSequence '<sequence name="Disk"><globalVarList><variable name="OSDTargetDiskIndex">1</variable></globalVarList><step type="SMS_TaskSequence_RebootAction" name="Restart" /></sequence>'
     $confirmed = Invoke-RdtTaskSequence -Path $diskSequence -LogPath $log -Variables @{ OSDTargetDiskIndex = '0'; OSDTargetDiskIdentity = 'PCI\DISK0' } -Simulate
     Assert-Equal '0' $confirmed.Variables['OSDTargetDiskIndex'] 'the disk confirmed in the wizard wins over the sequence default'
+    $noIdentity = Invoke-RdtTaskSequence -Path $diskSequence -LogPath $log -Variables @{ OSDTargetDiskIndex = '0'; OSDTargetDiskIdentity = '' } -Simulate
+    Assert-Equal '0' $noIdentity.Variables['OSDTargetDiskIndex'] 'a confirmed disk without a reported identity also wins over the sequence default'
     $unconfirmed = Invoke-RdtTaskSequence -Path $diskSequence -LogPath $log -Simulate
     Assert-Equal '1' $unconfirmed.Variables['OSDTargetDiskIndex'] 'without a confirmed disk the sequence default applies'
     Assert-Equal '0' $fresh.Variables['OSDTargetDiskIndex'] 'an explicit disk zero remains valid'

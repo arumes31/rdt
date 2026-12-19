@@ -30,6 +30,13 @@ function Get-RdtWizardCatalog {
             (-not $Search -or $_.Text.IndexOf($Search, [StringComparison]::CurrentCultureIgnoreCase) -ge 0) })
 }
 
+function ConvertTo-RdtWizardProfileChoices {
+    <# The customer list entries: value, label, the preview lines and the application IDs the profile brings (kept out of the catalog). #>
+    param([object[]]$Choices)
+    @($Choices | ForEach-Object { [pscustomobject]@{ Value = [string]$_.Value; Label = [string]$_.Label
+            Details = @($_.PSObject.Properties['Details']?.Value | Where-Object { $_ }); Members = @($_.PSObject.Properties['Members']?.Value | Where-Object { $_ }) } })
+}
+
 function Show-RdtWizardForm {
     <#
         .SYNOPSIS
@@ -83,7 +90,7 @@ function Show-RdtWizardForm {
         foreach ($f in $page.Fields) {
             if ($f.Name -eq 'ApplicationProfile') {
                 # Customer: a filtering combo box and the profile it would bring.
-                $choices = @($f.Choices | ForEach-Object { [pscustomobject]@{ Value = [string]$_.Value; Label = [string]$_.Label; Details = @($_.PSObject.Properties['Details']?.Value | Where-Object { $_ }) } })
+                $choices = @(ConvertTo-RdtWizardProfileChoices -Choices $f.Choices)
                 $search = [Windows.Forms.TextBox]@{ Dock = 'Fill'; PlaceholderText = "Search $(@($choices | Where-Object Value).Count) customers"; Font = (& $font 12) }
                 $list = [Windows.Forms.ListBox]@{ Dock = 'Fill'; IntegralHeight = $false; DisplayMember = 'Label'; Font = (& $font 11) }
                 $preview = [Windows.Forms.Label]@{ Dock = 'Fill'; Font = (& $font 10.5); Padding = '14,10,14,10'; BackColor = $paper; Margin = '16,3,3,3' }
@@ -177,6 +184,15 @@ function Show-RdtWizardForm {
                     $box.SelectedIndex = if ($index -lt 0 -and -not $f.Current) { 0 } else { $index }
                     & $style $box; $flow.Controls.Add($box); $wide.Add($box)
                     $read[$f.Name] = { if ($box.SelectedIndex -ge 0) { $values[$box.SelectedIndex] } else { $null } }.GetNewClosure()
+                    if ($f.Name -eq 'UILanguage' -and -not $f.Current) {
+                        # The Windows language follows the image chosen on the first page until the technician picks one.
+                        $tsChoices = @($model | ForEach-Object Fields | Where-Object Name -EQ 'TaskSequenceID' | ForEach-Object Choices)
+                        $languageOf = ${function:Get-RdtWizardLanguageDefault}
+                        $touched = @{ On = $false }
+                        $box.Add_SelectionChangeCommitted({ $touched.On = $true }.GetNewClosure())
+                        $shown[[array]::IndexOf($pages, $page)] = { if (-not $touched.On -and $read['TaskSequenceID']) {
+                                $box.SelectedIndex = [Math]::Max(0, [array]::IndexOf($values, (& $languageOf -TaskSequences $tsChoices -Id (& $read['TaskSequenceID'])))) } }.GetNewClosure()
+                    }
                 }
                 default {
                     $box = [Windows.Forms.TextBox]@{ Text = $f.Current; UseSystemPasswordChar = $f.Kind -eq 'Password'; Font = (& $font 12) }
@@ -216,34 +232,39 @@ function Show-RdtWizardForm {
 
     $device = "$(Get-RdtVariable $Variables 'Make') $(Get-RdtVariable $Variables 'Model')".Trim()
     $side = [Windows.Forms.Panel]@{ Dock = 'Left'; Width = 250; BackColor = $paper }
+    # Paint tools of the sidebar, made once and disposed with the form.
+    $fonts = @{}
+    $sideFont = { param($size, $style = 'Regular') $key = "$size|$style"; if (-not $fonts.ContainsKey($key)) { $fonts[$key] = & $font $size $style }; $fonts[$key] }.GetNewClosure()
+    $fill = [Drawing.SolidBrush]::new($accent); $stroke = [Drawing.Pen]::new($accent, 2)
+    $pen = { param($color) $stroke.Color = $color; $stroke }.GetNewClosure()
     $side.Add_Paint({
             param($s, $e)
             $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
             if ($logo) { $g.InterpolationMode = 'HighQualityBicubic'; $g.DrawImage($logo, 22, 18, 44, 44) }
-            else { foreach ($i in 0..3) { $g.FillRectangle([Drawing.SolidBrush]::new($accent), 28 + ($i % 2) * 11, 30 + [Math]::Floor($i / 2) * 11, 9, 9) } }
-            [Windows.Forms.TextRenderer]::DrawText($g, 'RDT Setup', (& $font 13 'Bold'), [Drawing.Point]::new($(if ($logo) { 74 } else { 58 }), 28), $ink)
+            else { foreach ($i in 0..3) { $g.FillRectangle($fill, 28 + ($i % 2) * 11, 30 + [Math]::Floor($i / 2) * 11, 9, 9) } }
+            [Windows.Forms.TextRenderer]::DrawText($g, 'RDT Setup', (& $sideFont 13 'Bold'), [Drawing.Point]::new($(if ($logo) { 74 } else { 58 }), 28), $ink)
             for ($i = 0; $i -lt $pages.Count; $i++) {
                 $y = 104 + $i * 48
                 $color = if ($i -eq $state.Page) { $accent } elseif ($i -lt $state.Page) { $ink } else { $muted }
-                if ($i -lt $pages.Count - 1) { $g.DrawLine([Drawing.Pen]::new($(if ($i -lt $state.Page) { $accent } else { [Drawing.Color]::FromArgb(70, $muted) }), 2), 38, $y + 12, 38, $y + 46) }
+                if ($i -lt $pages.Count - 1) { $g.DrawLine((& $pen $(if ($i -lt $state.Page) { $accent } else { [Drawing.Color]::FromArgb(70, $muted) })), 38, $y + 12, 38, $y + 46) }
                 if ($i -lt $state.Page) {
-                    $g.FillEllipse([Drawing.SolidBrush]::new($accent), 28, $y - 2, 20, 20)
-                    [Windows.Forms.TextRenderer]::DrawText($g, [string][char]0x2713, (& $font 9 'Bold'), [Drawing.Point]::new(31, $y), $paper)
+                    $g.FillEllipse($fill, 28, $y - 2, 20, 20)
+                    [Windows.Forms.TextRenderer]::DrawText($g, [string][char]0x2713, (& $sideFont 9 'Bold'), [Drawing.Point]::new(31, $y), $paper)
                 } else {
-                    $g.DrawEllipse([Drawing.Pen]::new($color, 2), 29, $y - 1, 18, 18)
-                    if ($i -eq $state.Page) { $g.FillEllipse([Drawing.SolidBrush]::new($accent), 34, $y + 4, 8, 8) }
+                    $g.DrawEllipse((& $pen $color), 29, $y - 1, 18, 18)
+                    if ($i -eq $state.Page) { $g.FillEllipse($fill, 34, $y + 4, 8, 8) }
                 }
-                [Windows.Forms.TextRenderer]::DrawText($g, $pages[$i].Title, (& $font 11.5 $(if ($i -eq $state.Page) { 'Bold' } else { 'Regular' })), [Drawing.Point]::new(62, $y - 3), $color)
+                [Windows.Forms.TextRenderer]::DrawText($g, $pages[$i].Title, (& $sideFont 11.5 $(if ($i -eq $state.Page) { 'Bold' } else { 'Regular' })), [Drawing.Point]::new(62, $y - 3), $color)
             }
-            if ($device) { [Windows.Forms.TextRenderer]::DrawText($g, $device, (& $font 9.5), [Drawing.Rectangle]::new(28, $s.Height - 60, $s.Width - 40, 40), $muted, [Windows.Forms.TextFormatFlags]'WordBreak') }
+            if ($device) { [Windows.Forms.TextRenderer]::DrawText($g, $device, (& $sideFont 9.5), [Drawing.Rectangle]::new(28, $s.Height - 60, $s.Width - 40, 40), $muted, [Windows.Forms.TextFormatFlags]'WordBreak') }
             # The network, so a technician sees at once an address without DHCP or gateway.
             $ny = $s.Height - 110
-            foreach ($line in $state.Network) { [Windows.Forms.TextRenderer]::DrawText($g, $line, (& $font 9), [Drawing.Point]::new(28, $ny), $muted); $ny += 20 }
+            foreach ($line in $state.Network) { [Windows.Forms.TextRenderer]::DrawText($g, $line, (& $sideFont 9), [Drawing.Point]::new(28, $ny), $muted); $ny += 20 }
         }.GetNewClosure())
     $netTimer = [Windows.Forms.Timer]@{ Interval = 5000 }
     $netTimer.Add_Tick({ $state.Network = @(& $networkOf); $side.Invalidate() }.GetNewClosure())
     $form.Add_Shown({ $netTimer.Start() }.GetNewClosure())
-    $form.Add_FormClosed({ $netTimer.Dispose(); if ($logo) { $logo.Dispose() } }.GetNewClosure())
+    $form.Add_FormClosed({ $netTimer.Dispose(); if ($logo) { $logo.Dispose() }; foreach ($t in @($fonts.Values) + $fill + $stroke) { $t.Dispose() } }.GetNewClosure())
 
     $go = { param([int]$to)
         $contents[$state.Page].Visible = $false

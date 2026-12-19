@@ -60,7 +60,8 @@ pub fn serve_stdio(share: &FsPath) -> Result<(), String> {
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
         .unwrap_or(false);
     if !read_only {
-        rdt_share::mutation::ShareLock::acquire(share.root()).map_err(|error| error.to_string())?;
+        use rdt_share::mutation::{ShareLock, BUSY_TIMEOUT};
+        ShareLock::acquire_within(share.root(), BUSY_TIMEOUT).map_err(|error| error.to_string())?;
     }
     // Local stdio: the client already runs as this user, so no bearer token.
     let app = router(AppState::new(share, None, read_only));

@@ -57,10 +57,13 @@ function Get-RdtWizardPanes {
     if ($type -notin 'REPLACE', 'CUSTOM', 'STATERESTORE', 'UPGRADE') {
         $fields = @()
         if (-not (Test-RdtYes $v 'SkipLocaleSelection')) {
-            # German unless the rules or the technician choose another.
+            # Formats and keyboard are German unless the rules or the technician choose another.
             $locales = @(Get-RdtWizardLocales)
+            # The Windows language must be one the image has: without a choice the image keeps its own (the graphical
+            # wizard preselects German only for an image that lists it, see Get-RdtWizardLanguageDefault).
             # Windows ships language packs per language, not per region: de-AT or fr-CH are formats and keyboards only.
-            $fields += & $field 'UILanguage' 'Windows language' -Choices @($locales | Where-Object Value -NotIn 'de-AT', 'de-CH', 'fr-CH', 'it-CH')
+            $fields += & $field 'UILanguage' 'Windows language' -Choices @(@([pscustomobject]@{ Value = ''; Label = 'Image default' }) +
+                @($locales | Where-Object Value -NotIn 'de-AT', 'de-CH', 'fr-CH', 'it-CH'))
             $fields += & $field 'UserLocale' 'Time and currency format' -Choices $locales
             $fields += & $field 'KeyboardLocale' 'Keyboard layout' -Choices $locales
         }
@@ -232,6 +235,14 @@ function Get-RdtWizardLocales {
     }
 }
 
+function Get-RdtWizardLanguageDefault {
+    <# Windows language to preselect for a task sequence choice: German when its image lists it, else the image's first language, '' (image default) when the share does not list them. #>
+    param([object[]]$TaskSequences, [string]$Id)
+    $choice = $TaskSequences | Where-Object { $_ -and $_.Value -eq $Id } | Select-Object -First 1
+    $languages = @(if ($choice) { $choice.PSObject.Properties['Languages']?.Value | Where-Object { $_ } })
+    if ($languages -contains 'de-DE') { 'de-DE' } elseif ($languages.Count) { [string]$languages[0] } else { '' }
+}
+
 function Get-RdtWizardDriverPacks {
     <# The driver packs in the share (DriverPacks\<Make>\<Key>) as choices for DriverPack. #>
     param([string]$DeployRoot)
@@ -257,12 +268,12 @@ function Get-RdtWizardChoices {
         $ts = @($tsDoc.SelectNodes('//ts') | Where-Object { $_.GetAttribute('enable') -ne 'False' -and $_.GetAttribute('hide') -ne 'True' } |
             ForEach-Object {
                 $id = $_.SelectSingleNode('ID').InnerText
-                $os = Get-RdtTaskSequenceOsName -DeployRoot $DeployRoot -Id $id
-                $label = if ($os) { "$os  -  $($_.SelectSingleNode('Name').InnerText) ($id)" } else { "$id  $($_.SelectSingleNode('Name').InnerText)" }
+                $os = Get-RdtTaskSequenceOs -DeployRoot $DeployRoot -Id $id
+                $label = if ($os.Name) { "$($os.Name)  -  $($_.SelectSingleNode('Name').InnerText) ($id)" } else { "$id  $($_.SelectSingleNode('Name').InnerText)" }
                 try {
                     $status = Get-RdtTaskSequenceTargetStatus -Variables $Variables -TaskSequencePath (Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $id) -DeployRoot $DeployRoot -ImageCache $imageCache -Wizard
-                    if (-not $status.ArchitectureMismatch) { [pscustomobject]@{ Value = $id; Label = $label; DisabledReason = $status.Reasons -join ' ' } }
-                } catch { [pscustomobject]@{ Value = $id; Label = $label; DisabledReason = $_.Exception.Message } }
+                    if (-not $status.ArchitectureMismatch) { [pscustomobject]@{ Value = $id; Label = $label; DisabledReason = $status.Reasons -join ' '; Languages = $os.Languages } }
+                } catch { [pscustomobject]@{ Value = $id; Label = $label; DisabledReason = $_.Exception.Message; Languages = $os.Languages } }
             })
     }
     if (-not $ts.Count) { $ts = @([pscustomobject]@{ Value = ''; Label = 'No task sequences available'; DisabledReason = 'No enabled task sequence matches this computer.' }) }
@@ -288,18 +299,25 @@ function Get-RdtWizardChoices {
     [pscustomobject]@{ TaskSequences = $ts; Applications = $apps; Profiles = $profiles }
 }
 
-function Get-RdtTaskSequenceOsName {
-    <# Name of the operating system a task sequence installs (its OSGUID in OperatingSystems.xml), or ''. #>
+function Get-RdtTaskSequenceOs {
+    <#
+        Name and languages of the operating system a task sequence installs (its OSGUID in
+        OperatingSystems.xml); empty when unknown. Languages come from the entry's Language
+        elements (MDT writes them; the RDT import does not).
+    #>
     param([Parameter(Mandatory)][string]$DeployRoot, [Parameter(Mandatory)][string]$Id)
+    $none = [pscustomobject]@{ Name = ''; Languages = @() }
     $tsPath = Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $Id
     $osPath = Join-Path $DeployRoot 'Control\OperatingSystems.xml'
-    if (-not $tsPath -or -not (Test-Path -LiteralPath $osPath)) { return '' }
+    if (-not $tsPath -or -not (Test-Path -LiteralPath $osPath)) { return $none }
     try {
         $guid = ([xml](Get-Content -LiteralPath $tsPath -Raw)).SelectSingleNode("//*[@name='OSGUID']")?.InnerText
-        if (-not $guid) { return '' }
+        if (-not $guid) { return $none }
         $os = ([xml](Get-Content -LiteralPath $osPath -Raw)).SelectNodes('//os') | Where-Object { $_.GetAttribute('guid') -ieq $guid.Trim() } | Select-Object -First 1
-        return [string]${os}?.SelectSingleNode('Name')?.InnerText
-    } catch { Write-Verbose "operating system of ${Id}: $_"; return '' }
+        if (-not $os) { return $none }
+        [pscustomobject]@{ Name = [string]$os.SelectSingleNode('Name')?.InnerText
+            Languages = @($os.SelectNodes('Language') | ForEach-Object { $_.InnerText -split '[,;\s]+' } | Where-Object { $_ }) }
+    } catch { Write-Verbose "operating system of ${Id}: $_"; return $none }
 }
 
 function Test-RdtWizardValue {

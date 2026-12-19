@@ -194,9 +194,11 @@ function Invoke-RdtInstallApplication {
     $optionalFailures = @(Get-RdtListVariable $Context.Variables 'RdtOptionalApplicationFailures')
     # Every application is a named substep on the progress screen; a bundle installs nothing itself, so it has none.
     $itemOf = @{}
+    # XPath compares case-sensitively; GUIDs from rules or the wizard may differ in case from the catalog. @{} keys do not.
+    $nodeOf = @{}
+    foreach ($n in $catalog.SelectNodes('//application')) { $g = $n.GetAttribute('guid'); if (-not $nodeOf.ContainsKey($g)) { $nodeOf[$g] = $n } }
     $items = @(foreach ($guid in $plan.Queue) {
-            # XPath compares case-sensitively; GUIDs from rules or the wizard may differ in case from the catalog.
-            $node = @($catalog.SelectNodes('//application') | Where-Object { $_.GetAttribute('guid') -eq $guid })[0]
+            $node = $nodeOf[$guid]
             if ($node -and -not $node.SelectSingleNode('CommandLine')?.InnerText -and $node.SelectNodes('Dependency').Count) { continue }
             $itemOf[$guid] = [ordered]@{ Name = if ($node) { [string]$node.SelectSingleNode('Name')?.InnerText } else { $guid }
                 Status = if ($installed -contains $guid) { 'done' } else { 'pending' } }

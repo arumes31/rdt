@@ -472,10 +472,13 @@ function Write-RdtProgress {
         }
         Update-RdtFinishRecord -Context $Context -Key $Key -Status $Status -Items $Items
         $current = -1
+        # Updates turned off (WindowsUpdate=NO): their steps install nothing, so they are skipped from the start, not counted as work ahead.
+        $updatesOff = (Get-RdtVariable $Context.Variables 'WindowsUpdate') -ieq 'NO'
         for ($i = 0; $i -lt $Context.ProgressSteps.Count; $i++) {
             $s = $Context.ProgressSteps[$i]
             # A group key marks every step beneath it (skipped group).
             if ($Key -and ($s.Key -eq $Key -or $s.Key.StartsWith("$Key/"))) { $s.Status = $Status; $current = $i }
+            if ($updatesOff -and $s.Kind -eq 'windowsupdate' -and $s.Status -in 'pending', 'running') { $s.Status = 'skipped' }
         }
         if ($current -ge 0) { $Context.ProgressCurrent = $current }
         # Substeps (the applications) belong to the running step.
@@ -566,7 +569,6 @@ function Invoke-RdtStep {
             $varName = $variable.GetAttribute('name')
             if (-not $varName) { $varName = $variable.GetAttribute('property') }
             if ($varName) {
-                if ($varName -eq 'OSDDiskIndex' -and (Get-RdtVariable $variables 'OSDTargetDiskIndex')) { continue }
                 $variables[$varName] = Expand-RdtVariables -Text $variable.InnerText -Variables $variables
             }
         }
@@ -825,8 +827,8 @@ function Invoke-RdtTaskSequence {
             if ($variable.LocalName -ne 'variable') { continue }
             $varName = $variable.GetAttribute('name')
             if (-not $varName) { $varName = $variable.GetAttribute('property') }
-            # The disk the technician confirmed in the wizard (index with its identity) wins over the sequence's default.
-            if ($varName -eq 'OSDTargetDiskIndex' -and $vars['OSDTargetDiskIdentity']) { continue }
+            # The disk the technician confirmed in the wizard wins over the sequence default (the wizard writes the identity key, even empty).
+            if ($varName -eq 'OSDTargetDiskIndex' -and $vars.ContainsKey('OSDTargetDiskIdentity')) { continue }
             if ($varName) {
                 $vars[$varName] = Expand-RdtVariables -Text $variable.InnerText -Variables $vars
             }

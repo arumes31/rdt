@@ -306,7 +306,7 @@ The engine lives in `powershell/engine` and is deployed to `<share>\Engine`
 - TS XML v3.00 parsing, `equals`/`notequals`/numeric conditions, `or`/`and`
 - sequential step execution, success codes, `continueOnError`, per-step
   conditions, `SMS_TaskSequence_SetVariableAction`, reboot requests
-- JSON state + log for reboot/resume across phases
+- JSON state + log for reboot/resume across phases; a deployment runs and resumes from a copy of TS.xml taken at its start, so saving the sequence on the share does not affect running deployments
 - `-Simulate` mode for dry runs
 
 Native handlers now support partitioning, image apply/capture,
@@ -339,7 +339,7 @@ the named applications as they install.
 | Updates | `WindowsUpdate` (`YES` or `NO`) | `YES` | `SkipWindowsUpdate=YES` |
 | Drivers | `InstallDrivers` (`YES` or `NO`); the page names the detected vendor and model | `YES` | `SkipDriverSelection=YES` |
 | Driver pack (only when the model has none in the share) | `DriverPack` (`<Make>\<Key>` under `DriverPacks`) | none | `SkipDriverSelection=YES` |
-| Language, format, keyboard | `UILanguage`, `UserLocale`, `KeyboardLocale` | `de-DE` in the graphical wizard | `SkipLocaleSelection=YES` |
+| Language, format, keyboard | `UILanguage`, `UserLocale`, `KeyboardLocale` | formats and keyboard `de-DE`; Windows language `de-DE` in the graphical wizard only when the image lists it (`Language` of its entry in `OperatingSystems.xml`), else the image's first language, else the image's own | `SkipLocaleSelection=YES` |
 
 A customer profile is an application that only lists other applications. Create one on the Applications page of
 the web UI ("New customer profile") or by posting `dependencies` to `/api/applications`.
@@ -365,6 +365,7 @@ On new-computer deployments, RDT tags `TempAccount` and any additional accounts 
 At successful completion it disables and deletes only matching accounts with this run's marker, using
 their local SIDs. It retains the built-in administrator and keeps a temporary account if it cannot
 confirm a separate enabled, permanent local administrator. A matching name alone never authorizes removal.
+On a refresh with a custom answer file that creates `TempAccount`, the account is not removed.
 
 ### Progress screen
 

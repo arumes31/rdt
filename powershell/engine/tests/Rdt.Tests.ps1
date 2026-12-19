@@ -1257,10 +1257,13 @@ Set-Content -LiteralPath '$postApplyMarker' -Value 'ran'
     '<unattend xmlns="urn:schemas-microsoft-com:unattend"><settings pass="oobeSystem" /></unattend>' |
         Set-Content -LiteralPath $unattend -Encoding utf8
 
-    $plan = Start-RdtPhaseHandoff -TargetRoot $targetRoot -TaskSequence 'Lab-Deploy' `
+    $labSequence = Join-Path $temp 'Lab-Deploy.xml'
+    Write-TestFile $labSequence '<sequence name="Lab-Deploy" />'
+    $plan = Start-RdtPhaseHandoff -TargetRoot $targetRoot -TaskSequence $labSequence `
         -DeployRoot '\\srv\deploy$\Deploy' -EngineRoot 'D:\RDT\Engine' -Phase 'WinPE' `
         -Variables @{ OSDComputerName = 'LAB-01' } -Completed @('Apply') -UnattendPath $unattend
-    Assert-Equal 5 $plan.Written.Count 'handoff writes state, SetupComplete, LTIBootstrap, resume task and patched unattend'
+    Assert-Equal 6 $plan.Written.Count 'handoff writes the sequence copy, state, SetupComplete, LTIBootstrap, resume task and patched unattend'
+    Assert-Equal (Get-FileHash -LiteralPath $labSequence).Hash (Get-FileHash -LiteralPath (Join-Path $targetRoot 'RDT\state\TS.xml')).Hash 'handoff carries a copy of the sequence'
     Assert-True (Test-Path -LiteralPath $plan.StateFile) 'handoff state file exists on target'
     Assert-True (Test-Path -LiteralPath $plan.SetupCompleteFile) 'SetupComplete.cmd exists on target'
     Assert-Contains (Get-Content -LiteralPath $plan.BootstrapFile -Raw) 'SetupComplete.cmd' 'LTIBootstrap.vbs hands first logon to the resume hook'
@@ -2031,15 +2034,30 @@ exit $Code
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $rtTarget 'RDT\Engine\tests'))) 'round trip: engine copy excludes tests'
     Assert-Contains (Get-Content -LiteralPath (Join-Path $rtTarget 'Windows\Setup\Scripts\SetupComplete.cmd') -Raw) `
         (Join-Path $rtTarget 'RDT\Engine') 'round trip: SetupComplete runs the local engine'
+    # An admin save on the share after the start must not stop the deployment; a changed local copy still does.
+    Add-Content -LiteralPath $rtTs -Value '<!-- saved again in the web UI -->'
+    $rtCopy = Join-Path $rtTarget 'RDT\state\TS.xml'
+    Copy-Item -LiteralPath $rtCopy -Destination "$rtCopy.good"
+    Add-Content -LiteralPath $rtCopy -Value '<!-- damaged copy -->'
+    $rtDamaged = try { $null = Resume-RdtDeployment -StatePath $rtState -Phase FullOS -LogPath (Join-Path $rt 'logs\damaged.log') -Simulate; '' } catch { $_.Exception.Message }
+    Assert-Contains $rtDamaged 'changed since this deployment started' 'round trip: a changed local sequence copy still stops the resume'
+    Move-Item -LiteralPath "$rtCopy.good" -Destination $rtCopy -Force
     $rtLog = Join-Path $rt 'logs\resume.log'
     $rtResumed = Resume-RdtDeployment -StatePath $rtState -Phase FullOS -LogPath $rtLog
-    Assert-Equal 0 $rtResumed.ExitCode 'round trip: resumed half exits 0'
+    Assert-Equal 0 $rtResumed.ExitCode 'round trip: resumed half exits 0 although the share sequence was saved again'
     Assert-True (-not $rtResumed.RebootRequired) 'round trip: resumed half finishes'
     $rtText = Get-Content -LiteralPath $rtLog -Raw
     Assert-Contains $rtText 'skip (completed): First' 'round trip: completed steps are skipped'
     Assert-Equal '1' $rtResumed.Variables['FIRST'] 'round trip: variables survive the reboot'
     Assert-Equal ([Environment]::OSVersion.Version.ToString()) $rtResumed.Variables['SECOND'] 'round trip: OSVersion corrected after the reboot'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $rtTarget 'RDT\state'))) 'round trip: finished deployment removes its state'
+    $rtOther = Join-Path $rtShare 'other.xml'
+    Write-TestFile $rtOther '<sequence version="3.00" name="Other"><step type="SMS_TaskSequence_SetVariableAction" name="Other"><defaultVarList><variable name="VariableName">OTHER</variable><variable name="VariableValue">1</variable></defaultVarList><action>legacy</action></step></sequence>'
+    $rerunLog = Join-Path $rt 'rerun\rdt.log'
+    $null = Start-RdtDeployment -Share $rtShare -TaskSequencePath $rtTs -Phase WinPE -SkipGather -LogPath $rerunLog -TargetRoot (Join-Path $rt 'rerun-target')
+    Assert-True (Test-Path -LiteralPath (Join-Path $rt 'rerun\RDT-state.json')) 'rerun: the first sequence leaves its local state'
+    $rerun = Start-RdtDeployment -Share $rtShare -TaskSequencePath $rtOther -Phase WinPE -SkipGather -LogPath $rerunLog -TargetRoot (Join-Path $rt 'rerun-target')
+    Assert-Equal '1' $rerun.Variables['OTHER'] 'rerun: another sequence starts fresh instead of resuming the first one'
     $after = @(Get-ChildItem -LiteralPath $env:SystemDrive\ -Force -ErrorAction SilentlyContinue | ForEach-Object Name)
     Assert-Equal ($before -join '|') ($after -join '|') 'round trip: nothing written to the host system drive'
 
@@ -2170,7 +2188,7 @@ exit $Code
     Assert-Equal 'YES' ($tfields | Where-Object Name -EQ 'WindowsUpdate').Choices[0].Value 'updates are on by default (first choice)'
     Assert-Equal '' ($tfields | Where-Object Name -EQ 'ApplicationProfile').Choices[0].Value 'a customer profile is optional'
     Assert-Contains ($tfields | Where-Object Name -EQ 'InstallDrivers').Choices[0].Label 'Lenovo 21CB' 'the drivers page names the detected vendor and model'
-    Assert-Equal 'de-DE' ($tfields | Where-Object Name -EQ 'UILanguage').Choices[0].Value 'German is the first language, the default of the graphical wizard'
+    Assert-Equal '' ($tfields | Where-Object Name -EQ 'UILanguage').Choices[0].Value 'the image default is the first Windows language: German only for an image that has it'
     Assert-Equal 'de-DE' ($tfields | Where-Object Name -EQ 'KeyboardLocale').Choices[0].Value 'the German keyboard is the default layout'
     Assert-True (-not ($tfields.Name -contains 'DriverPack')) 'without packs in the share there is no driver pack to choose'
     New-Item -ItemType Directory -Force -Path (Join-Path $temp 'DriverPacks\Lenovo\21HD') | Out-Null
@@ -2526,7 +2544,9 @@ SkipWizard=YES
     $sTarget = Join-Path $temp 'secrets-os'
     $sLog = Join-Path $temp 'secrets.log'
     $sVars = @{ AdminPassword = 'Adm1n-S3cret!'; DomainAdminPassword = 'J0in-S3cret!'; SkipAdminPassword = 'YES'; OSDComputerName = 'PC-1' }
-    $sHand = Start-RdtPhaseHandoff -TargetRoot $sTarget -TaskSequence 'TS' -DeployRoot '\\srv\DS' -Phase 'WinPE' -NextPhase 'FullOS' -Variables $sVars
+    $sSequence = Join-Path $temp 'secrets-ts.xml'
+    Write-TestFile $sSequence '<sequence name="TS" />'
+    $sHand = Start-RdtPhaseHandoff -TargetRoot $sTarget -TaskSequence $sSequence -DeployRoot '\\srv\DS' -Phase 'WinPE' -NextPhase 'FullOS' -Variables $sVars
     Write-RdtLog -Message "joining with $($sVars['DomainAdminPassword']) and UserPassword=other-secret" -Path $sLog
     $sState = Get-Content -LiteralPath $sHand.StateFile -Raw
     Assert-True (-not $sState.Contains('Adm1n-S3cret!') -and -not $sState.Contains('J0in-S3cret!')) 'no plain secret in the handoff state'
