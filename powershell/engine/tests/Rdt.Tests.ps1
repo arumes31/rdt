@@ -2011,6 +2011,7 @@ exit $Code
     Assert-Equal '1' $rtResumed.Variables['FIRST'] 'round trip: variables survive the reboot'
     Assert-Equal ([Environment]::OSVersion.Version.ToString()) $rtResumed.Variables['SECOND'] 'round trip: OSVersion corrected after the reboot'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $rtTarget 'RDT\state'))) 'round trip: finished deployment removes its state'
+    Assert-Equal 0 @(Get-ChildItem -LiteralPath (Join-Path $rt 'logs') -Filter 'RDT-*' -File).Count 'round trip: finished after a restart, the start leaves no state or sequence copy for the next start to resume'
     $rtOther = Join-Path $rtShare 'other.xml'
     Write-TestFile $rtOther '<sequence version="3.00" name="Other"><step type="SMS_TaskSequence_SetVariableAction" name="Other"><defaultVarList><variable name="VariableName">OTHER</variable><variable name="VariableValue">1</variable></defaultVarList><action>legacy</action></step></sequence>'
     $rerunLog = Join-Path $rt 'rerun\rdt.log'

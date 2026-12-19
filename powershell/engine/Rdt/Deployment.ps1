@@ -536,10 +536,6 @@ function Start-RdtDeployment {
     }
     $handoff = Complete-RdtPhase -Result $result -Phase $Phase -TaskSequence $runSequence `
         -DeployRoot $deployRoot -TargetRoot $TargetRoot -Simulate:$Simulate
-    # Finished: the next start with this log folder is a new deployment of the share's sequence, not a resume of this one.
-    if (-not $Simulate -and $result.ExitCode -eq 0 -and -not $result.RebootRequired) {
-        Remove-Item -LiteralPath $statePath -Force -ErrorAction SilentlyContinue
-    }
 
     [pscustomobject]@{
         ExitCode         = $result.ExitCode
@@ -586,6 +582,13 @@ function Complete-RdtPhase {
     # The resume task belongs to the running OS, so only touch it for that volume.
     $isHostOs = $TargetRoot.TrimEnd('\') -eq $sysDrive.TrimEnd('\')
     if (-not $Result.RebootRequired) {
+        $logDir = [string](Get-RdtVariable $vars 'LOGPATH')
+        if ($Result.ExitCode -eq 0 -and -not $Simulate -and $logDir) {
+            # Finished, here or after restarts: the next start with the start's log folder is a new deployment
+            # of the share's sequence, not a resume of this one's state and copy.
+            Remove-Item -LiteralPath (Join-Path $logDir 'RDT-state.json') -Force -ErrorAction SilentlyContinue
+            Get-ChildItem -LiteralPath $logDir -Filter 'RDT-TS-*.xml' -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        }
         if ($Result.ExitCode -eq 0 -and $Phase -ne 'WinPE' -and -not $Simulate) {
             if ($isHostOs) { & schtasks.exe /Delete /TN 'RDT\Resume' /F *> $null }
             Remove-Item -LiteralPath (Get-RdtHandoffPaths -TargetRoot $TargetRoot).StateDir -Recurse -Force -ErrorAction SilentlyContinue

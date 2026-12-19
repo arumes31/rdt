@@ -620,6 +620,7 @@ dependencies = [
  "rdt-core",
  "rdt-share",
  "rdt-ui",
+ "tempfile",
 ]
 
 [[package]]
