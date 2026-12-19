@@ -128,7 +128,13 @@ function Select-RdtPartitionTarget {
     if (-not $requested) {
         $requested = Get-RdtRequestedDiskIndex $Variables -Step:$Step
         # The erase preview identity belongs to the OS disk choice, not to a data disk a step names.
-        if ($requested -eq (Get-RdtVariable $Variables 'OSDTargetDiskIndex')) { $DiskIdentity = Get-RdtVariable $Variables 'OSDTargetDiskIdentity' }
+        # Compared as numbers: '01' and '1' select the same disk.
+        $osIndex = Get-RdtVariable $Variables 'OSDTargetDiskIndex'
+        $a = 0; $b = 0; $style = [Globalization.NumberStyles]::None; $invariant = [cultureinfo]::InvariantCulture
+        if ($requested -eq $osIndex -or ([int]::TryParse("$requested", $style, $invariant, [ref]$a) -and
+                [int]::TryParse("$osIndex", $style, $invariant, [ref]$b) -and $a -eq $b)) {
+            $DiskIdentity = Get-RdtVariable $Variables 'OSDTargetDiskIdentity'
+        }
     }
     if ($requested) {
         $index = 0
@@ -179,12 +185,15 @@ function Get-RdtDeploymentMediaOwners {
 
     $owners = @{}
     foreach ($path in @($DeployRoot, $ResourceRoot) | Where-Object { $_ } | Select-Object -Unique) {
-        $owner = Get-RdtDeploymentRootDiskIndex -Path $path
-        if ($null -eq $owner) { continue } # Verified network, optical or RAM media.
-        if ($owner -notin @($Disks | ForEach-Object Index)) {
-            throw "Cannot verify which disk holds the deployment media ($path). Disk $owner is missing from the inventory."
+        # Also the volume the path starts on: erasing it removes the mount folder or link that leads to the media.
+        foreach ($start in @($path, [IO.Path]::GetPathRoot($path)) | Where-Object { $_ } | Select-Object -Unique) {
+            $owner = Get-RdtDeploymentRootDiskIndex -Path $start
+            if ($null -eq $owner) { continue } # Verified network, optical or RAM media.
+            if ($owner -notin @($Disks | ForEach-Object Index)) {
+                throw "Cannot verify which disk holds the deployment media ($path). Disk $owner is missing from the inventory."
+            }
+            $owners[[int]$owner] = $path
         }
-        $owners[[int]$owner] = $path
     }
     return $owners
 }

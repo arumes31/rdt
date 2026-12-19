@@ -315,13 +315,21 @@ function Invoke-RdtPartitionDisk {
 
     $variables = $Context.Variables
     $sizeMB = 0.0
+    $stepError = $null
     try {
+        $chosen = Get-RdtVariable $variables 'OSDTargetDiskIndex'
         if (-not $Context.Simulate) {
             $inventory = @(Get-RdtDiskFacts)
             foreach ($disk in $inventory) {
                 foreach ($line in Get-RdtDiskPreview $disk) { Write-RdtLog -Message "disk preview: $line" -Path $Context.LogPath }
             }
-            $target = Select-RdtPartitionTarget -Variables $variables -Disks $inventory -Step
+            try { $target = Select-RdtPartitionTarget -Variables $variables -Disks $inventory -Step }
+            catch {
+                # The step that creates Windows uses the OS disk (below), so its own OSDDiskIndex may name a missing disk.
+                if (-not $chosen) { throw }
+                $stepError = $_
+                try { $target = Select-RdtPartitionTarget -Variables $variables -Disks $inventory } catch { throw $stepError }
+            }
             $variables['OSDDiskIndex'] = [string]$target.Index
             $sizeMB = [double]$target.Size / 1MB
             $firmware = Get-RdtFirmwareMode
@@ -332,7 +340,8 @@ function Invoke-RdtPartitionDisk {
             $sizeMB = [double]$disk.Size / 1MB
         }
         $plan = Get-RdtPartitionPlan -Variables $variables -DiskSizeMB $sizeMB
-        $chosen = Get-RdtVariable $variables 'OSDTargetDiskIndex'
+        # A data disk step keeps its own disk, also when that is missing or protected.
+        if ($stepError -and -not $plan.AssignedVariables.Contains('OSDisk')) { throw $stepError }
         if (-not $Context.Simulate -and $plan.AssignedVariables.Contains('OSDisk') -and $chosen -and $chosen -ne [string]$target.Index) {
             # The step that creates Windows keeps the technician's or rules' OS disk over its own OSDDiskIndex.
             $target = Select-RdtPartitionTarget -Variables $variables -Disks $inventory
