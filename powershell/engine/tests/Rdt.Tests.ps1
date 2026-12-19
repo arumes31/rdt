@@ -388,6 +388,10 @@ GoodKey=1
     $weighted = Get-RdtProgressEstimate -Steps @((& $mk 'apply' 'done' @()), (& $mk 'application' 'running' $apps), (& $mk 'other' 'pending' @())) -ActiveSeconds 1800 -State running
     Assert-Equal 78 $weighted.Percent 'progress estimate: the image weighs 30, ten applications 20 of which half are done, a plain step 1'
     Assert-Equal 'About 9 min left' $weighted.TimeLeft 'progress estimate: time left from the active time and the share done'
+    # Image in 300 s (10 s per weight), then five applications in 1500 s: the other five take as long again.
+    $appPaced = Get-RdtProgressEstimate -Steps @((& $mk 'apply' 'done' @()), (& $mk 'application' 'running' $apps), (& $mk 'other' 'pending' @())) -ActiveSeconds 1800 -State running -StepSeconds 1500
+    Assert-Equal 1510 ([int]$appPaced.Seconds) 'progress estimate: an application step counts its rest at its own pace, the other steps at theirs'
+    Assert-Equal 78 $appPaced.Percent 'progress estimate: the share done does not depend on the pace'
     # Image done in 300 s (10 s per weight), the drivers step (weight 6) should take 60 s.
     $paced = { param($step) (Get-RdtProgressEstimate -Steps @((& $mk 'apply' 'done' @()), (& $mk 'drivers' 'running' @()), (& $mk 'other' 'pending' @())) -ActiveSeconds (300 + $step) -State running -StepSeconds $step).Seconds }
     Assert-True ((& $paced 50) -lt (& $paced 30)) 'progress estimate: on pace the time left counts down within a step'
