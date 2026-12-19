@@ -1227,6 +1227,11 @@ Set-Content -LiteralPath '$postApplyMarker' -Value 'ran'
     Assert-Equal '\\srv\Deploy$' $kept.DeployRoot 'a resume saving its steps keeps the handoff DeployRoot'
     Assert-Equal 'C:\RDT\Engine' $kept.EngineRoot 'and the engine root'
     Assert-Equal 2 @($kept.Completed).Count 'and records the steps it finished'
+    $waits = { param($next, $phase) & (Get-Module Rdt) { param($n, $p) Test-RdtHandoffWaitsForWindows -State ([pscustomobject]@{ NextPhase = $n }) -Phase $p } $next $phase }
+    Assert-True (& $waits 'FullOS' 'WinPE') 'a network boot after the restart leaves the installed Windows its steps'
+    Assert-True (-not (& $waits 'FullOS' 'FullOS')) 'the installed Windows resumes them'
+    Assert-True (-not (& $waits 'WinPE' 'WinPE')) 'a refresh still resumes in WinPE'
+    Assert-True (-not (& $waits $null 'WinPE')) 'a state without a next phase resumes as before'
 
     # ------------------------------------------------------------------
     Write-Host "`n-- Handoff triggers (SetupComplete + resume task) --"

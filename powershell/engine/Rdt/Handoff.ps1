@@ -35,6 +35,13 @@ function Find-RdtHandoffState {
     return ''
 }
 
+function Test-RdtHandoffWaitsForWindows {
+    <# A handoff WinPE wrote for the installed Windows, found by a later WinPE boot (a PC that boots the network first). #>
+    param($State, [string]$Phase)
+
+    $Phase -eq 'WinPE' -and [string]$State.PSObject.Properties['NextPhase']?.Value -eq 'FullOS'
+}
+
 function Get-RdtHandoffPaths {
     <#
         .SYNOPSIS
