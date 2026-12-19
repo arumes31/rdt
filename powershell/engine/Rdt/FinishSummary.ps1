@@ -178,7 +178,7 @@ function Send-RdtFinishSummary {
         if ([string]$reply.url -notmatch '^/finish/[0-9a-f]{32}\?k=[0-9a-f]{64}$') { throw 'the server sent no finish page address' }
         Write-RdtLog -Message "finish summary sent, kept on the server for $($reply.days) days" -Path $Context.LogPath
         if ($Succeeded -and (Get-RdtFinishCommand -FinishAction (Get-RdtVariable $v 'FinishAction'))) {
-            Write-RdtLog -Message 'finish summary: FinishAction restarts or shuts down the PC, the page is not opened (see Monitoring)' -Path $Context.LogPath
+            Write-RdtLog -Message "finish summary: FinishAction $(Get-RdtVariable $v 'FinishAction') ends the session, the page is not opened (see Monitoring)" -Path $Context.LogPath
         } else {
             Open-RdtFinishPage -Url "$service$($reply.url)" -LogPath $Context.LogPath
         }

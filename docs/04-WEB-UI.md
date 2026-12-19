@@ -84,8 +84,8 @@ legacy clients get no finish screen. The server checks the token before it reads
 (more answers 413, a summary over 256 KB too, bad JSON 400); the server keeps the last 2 MB of the log. It stores the
 upload in `Logs\Deployments\<id>` under the share write lock and returns `201` with
 `{"id": "<32 hex>", "url": "/finish/<id>?k=<64 hex>", "days": 14}`. A read-only share answers 403. The share keeps
-at most 5000 summaries: a full store first purges expired ones, then answers 507 (the client logs a warning) rather
-than delete a summary still inside the retention window.
+at most 5000 summaries: a full store answers 507 (the client logs a warning) rather than delete a summary still
+inside the retention window; uploads never purge, the hourly purge makes room.
 
 - `GET /finish/{id}?k={key}` is the finish page. It needs no API token, only the key; the server keeps just the
   key's SHA-256. A wrong key, an unknown id and an expired summary all answer 404. The page is read-only, sent with

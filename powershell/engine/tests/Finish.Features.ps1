@@ -87,7 +87,7 @@ try {
             $calls = & $finishModule $send $context $reply
             Assert-True (@($calls).Count -eq 1 -and @($calls)[0].Uri) "FinishAction $action uploads the summary but opens no page"
         }
-        Assert-Contains (Get-Content -LiteralPath $log -Raw) 'FinishAction restarts or shuts down the PC, the page is not opened' 'a skipped page is logged'
+        Assert-Contains (Get-Content -LiteralPath $log -Raw) 'FinishAction SHUTDOWN ends the session, the page is not opened' 'a skipped page is logged'
         & $finishModule { $script:finishCalls.Clear() }
         $failed = { param($c, $reply) $script:finishReply = $reply; Send-RdtFinishSummary -Context $c; $script:finishCalls }
         Assert-Equal 2 @(& $finishModule $failed $context $reply).Count 'a failed deployment opens its page whatever FinishAction says'

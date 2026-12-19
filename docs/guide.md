@@ -220,7 +220,7 @@ status and duration, the applications (installed or failed), the warning and err
 is the whole deployment's (WinPE's part included), at most its last 2 MB.
 On a signed-in Windows desktop the engine then opens the server's finish page in a small InPrivate Edge window
 (`msedge --app --inprivate`), so its keyed address stays out of Edge's history. Without Edge the default browser
-opens it, and that browser's history keeps the address until the summary expires on the server. The page comes
+opens it, and that browser's history keeps the address (the link stops working when the summary expires). The page comes
 from the server: nothing of the summary is written on the PC, and the cleanup removes the one-shot `RDT Finish`
 task with the rest. WinPE and a PC without a desktop send the summary but open nothing; `-Simulate` sends nothing.
 A successful deployment whose `FinishAction` restarts or shuts down the PC opens no page either: the summary is
@@ -355,7 +355,8 @@ the automatic sign-in, and a one-time task then deletes the `RDT` folder (engine
 `SetupComplete.cmd`, `LTIBootstrap.vbs`, Setup's copy of the answer file and the RDT scheduled tasks, and finally itself. A PC
 that finishes before anyone has signed in keeps the answer file (no secrets left in it) and the task until the next
 start after the first sign-in. The logs go too; set
-`KeepDeploymentLogs=YES` to keep them in `%WINDIR%\Temp\DeploymentLogs`. A failed deployment retains diagnostics and removes the state key.
+`KeepDeploymentLogs=YES` to keep them in `%WINDIR%\Temp\DeploymentLogs`. The finish page opens InPrivate in Edge, so
+its address stays out of the history; a PC without Edge keeps it in the default browser's history. A failed deployment retains diagnostics and removes the state key.
 At completion, cleanup verifies scheduled tasks and files. If artifacts remain, it reports a warning
 on the Windows console and in the Application log (RDT event 125) and retries at startup.
 

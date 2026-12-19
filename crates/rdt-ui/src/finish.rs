@@ -117,9 +117,10 @@ fn modified(entry: &std::fs::DirEntry) -> Option<u64> {
     Some(modified.duration_since(UNIX_EPOCH).ok()?.as_secs())
 }
 
-/// Store one upload; returns its id and viewer key. A store holding `cap` summaries purges, then refuses.
-fn store(share: &FsPath, upload: Upload, received: u64, days: u64, cap: usize) -> std::io::Result<(String, String)> {
-    if folders(share).len() >= cap && (purge(share, received, days) == 0 || folders(share).len() >= cap) {
+/// Store one upload; returns its id and viewer key. A store holding `cap` summaries refuses: only the
+/// hourly purge deletes, so an upload never pays for a purge and never drops a summary inside retention.
+fn store(share: &FsPath, upload: Upload, received: u64, cap: usize) -> std::io::Result<(String, String)> {
+    if folders(share).len() >= cap {
         return Err(std::io::ErrorKind::StorageFull.into());
     }
     let id = uuid::Uuid::new_v4().simple().to_string();
@@ -212,7 +213,7 @@ pub(crate) async fn upload(State(state): State<AppState>, headers: HeaderMap, bo
     let days = state.finish_days;
     let stored = tokio::task::spawn_blocking(move || {
         let _lock = lock;
-        store(&share, upload, now(), days, MAX_STORED)
+        store(&share, upload, now(), MAX_STORED)
     })
     .await;
     match stored {
@@ -223,7 +224,7 @@ pub(crate) async fn upload(State(state): State<AppState>, headers: HeaderMap, bo
             .into_response(),
         Ok(Err(error)) if error.kind() == std::io::ErrorKind::StorageFull => ApiError::new(
             StatusCode::INSUFFICIENT_STORAGE,
-            format!("{MAX_STORED} summaries are kept, none past retention"),
+            format!("{MAX_STORED} summaries are kept; the hourly purge makes room"),
         )
         .into_response(),
         Ok(Err(error)) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
@@ -479,8 +480,8 @@ mod tests {
         };
         let day = 86_400;
         let t = 100 * day;
-        let (old, _) = store(dir.path(), upload(), t - 15 * day, 14, MAX_STORED).unwrap();
-        let (recent, _) = store(dir.path(), upload(), t - 13 * day, 14, MAX_STORED).unwrap();
+        let (old, _) = store(dir.path(), upload(), t - 15 * day, MAX_STORED).unwrap();
+        let (recent, _) = store(dir.path(), upload(), t - 13 * day, MAX_STORED).unwrap();
         std::fs::create_dir_all(root(dir.path()).join("not-ours")).unwrap();
         assert_eq!(purge(dir.path(), t, MAX_RETENTION_DAYS), 1);
         assert!(!root(dir.path()).join(old).exists() && root(dir.path()).join(&recent).exists());
@@ -552,7 +553,7 @@ mod tests {
     async fn an_expired_summary_is_gone_before_it_is_purged() {
         let dir = tempfile::tempdir().unwrap();
         let app = crate::router(state(dir.path()));
-        let (id, key) = store(dir.path(), empty(), now() - 15 * 86_400, 14, MAX_STORED).unwrap();
+        let (id, key) = store(dir.path(), empty(), now() - 15 * 86_400, MAX_STORED).unwrap();
         let get = |path: String| {
             Request::get(path)
                 .header("Authorization", "Bearer editor")
@@ -575,17 +576,17 @@ mod tests {
     }
 
     #[test]
-    fn a_full_store_purges_then_refuses_and_never_drops_a_kept_summary() {
+    fn a_full_store_refuses_and_never_drops_a_kept_summary() {
         let dir = tempfile::tempdir().unwrap();
         let t = 100 * 86_400;
-        let (old, _) = store(dir.path(), empty(), t - 15 * 86_400, 14, 2).unwrap();
-        let (kept, _) = store(dir.path(), empty(), t, 14, 2).unwrap();
-        let (new, _) = store(dir.path(), empty(), t, 14, 2).expect("an expired summary makes room");
-        assert!(!root(dir.path()).join(old).exists());
-        let full = store(dir.path(), empty(), t, 14, 2).unwrap_err();
+        let (old, _) = store(dir.path(), empty(), t - 15 * 86_400, 2).unwrap();
+        let (kept, _) = store(dir.path(), empty(), t, 2).unwrap();
+        let full = store(dir.path(), empty(), t, 2).unwrap_err();
         assert_eq!(full.kind(), std::io::ErrorKind::StorageFull);
-        assert!(root(dir.path()).join(kept).exists() && root(dir.path()).join(new).exists());
-        assert_eq!(folders(dir.path()).len(), 2);
+        assert!(root(dir.path()).join(&old).exists() && root(dir.path()).join(&kept).exists());
+        assert_eq!(purge(dir.path(), t, 14), 1, "the hourly purge makes room");
+        store(dir.path(), empty(), t, 2).expect("room after the purge");
+        assert!(root(dir.path()).join(kept).exists());
     }
 
     #[test]
@@ -607,7 +608,7 @@ mod tests {
         );
 
         let t = 100 * day;
-        let (future, _) = store(dir.path(), empty(), t + 30 * day, 14, MAX_STORED).unwrap();
+        let (future, _) = store(dir.path(), empty(), t + 30 * day, MAX_STORED).unwrap();
         assert_eq!(purge(dir.path(), t, 14), 0);
         assert_eq!(
             read(dir.path(), &future).unwrap().received,
