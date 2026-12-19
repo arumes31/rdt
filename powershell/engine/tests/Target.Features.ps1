@@ -415,8 +415,10 @@ $twoDiskInventory = @(
     [pscustomobject]@{ Index = 0; Bus = 'NVMe'; Letters = @(); Model = 'OS SSD'; Size = 100GB; Identity = 'disk-0'; Volumes = @() }
     [pscustomobject]@{ Index = 1; Bus = 'SATA'; Letters = @(); Model = 'Data HDD'; Size = 200GB; Identity = 'disk-1'; Volumes = @() }
 )
-foreach ($order in @(@('Data', 'OS'), @('OS', 'Data'))) {
-    $run = & $mod { param($inventory, [string]$xml)
+$twoDiskSteps.OS1 = $twoDiskSteps.OS.Replace('property="DiskIndex">0<', 'property="DiskIndex">1<')
+$twoDiskSteps.Data0 = $twoDiskSteps.Data.Replace('property="DiskIndex">1<', 'property="DiskIndex">0<')
+$runTwoDisks = { param([string[]]$Order, [hashtable]$Initial)
+    & $mod { param($inventory, [string]$xml, $initial)
         $erased = [Collections.Generic.List[string]]::new()
         function Get-RdtDiskFacts { $inventory }
         function Get-RdtFirmwareMode { 'TRUE' }
@@ -429,11 +431,14 @@ foreach ($order in @(@('Data', 'OS'), @('OS', 'Data'))) {
         function diskpart.exe { throw 'The destructive action was reached.' }
         if (Get-Command diskpart.exe | Where-Object CommandType -NE Function) { throw 'diskpart.exe is not faked: stopping before a real launch.' }
         [xml]$doc = "<sequence name=`"Two disks`">$xml</sequence>"
-        $vars = New-RdtVariableTable -Initial @{ OSDTargetDiskIndex = '0'; OSDTargetDiskIdentity = 'disk-0' }
+        $vars = New-RdtVariableTable -Initial $initial
         $context = @{ Variables = $vars; Completed = [Collections.Generic.HashSet[string]]::new(); LogPath = ''; Simulate = $false
             Phase = 'WinPE'; TaskSequence = ''; StatePath = ''; Stop = $false }
         $i = 0
-        foreach ($step in $doc.DocumentElement.SelectNodes('step')) { $i++; Invoke-RdtStep -Step $step -Key "$i" -Context $context 6>$null }
+        $failure = try {
+            foreach ($step in $doc.DocumentElement.SelectNodes('step')) { $i++; Invoke-RdtStep -Step $step -Key "$i" -Context $context 6>$null }
+            ''
+        } catch { $_.Exception.Message }
         $verified = try {
             function Get-RdtVolumeDiskIndex { param($Drive) if ($Drive -in 'C:', 'W:') { 0 } else { 1 } }
             function Test-RdtCleanDriveTarget { '' }
@@ -441,14 +446,24 @@ foreach ($order in @(@('Data', 'OS'), @('OS', 'Data'))) {
             Assert-RdtImageTarget -Variables $vars -Plan @{ Destination = $vars['OSDisk']; BootDrive = $vars['BootPartitionDrive'] }
             'ok'
         } catch { $_.Exception.Message }
-        [pscustomobject]@{ Erased = $erased -join ','; Stopped = $context.Stop; Vars = $vars; Verified = $verified }
-    } $twoDiskInventory (($order | ForEach-Object { $twoDiskSteps[$_] }) -join '')
+        [pscustomobject]@{ Erased = $erased -join ','; Stopped = $context.Stop; Failure = $failure; Vars = $vars; Verified = $verified }
+    } $twoDiskInventory (($Order | ForEach-Object { $twoDiskSteps[$_] }) -join '') $Initial
+}
+$wizardDisk = @{ OSDTargetDiskIndex = '0'; OSDTargetDiskIdentity = 'disk-0' }
+foreach ($order in @(@('Data', 'OS'), @('OS', 'Data'))) {
+    $run = & $runTwoDisks $order $wizardDisk
     $label = $order -join ' then '
     $expected = (@($order | ForEach-Object { if ($_ -eq 'OS') { 'SELECT DISK 0' } else { 'SELECT DISK 1' } })) -join ','
     Assert-Equal $expected $run.Erased "$label`: each step partitions its own disk, the data disk once"
-    Assert-True (-not $run.Stopped) "$label`: both partition steps succeed with the wizard's disk identity"
+    Assert-True (-not $run.Stopped -and -not $run.Failure) "$label`: both partition steps succeed with the wizard's disk identity"
     Assert-Equal '0' $run.Vars['OSDTargetDiskIndex'] "$label`: the partition steps keep the technician's disk choice"
     Assert-Equal '0' $run.Vars['RdtOSDiskIndex'] "$label`: only the step that creates Windows records the OS disk"
     Assert-Equal 'W:' $run.Vars['BootPartitionDrive'] "$label`: a data step keeps the EFI drive of the OS step"
     Assert-Equal 'ok' $run.Verified "$label`: the image target check uses the OS disk, not the last partitioned disk"
 }
+$osOnOne = & $runTwoDisks @('OS1') $wizardDisk
+Assert-Equal 'SELECT DISK 0' $osOnOne.Erased "the step that creates Windows keeps the wizard's disk over its own OSDDiskIndex=1"
+Assert-Equal 'ok' $osOnOne.Verified 'Windows is verified on the disk the wizard previewed'
+$dataOnZero = & $runTwoDisks @('Data0', 'OS') @{ OSDTargetDiskIndex = '1'; OSDTargetDiskIdentity = 'disk-1' }
+Assert-Equal 'SELECT DISK 1' $dataOnZero.Erased 'a data step with OSDDiskIndex=0 cannot reach disk 0 and never erases the OS disk twice'
+Assert-Contains $dataOnZero.Failure 'already partitioned' 'the second erase of the same disk stops the deployment'

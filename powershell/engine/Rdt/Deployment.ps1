@@ -511,7 +511,9 @@ function Start-RdtDeployment {
     $runSequence = $TaskSequencePath
     if (-not $Simulate) {
         # Run (and later resume) the sequence as it was at the start: a save on the share must not stop this deployment.
-        $runSequence = Join-Path (Split-Path -Parent $LogPath) 'RDT-TS.xml'
+        # Named after the source: a rerun with another sequence must not resume this one's state.
+        $sourceKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($TaskSequencePath.ToUpperInvariant())))
+        $runSequence = Join-Path (Split-Path -Parent $LogPath) "RDT-TS-$($sourceKey.Substring(0, 16)).xml"
         Copy-Item -LiteralPath $TaskSequencePath -Destination $runSequence -Force
     }
     $result = Invoke-RdtTaskSequence -Path $runSequence -Variables $vars `
