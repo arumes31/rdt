@@ -200,7 +200,7 @@ pub fn render(summary: &Value, log: &str, days: u64) -> String {
     let _ = write!(
         html,
         "</pre></section><footer>The RDT server deletes this summary and log {days} days after the deployment. \
-         Nothing of it is saved on this computer.</footer></main></body></html>"
+         Local logs on this computer follow the deployment's cleanup settings.</footer></main></body></html>"
     );
     html
 }

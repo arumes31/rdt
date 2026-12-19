@@ -71,6 +71,13 @@ try {
         Assert-True ($posted.summary.ComputerName -eq 'PC-7' -and $posted.log.Contains('[INFO] go')) 'the upload carries the summary and the log'
         Assert-Equal ('https://rdt.example/finish/0123456789abcdef0123456789abcdef?k=' + ('b' * 64)) $calls[1].Opened 'the page opens from the EventService host'
         & $finishModule { $script:finishCalls.Clear() }
+        $bigLog = Join-Path $finishDir 'big.log'
+        Write-TestFile $bigLog ("2026-12-18 09:00:00 [WARN] early`n" + ('x' * 2MB) + "`n2026-12-18 09:00:01 [INFO] go")
+        $context.LogPath = $bigLog
+        $posted = (& $finishModule $send $context $reply)[0].Body | ConvertFrom-Json
+        Assert-True ($posted.summary.Warnings -eq 1 -and $posted.log.Length -eq 2MB -and -not $posted.log.Contains('early')) 'warnings are counted on the whole log, only its tail is sent'
+        $context.LogPath = $log
+        & $finishModule { $script:finishCalls.Clear() }
         $calls = & $finishModule $send $context 'https://evil.example/x'
         Assert-Equal 1 @($calls).Count 'a reply that is no finish page address opens nothing'
         Assert-Contains (Get-Content -LiteralPath $log -Raw) '[WARN] finish summary: the server sent no finish page address' 'a failed summary is a warning'
@@ -92,10 +99,32 @@ try {
     Assert-True ($run.Variables['RdtStarted'] -match '^\d{4}-\d\d-\d\d \d\d:\d\d:\d\dZ$') 'a deployment records its start time'
     Assert-True ($run.Variables['RdtStepSeconds'] -match '^1=\d+$') 'a deployment records each step''s duration'
 
+    # Without a path or RDT_PROGRESS no progress file is written, but the summary still sees finished steps.
+    $savedProgress = $env:RDT_PROGRESS; $env:RDT_PROGRESS = $null
+    try {
+        $noFile = @{ Completed = [Collections.Generic.HashSet[string]]::new(); Variables = @{}; TaskSequence = $sequence; LogPath = '' }
+        & $finishModule { param($c) Write-RdtProgress -Context $c -Key '1' -Status done } $noFile
+        Assert-Equal 'done' $noFile.ProgressSteps[0].Status 'a finished step is done in the summary without a progress file'
+    } finally { $env:RDT_PROGRESS = $savedProgress }
+
     # WinPE's log moves to the target only from WinPE's RAM disk.
     $target = Join-Path $finishDir 'target'
-    & $finishModule { param($t) Copy-RdtPhaseLog -Variables @{ LOGPATH = 'C:\Nowhere' } -TargetRoot $t } $target
+    & $finishModule { param($t) Copy-RdtPhaseLog -LogPath 'C:\Nowhere\RDT.log' -TargetRoot $t } $target
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $target 'MININT'))) 'a log outside X: stays where it is'
+    if (-not (Get-PSDrive -Name X -ErrorAction SilentlyContinue)) {
+        # X: stands in for the RAM disk: a log with its own name (-LogPath) still reaches the target at the handoff.
+        $ramDisk = Join-Path $finishDir 'ramdisk'
+        Write-TestFile (Join-Path $ramDisk 'custom.log') 'winpe line'
+        & $finishModule { param($disk, $t, $root)
+            function Start-RdtPhaseHandoff { @{} }
+            function Set-RdtRestartPending { }
+            function Get-RdtCurrentPhase { 'WinPE' }
+            $null = New-PSDrive -Name X -PSProvider FileSystem -Root $disk
+            try { $null = Complete-RdtPhase -Result @{ Variables = @{}; Completed = @(); RebootRequired = $true } -Phase WinPE -TaskSequence 'fixture' -DeployRoot $root -TargetRoot $t -LogPath 'X:\custom.log' }
+            finally { Remove-PSDrive -Name X }
+        } $ramDisk $target $finishDir
+        Assert-Contains (Get-Content -LiteralPath (Join-Path $target 'MININT\SMSOSD\OSDLOGS\RDT.log') -Raw) 'winpe line' 'a WinPE log with its own file name is carried to the target'
+    }
 } finally {
     Remove-Item -LiteralPath $finishDir -Recurse -Force -ErrorAction SilentlyContinue
 }

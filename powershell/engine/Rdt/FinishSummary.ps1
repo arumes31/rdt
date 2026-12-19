@@ -1,5 +1,5 @@
 # Deployment finish summary: sent with the log to the RDT server at the end of a deployment and shown from there.
-# Nothing of it is saved on the PC. Part of the Rdt module: dot-sourced by Rdt.psm1.
+# The summary is not saved on the PC; its log follows the deployment's log cleanup. Part of the Rdt module: dot-sourced by Rdt.psm1.
 
 $script:RdtFinishTask = 'RDT Finish'
 
@@ -161,7 +161,6 @@ function Send-RdtFinishSummary {
         $service = Get-RdtEventService -Variables $v -LogPath $Context.LogPath
         if (-not $service) { return }
         $log = if ($Context.LogPath -and (Test-Path -LiteralPath $Context.LogPath)) { [string](Get-Content -LiteralPath $Context.LogPath -Raw) } else { '' }
-        if ($log.Length -gt 2MB) { $log = $log.Substring($log.Length - 2MB) }
         $root = Get-RdtVariable $v 'DEPLOYROOT'
         $os = if ($root) { Get-RdtCatalogName -Path (Join-Path $root 'Control\OperatingSystems.xml') -Guid (Get-RdtVariable $v 'OSGUID') }
         if (-not $os -and (Get-RdtCurrentPhase) -eq 'FullOS') { $os = [string](Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).Caption }
@@ -170,6 +169,8 @@ function Send-RdtFinishSummary {
         $steps = if ($Context.ContainsKey('ProgressSteps')) { @($Context.ProgressSteps) } else { @() }
         $summary = New-RdtFinishSummary -Variables $v -Steps $steps -Succeeded:$Succeeded -ExitCode $Context.ExitCode -Message $Message `
             -LogText $log -OperatingSystem $os -ProfileName $bundle -Network @(Get-RdtNetworkStatus)
+        # Counted on the whole log above; only its tail is sent.
+        if ($log.Length -gt 2MB) { $log = $log.Substring($log.Length - 2MB) }
         $body = [Text.Encoding]::UTF8.GetBytes((@{ summary = $summary; log = $log } | ConvertTo-Json -Depth 6 -Compress))
         $reply = Invoke-RestMethod -Method Post -Uri "$service/events/summary" -Headers @{ Authorization = "Bearer $token" } `
             -ContentType 'application/json; charset=utf-8' -Body $body -MaximumRedirection 0 -TimeoutSec 30 -ErrorAction Stop
@@ -183,15 +184,13 @@ function Send-RdtFinishSummary {
 
 function Copy-RdtPhaseLog {
     <# Appends WinPE's log (on its RAM disk, gone at the restart) to the target's log, which the next phase continues. #>
-    param([Parameter(Mandatory)]$Variables, [Parameter(Mandatory)][string]$TargetRoot)
-    $dir = Get-RdtVariable $Variables 'LOGPATH'
-    $source = if ($dir) { Join-Path $dir 'RDT.log' } else { '' }
-    if (-not $source -or $source -notmatch '^X:' -or -not (Test-Path -LiteralPath $source -PathType Leaf)) { return }
+    param([string]$LogPath, [Parameter(Mandatory)][string]$TargetRoot)
+    if (-not $LogPath -or $LogPath -notmatch '^X:' -or -not (Test-Path -LiteralPath $LogPath -PathType Leaf)) { return }
     $target = "$($TargetRoot.TrimEnd('\'))\MININT\SMSOSD\OSDLOGS\RDT.log"
     try {
         New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
-        Add-Content -LiteralPath $target -Value (Get-Content -LiteralPath $source -Raw) -Encoding utf8 -NoNewline -ErrorAction Stop
+        Add-Content -LiteralPath $target -Value (Get-Content -LiteralPath $LogPath -Raw) -Encoding utf8 -NoNewline -ErrorAction Stop
     } catch {
-        Write-RdtLog -Message "cannot carry the WinPE log to ${target}: $($_.Exception.Message)" -Level WARN -Path $source
+        Write-RdtLog -Message "cannot carry the WinPE log to ${target}: $($_.Exception.Message)" -Level WARN -Path $LogPath
     }
 }

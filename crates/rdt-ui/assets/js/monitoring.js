@@ -134,14 +134,16 @@ async function viewMonitoring() {
     try {
       data = await api('/api/monitoring', {signal: AbortSignal.timeout(15000)});
       if (!active()) return;
-      // A summary arrives just after its deployment ends: list them again then, and every
-      // fifth poll while a deployment that ended in the last two minutes has none yet.
+      // A summary arrives just after its deployment ends: list them again then, every fifth poll
+      // while a deployment that ended in the last two minutes has none yet, and every twentieth
+      // poll anyway (a summary can arrive while its last progress report was lost).
       const ended = data.filter(d => d.status !== 'Running').length;
       const waiting = data.some(d => d.authenticated && d.status !== 'Running' && Date.now() / 1000 - d.lastSeen < 120 &&
         !finishSummaries.some(f => 'verified:' + f.uniqueId === d.id));
-      if (ended !== finished || (waiting && ++polls % 5 === 0)) {
-        finishSummaries = await api('/api/finish', {signal: AbortSignal.timeout(15000)});
+      if (ended !== finished || ++polls % (waiting ? 5 : 20) === 0) {
+        const summaries = await api('/api/finish', {signal: AbortSignal.timeout(15000)});
         if (!active()) return;
+        finishSummaries = summaries;
         finished = ended;
         $('#finish-list').innerHTML = finishTable();
       }

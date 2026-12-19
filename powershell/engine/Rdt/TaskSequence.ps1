@@ -471,7 +471,6 @@ function Write-RdtProgress {
             $Context.Variables['RDTSkippedSteps'] = @($skipped | Where-Object { $_ -ne $Key }) -join ' '
         }
         Update-RdtFinishRecord -Context $Context -Key $Key -Status $Status -Items $Items
-        if (-not $Context.ProgressPath) { return }
         $current = -1
         for ($i = 0; $i -lt $Context.ProgressSteps.Count; $i++) {
             $s = $Context.ProgressSteps[$i]
@@ -489,6 +488,8 @@ function Write-RdtProgress {
         }
         $active = [int]($Context.ProgressBase + $Context.ProgressClock.Elapsed.TotalSeconds)
         $v['RdtActiveSeconds'] = [string]$active
+        # The finish summary reads the steps above; only the file needs a path.
+        if (-not $Context.ProgressPath) { return }
         $data = [ordered]@{
             TaskSequence = if ($v['TaskSequenceName']) { $v['TaskSequenceName'] } else { $Context.ProgressName }
             ComputerName = Get-RdtVariable $v 'OSDComputerName' $env:COMPUTERNAME

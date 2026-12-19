@@ -531,7 +531,7 @@ function Start-RdtDeployment {
         [void](Invoke-RdtHook -Name PostApply -Phase After -Variables $result.Variables -ScriptRoot $postRoot)
     }
     $handoff = Complete-RdtPhase -Result $result -Phase $Phase -TaskSequence $TaskSequencePath `
-        -DeployRoot $deployRoot -TargetRoot $TargetRoot -Simulate:$Simulate
+        -DeployRoot $deployRoot -TargetRoot $TargetRoot -LogPath $LogPath -Simulate:$Simulate
 
     [pscustomobject]@{
         ExitCode         = $result.ExitCode
@@ -566,6 +566,7 @@ function Complete-RdtPhase {
         [string]$TaskSequence,
         [string]$DeployRoot,
         [string]$TargetRoot,
+        [string]$LogPath,
         [switch]$Simulate
     )
 
@@ -601,7 +602,7 @@ function Complete-RdtPhase {
         }
     }
     # WinPE's log lives on its RAM disk: the next phase appends to it on the target, so the finish summary has it all.
-    if ($Phase -eq 'WinPE' -and -not $Simulate) { Copy-RdtPhaseLog -Variables $vars -TargetRoot $TargetRoot }
+    if ($Phase -eq 'WinPE' -and -not $Simulate) { Copy-RdtPhaseLog -LogPath $LogPath -TargetRoot $TargetRoot }
     $handoff = Start-RdtPhaseHandoff -TargetRoot $TargetRoot -TaskSequence $TaskSequence `
         -DeployRoot $DeployRoot -EngineRoot $engineRoot -Phase $Phase -NextPhase $nextPhase `
         -Variables $vars -Completed $Result.Completed -Simulate:$Simulate
@@ -815,7 +816,7 @@ function Resume-RdtDeployment {
     $result = Invoke-RdtTaskSequence -Path $state.TaskSequence -Variables @{} -LogPath $LogPath `
         -StatePath $StatePath -Phase $resolvedPhase -Overrides $overrides -Simulate:$Simulate -SimulateReboots:$Simulate -ResumeState $state
     $handoff = Complete-RdtPhase -Result $result -Phase $resolvedPhase -TaskSequence $state.TaskSequence `
-        -DeployRoot $deployRoot -TargetRoot $targetRoot -Simulate:$Simulate
+        -DeployRoot $deployRoot -TargetRoot $targetRoot -LogPath $LogPath -Simulate:$Simulate
     $result | Add-Member -NotePropertyName Handoff -NotePropertyValue $handoff -Force
     $result | Add-Member -NotePropertyName LogPath -NotePropertyValue $LogPath -Force
     return $result

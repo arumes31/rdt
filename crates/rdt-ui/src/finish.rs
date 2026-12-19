@@ -351,7 +351,8 @@ mod tests {
         );
         assert!(html.contains("&lt;/pre&gt;&lt;script&gt;bad()") && html.contains("1:15"));
 
-        let wrong = format!("{}0", &url[..url.len() - 1]);
+        let last = if url.ends_with('0') { '1' } else { '0' };
+        let wrong = format!("{}{last}", &url[..url.len() - 1]);
         for path in [
             wrong.as_str(),
             &url[..url.find('?').unwrap()],
