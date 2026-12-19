@@ -75,7 +75,8 @@ function Expand-RdtVariables {
     #>
     param(
         [AllowNull()][AllowEmptyString()][string]$Text,
-        $Variables
+        $Variables,
+        [int]$Passes = 10
     )
 
     if ([string]::IsNullOrEmpty($Text) -or $null -eq $Variables) {
@@ -83,7 +84,7 @@ function Expand-RdtVariables {
     }
 
     $current = $Text
-    for ($pass = 0; $pass -lt 10; $pass++) {
+    for ($pass = 0; $pass -lt $Passes; $pass++) {
         $next = [regex]::Replace($current, '%([^%]+)%', {
             param($match)
             $name = $match.Groups[1].Value

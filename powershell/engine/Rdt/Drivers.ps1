@@ -136,6 +136,24 @@ function Get-RdtVendorUpdateResult {
     'fail'
 }
 
+function Get-RdtVendorInstaller {
+    param($Variables, [string]$Make)
+
+    $root = Get-RdtVariable $Variables 'DeployRoot'
+    $path = Get-RdtVariable $Variables 'VendorUpdateInstaller'
+    if ($path) {
+        if (-not [IO.Path]::IsPathFullyQualified($path) -and $root) { $path = Join-Path $root $path }
+    } elseif ($root) {
+        $path = Join-Path $root "Tools\VendorUpdate\$Make\installer.msi"
+    }
+    if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
+    $arguments = Get-RdtVariable $Variables 'VendorUpdateInstallerArguments'
+    switch ([IO.Path]::GetExtension($path)) {
+        '.msi' { return @{ Path = $path; Program = 'msiexec.exe'; Arguments = "/i `"$path`" /qn /norestart $arguments" } }
+        '.exe' { return @{ Path = $path; Program = $path; Arguments = $arguments } }
+    }
+}
+
 function Invoke-RdtVendorUpdate {
     <# Runs the vendor update tool; tool errors only WARN unless VendorUpdateRequired=YES. #>
     param([hashtable]$Context)
@@ -148,9 +166,32 @@ function Invoke-RdtVendorUpdate {
     $failCode = if ((Get-RdtVariable $vars 'VendorUpdateRequired') -ieq 'YES') { 1 } else { 0 }
     $level = if ($failCode) { 'ERROR' } else { 'WARN' }
     $exe = $plan.Paths | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+    $localInstaller = if (-not $exe) { Get-RdtVendorInstaller -Variables $vars -Make $plan.Make }
     if ($Context.Simulate) {
-        Write-RdtLog -Message "vendor update: simulate $($plan.Tool): $(if ($exe) { $exe } else { "winget install $($plan.WingetId), then $($plan.Paths[0])" }) $($plan.Arguments -join ' ')" -Path $Context.LogPath
+        $source = if ($exe) { $exe } elseif ($localInstaller) { "install $($localInstaller.Path), then $($plan.Paths[0])" }
+            else { "winget install $($plan.WingetId), then $($plan.Paths[0])" }
+        Write-RdtLog -Message "vendor update: simulate $($plan.Tool): $source $($plan.Arguments -join ' ')" -Path $Context.LogPath
         return 0
+    }
+    if ($localInstaller) {
+        Write-RdtLog -Message "vendor update: installing $($plan.Tool) from $($localInstaller.Path)" -Path $Context.LogPath
+        try {
+            $params = @{ FilePath = $localInstaller.Program; Wait = $true; PassThru = $true; ErrorAction = 'Stop' }
+            if ($localInstaller.Arguments) { $params.ArgumentList = $localInstaller.Arguments }
+            $install = Start-Process @params
+            if ($install.ExitCode -in 3010, 1641) {
+                $vars['SMSTSRebootRequested'] = 'true'
+                if (-not (Test-RdtYes $vars 'VendorInstallerRetried')) {
+                    $vars['VendorInstallerRetried'] = 'YES'
+                    $vars['SMSTSRetryRequested'] = 'true'
+                    return 0
+                }
+                Write-RdtLog -Message "vendor update: local installer still requests a restart; retaining the restart without another retry" -Level WARN -Path $Context.LogPath
+            } elseif ($install.ExitCode -ne 0) {
+                Write-RdtLog -Message "vendor update: local installer exited $($install.ExitCode)" -Level WARN -Path $Context.LogPath
+            }
+        } catch { Write-RdtLog -Message "vendor update: local installer failed: $($_.Exception.Message)" -Level WARN -Path $Context.LogPath }
+        $exe = $plan.Paths | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
     }
     if (-not $exe) {
         $winget = Resolve-RdtWingetPath

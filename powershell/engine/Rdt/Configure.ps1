@@ -437,8 +437,11 @@ function Invoke-RdtConfigure {
 
     if (-not $Context.Simulate) {
         $utf8 = [System.Text.UTF8Encoding]::new($false)
-        if ($xmlPath -and $plan.XmlChanged -and $null -ne $plan.Xml) {
-            [System.IO.File]::WriteAllText($xmlPath, $plan.Xml, $utf8)
+        if ($xmlPath -and $null -ne $plan.Xml) {
+            $answer = Set-RdtTemporaryAccountMarker -Xml $plan.Xml -Variables $variables
+            if ($plan.XmlChanged -or $answer -cne $plan.Xml) {
+                [System.IO.File]::WriteAllText($xmlPath, $answer, $utf8)
+            }
             Write-RdtLog -Message "configure: updated $xmlPath" -Path $Context.LogPath
         }
         if ($iniPath -and $null -ne $plan.UnattendText) {

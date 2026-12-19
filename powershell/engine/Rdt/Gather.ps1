@@ -8,6 +8,34 @@ function ConvertTo-RdtIsUefi {
     return 'False'
 }
 
+function Get-RdtFirmwareMode {
+    if (-not $IsWindows) { return '' }
+    if ($env:firmware_type -in @('UEFI', 'Legacy', 'BIOS')) {
+        return ConvertTo-RdtIsUefi -FirmwareType $env:firmware_type
+    }
+    $read = { Get-ItemPropertyValue -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name PEFirmwareType -ErrorAction SilentlyContinue }
+    $peFirmware = & $read
+    if ($peFirmware -notin @(1, 2) -and $env:SystemDrive -eq 'X:' -and (Get-Command wpeutil.exe -ErrorAction SilentlyContinue)) {
+        & wpeutil.exe UpdateBootInfo | Out-Null
+        $peFirmware = & $read
+    }
+    if ($peFirmware -in @(1, 2)) { return ConvertTo-RdtIsUefi -PEFirmwareType $peFirmware }
+    return ''
+}
+
+function Get-RdtTargetArchitecture {
+    if ($IsWindows) {
+        try {
+            $cpu = Get-CimInstance -ClassName Win32_Processor -ErrorAction Stop | Select-Object -First 1
+            if ($cpu) {
+                $architecture = ConvertTo-RdtArchitecture ([string]$cpu.Architecture)
+                if ($architecture) { return $architecture }
+            }
+        } catch { Write-Verbose "gather: processor architecture unavailable from CIM: $_" }
+    }
+    return ConvertTo-RdtArchitecture ([string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture)
+}
+
 function Get-RdtGatherData {
     param(
         [switch]$SkipCim,
@@ -18,10 +46,8 @@ function Get-RdtGatherData {
 
     # ZTIGather IsUEFI drives GPT vs MBR partitioning and the BCD layout.
     if ($IsWindows) {
-        $peFirmware = try {
-            Get-ItemPropertyValue -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Control' -Name PEFirmwareType -ErrorAction Stop
-        } catch { $null }
-        $data['IsUEFI'] = ConvertTo-RdtIsUefi -FirmwareType $env:firmware_type -PEFirmwareType $peFirmware
+        $firmware = Get-RdtFirmwareMode
+        if ($firmware) { $data['IsUEFI'] = $firmware }
     }
 
     if (-not $SkipCim -and $IsWindows) {
@@ -59,10 +85,14 @@ function Get-RdtGatherData {
         try {
             $net = Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration `
                 -Filter 'IPEnabled = True' -ErrorAction Stop
-            foreach ($adapter in @($net)) {
-                if (-not $data.Contains('MacAddress') -and $adapter.MACAddress) {
-                    $data['MacAddress'] = ([string]$adapter.MACAddress).Replace(':', '')
+            $macs = @($net | ForEach-Object { ConvertTo-RdtMacAddress $_.MACAddress } | Where-Object { $_ } | Select-Object -Unique)
+            if ($macs.Count) {
+                $data['MacAddress'] = $macs[0]
+                for ($i = 0; $i -lt $macs.Count; $i++) {
+                    $data[('MacAddress{0:000}' -f ($i + 1))] = $macs[$i]
                 }
+            }
+            foreach ($adapter in @($net)) {
                 if (-not $data.Contains('IPAddress')) {
                     $v4 = @($adapter.IPAddress | Where-Object { $_ -match '^\d{1,3}(\.\d{1,3}){3}$' })
                     if ($v4.Count -gt 0) { $data['IPAddress'] = [string]$v4[0] }
@@ -81,12 +111,7 @@ function Get-RdtGatherData {
         # ZTIGather reports OSVersion=WinPE inside PE.
         $data['OSVersion'] = if ((Get-RdtCurrentPhase) -eq 'WinPE') { 'WinPE' } else { [Environment]::OSVersion.Version.ToString() }
     }
-    $arch = [string]$env:PROCESSOR_ARCHITECTURE
-    $data['Architecture'] = switch ($arch) {
-        'AMD64' { 'x64' }
-        'ARM64' { 'arm64' }
-        default { 'x86' }
-    }
+    $data['Architecture'] = if ($SkipCim) { ConvertTo-RdtArchitecture ([string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture) } else { Get-RdtTargetArchitecture }
 
     $vars = New-RdtVariableTable -Initial $data
     if ($null -ne $Overrides) {
@@ -95,6 +120,13 @@ function Get-RdtGatherData {
         }
     }
     return $vars
+}
+
+function ConvertTo-RdtMacAddress {
+    param([string]$Address)
+    $normal = ($Address.Trim() -replace '[:.\-]', '').ToUpperInvariant()
+    if ($normal -match '^[0-9A-F]{12}$' -and $normal -notin @('000000000000', 'FFFFFFFFFFFF')) { return $normal }
+    return ''
 }
 
 function Invoke-RdtGatherStep {

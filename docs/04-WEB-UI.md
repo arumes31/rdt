@@ -5,18 +5,18 @@ Set `RDT_TOKEN` before using a non-loopback bind. In the browser enter the token
 at the prompt. Clear site data to remove the saved token from this browser.
 
 The API returns JSON. Send `Authorization: Bearer <token>` for all API calls
-when authentication is enabled. Use a single writer per share and keep backups.
-The event receiver accepts unauthenticated progress messages from deployment
-clients. Restrict its network access and treat reported status as untrusted.
-
-
-
-The UI is built on a REST API. All endpoints require bearer token authentication when `RDT_TOKEN` is set.
+when authentication is enabled. See [share locking and recovery](share.md).
+The two client event routes outside `/api` have their own authentication rules.
 
 ## State
 - `GET /api/state` - Get dashboard statistics and share info
 
 ## Task Sequences
+
+The guided editor stores `minimumTpmVersion` as `MinimumTpmVersion` in the global variable list.
+Choose 1.2, 2.0 or the default from the deployment rules. Use **Edit conditions** in the XML panel
+to select a step or group and nest AND / OR groups. **Apply to XML** updates the draft.
+Review it and use **Save XML**. Custom conditions may move the sequence into XML editing mode.
 - `GET /api/task-sequences` - List all task sequences
 - `GET /api/task-sequences/{id}` - Get task sequence details
 - `PUT /api/task-sequences/{id}/xml` - Replace the sequence XML
@@ -30,6 +30,11 @@ The UI is built on a REST API. All endpoints require bearer token authentication
 - `DELETE /api/applications/{guid}` - Delete application
 
 ## Operating Systems
+
+`GET /api/os-import` lists ISO sources. Post `{"iso":"setup.iso","folder":"Lab","jobId":"<uuid>"}`
+to the same route to copy the image. While copying, **Cancel import** sends
+`DELETE /api/os-import/{jobId}`. The worker stops 7-Zip and discards the temporary directory.
+A completed folder can be opened again to register additional editions.
 - `GET /api/operating-systems` - List all OS images
 - `POST /api/operating-systems` - Add new OS
 - `DELETE /api/operating-systems/{guid}` - Remove OS
@@ -49,6 +54,18 @@ The UI is built on a REST API. All endpoints require bearer token authentication
 - `PUT /api/settings/{file}` - Update settings file
 
 ## Monitoring and catalog refresh
+
+Set `RDT_EVENT_TOKEN` on the server to a dedicated random reporting token. On the client, set
+`EventService=https://deploy.example.org` and `EventToken` to the matching secret in protected
+deployment rules. The client refuses to send its token over HTTP outside loopback. Use a TLS proxy for remote access. The client sends JSON to `POST /events`
+with a bearer token. A failed authenticated request never falls back to the legacy route.
+The token only grants reporting access. Protect the plaintext rules and any media carrying them.
+
+Legacy clients use `GET /MDTMonitorEvent/PostEvent`. They appear as unverified, separately
+from authenticated reports with the same ID. Set `RDT_LEGACY_EVENTS=0` to disable this route.
+Filters and sort order persist during refresh. Contact becomes overdue after ten minutes
+by default, or twice the selected timeout after a restart announcement (41016).
+A failed refresh keeps the last result and retries after 6, 12, 24 and then 48 seconds.
 
 - `GET /api/monitoring` lists recent reports in memory. Restarting clears them.
 - `POST /api/winget/refresh` downloads the public catalog with a 300-second timeout.

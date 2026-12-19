@@ -42,6 +42,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("core.js", include_str!("../assets/js/core.js")),
     ("dashboard.js", include_str!("../assets/js/dashboard.js")),
     ("sequences.js", include_str!("../assets/js/sequences.js")),
+    ("conditions.js", include_str!("../assets/js/conditions.js")),
     ("applications.js", include_str!("../assets/js/applications.js")),
     ("machines.js", include_str!("../assets/js/machines.js")),
     ("catalog.js", include_str!("../assets/js/catalog.js")),
@@ -56,6 +57,9 @@ pub struct AppState {
     pub share: Arc<Share>,
     pub monitor: Arc<monitor::Monitor>,
     token: Option<String>,
+    event_token: Option<String>,
+    legacy_events: bool,
+    imports: osimport::Imports,
     read_only: bool,
     /// Serializes every load-edit-save of the share's control files.
     write_lock: Arc<tokio::sync::Mutex<()>>,
@@ -70,6 +74,9 @@ impl AppState {
             share: Arc::new(share),
             monitor: Arc::new(monitor::Monitor::default()),
             token,
+            event_token: None,
+            legacy_events: true,
+            imports: osimport::Imports::default(),
             read_only,
             write_lock: Arc::default(),
             refresh_lock: Arc::default(),
@@ -80,7 +87,13 @@ impl AppState {
         let read_only = std::env::var("RDT_READ_ONLY")
             .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
             .unwrap_or(false);
-        AppState::new(share, std::env::var("RDT_TOKEN").ok(), read_only)
+        let mut state = AppState::new(share, std::env::var("RDT_TOKEN").ok(), read_only);
+        state.event_token = std::env::var("RDT_EVENT_TOKEN")
+            .ok()
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        state.legacy_events = std::env::var("RDT_LEGACY_EVENTS").map_or(true, |v| v.trim() != "0");
+        state
     }
 
     fn check_writable(&self) -> Result<(), ApiError> {
@@ -94,9 +107,40 @@ impl AppState {
     }
 
     /// Hold across load-edit-save, including any blocking worker doing the write.
-    async fn writable(&self) -> Result<tokio::sync::OwnedMutexGuard<()>, ApiError> {
+    async fn writable(&self) -> Result<(tokio::sync::OwnedMutexGuard<()>, rdt_share::mutation::ShareLock), ApiError> {
+        self.writable_within(rdt_share::mutation::BUSY_TIMEOUT).await
+    }
+
+    /// One budget covers the wait behind earlier API writes and the wait for the share lock.
+    async fn writable_within(
+        &self,
+        budget: std::time::Duration,
+    ) -> Result<(tokio::sync::OwnedMutexGuard<()>, rdt_share::mutation::ShareLock), ApiError> {
         self.check_writable()?;
-        Ok(self.write_lock.clone().lock_owned().await)
+        let deadline = tokio::time::Instant::now() + budget;
+        let local = tokio::time::timeout_at(deadline, self.write_lock.clone().lock_owned())
+            .await
+            .map_err(|_| {
+                ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "share busy: another write is in progress",
+                )
+            })?;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let share = self.share.clone();
+        tokio::task::spawn_blocking(move || {
+            use rdt_share::mutation::ShareLock;
+            let shared = ShareLock::acquire_within(share.root(), remaining).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::TimedOut {
+                    ApiError::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
+                } else {
+                    share::Error::from(error).into()
+                }
+            })?;
+            Ok((local, shared))
+        })
+        .await
+        .map_err(|error| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?
     }
 }
 
@@ -160,6 +204,7 @@ pub fn router(state: AppState) -> Router<()> {
             axum::routing::delete(delete_operating_system),
         )
         .route("/os-import", get(os_import_sources).post(os_import))
+        .route("/os-import/{id}", axum::routing::delete(cancel_import))
         .route("/winget", get(winget_info))
         .route("/winget/refresh", axum::routing::post(winget_refresh))
         .route("/winget/search", get(winget_search))
@@ -185,7 +230,8 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/app.css", get(stylesheet))
         .route("/favicon.ico", get(favicon))
         .nest("/api", api)
-        // legacy monitoring protocol: targets cannot send a bearer token.
+        // Event-only credentials never grant editor access.
+        .route("/events", axum::routing::post(verified_monitor_event))
         .route("/MDTMonitorEvent/PostEvent", get(post_monitor_event))
         .fallback(static_fallback)
         .layer(middleware::from_fn(security_headers))
@@ -193,7 +239,32 @@ pub fn router(state: AppState) -> Router<()> {
         .with_state(state)
 }
 
+async fn verified_monitor_event(
+    State(state): State<AppState>,
+    headers: axum::http::HeaderMap,
+    Json(event): Json<monitor::PostEvent>,
+) -> StatusCode {
+    let Some(token) = state.event_token.as_deref() else {
+        return StatusCode::NOT_FOUND;
+    };
+    let provided = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer "));
+    if provided != Some(token) {
+        return StatusCode::UNAUTHORIZED;
+    }
+    if state.monitor.record(&event, true) {
+        StatusCode::NO_CONTENT
+    } else {
+        StatusCode::BAD_REQUEST
+    }
+}
+
 async fn post_monitor_event(State(state): State<AppState>, Query(event): Query<monitor::PostEvent>) -> Response {
+    if !state.legacy_events {
+        return StatusCode::NOT_FOUND.into_response();
+    }
     if state.monitor.post(&event) {
         (StatusCode::OK, "OK").into_response()
     } else {
@@ -513,6 +584,18 @@ async fn create_operating_system(
 struct OsImportInput {
     iso: String,
     folder: String,
+    #[serde(default, rename = "jobId")]
+    job_id: Option<String>,
+}
+
+async fn cancel_import(State(state): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
+    state.check_writable()?;
+    let id = uuid::Uuid::parse_str(&id).map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid import ID"))?;
+    if state.imports.cancel(id) {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::new(StatusCode::NOT_FOUND, "Import is no longer active"))
+    }
 }
 
 async fn os_import_sources(State(state): State<AppState>) -> Json<serde_json::Value> {
@@ -541,7 +624,18 @@ async fn os_import(
     let folder = share::validate_component(&input.folder)?;
     let dest = state.share.root().join(osimport::OS_FOLDER).join(&folder);
     let iso_path = dir.join(&iso.name);
-    let (file, images) = tokio::task::spawn_blocking(move || osimport::import(&iso_path, &dest))
+    let id = input
+        .job_id
+        .as_deref()
+        .map(uuid::Uuid::parse_str)
+        .transpose()
+        .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid import ID"))?
+        .unwrap_or_else(uuid::Uuid::new_v4);
+    let job = state
+        .imports
+        .start(id)
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Import ID already used"))?;
+    let (file, images) = tokio::task::spawn_blocking(move || job.extract(&iso_path, &dest))
         .await
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
@@ -698,6 +792,9 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
             "refusing to listen on {local} without RDT_TOKEN: set a token, or bind 127.0.0.1"
         ));
     }
+    if !state.read_only {
+        state.writable().await.map_err(|error| error.message.clone())?;
+    }
     let address = local.to_string();
     println!("RDT UI: http://{address}/");
     println!("share:  {}", state.share.display_root());
@@ -718,6 +815,54 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn reports_require_a_separate_credential_and_never_merge_with_legacy() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = AppState::new(Share::new(dir.path()).unwrap(), Some("editor".into()), true);
+        state.event_token = Some("reporter".into());
+        let app = router(state.clone());
+        let report = |key: &str, id: &str| {
+            Request::post("/events")
+                .header("Content-Type", "application/json")
+                .header("Authorization", format!("Bearer {key}"))
+                .body(Body::from(
+                    json!({"uniqueID":"X","messageID":id,"stepName":"Apply"}).to_string(),
+                ))
+                .unwrap()
+        };
+        assert_eq!(
+            app.clone().oneshot(report("editor", "41001")).await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            app.clone().oneshot(report("reporter", "41016")).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+        let legacy = || {
+            Request::get("/MDTMonitorEvent/PostEvent?uniqueID=X&messageID=41015")
+                .body(Body::empty())
+                .unwrap()
+        };
+        assert_eq!(app.clone().oneshot(legacy()).await.unwrap().status(), StatusCode::OK);
+        let list = state.monitor.list();
+        assert_eq!(list.len(), 2);
+        let verified = list.iter().find(|r| r.authenticated).unwrap();
+        assert!(verified.reboot_pending);
+        assert_eq!(verified.status, "Running");
+        assert_eq!(
+            app.oneshot(report("reporter", "41001")).await.unwrap().status(),
+            StatusCode::NO_CONTENT
+        );
+        assert!(!state.monitor.list().iter().any(|r| r.reboot_pending));
+        state.legacy_events = false;
+        assert_eq!(
+            router(state).oneshot(legacy()).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+    }
+
+    #[tokio::test]
     async fn refresh_rejects_read_only_and_duplicate_requests_before_downloading() {
         let dir = tempfile::tempdir().unwrap();
         let share = Share::new(dir.path()).unwrap();
@@ -729,5 +874,19 @@ mod tests {
         let err = winget_refresh(State(active.clone())).await.unwrap_err();
         assert_eq!(err.status, StatusCode::CONFLICT);
         assert!(active.write_lock.try_lock().is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_write_queued_behind_another_reports_busy_within_its_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(Share::new(dir.path()).unwrap(), None, false);
+        let _earlier = state.write_lock.clone().lock_owned().await;
+        let queued = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            state.writable_within(std::time::Duration::from_millis(100)),
+        )
+        .await
+        .expect("the local wait counts against the budget");
+        assert!(matches!(queued, Err(error) if error.status == StatusCode::SERVICE_UNAVAILABLE));
     }
 }

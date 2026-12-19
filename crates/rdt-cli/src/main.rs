@@ -47,6 +47,7 @@ use rdt_share::boot::{
     ProcessRunner, Runner, SecureBootCa,
 };
 use rdt_share::settings::Platform;
+use rdt_share::{mutation::ShareLock, progress};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -92,7 +93,18 @@ fn main() -> ExitCode {
         ],
     );
 
-    match pos.as_slice() {
+    let reports_progress = matches!(
+        pos.first().copied(),
+        Some("share" | "media" | "boot" | "drivers" | "pxe")
+    );
+    if reports_progress {
+        if let Err(error) = ctrlc::set_handler(progress::interrupt) {
+            eprintln!("rdt: cannot install Ctrl+C handler: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    let status = match pos.as_slice() {
         ["settings", "resolve", path] => resolve(path),
         ["share", "update", share] => share_update(share, templates.as_deref(), engine.as_deref()),
         ["media", "update", share, media] => media_update(share, media, &profile),
@@ -177,9 +189,16 @@ fn main() -> ExitCode {
             eprintln!("try: rdt --help");
             ExitCode::FAILURE
         }
+    };
+    if reports_progress && progress::interrupted() {
+        eprintln!(
+            "rdt: interrupted. Last completed checkpoint: {}.",
+            progress::last_checkpoint().as_deref().unwrap_or("no changes published")
+        );
+        return ExitCode::from(130);
     }
+    status
 }
-
 /// Value of `--name <value>` in `args`, if present.
 fn flag(args: &[&str], name: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == name).map(|w| w[1].to_string())
@@ -241,6 +260,10 @@ fn share_update(share: &str, templates: Option<&str>, engine: Option<&str>) -> E
         return ExitCode::FAILURE;
     };
     let share = Path::new(share);
+    let _write = match write_lock(share) {
+        Ok(write) => write,
+        Err(status) => return status,
+    };
     let result = match rdt_share::share::update_share(share, Path::new(templates)) {
         Ok(r) => r,
         Err(e) => {
@@ -276,6 +299,13 @@ fn share_update(share: &str, templates: Option<&str>, engine: Option<&str>) -> E
     ExitCode::SUCCESS
 }
 
+fn write_lock(root: &Path) -> Result<ShareLock, ExitCode> {
+    ShareLock::acquire(root).map_err(|error| {
+        eprintln!("rdt: cannot lock deployment share: {error}");
+        ExitCode::FAILURE
+    })
+}
+
 /// Stage boot files into a media content tree so `rdt boot iso` can build a
 /// bootable ISO: the ADK WinPE `Media` tree plus the boot image as
 /// `sources\boot.wim` (what ADK `MakeWinPEMedia` produces).
@@ -293,14 +323,26 @@ fn pxe_serve(
         eprintln!("rdt: pxe serve needs --boot-wim <wim> and --server <this host's IP on the client network>");
         return ExitCode::FAILURE;
     };
+    let media = Path::new(media);
+    let _media_lock = match lock_complete_media(media, true) {
+        Ok(lock) => lock,
+        Err(error) => {
+            eprintln!("rdt: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let root_path = Path::new(root);
-    let staged = rdt_share::pxe::stage_root(&Path::new(media).join("Content"), Path::new(boot_wim), root_path)
+    let staged = rdt_share::pxe::stage_root(&media.join("Content"), Path::new(boot_wim), root_path)
         .and_then(|n| rdt_share::pxe::write_config(root_path, server, interface, ipxe).map(|_| n));
+    drop(_media_lock);
     match staged {
-        Ok(n) => println!(
-            "pxe root staged: {root} ({n} file(s), {} path)",
-            if ipxe { "iPXE" } else { "signed bootmgr" }
-        ),
+        Ok(n) => {
+            progress::checkpoint(root_path);
+            println!(
+                "pxe root staged: {root} ({n} file(s), {} path)",
+                if ipxe { "iPXE" } else { "signed bootmgr" }
+            );
+        }
         Err(e) => {
             eprintln!("rdt: {e}");
             return ExitCode::FAILURE;
@@ -322,6 +364,9 @@ fn pxe_serve(
     if cfg!(windows) {
         eprintln!("rdt: warning: Docker Desktop's VM does not see the clients' DHCP broadcasts; run this on a Linux Docker host on the client network");
     }
+    if progress::interrupted() {
+        return ExitCode::from(130);
+    }
     let built = std::process::Command::new("docker")
         .args(["build", "-t", rdt_share::pxe::IMAGE, "-"])
         .stdin(std::process::Stdio::piped())
@@ -333,32 +378,88 @@ fn pxe_serve(
                 .take()
                 .expect("piped stdin")
                 .write_all(rdt_share::pxe::DOCKERFILE.as_bytes())?;
-            child.wait()
+            wait_or_stop(child, progress::interrupted, || {})
         });
-    if !matches!(built, Ok(s) if s.success()) {
+    if progress::interrupted() {
+        return ExitCode::from(130);
+    }
+    if !matches!(built, Ok(Some(s)) if s.success()) {
         eprintln!("rdt: docker build of {} failed", rdt_share::pxe::IMAGE);
         return ExitCode::FAILURE;
     }
-    match std::process::Command::new("docker").args(&run).status() {
-        Ok(s) if s.success() => ExitCode::SUCCESS,
+    // The id of the container this run created: another run's container may hold the name. The folder is
+    // private: in a shared temp folder another user could plant the id of a container for this run to stop.
+    let cid_dir = match tempfile::Builder::new().prefix("rdt-pxe-").tempdir() {
+        Ok(dir) => dir,
+        Err(error) => {
+            eprintln!("rdt: cannot create a temporary folder: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let cidfile = cid_dir.path().join("container.cid");
+    let served = std::process::Command::new("docker")
+        .args(&run[..1])
+        .arg("--cidfile")
+        .arg(&cidfile)
+        .args(&run[1..])
+        .spawn()
+        .and_then(|child| {
+            wait_or_stop(child, progress::interrupted, || {
+                // Killing the docker client leaves the container running. Once the client is reaped,
+                // a container it never recorded was never started.
+                let Some(id) = std::fs::read_to_string(&cidfile).ok().filter(|id| !id.trim().is_empty()) else {
+                    return;
+                };
+                let id = id.trim();
+                // rm, not stop: a container created but never started keeps the name rdt-pxe, and --rm only removes a
+                // started one. With --rm it may already be gone: Ctrl+C reaches it through the client too.
+                let removed = std::process::Command::new("docker").args(["rm", "-f", id]).output();
+                let gone = |out: &std::process::Output| {
+                    let error = String::from_utf8_lossy(&out.stderr);
+                    error.contains("No such container") || error.contains("already in progress")
+                };
+                if !matches!(&removed, Ok(out) if out.status.success() || gone(out)) {
+                    eprintln!("rdt: PXE container {id} may still be serving DHCP and boot files; remove it with: docker rm -f {id}");
+                }
+            })
+        });
+    let _ = std::fs::remove_file(&cidfile);
+    match served {
+        Ok(Some(s)) if s.success() => ExitCode::SUCCESS,
         _ => ExitCode::FAILURE,
     }
 }
 
-fn media_update(share: &str, media: &str, profile_name: &str) -> ExitCode {
-    let profile = match load_profile(share, profile_name) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("rdt: {e}");
-            return ExitCode::FAILURE;
+/// Wait for `child`; once `cancelled` turns true, kill and reap the child, then run `stop`.
+fn wait_or_stop(
+    mut child: std::process::Child,
+    cancelled: impl Fn() -> bool,
+    stop: impl FnOnce(),
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
         }
-    };
-    match rdt_share::media::update_media(Path::new(share), Path::new(media), &profile) {
+        if cancelled() {
+            let _ = child.kill();
+            child.wait()?;
+            stop();
+            return Ok(None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+fn media_update(share: &str, media: &str, profile_name: &str) -> ExitCode {
+    match rdt_share::media::update_media_profile(Path::new(share), Path::new(media), profile_name) {
         Ok(r) => {
             println!(
-                "media updated: profile '{}', content {} file(s), deploy {} file(s), {} boot image(s)",
-                r.profile, r.content.files, r.deploy.files, r.boot_images
+                "media updated: profile '{}', content {} file(s), deploy {} file(s), {} boot image(s), {} verified and reused file(s)",
+                r.profile, r.content.files, r.deploy.files, r.boot_images, r.reused_files
             );
+            for warning in r.warnings {
+                eprintln!("rdt: {warning}");
+            }
             ExitCode::SUCCESS
         }
         Err(e) => {
@@ -366,6 +467,23 @@ fn media_update(share: &str, media: &str, profile_name: &str) -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `shared` for commands that only read `Content`, so read-only media works and readers run side by side.
+fn lock_complete_media(media: &Path, shared: bool) -> std::io::Result<ShareLock> {
+    if !media.join("Content").is_dir() {
+        return Err(std::io::Error::other(format!(
+            "no media Content tree at {}; run rdt media update first",
+            media.join("Content").display()
+        )));
+    }
+    let lock = if shared {
+        ShareLock::acquire_source(media)?
+    } else {
+        ShareLock::acquire(media)?
+    };
+    rdt_share::media::require_complete(media)?;
+    Ok(lock)
 }
 
 fn ui_serve(share: &str, bind: Option<&str>) -> ExitCode {
@@ -382,13 +500,46 @@ fn ui_serve(share: &str, bind: Option<&str>) -> ExitCode {
     }
 }
 
-fn load_profile(share: &str, name: &str) -> Result<rdt_core::profile::Profile, String> {
-    let path = Path::new(share).join("Control").join("SelectionProfiles.xml");
-    let xml = rdt_share::settings::read_text(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let profiles =
-        rdt_core::profile::Profile::parse_all(&xml).map_err(|e| format!("cannot parse {}: {e}", path.display()))?;
-    profiles
-        .into_iter()
-        .find(|p| p.name.eq_ignore_ascii_case(name))
-        .ok_or_else(|| format!("no selection profile named '{name}' in {}", path.display()))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn long_running() -> std::process::Child {
+        let mut command = if cfg!(windows) {
+            let mut c = std::process::Command::new("ping");
+            c.args(["-n", "60", "127.0.0.1"]);
+            c
+        } else {
+            let mut c = std::process::Command::new("sleep");
+            c.arg("60");
+            c
+        };
+        command.stdout(std::process::Stdio::null()).spawn().unwrap()
+    }
+
+    #[test]
+    fn cancelled_wait_stops_and_reaps_the_child() {
+        let started = std::time::Instant::now();
+        let mut stopped = false;
+        let status = wait_or_stop(long_running(), || true, || stopped = true).unwrap();
+        assert!(status.is_none() && stopped);
+        assert!(started.elapsed() < std::time::Duration::from_secs(30));
+    }
+
+    #[test]
+    fn read_only_commands_share_the_media_lock() {
+        let media = std::env::temp_dir().join(format!("rdt-media-lock-{}", std::process::id()));
+        std::fs::create_dir_all(media.join("Content")).unwrap();
+        let lock_file = || std::fs::File::open(media.join(".rdt-state").join("write.lock")).unwrap();
+        let exclusive = lock_complete_media(&media, false).unwrap();
+        assert!(matches!(
+            lock_file().try_lock_shared(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        drop(exclusive);
+        let shared = lock_complete_media(&media, true).unwrap();
+        lock_file().try_lock_shared().expect("a second reader gets in");
+        drop(shared);
+        let _ = std::fs::remove_dir_all(&media);
+    }
 }

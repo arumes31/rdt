@@ -4,6 +4,11 @@ use super::*;
 
 pub(super) fn drivers_sync(share: &str, os: &str, release: &str, work: Option<&str>) -> ExitCode {
     use rdt_share::drivers::SyncOutcome;
+    let share = Path::new(share);
+    let _write = match write_lock(share) {
+        Ok(write) => write,
+        Err(status) => return status,
+    };
     let work = work
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("rdt-drivers"));
@@ -11,7 +16,7 @@ pub(super) fn drivers_sync(share: &str, os: &str, release: &str, work: Option<&s
         eprintln!("rdt: {}: {e}", work.display());
         return ExitCode::FAILURE;
     }
-    let report = rdt_share::drivers::sync(Path::new(share), &work, os, release, &[], &ProcessRunner);
+    let report = rdt_share::drivers::sync(share, &work, os, release, &[], &ProcessRunner);
     if report.is_empty() {
         println!("no models: add packs with rdt drivers lenovo|dell|hp, or list them in DriverPacks\\Models.txt");
     }
@@ -62,6 +67,11 @@ pub(super) fn drivers_fetch(
         eprintln!("rdt: expected {hint}");
         return ExitCode::FAILURE;
     }
+    let share = Path::new(share);
+    let _write = match write_lock(share) {
+        Ok(write) => write,
+        Err(status) => return status,
+    };
     let work = work
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("rdt-drivers"));
@@ -71,7 +81,7 @@ pub(super) fn drivers_fetch(
     }
     match rdt_share::drivers::fetch(
         vendor,
-        Path::new(share),
+        share,
         &work,
         machine_type,
         os,
@@ -80,6 +90,7 @@ pub(super) fn drivers_fetch(
         &ProcessRunner,
     ) {
         Ok(f) => {
+            progress::checkpoint(&f.dest);
             println!(
                 "driver pack added: {} {} {} ({}) -> {}",
                 f.pack.model,

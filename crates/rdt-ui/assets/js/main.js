@@ -31,6 +31,7 @@ async function deleteCatalogEntry(kind, guid, name, endpoint) {
 
 const actions = {
   'close-modal': () => closeModal(),
+  conditions: () => editConditions(),
   retry: () => render(),
   'app-new': () => appForm(null),
   'profile-new': () => profileForm(null),

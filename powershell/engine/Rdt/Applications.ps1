@@ -51,24 +51,111 @@ function Get-RdtApplicationQueue {
     $single = Get-RdtVariable $Variables 'ApplicationGUID'
     $wanted = if ($single) { @($single) } else {
         # ApplicationProfile is the customer profile (a bundle) picked in the wizard or set by a rule.
-        @(Get-RdtListVariable $Variables 'MandatoryApplications') + @(Get-RdtVariable $Variables 'ApplicationProfile') + @(Get-RdtListVariable $Variables 'Applications')
+        @(Get-RdtMandatoryApplicationIds $Variables) + @(Get-RdtVariable $Variables 'ApplicationProfile') + @(Get-RdtListVariable $Variables 'Applications')
     }
     $byGuid = @{}
     foreach ($node in $Catalog.SelectNodes('//application')) { $byGuid[[string]$node.guid] = $node }
     $queue = [System.Collections.Generic.List[string]]::new()
     $skipped = [System.Collections.Generic.List[string]]::new()
+    $cycles = [System.Collections.Generic.List[string]]::new()
     $visit = $null
     $visit = {
         param([string]$Guid, [string[]]$Path)
-        if ($queue.Contains($Guid) -or $Path -contains $Guid) { return }
+        if ($queue -contains $Guid) { return }
+        if ($Path -contains $Guid) { $cycles.Add("$Guid (cyclic dependency)"); return }
         $node = $byGuid[$Guid]
         if (-not $node) { $skipped.Add("$Guid (not in Applications.xml)"); return }
         if ($node.GetAttribute('enable') -eq 'False') { $skipped.Add("$Guid (disabled)"); return }
-        foreach ($dep in $node.SelectNodes('Dependency')) { & $visit ([string]$dep.InnerText).Trim() (@($Path) + $Guid) }
+        foreach ($dep in $node.SelectNodes('Dependency')) {
+            $id = $dep.InnerText.Trim()
+            if ($id) { & $visit $id (@($Path) + $Guid) }
+            else { $skipped.Add("$Guid (empty dependency)") }
+        }
         $queue.Add($Guid)
     }
     foreach ($guid in $wanted) { if ($guid) { & $visit $guid.Trim() @() } }
-    [pscustomobject]@{ Queue = @($queue); Skipped = @($skipped) }
+    [pscustomobject]@{ Queue = @($queue); Skipped = @($skipped); Cycles = @($cycles) }
+}
+
+function Get-RdtMandatoryApplicationIds {
+    param($Variables)
+    $direct = Get-RdtVariable $Variables 'MandatoryApplications'
+    if ($direct) { $direct -split '[,;]' | ForEach-Object { if ($_.Trim()) { $_.Trim() } } }
+    Get-RdtListVariable $Variables 'MandatoryApplications'
+}
+
+function Get-RdtRequiredApplicationQueue {
+    param([string[]]$Required, [xml]$Catalog)
+    if (!$Required) { return }
+    $byGuid = @{}
+    foreach ($node in $Catalog.SelectNodes('//application')) { $byGuid[[string]$node.guid] = $node }
+    foreach ($id in $required) {
+        $plan = Get-RdtApplicationQueue -Variables @{ ApplicationGUID = $id } -Catalog $catalog
+        $problems = @($plan.Skipped) + @($plan.Cycles) + @(foreach ($member in $plan.Queue) {
+            $node = $byGuid[$member]
+            if ([string]::IsNullOrWhiteSpace($node.SelectSingleNode('CommandLine')?.InnerText) -and -not $node.SelectNodes('Dependency').Count) {
+                "$member (no installer or dependencies)"
+            }
+        })
+        if ($problems.Count) { throw "Mandatory application $id is unavailable: $($problems -join ', ')" }
+        $plan.Queue
+    }
+}
+
+function Get-RdtApplicationPreflight {
+    param($Variables, [xml]$Sequence, [hashtable]$Context)
+
+    $required = @()
+    $selections = foreach ($step in $Sequence.SelectNodes('//step')) {
+        $handler = Get-RdtNativeHandler -Type $step.GetAttribute('type') -Action $step.SelectSingleNode('action')?.InnerText
+        if ($handler -ne 'application') { continue }
+        $selection = Get-RdtPreflightStepInputs $Variables $step -Replaceable 'MandatoryApplications*', 'Applications*', 'ApplicationGUID', 'ApplicationProfile'
+        if ($null -eq $selection) { continue }
+        # A previous step can provide these references at runtime. Check again at installation.
+        $required += @(Get-RdtMandatoryApplicationIds $selection | Where-Object { $_ -notmatch '%[^%]+%' })
+        $selection
+    }
+    $root = Get-RdtVariable $Variables 'DeployRoot'
+    $catalog = $null
+    if ($root) {
+        $catalogPath = Join-Path $root 'Control\Applications.xml'
+        if (Test-Path -LiteralPath $catalogPath -PathType Leaf) {
+            try { $catalog = [xml](Get-Content -LiteralPath $catalogPath -Raw -ErrorAction Stop) }
+            catch {
+                if ($required.Count) { throw "Cannot validate mandatory applications: $catalogPath is unreadable: $_" }
+                Write-RdtLog -Message "application estimate: $catalogPath is unreadable: $_" -Level WARN -Path $Context.LogPath
+            }
+        }
+    }
+    if (-not $catalog) {
+        if ($required.Count) { throw "Mandatory applications require Control\Applications.xml: $($required -join ', ')" }
+        return
+    }
+    $byGuid = @{}
+    foreach ($node in $catalog.SelectNodes('//application')) { $byGuid[[string]$node.guid] = $node }
+    $queue = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($member in (Get-RdtRequiredApplicationQueue -Required $required -Catalog $catalog)) { [void]$queue.Add($member) }
+    foreach ($selection in $selections) {
+        foreach ($member in (Get-RdtApplicationQueue -Variables $selection -Catalog $catalog).Queue) { [void]$queue.Add($member) }
+    }
+    $seconds = 0L
+    $fallback = 0
+    $installers = 0
+    foreach ($id in $queue) {
+        $app = $byGuid[$id]
+        if ([string]::IsNullOrWhiteSpace($app.SelectSingleNode('CommandLine')?.InnerText)) { continue }
+        $installers++
+        $estimate = 0
+        if (-not [int]::TryParse($app.SelectSingleNode('EstimatedInstallSeconds')?.InnerText, [ref]$estimate) -or $estimate -le 0) {
+            $estimate = 120
+            $fallback++
+        }
+        $seconds += $estimate
+    }
+    if ($installers) {
+        $Variables['RdtEstimatedApplicationSeconds'] = [string]$seconds
+        Write-RdtLog -Message "deployment application estimate: $seconds s for $installers installer(s), $fallback using the default" -Path $Context.LogPath
+    }
 }
 
 function Invoke-RdtInstallApplication {
@@ -76,31 +163,122 @@ function Invoke-RdtInstallApplication {
     param([hashtable]$Context)
 
     $shareRoot = Get-RdtVariable $Context.Variables 'DEPLOYROOT'
-    $appsPath = Join-Path $shareRoot 'Control\Applications.xml'
-    if (-not (Test-Path -LiteralPath $appsPath)) {
-        $wanted = (Get-RdtVariable $Context.Variables 'ApplicationGUID') -or (Get-RdtListVariable $Context.Variables 'MandatoryApplications') -or (Get-RdtVariable $Context.Variables 'ApplicationProfile') -or (Get-RdtListVariable $Context.Variables 'Applications')
-        if (-not $wanted) { Write-RdtLog -Message 'install application: no applications selected' -Path $Context.LogPath; return 0 }
-        Write-RdtLog -Message "install application: $appsPath not found" -Level ERROR -Path $Context.LogPath
+    $appsPath = if ($shareRoot) { Join-Path $shareRoot 'Control\Applications.xml' }
+    $mandatory = @(Get-RdtMandatoryApplicationIds $Context.Variables)
+    $explicit = Get-RdtVariable $Context.Variables 'ApplicationGUID'
+    if (-not $appsPath -or -not (Test-Path -LiteralPath $appsPath -PathType Leaf)) {
+        if ($mandatory.Count -or $explicit) {
+            Write-RdtLog -Message 'install application: Control\Applications.xml is missing for required applications' -Level ERROR -Path $Context.LogPath
+            return 1
+        }
+        $wanted = (Get-RdtListVariable $Context.Variables 'Applications') -or (Get-RdtVariable $Context.Variables 'ApplicationProfile')
+        if ($wanted) { Write-RdtLog -Message 'install application: optional selections skipped because Control\Applications.xml is missing' -Level WARN -Path $Context.LogPath }
+        return 0
+    }
+    $catalog = [xml](Get-Content -LiteralPath $appsPath -Raw)
+    $plan = Get-RdtApplicationQueue -Variables $Context.Variables -Catalog $catalog
+    try { $required = @(Get-RdtRequiredApplicationQueue -Required $mandatory -Catalog $catalog) }
+    catch {
+        Write-RdtLog -Message "install application: $_" -Level ERROR -Path $Context.LogPath
         return 1
     }
-    $plan = Get-RdtApplicationQueue -Variables $Context.Variables -Catalog ([xml](Get-Content -LiteralPath $appsPath -Raw))
     foreach ($reason in $plan.Skipped) { Write-RdtLog -Message "install application: skipped $reason" -Level WARN -Path $Context.LogPath }
     if (-not $plan.Queue) {
         Write-RdtLog -Message 'install application: no applications selected' -Path $Context.LogPath
         return 0
     }
-    # Like ZTIApplications, one failure does not stop the others; the step fails at the end.
+    # Finish the queue before requesting a reboot or failing a required install.
     $failed = 0
-    # An application that has its own step and is also chosen in the wizard or a profile runs once.
     $installed = @(Get-RdtListVariable $Context.Variables 'InstalledApplications')
+    $reboot = $false
+    $optionalFailures = @(Get-RdtListVariable $Context.Variables 'RdtOptionalApplicationFailures')
     foreach ($guid in $plan.Queue) {
         if ($installed -contains $guid) {
             Write-RdtLog -Message "install application: $guid is already installed, skipped" -Path $Context.LogPath
-        } elseif ((Install-RdtApplication -Guid $guid -Context $Context) -ne 0) { $failed++ } else { $installed += $guid }
+            continue
+        }
+        $code = Install-RdtApplication -Guid $guid -Context $Context
+        if ($code -eq 3010) {
+            $reboot = $true
+            $Context.Variables['RdtApplicationRebootPending'] = 'YES'
+        }
+        $optionalFailures = @($optionalFailures | Where-Object { $_ -ine $guid })
+        if ($code -in 0, 3010) { $installed += $guid; continue }
+        if ($required -contains $guid -or $explicit) { $failed++ }
+        else {
+            $optionalFailures += $guid
+            $Context.Variables['RdtOptionalApplicationsOffered'] = ''
+        }
     }
     Set-RdtListVariable $Context.Variables 'InstalledApplications' $installed
+    Set-RdtListVariable -Variables $Context.Variables -Name 'RdtOptionalApplicationFailures' -Values $optionalFailures
     if ($failed) { return 1 }
+    if ($reboot -and -not $Context.TaskSequence) { return 3010 }
     return 0
+}
+
+function Complete-RdtOptionalApplications {
+    param([hashtable]$Context)
+
+    $vars = $Context.Variables
+    $failed = @(Get-RdtListVariable $vars 'RdtOptionalApplicationFailures')
+    if (-not $failed.Count -or $Context.Simulate) { return }
+    $appsPath = Join-Path (Get-RdtVariable $vars 'DeployRoot') 'Control\Applications.xml'
+    $names = @{}
+    try {
+        $catalog = [xml](Get-Content -LiteralPath $appsPath -Raw -ErrorAction Stop)
+        foreach ($app in $catalog.SelectNodes('//application')) { $names[[string]$app.guid] = $app.SelectSingleNode('Name')?.InnerText }
+    } catch { Write-RdtLog -Message "cannot read optional application names: $_" -Level WARN -Path $Context.LogPath }
+    $report = foreach ($id in $failed) { if ($names[$id]) { "$($names[$id]) ($id)" } else { $id } }
+    Write-RdtLog -Message "failed optional applications: $($report -join ', ')" -Level WARN -Path $Context.LogPath
+    $retry = Get-RdtVariable $vars 'RetryOptionalApplications'
+    Send-RdtMonitorEvent -Context $Context -MessageId 41002 -Severity 2 -Message "Failed optional applications: $($report -join ', ')"
+    if (-not $retry -and [Environment]::UserInteractive -and -not (Test-RdtYes $vars 'SkipWizard')) {
+        if ($env:RDT_PROGRESS -and $IsWindows -and (Get-Process -Id $PID).SessionId -ne 0) {
+            # Do not leave an unattended machine waiting for a technician.
+            try {
+                $shell = New-Object -ComObject WScript.Shell
+                $prompt = "Retry these optional applications once?`n`n$($report -join [Environment]::NewLine)"
+                if ($shell.Popup($prompt, 60, 'RDT deployment', 0x40134) -eq 6) { $retry = 'YES' }
+            } catch { Write-RdtLog -Message 'Could not display the retry offer.' -Level WARN -Path $Context.LogPath }
+        } elseif (-not $env:RDT_PROGRESS -and -not [Console]::IsInputRedirected) {
+            $answer = Read-Host 'Retry failed optional applications once? [y/N]'
+            if ($answer -in 'y', 'yes') { $retry = 'YES' }
+        }
+    }
+    $vars['RdtOptionalApplicationsOffered'] = 'YES'
+    if ($retry -ine 'YES') {
+        if (-not $retry) {
+            Write-RdtLog -Message 'Set RetryOptionalApplications=YES in deployment settings to retry this group automatically once' -Path $Context.LogPath
+        }
+        return
+    }
+    $installed = @(Get-RdtListVariable $vars 'InstalledApplications')
+    $remaining = @(foreach ($id in $failed) {
+        $code = Install-RdtApplication -Guid $id -Context $Context
+        if ($code -eq 3010) { $vars['RdtApplicationRebootPending'] = 'YES' }
+        if ($code -notin 0, 3010) { $id }
+        elseif ($installed -notcontains $id) { $installed += $id }
+    })
+    Set-RdtListVariable -Variables $vars -Name 'InstalledApplications' -Values $installed
+    Set-RdtListVariable -Variables $vars -Name 'RdtOptionalApplicationFailures' -Values $remaining
+    if ($remaining.Count) { Write-RdtLog -Message "optional applications still failing after retry: $($remaining -join ', ')" -Level WARN -Path $Context.LogPath }
+}
+
+function Invoke-RdtInstallerProcess {
+    param([System.Diagnostics.ProcessStartInfo]$StartInfo)
+
+    $process = [System.Diagnostics.Process]::Start($StartInfo)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $process.WaitForExit()
+        [pscustomobject]@{
+            ExitCode = $process.ExitCode
+            StandardOutput = $stdout.GetAwaiter().GetResult()
+            StandardError = $stderr.GetAwaiter().GetResult()
+        }
+    } finally { $process.Dispose() }
 }
 
 function Install-RdtApplication {
@@ -180,13 +358,10 @@ function Install-RdtApplication {
             $psi.WorkingDirectory = $workDir
         }
 
-        $process = [System.Diagnostics.Process]::Start($psi)
-        $stdout = $process.StandardOutput.ReadToEnd()
-        $stderr = $process.StandardError.ReadToEnd()
-        $process.WaitForExit()
-        $exitCode = $process.ExitCode
+        $result = Invoke-RdtInstallerProcess -StartInfo $psi
+        $exitCode = $result.ExitCode
 
-        foreach ($line in @($stdout, $stderr)) {
+        foreach ($line in @($result.StandardOutput, $result.StandardError)) {
             if ($line) {
                 Write-RdtLog -Message "[install application] $line" -Path $Context.LogPath
             }
@@ -206,6 +381,7 @@ function Install-RdtApplication {
             return 1
         }
 
+        if ($exitCode -in 3010, 1641, -1978334967 -or $app.SelectSingleNode('Reboot')?.InnerText -in 'TRUE', 'YES', '1') { return 3010 }
         return 0
     } catch {
         Write-RdtLog -Message "install application: $_" -Level ERROR -Path $Context.LogPath

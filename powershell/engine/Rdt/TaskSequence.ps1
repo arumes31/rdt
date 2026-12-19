@@ -249,8 +249,12 @@ function Invoke-RdtNativeStep {
         'appxmlgen' { return Invoke-RdtLegacyNoOp -Context $Context -Step 'AppXmlGen' }
         'vhdcreate' { return Invoke-RdtVhdCreate -Context $Context }
         'nextphase' {
-            $Context.Variables['PHASE'] = Get-RdtNextPhase -Variables $Context.Variables
-            Write-RdtLog -Message "next phase: PHASE=$($Context.Variables['PHASE'])" -Path $Context.LogPath
+            $next = Get-RdtNextPhase -Variables $Context.Variables
+            if ($next -ne (Get-RdtVariable $Context.Variables 'PHASE')) {
+                $Context.Variables['PHASE'] = $next
+                $Context.Variables['RdtPhaseNumber'] = [string]((Get-RdtPhaseNumber $Context.Variables) + 1)
+            }
+            Write-RdtLog -Message "next phase $(Get-RdtPhaseNumber $Context.Variables): PHASE=$next" -Path $Context.LogPath
             return 0
         }
         'gather' { return Invoke-RdtGatherStep -Context $Context }
@@ -260,14 +264,29 @@ function Invoke-RdtNativeStep {
                 Write-RdtLog -Message 'apply image: skipped by hook' -Level WARN -Path $Context.LogPath
                 return 0
             }
+            $winPEPlan = ($Context['Phase'] -eq 'WinPE' -or
+                (Get-RdtVariable $Context.Variables 'OSVersion') -eq 'WinPE' -or (-not $Context.Simulate -and (Get-RdtCurrentPhase) -eq 'WinPE'))
+            $verifyTarget = $winPEPlan -and -not $Context.Simulate
             try {
-                $plan = Get-RdtApplyImagePlan -Variables $Context.Variables
+                if (-not $Context.Simulate) {
+                    $issues = Get-RdtInstallImageIssues -Variables $Context.Variables
+                    if ($issues.Reasons.Count) { throw ($issues.Reasons -join '; ') }
+                }
+                $plan = Get-RdtApplyImagePlan -Variables $Context.Variables -WinPE:$winPEPlan -ResolveRefreshBoot:$verifyTarget
             } catch {
                 Write-RdtLog -Message "apply image: $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
                 return 1
             }
-            # CleanDrive only once the apply is certain to run.
-            if ((Get-RdtVariable $Context.Variables 'OSVersion') -eq 'WinPE') { Clear-RdtTargetDrive -Context $Context }
+            if ($verifyTarget) {
+                try {
+                    Assert-RdtImageTarget -Variables $Context.Variables -Plan $plan
+                    Clear-RdtTargetDrive -Context $Context -Drive $plan.Destination
+                    Assert-RdtImageTarget -Variables $Context.Variables -Plan $plan
+                } catch {
+                    Write-RdtLog -Message "apply image: $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
+                    throw
+                }
+            }
             $exit = Invoke-RdtCommandPlan -Commands $plan.Commands -Context $Context -StepName 'Apply image'
             if ($exit -eq 0 -and $plan.AnswerFile) {
                 Write-RdtLog -Message "apply image: $($plan.AnswerFile) -> $($plan.Unattend)" -Path $Context.LogPath
@@ -402,6 +421,8 @@ function Save-RdtState {
         TaskSequence = $TaskSequence
         Completed    = @($Completed)
         Variables    = $map
+        PhaseNumber  = Get-RdtPhaseNumber $Variables
+        NextPhaseNumber = if (Test-RdtYes $Variables 'RdtRebootPending') { (Get-RdtPhaseNumber $Variables) + 1 } else { $null }
         Updated      = (Get-Date).ToString('o')
     }
     $dir = Split-Path -Parent $Path
@@ -444,6 +465,9 @@ function Write-RdtProgress {
         # Only steps: a skipped group is evaluated again in the next phase (State Restore runs after WinPE).
         if ($Status -eq 'skipped' -and $Key -notin $skipped -and ($Context.ProgressSteps | Where-Object { $_.Key -eq $Key })) {
             $Context.Variables['RDTSkippedSteps'] = @($skipped + $Key) -join ' '
+        } elseif ($Status -ne 'skipped' -and $Key -in $skipped) {
+            # Skipped in an earlier phase, runs now: it must not show as skipped after the next restart.
+            $Context.Variables['RDTSkippedSteps'] = @($skipped | Where-Object { $_ -ne $Key }) -join ' '
         }
         if (-not $Context.ProgressPath) { return }
         $current = -1
@@ -458,6 +482,8 @@ function Write-RdtProgress {
             TaskSequence = if ($v['TaskSequenceName']) { $v['TaskSequenceName'] } else { $Context.ProgressName }
             ComputerName = Get-RdtVariable $v 'OSDComputerName' $env:COMPUTERNAME
             Phase        = $Context.Phase
+            PhaseNumber  = Get-RdtPhaseNumber $v
+            ApplicationSeconds = Get-RdtVariable $v 'RdtEstimatedApplicationSeconds'
             State        = $State
             Message      = Hide-RdtSecrets $Message
             LogPath      = $Context.LogPath
@@ -502,6 +528,12 @@ function Invoke-RdtStep {
         }
         return
     }
+    if (-not (Test-RdtStepPhase -Step $Step -CurrentPhase $Context.Phase)) {
+        Write-RdtLog -Message "skip (phase mismatch): $name (requires $($Step.GetAttribute('runIn')), current $($Context.Phase))" -Path $Context.LogPath
+        Write-RdtProgress -Context $Context -Key $Key -Status skipped
+        return
+    }
+
     $condition = $Step.SelectSingleNode('condition')
     if ($null -ne $condition -and -not (Test-RdtCondition -Condition $condition -Variables $variables)) {
         Write-RdtLog -Message "skip (condition): $name" -Path $Context.LogPath
@@ -512,29 +544,6 @@ function Invoke-RdtStep {
                 -Completed $Context.Completed -Variables $variables
         }
         return
-    }
-
-    # Phase gating: check if step should run in current phase
-    $runIn = $Step.GetAttribute('runIn')
-    if ($runIn) {
-        $currentPhase = $Context.Phase
-        if ($currentPhase) {
-            # Normalize phase names for comparison
-            $normalizedRunIn = $runIn.Trim()
-            $normalizedCurrent = $currentPhase.Trim()
-
-            # WinPEandFullOS matches any phase
-            if ($normalizedRunIn -ne 'WinPEandFullOS' -and $normalizedRunIn -ne $normalizedCurrent) {
-                Write-RdtLog -Message "skip (phase mismatch): $name (requires $normalizedRunIn, current $normalizedCurrent)" -Path $Context.LogPath
-                Write-RdtProgress -Context $Context -Key $Key -Status skipped
-                [void]$Context.Completed.Add($Key)
-                if (-not $Context.Simulate) {
-                    Save-RdtState -Path $Context.StatePath -TaskSequence $Context.TaskSequence `
-                        -Completed $Context.Completed -Variables $variables
-                }
-                return
-            }
-        }
     }
 
     $defaultVars = $Step.SelectSingleNode('defaultVarList')
@@ -617,7 +626,9 @@ function Invoke-RdtStep {
     # A step may ask for a restart (SMSTSRebootRequested) and to run again
     # afterwards (SMSTSRetryRequested), like the ConfigMgr TS engine honours.
     $retry = $false
-    if ($variables['SMSTSRebootRequested'] -ieq 'true') {
+    $ok = $successCodes -contains $exitCode
+    # A failed step stays failed even when it also asked for a restart; the request stays set.
+    if (($ok -or $continueOnError) -and $variables['SMSTSRebootRequested'] -ieq 'true') {
         $variables['SMSTSRebootRequested'] = ''
         $reboot = $true
         if ($variables['SMSTSRetryRequested'] -ieq 'true') { $retry = $true }
@@ -625,26 +636,19 @@ function Invoke-RdtStep {
     }
     if ($reboot -and $retry) {
         Write-RdtLog -Message "reboot required, retrying after restart: $name" -Path $Context.LogPath
-        $Context.RebootRequired = $true
-        $Context.Stop = $true
-        if (-not $Context.Simulate) {
-            Save-RdtState -Path $Context.StatePath -TaskSequence $Context.TaskSequence `
-                -Completed $Context.Completed -Variables $variables
-        }
+        Request-RdtPhaseReboot -Context $Context -StepName $name
         return
     }
     if ($reboot) {
         Write-RdtLog -Message "reboot required after: $name" -Path $Context.LogPath
         [void]$Context.Completed.Add($Key)
-        $Context.RebootRequired = $true
-        $Context.Stop = $true
+        Request-RdtPhaseReboot -Context $Context -StepName $name
         return
     }
 
-    $ok = $successCodes -contains $exitCode
     if ($ok -and $exitCode -eq 3010) {
-        $Context.RebootRequired = $true
-        $Context.Stop = $true
+        [void]$Context.Completed.Add($Key)
+        Request-RdtPhaseReboot -Context $Context -StepName $name
     }
 
     if (-not $ok) {
@@ -739,7 +743,9 @@ function Invoke-RdtTaskSequence {
         [string]$StatePath,
         [string]$Phase,
         $Overrides = @{},
-        [switch]$Simulate
+        [switch]$Simulate,
+        [switch]$SimulateReboots,
+        $ResumeState
     )
 
     $doc = Import-RdtTaskSequence -Path $Path
@@ -751,10 +757,13 @@ function Invoke-RdtTaskSequence {
     $resumed = $false
     if (-not $Phase) { $Phase = Get-RdtCurrentPhase }
 
-    if ($StatePath -and -not $Simulate -and (Test-Path -LiteralPath $StatePath)) {
+    if ($ResumeState -or ($StatePath -and -not $Simulate -and (Test-Path -LiteralPath $StatePath))) {
         try {
-            $state = Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
-            ConvertFrom-RdtStateVariables -State $state -Dir (Split-Path -Parent $StatePath)
+            $state = $ResumeState
+            if (-not $state) {
+                $state = Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
+                ConvertFrom-RdtStateVariables -State $state -Dir (Split-Path -Parent $StatePath)
+            }
             if ($state.TaskSequence -eq $Path) {
                 foreach ($key in @($state.Completed)) {
                     if ($key) { [void]$completed.Add([string]$key) }
@@ -769,25 +778,38 @@ function Invoke-RdtTaskSequence {
             Write-RdtLog -Message "ignoring unreadable state ${StatePath}: $_" -Level WARN -Path $LogPath
         }
     }
+    if ($resumed -and $state.PSObject.Properties['RdtSecretsLost']) {
+        throw "the saved passwords of this deployment can no longer be read (they are removed when a deployment stops); delete $StatePath and start the deployment again"
+    }
     if ($resumed) {
-        # Restored values describe the environment before the reboot.
-        if ($Phase -eq 'WinPE') {
-            $vars['OSVersion'] = 'WinPE'
-            $vars['BootPE'] = ''
-        } elseif ($vars['OSVersion'] -eq 'WinPE') {
-            $vars['OSVersion'] = [Environment]::OSVersion.Version.ToString()
-        }
+        $nextNumber = $state.PSObject.Properties['NextPhaseNumber']?.Value
+        Enter-RdtResumedPhase -Variables $vars -Phase $Phase -NextNumber $nextNumber
     }
     foreach ($key in $Overrides.Keys) { $vars[[string]$key] = [string]$Overrides[$key] }
+    # Completed steps are saved by position: resuming against an edited sequence would skip or repeat work.
+    $sequenceHash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    $startedHash = Get-RdtVariable $vars 'RdtSequenceHash'
+    if ($resumed -and $startedHash -and $startedHash -ne $sequenceHash) {
+        throw "task sequence $Path changed since this deployment started; restore it, or delete $StatePath to start the deployment again"
+    }
+    # Resuming before the restart would skip it (an application's deferred restart included).
+    if ($resumed -and -not $Simulate -and (Test-RdtRestartPending)) {
+        throw 'Windows has not restarted since the deployment asked for a restart. Restart the computer to continue.'
+    }
+    $vars['RdtSequenceHash'] = $sequenceHash
+    # The cleanup task compares it with a later deployment's handoff.
+    if (-not (Get-RdtVariable $vars 'LTIGUID')) { $vars['LTIGUID'] = [guid]::NewGuid().ToString('B') }
 
     # Sequence-level defaults (<globalVarList>) apply before any group runs,
     # so conditions can use them even in the first phase.
     $globalVars = $doc.DocumentElement.SelectSingleNode('globalVarList')
-    if ($null -ne $globalVars) {
+    if (-not $resumed -and $null -ne $globalVars) {
         foreach ($variable in (Get-RdtChildElements $globalVars)) {
             if ($variable.LocalName -ne 'variable') { continue }
             $varName = $variable.GetAttribute('name')
             if (-not $varName) { $varName = $variable.GetAttribute('property') }
+            # The disk the technician confirmed in the wizard wins over the sequence default (the wizard writes the identity key, even empty).
+            if ($varName -eq 'OSDTargetDiskIndex' -and $vars.ContainsKey('OSDTargetDiskIdentity')) { continue }
             if ($varName) {
                 $vars[$varName] = Expand-RdtVariables -Text $variable.InnerText -Variables $vars
             }
@@ -813,7 +835,30 @@ function Invoke-RdtTaskSequence {
 
     $rootChildren = @(Get-RdtChildElements $doc.DocumentElement |
         Where-Object { $_.LocalName -in @('group', 'step') })
-    Invoke-RdtNodes -Nodes $rootChildren -Path '' -Context $context
+    try {
+        if ($resumed) {
+            Send-RdtMonitorEvent -Context $context -MessageId 41018 -Message "Resumed in $Phase"
+        } else {
+            $vars['RdtValidatedTpmVersion'] = ''
+            Get-RdtApplicationPreflight -Variables $vars -Sequence $doc -Context $context
+            if (-not $Simulate) {
+                $problems = @(Get-RdtTargetRequirements -Variables $vars -TaskSequencePath $Path -DeployRoot (Get-RdtVariable $vars 'DeployRoot'))
+                if ($problems.Count) { throw ($problems -join '; ') }
+                $vars['RdtValidatedTpmVersion'] = Get-RdtVariable $vars 'MinimumTpmVersion'
+            }
+        }
+        Invoke-RdtSequencePhases -Nodes $rootChildren -Context $context -SimulateReboots:($Simulate -and $SimulateReboots)
+    } catch {
+        $stopped = $_
+        # Include the failure in monitoring even when a safety guard bypasses the normal step result.
+        Send-RdtMonitorEvent -Context $context -MessageId 41014 -Severity 3 -Message 'Deployment stopped by the engine. Check the deployment log.'
+        # Like a failed exit (Complete-RdtPhase): a stopped deployment starts again, its saved secrets must not stay readable.
+        if (-not $Simulate) {
+            try { Remove-RdtStateSecrets -Dirs @($(if ($StatePath) { Split-Path -Parent $StatePath })) }
+            catch { Write-RdtLog -Message "cannot remove the state key: $($_.Exception.Message)" -Level WARN -Path $LogPath }
+        }
+        throw $stopped
+    }
 
     if ($context.ExitCode -eq 0) {
         Write-RdtProgress -Context $context -State $(if ($context.RebootRequired) { 'rebooting' } else { 'succeeded' })
@@ -828,6 +873,9 @@ function Invoke-RdtTaskSequence {
     [pscustomobject]@{
         ExitCode       = $context.ExitCode
         RebootRequired = $context.RebootRequired
+        Phase          = $context.Phase
+        PhaseNumber    = Get-RdtPhaseNumber $vars
+        Reboots        = @($context.Reboots)
         Completed      = @($completed)
         Variables      = $vars
     }
@@ -879,8 +927,8 @@ function Test-RdtStepPhase {
         return $true
     }
 
-    $stepPhase = $runIn
-    $current = $CurrentPhase
+    $stepPhase = $runIn.Trim()
+    $current = $CurrentPhase.Trim()
 
     # WinPEandFullOS matches any phase
     if ($stepPhase -eq 'WinPEandFullOS') {

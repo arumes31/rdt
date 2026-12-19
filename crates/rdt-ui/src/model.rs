@@ -193,6 +193,8 @@ pub struct PackageInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskSequenceRequest {
+    #[serde(default)]
+    pub minimum_tpm_version: Option<String>,
     pub name: String,
     #[serde(default)]
     pub id: String,

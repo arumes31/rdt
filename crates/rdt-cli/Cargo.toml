@@ -15,3 +15,5 @@ path = "src/main.rs"
 rdt-core = { workspace = true }
 rdt-share = { workspace = true }
 rdt-ui = { version = "0.1.0", path = "../rdt-ui" }
+ctrlc = "3"
+tempfile = "3"

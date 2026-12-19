@@ -12,18 +12,21 @@ function Get-RdtWizardPanes {
             conditions use variables only, not FindTaskSequenceStep lookups
             into the selected sequence; add them if a pane shows needlessly.
     #>
-    param([Parameter(Mandatory)]$Variables, [object[]]$TaskSequences = @(), [object[]]$Applications = @(), [object[]]$Profiles = @())
+    param([Parameter(Mandatory)]$Variables, [object[]]$TaskSequences = @(), [object[]]$Applications = @(), [object[]]$Profiles = @(), $DiskTargets)
 
     $v = $Variables
     $type = (Get-RdtVariable $v 'DeploymentType').ToUpperInvariant()
     $server = (Get-RdtVariable $v 'IsServerOS') -ieq 'TRUE'
-    $field = { param($Name, $Prompt, [switch]$Secret, $Choices, [switch]$Multi)
-        [pscustomobject]@{ Name = $Name; Prompt = $Prompt; Secret = [bool]$Secret; Choices = $Choices; Multi = [bool]$Multi } }
+    $field = { param($Name, $Prompt, [switch]$Secret, $Choices, [switch]$Multi, [string[]]$Notice)
+        [pscustomobject]@{ Name = $Name; Prompt = $Prompt; Secret = [bool]$Secret; Choices = $Choices; Multi = [bool]$Multi; Notice = $Notice } }
     $panes = [System.Collections.Generic.List[object]]::new()
     $add = { param($Id, $Title, $Fields) $f = @($Fields | Where-Object { $_ }); if ($f.Count) { $panes.Add([pscustomobject]@{ Id = $Id; Title = $Title; Fields = $f }) } }
 
     if (-not (Test-RdtYes $v 'SkipTaskSequence')) {
         & $add 'SelectTaskSequence' 'Operating system' @(& $field 'TaskSequenceID' 'Operating system and task sequence to install' -Choices $TaskSequences)
+    }
+    if ($DiskTargets) {
+        & $add 'DiskTarget' 'Disk to erase' @(& $field 'OSDTargetDiskIndex' 'Select the disk to erase' -Choices $DiskTargets.Choices -Notice $DiskTargets.Notice)
     }
     if ($type -notin 'REPLACE', 'CUSTOM', 'STATERESTORE', 'UPGRADE') {
         $fields = @()
@@ -61,12 +64,21 @@ function Get-RdtWizardPanes {
         if (-not (Test-RdtYes $v 'SkipTimeZone')) { $fields += & $field 'TimeZoneName' 'Time zone' }
         & $add 'SelectLanguageUI' 'Locale and time' $fields
     }
-    if ($type -ne 'REPLACE' -and -not (Test-RdtYes $v 'SkipApplications') -and ($Applications.Count -or $Profiles.Count)) {
+    $mandatory = @(Get-RdtListVariable $v 'MandatoryApplications')
+    if ($type -ne 'REPLACE' -and -not (Test-RdtYes $v 'SkipApplications') -and ($Applications.Count -or $Profiles.Count -or $mandatory.Count)) {
         # A customer profile is an application bundle; single applications come on top of it.
         $none = [pscustomobject]@{ Value = ''; Label = '(no profile)' }
+        $choices = @(foreach ($app in $Applications) {
+                $choice = $app.PSObject.Copy()
+                $choice | Add-Member -NotePropertyName Mandatory -NotePropertyValue ($choice.Value -in $mandatory) -Force
+                $choice
+            })
+        foreach ($id in $mandatory | Where-Object { $_ -notin @($Applications | ForEach-Object Value) }) {
+            $choices += [pscustomobject]@{ Value = $id; Label = $id; Mandatory = $true }
+        }
         & $add 'ApplicationSelection' 'Applications' @(
             if ($Profiles.Count) { & $field 'ApplicationProfile' 'Customer profile' -Choices (@($none) + @($Profiles)) }
-            if ($Applications.Count) { & $field 'Applications' $(if ($Profiles.Count) { 'Additional applications' } else { 'Applications to install' }) -Choices $Applications -Multi })
+            if ($choices.Count) { & $field 'Applications' $(if ($Profiles.Count) { 'Additional applications' } else { 'Applications to install' }) -Choices $choices -Multi })
     }
     if ($type -notin 'REPLACE', 'CUSTOM' -and -not (Test-RdtYes $v 'SkipWindowsUpdate')) {
         # The first choice is the default: updates are on unless the rules or the technician say NO.
@@ -122,6 +134,7 @@ function Invoke-RdtWizard {
         [object[]]$TaskSequences = @(),
         [object[]]$Applications = @(),
         [object[]]$Profiles = @(),
+        $DiskTargets,
         [scriptblock]$Reader,
         [scriptblock]$Writer = { param($Text) Write-Host $Text }
     )
@@ -132,29 +145,63 @@ function Invoke-RdtWizard {
             $answer = if ($Secret) { Read-Host -Prompt "$Prompt [$shown]" -MaskInput } else { Read-Host -Prompt "$Prompt [$shown]" }
             $answer }
     }
-    $panes = Get-RdtWizardPanes -Variables $Variables -TaskSequences $TaskSequences -Applications $Applications -Profiles $Profiles
+    $panes = Get-RdtWizardPanes -Variables $Variables -TaskSequences $TaskSequences -Applications $Applications -Profiles $Profiles -DiskTargets $DiskTargets
     foreach ($pane in $panes) {
         & $Writer "`n== $($pane.Title) =="
         foreach ($f in $pane.Fields) {
             $current = Get-RdtVariable $Variables $f.Name
+            foreach ($line in $f.Notice) { & $Writer $line }
             if ($f.Choices) {
-                $i = 0
-                foreach ($c in $f.Choices) { $i++; & $Writer ("  {0,3}) {1}" -f $i, $c.Label) }
+                $enabled = @($f.Choices | Where-Object { -not $_.PSObject.Properties['DisabledReason']?.Value })
+                if (-not $enabled.Count) { throw (($f.Choices | ForEach-Object { Get-RdtWizardChoiceText $_ }) -join "`n") }
+                $showChoices = { param([string]$Filter)
+                    for ($i = 0; $i -lt $f.Choices.Count; $i++) {
+                        $c = $f.Choices[$i]
+                        if ($Filter -and $c.Label.IndexOf($Filter, [StringComparison]::CurrentCultureIgnoreCase) -lt 0) { continue }
+                        & $Writer ("  {0,3}) {1}" -f ($i + 1), (Get-RdtWizardChoiceText $c))
+                        foreach ($line in $c.PSObject.Properties['Details']?.Value) { & $Writer "       $line" }
+                    }
+                }
+                & $showChoices ''
             }
             if ($f.Multi) { $current = (Get-RdtListVariable $Variables $f.Name) -join ',' }
             do {
-                $answer = ([string](& $Reader $f.Prompt $current $f.Secret)).Trim()
-                $problem = if ($answer -and -not $f.Choices) { Test-RdtWizardValue $f.Name $answer } else { '' }
+                $prompt = if ($f.Name -eq 'ApplicationProfile') { "$($f.Prompt) (number or /search)" } else { $f.Prompt }
+                $answer = ([string](& $Reader $prompt $current $f.Secret)).Trim()
+                if ($f.Name -eq 'ApplicationProfile' -and $answer.StartsWith('/')) {
+                    & $showChoices $answer.Substring(1).Trim()
+                    $problem = 'Choose a profile by number.'
+                    continue
+                }
+                $picked = @()
+                if ($f.Choices -and ($answer -or $f.Name -in @('TaskSequenceID', 'OSDTargetDiskIndex'))) {
+                    $picked = @(if (-not $answer) {
+                            if ($current) { $current }
+                            elseif ($f.Name -eq 'OSDTargetDiskIndex' -and $enabled.Count -gt 1) {
+                                $enabled | Where-Object { $_.PSObject.Properties['Default']?.Value } | ForEach-Object Value
+                            } else { $enabled[0].Value }
+                        } else {
+                            foreach ($token in ($answer -split '[,\s]+' | Where-Object { $_ })) {
+                                $n = 0
+                                if ([int]::TryParse($token, [ref]$n) -and $n -ge 1 -and $n -le $f.Choices.Count) { $f.Choices[$n - 1].Value }
+                                else { $token }
+                            }
+                        })
+                    $problem = Get-RdtWizardChoiceProblem -Field $f -Value ([string]($picked | Select-Object -First 1))
+                } else { $problem = if ($answer) { Test-RdtWizardValue $f.Name $answer } else { '' } }
                 if ($problem) { & $Writer "  $problem" }
             } while ($problem)
-            if (-not $answer) { continue }
+            if (-not $answer -and -not $picked.Count) { continue }
             if ($f.Choices) {
-                $picked = foreach ($token in ($answer -split '[,\s]+' | Where-Object { $_ })) {
-                    $n = 0
-                    if ([int]::TryParse($token, [ref]$n) -and $n -ge 1 -and $n -le @($f.Choices).Count) { @($f.Choices)[$n - 1].Value } else { $token }
+                if ($f.Multi) { Set-RdtListVariable -Variables $Variables -Name $f.Name -Values $picked; continue }
+                $answer = [string]$picked[0]
+                if ($f.Name -eq 'OSDTargetDiskIndex') {
+                    $choice = $f.Choices | Where-Object Value -EQ $answer | Select-Object -First 1
+                    foreach ($line in $choice.Details) { & $Writer $line }
+                    $confirm = [string](& $Reader "Erase disk $answer and all volumes shown? (Y/N)" 'N' $false)
+                    if ($confirm.Trim() -notin @('Y', 'YES')) { throw 'disk erase cancelled in the wizard' }
+                    $Variables['OSDTargetDiskIdentity'] = [string]$choice.PSObject.Properties['Identity']?.Value
                 }
-                if ($f.Multi) { Set-RdtListVariable -Variables $Variables -Name $f.Name -Values @($picked); continue }
-                $answer = [string]@($picked)[0]
             }
             $Variables[$f.Name] = $answer
         }
@@ -174,18 +221,25 @@ function Invoke-RdtWizard {
 
 function Get-RdtWizardChoices {
     <# Enabled task sequences (named after their operating system), applications and customer profiles (bundles) of a share as wizard choices. #>
-    param([Parameter(Mandatory)][string]$DeployRoot)
+    param([Parameter(Mandatory)][string]$DeployRoot, $Variables = @{})
 
     $read = { param($file) $p = Join-Path $DeployRoot "Control\$file"; if (Test-Path -LiteralPath $p) { [xml](Get-Content -LiteralPath $p -Raw) } }
     $ts = @(); $apps = @(); $profiles = @()
     $tsDoc = & $read 'TaskSequences.xml'
     if ($tsDoc) {
+        $imageCache = @{}
         $ts = @($tsDoc.SelectNodes('//ts') | Where-Object { $_.GetAttribute('enable') -ne 'False' -and $_.GetAttribute('hide') -ne 'True' } |
             ForEach-Object {
                 $id = $_.SelectSingleNode('ID').InnerText
                 $os = Get-RdtTaskSequenceOsName -DeployRoot $DeployRoot -Id $id
-                [pscustomobject]@{ Value = $id; Label = if ($os) { "$os  -  $($_.SelectSingleNode('Name').InnerText) ($id)" } else { "$id  $($_.SelectSingleNode('Name').InnerText)" } } })
+                $label = if ($os) { "$os  -  $($_.SelectSingleNode('Name').InnerText) ($id)" } else { "$id  $($_.SelectSingleNode('Name').InnerText)" }
+                try {
+                    $status = Get-RdtTaskSequenceTargetStatus -Variables $Variables -TaskSequencePath (Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $id) -DeployRoot $DeployRoot -ImageCache $imageCache -Wizard
+                    if (-not $status.ArchitectureMismatch) { [pscustomobject]@{ Value = $id; Label = $label; DisabledReason = $status.Reasons -join ' ' } }
+                } catch { [pscustomobject]@{ Value = $id; Label = $label; DisabledReason = $_.Exception.Message } }
+            })
     }
+    if (-not $ts.Count) { $ts = @([pscustomobject]@{ Value = ''; Label = 'No task sequences available'; DisabledReason = 'No enabled task sequence matches this computer.' }) }
     $appDoc = & $read 'Applications.xml'
     if ($appDoc) {
         # Hidden and disabled applications are listed too, marked, so technicians see their state.
@@ -194,10 +248,15 @@ function Get-RdtWizardChoices {
                 $c = $_.SelectSingleNode('Comments')
                 [pscustomobject]@{ Value = $_.GetAttribute('guid'); Label = $_.SelectSingleNode('Name').InnerText
                     Winget = [bool]($c -and $c.InnerText -like 'winget:*'); Hidden = $_.GetAttribute('hide') -eq 'True'; Enabled = $_.GetAttribute('enable') -ne 'False'
-                    # As in the admin UI: a profile has members and nothing to run itself.
-                    Bundle = $_.SelectNodes('Dependency').Count -gt 0 -and -not ([string]$_.SelectSingleNode('CommandLine')?.InnerText).Trim() } })
+                    Bundle = $_.SelectNodes('Dependency').Count -gt 0 -and -not ([string]$_.SelectSingleNode('CommandLine')?.InnerText).Trim()
+                    Dependencies = @($_.SelectNodes('Dependency') | ForEach-Object { $_.InnerText.Trim() } | Where-Object { $_ }) } })
         $apps = @($all | Where-Object { -not $_.Bundle })
-        $profiles = @($all | Where-Object { $_.Bundle -and $_.Enabled })
+        $byId = @{}
+        foreach ($app in $all) { $byId[$app.Value] = $app }
+        $profiles = @($all | Where-Object { $_.Bundle -and $_.Enabled } | ForEach-Object {
+                $_ | Add-Member -NotePropertyName Details -NotePropertyValue @(Get-RdtProfileApplicationNames -Bundle $_ -Catalog $byId)
+                $_
+            })
     }
     [pscustomobject]@{ TaskSequences = $ts; Applications = $apps; Profiles = $profiles }
 }
@@ -205,9 +264,9 @@ function Get-RdtWizardChoices {
 function Get-RdtTaskSequenceOsName {
     <# Name of the operating system a task sequence installs (its OSGUID in OperatingSystems.xml), or ''. #>
     param([Parameter(Mandatory)][string]$DeployRoot, [Parameter(Mandatory)][string]$Id)
-    $tsPath = Join-Path $DeployRoot "Control\$Id\ts.xml"
+    $tsPath = Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $Id
     $osPath = Join-Path $DeployRoot 'Control\OperatingSystems.xml'
-    if (-not (Test-Path -LiteralPath $tsPath) -or -not (Test-Path -LiteralPath $osPath)) { return '' }
+    if (-not $tsPath -or -not (Test-Path -LiteralPath $osPath)) { return '' }
     try {
         $guid = ([xml](Get-Content -LiteralPath $tsPath -Raw)).SelectSingleNode("//*[@name='OSGUID']")?.InnerText
         if (-not $guid) { return '' }
@@ -232,9 +291,12 @@ function Get-RdtWizardFormModel {
     param([Parameter(Mandatory)]$Variables, [object[]]$Panes)
     foreach ($pane in $Panes) {
         [pscustomobject]@{ Id = $pane.Id; Title = $pane.Title; Fields = @(foreach ($f in $pane.Fields) {
-                    $kind = if ($f.Multi) { 'CheckList' } elseif ($f.Choices) { 'Combo' } elseif ($f.Secret) { 'Password' } else { 'Text' }
+                    $disabled = @($f.Choices | Where-Object { $_ -and $_.PSObject.Properties['DisabledReason']?.Value })
+                    $kind = if ($f.Multi) { 'CheckList' }
+                    elseif ($f.Choices -and ($f.Name -in @('ApplicationProfile', 'OSDTargetDiskIndex') -or $disabled.Count)) { 'ChoiceList' }
+                    elseif ($f.Choices) { 'Combo' } elseif ($f.Secret) { 'Password' } else { 'Text' }
                     $current = if ($f.Multi) { @(Get-RdtListVariable $Variables $f.Name) } else { [string](Get-RdtVariable $Variables $f.Name) }
-                    [pscustomobject]@{ Name = $f.Name; Prompt = $f.Prompt; Kind = $kind; Choices = @($f.Choices); Current = $current }
+                    [pscustomobject]@{ Name = $f.Name; Prompt = $f.Prompt; Kind = $kind; Choices = @($f.Choices); Current = $current; Notice = $f.Notice }
                 }) }
     }
 }
@@ -244,8 +306,18 @@ function Get-RdtWizardChoiceText {
     param($Choice)
     $tags = @(if ($Choice.PSObject.Properties['Winget'] -and $Choice.Winget) { 'winget' }
         if ($Choice.PSObject.Properties['Hidden'] -and $Choice.Hidden) { 'hidden' }
-        if ($Choice.PSObject.Properties['Enabled'] -and -not $Choice.Enabled) { 'disabled' })
+        if ($Choice.PSObject.Properties['Enabled'] -and -not $Choice.Enabled) { 'disabled' }
+        if ($Choice.PSObject.Properties['Mandatory']?.Value) { 'required' }
+        if ($Choice.PSObject.Properties['DisabledReason']?.Value) { $Choice.DisabledReason })
     if ($tags) { "$($Choice.Label)  [$($tags -join ', ')]" } else { [string]$Choice.Label }
+}
+
+function Get-RdtWizardChoiceProblem {
+    param($Field, [string]$Value)
+    if (-not $Field.Choices -or $Field.Name -notin @('TaskSequenceID', 'OSDTargetDiskIndex', 'ApplicationProfile')) { return '' }
+    $match = $Field.Choices | Where-Object Value -EQ $Value | Select-Object -First 1
+    if (-not $match) { return "Select an available option for $($Field.Prompt)." }
+    return [string]$match.PSObject.Properties['DisabledReason']?.Value
 }
 
 function Set-RdtWizardAnswers {
@@ -258,7 +330,12 @@ function Set-RdtWizardAnswers {
     param([Parameter(Mandatory)]$Variables, [object[]]$Panes, [Parameter(Mandatory)][hashtable]$Answers)
     $fields = @($Panes | ForEach-Object Fields)
     $problems = @(foreach ($f in $fields) {
-            if (-not $f.Multi -and $Answers.ContainsKey($f.Name)) { $p = Test-RdtWizardValue $f.Name ([string]$Answers[$f.Name]).Trim(); if ($p) { $p } }
+            if (-not $f.Multi -and $Answers.ContainsKey($f.Name)) {
+                $value = ([string]$Answers[$f.Name]).Trim()
+                $p = Test-RdtWizardValue $f.Name $value
+                if (-not $p) { $p = Get-RdtWizardChoiceProblem -Field $f -Value $value }
+                if ($p) { $p }
+            }
         })
     if ($problems) { return $problems }
     foreach ($f in $fields) {
@@ -267,6 +344,10 @@ function Set-RdtWizardAnswers {
         if ($f.Multi) { Set-RdtListVariable -Variables $Variables -Name $f.Name -Values @($Answers[$f.Name] | Where-Object { $_ }); continue }
         if ($null -eq $Answers[$f.Name]) { continue }
         $a = ([string]$Answers[$f.Name]).Trim()
+        if ($f.Name -eq 'OSDTargetDiskIndex' -and $a) {
+            $choice = $f.Choices | Where-Object Value -EQ $a | Select-Object -First 1
+            $Variables['OSDTargetDiskIdentity'] = [string]$choice.PSObject.Properties['Identity']?.Value
+        }
         # A choice can be cleared (no profile); free text left empty keeps the current value.
         if ($a -or $f.Choices) { $Variables[$f.Name] = $a }
     }
@@ -297,6 +378,9 @@ function Show-RdtWizardForm {
         $flow = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Fill'; FlowDirection = 'TopDown'; WrapContents = $false; AutoScroll = $true }
         foreach ($f in $pane.Fields) {
             $flow.Controls.Add([Windows.Forms.Label]@{ Text = $f.Prompt; AutoSize = $true; Margin = [Windows.Forms.Padding]::new(0, 8, 0, 2) })
+            if ($f.Notice) {
+                $flow.Controls.Add([Windows.Forms.Label]@{ Text = $f.Notice -join "`r`n"; AutoSize = $true; MaximumSize = [Drawing.Size]::new(640, 0) })
+            }
             switch ($f.Kind) {
                 'CheckList' {
                     $filter = [Windows.Forms.TextBox]@{ Width = 640; PlaceholderText = 'Filter applications' }
@@ -304,19 +388,31 @@ function Show-RdtWizardForm {
                     # Checked state lives in a set so it survives filtering.
                     $checked = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
                     foreach ($v in $f.Current) { [void]$checked.Add($v) }
-                    $items = @($f.Choices | ForEach-Object { [pscustomobject]@{ Value = $_.Value; Text = Get-RdtWizardChoiceText $_ } })
+                    $items = @($f.Choices | ForEach-Object { [pscustomobject]@{
+                                Value = $_.Value; Text = Get-RdtWizardChoiceText $_; Mandatory = [bool]$_.PSObject.Properties['Mandatory']?.Value
+                            } })
                     $fill = { param($text)
                         $list.BeginUpdate(); $list.Items.Clear()
-                        foreach ($i in $items) { if (-not $text -or $i.Text -like "*$text*") { [void]$list.Items.Add($i.Text, $checked.Contains($i.Value)) } }
+                        foreach ($i in $items) {
+                            if (-not $text -or $i.Text.IndexOf($text, [StringComparison]::CurrentCultureIgnoreCase) -ge 0) {
+                                [void]$list.Items.Add($i, ($i.Mandatory -or $checked.Contains($i.Value)))
+                            }
+                        }
                         $list.EndUpdate() }.GetNewClosure()
+                    $list.DisplayMember = 'Text'
                     $list.add_ItemCheck({ param($s, $e)
-                            $v = ($items | Where-Object Text -EQ $s.Items[$e.Index] | Select-Object -First 1).Value
+                            $item = $s.Items[$e.Index]
+                            if ($item.Mandatory) { $e.NewValue = [Windows.Forms.CheckState]::Checked; return }
+                            $v = $item.Value
                             if ($e.NewValue -eq 'Checked') { [void]$checked.Add($v) } else { [void]$checked.Remove($v) } }.GetNewClosure())
                     $filter.add_TextChanged({ & $fill $filter.Text }.GetNewClosure())
                     & $fill ''
                     $flow.Controls.Add($filter); $flow.Controls.Add($list)
                     # A rule may select something the list does not show (a profile in Applications001): it stays selected.
                     $read[$f.Name] = { @($items | Where-Object { $checked.Contains($_.Value) } | ForEach-Object Value) + @($checked | Where-Object { $_ -notin $items.Value }) }.GetNewClosure()
+                }
+                'ChoiceList' {
+                    $read[$f.Name] = Add-RdtWizardChoiceList -Flow $flow -Field $f
                 }
                 'Combo' {
                     $box = [Windows.Forms.ComboBox]@{ Width = 640; DropDownStyle = 'DropDownList' }
@@ -347,6 +443,14 @@ function Show-RdtWizardForm {
     $back.add_Click({ if ($tabs.SelectedIndex -gt 0) { $tabs.SelectedIndex-- } }.GetNewClosure())
     $deploy.add_Click({
             $answers = @{}; foreach ($k in $read.Keys) { $answers[$k] = & $read[$k] }
+            if ($answers['OSDTargetDiskIndex']) {
+                $disk = ($model | ForEach-Object Fields | Where-Object Name -EQ 'OSDTargetDiskIndex').Choices |
+                    Where-Object Value -EQ $answers['OSDTargetDiskIndex'] | Select-Object -First 1
+                if ($disk -and -not $disk.DisabledReason) {
+                    $confirm = [Windows.Forms.MessageBox]::Show(($disk.Details -join "`n"), 'Erase this disk and all listed volumes?', 'YesNo', 'Warning', 'Button2')
+                    if ($confirm -ne 'Yes') { return }
+                }
+            }
             $problems = @(& $apply -Variables $Variables -Panes $Panes -Answers $answers)
             if ($problems) { [void][Windows.Forms.MessageBox]::Show(($problems -join "`n"), 'RDT Deployment Wizard') }
             else { $form.DialogResult = 'OK' } }.GetNewClosure())
@@ -365,15 +469,19 @@ function Invoke-RdtDeploymentWizard {
         Console, else the console wizard. Returns which one ran.
     #>
     param([Parameter(Mandatory)]$Variables, [object[]]$TaskSequences = @(), [object[]]$Applications = @(), [object[]]$Profiles = @())
+    $targets = if ($IsWindows -and ($env:SystemDrive -eq 'X:' -or (Get-RdtVariable $Variables 'OSVersion') -eq 'WinPE') -and
+        (Get-RdtVariable $Variables 'DeploymentType') -eq 'NEWCOMPUTER') {
+        Get-RdtWizardDiskTargets -Variables $Variables -Disks @(Get-RdtDiskFacts)
+    }
     if ((Get-RdtVariable $Variables 'WizardMode') -ine 'Console') {
         $gui = $false
         try { Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop; $gui = [Windows.Forms.SystemInformation]::UserInteractive } catch { Write-Verbose "Windows Forms unavailable: $_" }
         if ($gui) {
-            $panes = Get-RdtWizardPanes -Variables $Variables -TaskSequences $TaskSequences -Applications $Applications -Profiles $Profiles
+            $panes = Get-RdtWizardPanes -Variables $Variables -TaskSequences $TaskSequences -Applications $Applications -Profiles $Profiles -DiskTargets $targets
             if ($panes) { [void](Show-RdtWizardForm -Variables $Variables -Panes $panes) }
             return 'graphical'
         }
     }
-    [void](Invoke-RdtWizard -Variables $Variables -TaskSequences $TaskSequences -Applications $Applications -Profiles $Profiles)
+    [void](Invoke-RdtWizard -Variables $Variables -TaskSequences $TaskSequences -Applications $Applications -Profiles $Profiles -DiskTargets $targets)
     return 'console'
 }

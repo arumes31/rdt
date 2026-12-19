@@ -23,7 +23,6 @@ mod applications;
 mod catalog;
 mod machines;
 mod task_sequences;
-mod transaction;
 
 const APPLICATIONS: &str = "Applications";
 const MACHINES: &str = "Machines.xml";
@@ -148,7 +147,12 @@ impl Share {
     }
 
     fn save_doc(&self, file: &str, doc: &Element) -> Result<()> {
-        write_atomic(&self.control_path(file), doc.write().as_bytes())?;
+        self.write_control(&[(&self.control_path(file), Some(doc.write().as_bytes()))])?;
+        Ok(())
+    }
+
+    fn write_control(&self, changes: &[(&Path, Option<&[u8]>)]) -> Result<()> {
+        rdt_share::mutation::write_control(&self.root, changes)?;
         Ok(())
     }
 
@@ -177,7 +181,7 @@ impl Share {
             return Err(Error::Invalid("settings file is too large".into()));
         }
         let normalized = content.replace("\r\n", "\n").replace('\n', "\r\n");
-        write_atomic(&self.control_path(file.name()), normalized.as_bytes())?;
+        self.write_control(&[(&self.control_path(file.name()), Some(normalized.as_bytes()))])?;
         Ok(())
     }
 
@@ -363,19 +367,4 @@ fn set_platforms(parent: &mut Element, platforms: &[String]) {
     push_platforms(parent, platforms);
 }
 
-/// Write a file via a sibling temporary file. `fs::rename` replaces an
-/// existing destination (on Windows too), so a failed write keeps the old file.
-pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
-    let dir = path
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "path has no parent directory"))?;
-    fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(".{}.tmp", Uuid::new_v4()));
-    match fs::write(&tmp, data).and_then(|_| fs::rename(&tmp, path)) {
-        Ok(()) => Ok(()),
-        Err(e) => {
-            let _ = fs::remove_file(&tmp);
-            Err(e)
-        }
-    }
-}
+pub use rdt_share::mutation::write_atomic;

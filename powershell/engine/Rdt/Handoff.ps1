@@ -5,6 +5,21 @@
 # before the reboot, and a resume trigger must be planted there so the first
 # boot of the applied OS re-enters the engine and continues the sequence.
 
+$script:RdtRestartKey = 'SOFTWARE\RDTRestartPending'
+
+function Set-RdtRestartPending {
+    <# A volatile key: Windows (and WinPE, whose registry lives in RAM) drops it at the next start, so while it exists the requested restart has not happened. #>
+    # Without it a resume on the same boot would skip the restart, so the handoff must not go ahead.
+    try { [Microsoft.Win32.Registry]::LocalMachine.CreateSubKey($script:RdtRestartKey, $true, [Microsoft.Win32.RegistryOptions]::Volatile).Dispose() }
+    catch { throw "cannot mark the pending restart, so the restart is cancelled: $($_.Exception.Message)" }
+}
+
+function Test-RdtRestartPending {
+    $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey($script:RdtRestartKey)
+    if ($key) { $key.Dispose(); return $true }
+    $false
+}
+
 function Find-RdtHandoffState {
     <# A pending handoff on any local volume (LiteTouch looks for MININT the same way). #>
     param([string[]]$Roots)
@@ -73,6 +88,8 @@ function Save-RdtPhaseState {
     $state = [ordered]@{
         Phase        = $Phase
         NextPhase    = $NextPhase
+        PhaseNumber  = Get-RdtPhaseNumber $Variables
+        NextPhaseNumber = (Get-RdtPhaseNumber $Variables) + 1
         TaskSequence = $TaskSequence
         DeployRoot   = $DeployRoot
         EngineRoot   = $EngineRoot
@@ -94,7 +111,8 @@ function Read-RdtPhaseState {
     #>
     [OutputType([pscustomobject])]
     param(
-        [Parameter(Mandatory)][string]$Path
+        [Parameter(Mandatory)][string]$Path,
+        [switch]$ReadOnly
     )
 
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
@@ -103,7 +121,7 @@ function Read-RdtPhaseState {
     } catch {
         return $null
     }
-    ConvertFrom-RdtStateVariables -State $state -Dir (Split-Path -Parent $Path)
+    ConvertFrom-RdtStateVariables -State $state -Dir (Split-Path -Parent $Path) -ReadOnly:$ReadOnly
     $state
 }
 
@@ -377,6 +395,8 @@ function Start-RdtPhaseHandoff {
         TargetRoot        = $paths.TargetRoot
         Phase             = $Phase
         NextPhase         = $nextPhase
+        PhaseNumber       = Get-RdtPhaseNumber $Variables
+        NextPhaseNumber   = (Get-RdtPhaseNumber $Variables) + 1
         Reboot            = $true
         StateFile         = $paths.StateFile
         SetupCompleteFile = $paths.SetupCompleteFile
@@ -413,6 +433,15 @@ function Start-RdtPhaseHandoff {
     $hookEngine = ConvertTo-RdtBootPath -Path $engine -TargetDrive $targetDrive
     $hookState = ConvertTo-RdtBootPath -Path $paths.StateFile -TargetDrive $targetDrive
     $hookLauncher = ConvertTo-RdtBootPath -Path $Launcher -TargetDrive $targetDrive
+
+    # The next phase resumes from this copy (Resume-RdtDeployment), never from the share an admin may edit meanwhile.
+    $sequenceCopy = "$($paths.StateDir)\TS.xml"
+    if ([IO.Path]::GetFullPath($TaskSequence) -ne [IO.Path]::GetFullPath($sequenceCopy)) {
+        New-Item -ItemType Directory -Path $paths.StateDir -Force | Out-Null
+        Copy-Item -LiteralPath $TaskSequence -Destination $sequenceCopy -Force -ErrorAction Stop
+    }
+    $TaskSequence = $sequenceCopy
+    $written += $sequenceCopy
 
     Save-RdtPhaseState -Path $paths.StateFile -Phase $Phase -NextPhase $nextPhase `
         -TaskSequence $TaskSequence -DeployRoot $DeployRoot -EngineRoot $engine `

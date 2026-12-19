@@ -52,6 +52,9 @@ pub struct Event {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Deployment {
+    pub authenticated: bool,
+    pub step_started: u64,
+    pub reboot_pending: bool,
     pub id: String,
     pub computer_name: String,
     pub mac_address: String,
@@ -88,27 +91,44 @@ impl Monitor {
     /// Record one event; returns false when it cannot be attributed to a
     /// deployment (no uniqueID or computer name).
     pub fn post(&self, event: &PostEvent) -> bool {
+        self.record(event, false)
+    }
+
+    pub(crate) fn record(&self, event: &PostEvent, authenticated: bool) -> bool {
         let id = if event.unique_id.trim().is_empty() {
             event.computer_name.trim()
         } else {
             event.unique_id.trim()
         };
-        if id.is_empty() {
+        if id.is_empty() || id.len() > MAX_TEXT || id.starts_with("verified:") {
             return false;
         }
-        let id = clip(id);
+        let id = if authenticated {
+            format!("verified:{id}")
+        } else {
+            id.to_owned()
+        };
         let time = now();
         let message_id = event.message_id.trim().parse().unwrap_or(0);
         let severity = event.severity.trim().parse().unwrap_or(1);
         let mut map = self.deployments.lock().unwrap_or_else(|e| e.into_inner());
         if !map.contains_key(&id) && map.len() >= MAX_DEPLOYMENTS {
             // Make room by forgetting the deployment heard from longest ago.
-            if let Some(oldest) = map.values().min_by_key(|d| d.last_seen).map(|d| d.id.clone()) {
-                map.remove(&oldest);
-            }
+            let Some(oldest) = map
+                .values()
+                .filter(|d| authenticated || !d.authenticated)
+                .min_by_key(|d| (d.authenticated, d.last_seen))
+                .map(|d| d.id.clone())
+            else {
+                return false;
+            };
+            map.remove(&oldest);
         }
         let entry = map.entry(id.clone()).or_insert_with(|| Deployment {
             id,
+            authenticated,
+            step_started: time,
+            reboot_pending: false,
             computer_name: String::new(),
             mac_address: String::new(),
             status: "Running".into(),
@@ -129,8 +149,15 @@ impl Monitor {
         if !event.mac_address.trim().is_empty() {
             entry.mac_address = clip(event.mac_address.trim());
         }
-        if !event.step_name.trim().is_empty() {
-            entry.step_name = clip(event.step_name.trim());
+        // A download can report its own label within a named task sequence step.
+        if message_id == 41001
+            || (!event.step_name.trim().is_empty() && (message_id != 41017 || entry.step_name.is_empty()))
+        {
+            let step = clip(event.step_name.trim());
+            if step != entry.step_name || message_id == 41001 {
+                entry.step_started = time;
+            }
+            entry.step_name = step;
         }
         if let (Ok(current), Ok(total)) = (
             event.current_step.trim().parse::<u32>(),
@@ -139,13 +166,16 @@ impl Monitor {
             if total > 0 {
                 entry.current_step = current.min(total);
                 entry.total_steps = total;
-                entry.percent = entry.current_step * 100 / total;
+                entry.percent = (u64::from(entry.current_step) * 100 / u64::from(total)) as u32;
             }
         }
         match severity {
             2 => entry.warnings += 1,
             3 => entry.errors += 1,
             _ => {}
+        }
+        if matches!(message_id, 41001 | 41014..=41016 | 41018) {
+            entry.reboot_pending = message_id == 41016;
         }
         // legacy: 41014 = deployment failed, 41015 = deployment completed.
         match message_id {
@@ -172,7 +202,7 @@ impl Monitor {
     pub fn list(&self) -> Vec<Deployment> {
         let map = self.deployments.lock().unwrap_or_else(|e| e.into_inner());
         let mut list: Vec<Deployment> = map.values().cloned().collect();
-        list.sort_by_key(|d| std::cmp::Reverse(d.last_seen));
+        list.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then_with(|| a.id.cmp(&b.id)));
         list
     }
 
@@ -208,6 +238,29 @@ mod tests {
         assert!(m.post(&event("a", "41015", "", "")));
         let d = &m.list()[0];
         assert_eq!((d.percent, d.status.as_str(), d.events.len()), (100, "Success", 2));
+    }
+
+    #[test]
+    fn update_progress_preserves_the_step() {
+        let m = Monitor::default();
+        m.post(&event("a", "41001", "5", "20"));
+        let mut progress = event("a", "41017", "5", "20");
+        progress.step_name = "Windows Update".into();
+        m.post(&progress);
+        assert_eq!(m.list()[0].step_name, "Apply");
+    }
+
+    #[test]
+    fn resume_ends_reboot_wait_and_unnamed_steps_clear_the_old_label() {
+        let m = Monitor::default();
+        m.post(&event("a", "41016", "2", "3"));
+        assert!(m.list()[0].reboot_pending);
+        m.post(&event("a", "41018", "2", "3"));
+        assert!(!m.list()[0].reboot_pending);
+        let mut next = event("a", "41001", "3", "3");
+        next.step_name.clear();
+        m.post(&next);
+        assert!(m.list()[0].step_name.is_empty());
     }
 
     #[test]

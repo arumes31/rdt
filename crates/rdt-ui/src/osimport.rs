@@ -7,10 +7,129 @@
 //! the image's own XML. Registering an edition stays the job of
 //! `Share::add_operating_system`.
 
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
+use uuid::Uuid;
+
+#[derive(Clone, Default)]
+pub(crate) struct Imports(Arc<Mutex<Registry>>);
+
+#[derive(Default)]
+struct Registry {
+    /// Running jobs: the cancel flag and the destination reserved, case-folded.
+    active: HashMap<Uuid, (Arc<AtomicBool>, Option<String>)>,
+    /// Every ID this process accepted: a late cancel never reaches a newer job.
+    // shortcut: grows by 16 bytes per import until restart, fine for manual imports.
+    used: HashSet<Uuid>,
+}
+
+pub(crate) struct Import {
+    registry: Imports,
+    id: Uuid,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl Imports {
+    pub fn start(&self, id: Uuid) -> Option<Import> {
+        let cancelled = Arc::default();
+        let mut jobs = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !jobs.used.insert(id) {
+            return None;
+        }
+        jobs.active.insert(id, (Arc::clone(&cancelled), None));
+        Some(Import {
+            registry: self.clone(),
+            id,
+            cancelled,
+        })
+    }
+
+    pub fn cancel(&self, id: Uuid) -> bool {
+        let mut jobs = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((flag, _)) = jobs.active.get(&id) else {
+            // Cancelled before its POST arrived (a slow proxy): that import must never start.
+            jobs.used.insert(id);
+            return false;
+        };
+        flag.store(true, Ordering::Release);
+        true
+    }
+}
+
+impl Import {
+    pub fn extract(self, iso: &Path, dest: &Path) -> Result<(PathBuf, Vec<WimImage>), String> {
+        self.reserve(dest)?;
+        let parent = dest.parent().ok_or("missing parent")?;
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        if dest.exists() {
+            let busy = |e: String| format!("the folder '{}' already exists: {e}", dest.display());
+            if dest.join(IMPORTING).try_exists().map_err(|e| e.to_string())? {
+                return Err(busy("an import into it is still running".to_string()));
+            }
+            let file = image_in(dest).map_err(busy)?;
+            let images = wim_images(&file).map_err(busy)?;
+            self.commit(|| Ok(()))?;
+            return Ok((file, images));
+        }
+        let stage = tempfile::Builder::new()
+            .prefix(rdt_share::media::IMPORT_PREFIX)
+            .tempdir_in(parent)
+            .map_err(|e| e.to_string())?;
+        run_7z(iso, stage.path(), &self.cancelled)?;
+        let file = image_in(stage.path())?;
+        let images = wim_images(&file)?;
+        let published = dest.join(file.file_name().ok_or("invalid image name")?);
+        self.commit(|| {
+            if dest.exists() {
+                return Err("Another import already created this folder".into());
+            }
+            fs::rename(stage.path(), dest).map_err(|e| e.to_string())
+        })?;
+        Ok((published, images))
+    }
+
+    /// One job per destination: a second one would copy the whole image only to lose at publication.
+    fn reserve(&self, dest: &Path) -> Result<(), String> {
+        let key = dest.to_string_lossy().to_lowercase();
+        let mut jobs = self.registry.0.lock().unwrap_or_else(|e| e.into_inner());
+        if jobs
+            .active
+            .values()
+            .any(|(_, taken)| taken.as_deref() == Some(key.as_str()))
+        {
+            return Err(format!("an import into '{}' is still running", dest.display()));
+        }
+        if let Some(job) = jobs.active.get_mut(&self.id) {
+            job.1 = Some(key);
+        }
+        Ok(())
+    }
+
+    fn commit(&self, publish: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let mut jobs = self.registry.0.lock().unwrap_or_else(|e| e.into_inner());
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err("Import cancelled".into());
+        }
+        publish()?;
+        jobs.active.remove(&self.id);
+        Ok(())
+    }
+}
+
+impl Drop for Import {
+    fn drop(&mut self) {
+        // IDs are never reused, so the entry is this job's own.
+        let mut jobs = self.registry.0.lock().unwrap_or_else(|e| e.into_inner());
+        jobs.active.remove(&self.id);
+    }
+}
 
 use serde::Serialize;
 
@@ -89,41 +208,10 @@ fn image_in(dir: &Path) -> Result<PathBuf, String> {
 /// proxy timeout) can be repeated. Only a folder this call made is removed
 /// when it fails.
 pub fn import(iso: &Path, dest: &Path) -> Result<(PathBuf, Vec<WimImage>), String> {
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create {}: {e}", parent.display()))?;
-    }
-    // create_dir claims the folder: of two imports into one folder only one copies.
-    match fs::create_dir(dest) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            let busy = |e: String| format!("the folder '{}' already exists: {e}", dest.display());
-            // A readable header does not mean the copy is complete.
-            if dest.join(IMPORTING).exists() {
-                return Err(busy("an import into it is still running".to_string()));
-            }
-            let file = image_in(dest).map_err(busy)?;
-            let images = wim_images(&file).map_err(|e| busy(format!("{e} (is an import still running?)")))?;
-            return Ok((file, images));
-        }
-        Err(e) => return Err(format!("create {}: {e}", dest.display())),
-    }
-    let marker = dest.join(IMPORTING);
-    let result = fs::write(&marker, b"")
-        .map_err(|e| format!("create {}: {e}", marker.display()))
-        .and_then(|()| run_7z(iso, dest))
-        .and_then(|()| {
-            let file = image_in(dest)?;
-            let images = wim_images(&file)?;
-            fs::remove_file(&marker).map_err(|e| format!("remove {}: {e}", marker.display()))?;
-            Ok((file, images))
-        });
-    if result.is_err() {
-        let _ = fs::remove_dir_all(dest);
-    }
-    result
+    Imports::default().start(Uuid::new_v4()).unwrap().extract(iso, dest)
 }
 
-fn run_7z(iso: &Path, dest: &Path) -> Result<(), String> {
+fn run_7z(iso: &Path, dest: &Path, cancelled: &AtomicBool) -> Result<(), String> {
     let configured = std::env::var("RDT_7Z").ok().filter(|v| !v.is_empty());
     let candidates =
         configured
@@ -132,23 +220,61 @@ fn run_7z(iso: &Path, dest: &Path) -> Result<(), String> {
             .chain(["7z", "7zz", "7za", r"C:\Program Files\7-Zip\7z.exe"]);
     for program in candidates {
         // -ssc-: match "sources" in any case, also on Linux.
-        let output = Command::new(program)
+        if cancelled.load(Ordering::Acquire) {
+            return Err("Import cancelled".into());
+        }
+        let child = Command::new(program)
             .args(["e", "-y", "-ssc-", "-bd"])
             .arg(format!("-o{}", dest.display()))
             .arg(iso)
             .args(["sources/install.wim", "sources/install.esd", "sources/install.swm"])
-            .output();
-        match output {
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn();
+        match child {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(format!("{program}: {e}")),
-            Ok(out) if out.status.success() => return Ok(()),
-            Ok(out) => {
-                let text = String::from_utf8_lossy(&out.stderr);
-                return Err(format!("7-Zip could not read the ISO: {}", text.trim()));
-            }
+            Ok(child) => return wait_for_copy(child, cancelled),
         }
     }
     Err("7-Zip is needed to read ISO files: install it (7z on the PATH) or set RDT_7Z".to_string())
+}
+
+fn wait_for_copy(mut child: std::process::Child, cancelled: &AtomicBool) -> Result<(), String> {
+    let mut pipe = child.stderr.take().expect("piped stderr");
+    let errors = std::thread::spawn(move || {
+        let mut buf = vec![];
+        let _ = (&mut pipe).take(8192).read_to_end(&mut buf);
+        let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+        buf
+    });
+    let status = loop {
+        if cancelled.load(Ordering::Acquire) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = errors.join();
+            return Err("Import cancelled".into());
+        }
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(e.to_string());
+            }
+        }
+    };
+    let detail = errors.join().unwrap_or_default();
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "7-Zip could not read the ISO: {}",
+            String::from_utf8_lossy(&detail).trim()
+        ))
+    }
 }
 
 /// The editions of a WIM or ESD file, from the XML its header points to.
@@ -207,6 +333,51 @@ pub fn wim_images(path: &Path) -> Result<Vec<WimImage>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_import_removes_only_its_own_output_and_never_reuses_its_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = Imports::default();
+        let id = Uuid::new_v4();
+        let job = jobs.start(id).unwrap();
+        assert!(jobs.start(id).is_none());
+        assert!(jobs.cancel(id));
+        let dest = dir.path().join("new");
+        let iso = dir.path().join("source.iso");
+        assert_eq!(job.extract(&iso, &dest).unwrap_err(), "Import cancelled");
+        assert!(!dest.exists());
+        assert!(!jobs.cancel(id));
+        assert!(jobs.start(id).is_none(), "a retired ID stays retired");
+        let early = Uuid::new_v4();
+        assert!(!jobs.cancel(early), "nothing to cancel yet");
+        assert!(
+            jobs.start(early).is_none(),
+            "an import cancelled before its request arrived never starts"
+        );
+        let id = Uuid::new_v4();
+        let job = jobs.start(id).unwrap();
+        fs::create_dir(&dest).unwrap();
+        fs::write(dest.join("keep"), "existing").unwrap();
+        jobs.cancel(id);
+        assert!(job.extract(&iso, &dest).is_err());
+        assert_eq!(fs::read_to_string(dest.join("keep")).unwrap(), "existing");
+    }
+
+    #[test]
+    fn one_import_per_destination_until_it_ends() {
+        let dir = tempfile::tempdir().unwrap();
+        let jobs = Imports::default();
+        let first = jobs.start(Uuid::new_v4()).unwrap();
+        first.reserve(&dir.path().join("W11")).unwrap();
+        let second = jobs.start(Uuid::new_v4()).unwrap();
+        let busy = second
+            .extract(&dir.path().join("source.iso"), &dir.path().join("w11"))
+            .unwrap_err();
+        assert!(busy.contains("still running"), "{busy}");
+        drop(first);
+        let third = jobs.start(Uuid::new_v4()).unwrap();
+        third.reserve(&dir.path().join("W11")).unwrap();
+    }
 
     fn wim_with(xml: &str) -> Vec<u8> {
         let mut body: Vec<u8> = vec![0xFF, 0xFE];
