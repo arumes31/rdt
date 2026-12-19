@@ -11,7 +11,7 @@ repository.workspace = true
 rdt-core.workspace = true
 rdt-share.workspace = true
 axum = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 quick-xml = "0.42.0"
