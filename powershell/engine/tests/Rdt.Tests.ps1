@@ -1218,6 +1218,15 @@ Set-Content -LiteralPath '$postApplyMarker' -Value 'ran'
     Assert-Equal 'LAB-PC' $loaded.Variables.OSDComputerName 'handoff state variables roundtrip'
     Assert-Equal 2 @($loaded.Completed).Count 'handoff state completed steps roundtrip'
     Assert-True ($null -eq (Read-RdtPhaseState -Path (Join-Path $temp 'does-not-exist.json'))) 'missing handoff state yields null'
+    # A resume saves its steps into the handoff file; a retry after a failure there still needs what only the handoff carries.
+    $keepPath = Join-Path $temp 'keep\handoff.json'
+    & (Get-Module Rdt) { param($p)
+        Save-RdtPhaseState -Path $p -Phase WinPE -NextPhase FullOS -TaskSequence 'C:\RDT\state\TS.xml' -DeployRoot '\\srv\Deploy$' -EngineRoot 'C:\RDT\Engine' -Completed @('A') -Variables @{ OSDComputerName = 'KEEP-PC' }
+        Save-RdtState -Path $p -TaskSequence 'C:\RDT\state\TS.xml' -Completed @('A', 'B') -Variables @{ OSDComputerName = 'KEEP-PC' } } $keepPath
+    $kept = Read-RdtPhaseState -Path $keepPath
+    Assert-Equal '\\srv\Deploy$' $kept.DeployRoot 'a resume saving its steps keeps the handoff DeployRoot'
+    Assert-Equal 'C:\RDT\Engine' $kept.EngineRoot 'and the engine root'
+    Assert-Equal 2 @($kept.Completed).Count 'and records the steps it finished'
 
     # ------------------------------------------------------------------
     Write-Host "`n-- Handoff triggers (SetupComplete + resume task) --"

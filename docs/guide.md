@@ -116,6 +116,9 @@ icacls D:\Deploy /grant 'svc-rdt-read:(OI)(CI)RX'
 
 Steps that write to the share (log copies via `SLShare`, captures, USMT stores) need
 write access to their folders; grant that separately. Any SMB2/3 server works (tested with Samba).
+Samba refuses to run files without the Unix execute bit, and Windows then reports installers as
+"not compatible with the version of Windows" (exit 216) or `install.cmd` as not found (9009): set
+`acl allow execute always = yes` on the share.
 
 ### Vendor driver packs
 
