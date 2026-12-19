@@ -479,6 +479,14 @@ $osOnMissing = & $runTwoDisks @('OS1') $wizardDisk @($twoDiskInventory[0])
 Assert-Equal 'SELECT DISK 0' $osOnMissing.Erased "the step that creates Windows uses the wizard's disk 0 although its own disk 1 is missing"
 $dataOnMissing = & $runTwoDisks @('Data') $wizardDisk @($twoDiskInventory[0])
 Assert-True (-not $dataOnMissing.Erased -and $dataOnMissing.Failure -match 'missing') 'a data step whose own disk is missing erases nothing'
+# UEFI turns an MBR layout into GPT and names its NTFS partition OSDisk: that does not make the data step the Windows step.
+$twoDiskSteps.DataMbr = $twoDiskSteps.Data.Replace('PartitionStyle">GPT<', 'PartitionStyle">MBR<')
+$mbrDataOnMissing = & $runTwoDisks @('DataMbr') $wizardDisk @($twoDiskInventory[0])
+Assert-True (-not $mbrDataOnMissing.Erased -and $mbrDataOnMissing.Failure -match 'missing') 'an MBR data step on UEFI whose own disk is missing erases nothing'
+Assert-Equal 'SELECT DISK 1' (& $runTwoDisks @('DataMbr') $wizardDisk).Erased 'an MBR data step on UEFI erases its own disk, not the OS disk'
+$smallDisk = [pscustomobject]@{ Index = 1; Bus = 'SATA'; Letters = @(); Model = 'Small'; Size = 300MB; Identity = 'disk-1'; Volumes = @() }
+$osOnSmall = & $runTwoDisks @('OS1') $wizardDisk @($twoDiskInventory[0], $smallDisk)
+Assert-Equal 'SELECT DISK 0' $osOnSmall.Erased "the step that creates Windows is sized on the wizard's disk, not on its own smaller disk 1"
 $dataOnZero = & $runTwoDisks @('Data0', 'OS') @{ OSDTargetDiskIndex = '1'; OSDTargetDiskIdentity = 'disk-1' }
 Assert-Equal 'SELECT DISK 1' $dataOnZero.Erased 'a data step with OSDDiskIndex=0 cannot reach disk 0 and never erases the OS disk twice'
 Assert-Contains $dataOnZero.Failure 'already partitioned' 'the second erase of the same disk stops the deployment'
