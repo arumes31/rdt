@@ -848,6 +848,8 @@ function Resume-RdtDeployment {
         throw "task sequence not found: $($state.TaskSequence)"
     }
 
+    # The state carries the start's log folder (X:\MININT\... after WinPE): this phase writes, and later cleans up, here.
+    $overrides['LOGPATH'] = Split-Path -Parent $LogPath
     Write-RdtLog -Message "resuming task sequence '$($state.TaskSequence)' in phase $resolvedPhase" -Path $LogPath
     $result = Invoke-RdtTaskSequence -Path $state.TaskSequence -Variables @{} -LogPath $LogPath `
         -StatePath $StatePath -Phase $resolvedPhase -Overrides $overrides -Simulate:$Simulate -SimulateReboots:$Simulate -ResumeState $state
