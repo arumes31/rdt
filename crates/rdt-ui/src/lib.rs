@@ -112,7 +112,14 @@ impl AppState {
         let local = self.write_lock.clone().lock_owned().await;
         let share = self.share.clone();
         tokio::task::spawn_blocking(move || {
-            let shared = rdt_share::mutation::ShareLock::acquire(share.root()).map_err(share::Error::from)?;
+            use rdt_share::mutation::{ShareLock, BUSY_TIMEOUT};
+            let shared = ShareLock::acquire_within(share.root(), BUSY_TIMEOUT).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::TimedOut {
+                    ApiError::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
+                } else {
+                    share::Error::from(error).into()
+                }
+            })?;
             Ok((local, shared))
         })
         .await
