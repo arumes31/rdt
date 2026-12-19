@@ -328,7 +328,8 @@ function Invoke-RdtNativeStep {
             try {
                 $plan = Get-RdtCaptureImagePlan -Variables $Context.Variables
                 # DISM does not create the destination folder (a new BackupDir on the share).
-                if (-not $Context.Simulate) { New-Item -ItemType Directory -Path (Split-Path -Parent $plan.ImageFile) -Force | Out-Null }
+                $imageDir = Split-Path -Parent $plan.ImageFile
+                if (-not $Context.Simulate -and -not (Test-Path -LiteralPath $imageDir)) { New-Item -ItemType Directory -Path $imageDir -Force | Out-Null }
             } catch {
                 Write-RdtLog -Message "capture image: $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
                 return 1
