@@ -118,7 +118,9 @@ function editConditions() {
     }
     // An untouched empty group is valid (it evaluates to false); only one edited here is a mistake.
     if ([...edited].some(op => op.isConnected && op.nodeName === 'operator' && !op.childElementCount)) return toast('Remove empty groups or add a rule.', 'error');
-    $$('condition', doc).filter(c => !c.childElementCount && !c.textContent.trim()).forEach(c => c.remove());
+    // Only a condition emptied here: another empty one can come before a later condition or hold a comment.
+    [...edited].filter(c => c.nodeName === 'condition' && c.isConnected &&
+      ![...c.childNodes].some(n => n.nodeType !== Node.TEXT_NODE || n.textContent.trim())).forEach(c => c.remove());
     editor.value = new XMLSerializer().serializeToString(doc);
     closeModal();
     editor.focus();

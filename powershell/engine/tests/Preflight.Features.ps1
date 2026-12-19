@@ -129,23 +129,64 @@ try {
   <step name="Pick image" type="SMS_TaskSequence_SetVariableAction">
     <defaultVarList><variable name="VariableName">Picked</variable><variable name="VariableValue">later.wim</variable></defaultVarList>
   </step>
-  <step name="Pick apps" type="SMS_TaskSequence_SetVariableAction">
-    <defaultVarList><variable name="VariableName">PickedApp</variable><variable name="VariableValue">{later}</variable></defaultVarList>
-  </step>
   <step name="Apply" type="BDD_InstallOS"><action>cscript.exe LTIApply.wsf</action>
     <defaultVarList><variable name="ImageFile">%ChosenImage%</variable></defaultVarList></step>
-  <step name="Apps" type="BDD_InstallApplication"><action>cscript.exe ZTIApplications.wsf</action></step>
 </sequence>
 '@
     $aliased = & $preflightModule {
+        param($ts, $root)
+        # ChosenImage names Picked through a chain; the setter replaces Picked, so the startup value never reaches the step.
+        # Mandatory applications with a reference are already left to installation by Get-RdtApplicationPreflight.
+        $variables = @{ DeployRoot = $root; ChosenImage = '%Picked%'; Picked = 'startup-missing.wim' }
+        Get-RdtTaskSequenceTargetStatus -Variables $variables -TaskSequencePath $ts -Wizard
+    } $aliasTs $preflightTemp
+    Assert-True (-not ($aliased.Reasons -match 'startup-missing')) 'preflight defers an image whose referenced variable an earlier step replaces'
+
+    $aliasAppTs = Join-Path $preflightTemp 'AliasApps.xml'
+    Write-TestFile $aliasAppTs @'
+<sequence name="Aliased apps">
+  <step name="Pick app" type="SMS_TaskSequence_SetVariableAction">
+    <defaultVarList><variable name="VariableName">PickedApp</variable><variable name="VariableValue">{later}</variable></defaultVarList>
+  </step>
+  <step name="Apply" type="BDD_InstallOS"><action>cscript.exe LTIApply.wsf</action>
+    <defaultVarList><variable name="ImageFile">fixed-missing.wim</variable></defaultVarList></step>
+  <step name="Apps" type="BDD_InstallApplication"><action>cscript.exe ZTIApplications.wsf</action>
+    <defaultVarList><variable name="MandatoryApplications001">%PickedApp%</variable></defaultVarList></step>
+</sequence>
+'@
+    $aliasApps = & $preflightModule {
         param($ts, $root, $log)
-        # ChosenImage and ChosenApp name the variables the setters replace, so the startup values never reach the steps.
-        $variables = @{ DeployRoot = $root; ChosenImage = '%Picked%'; Picked = 'startup-missing.wim'; MandatoryApplications001 = '%ChosenApp%'; ChosenApp = '%PickedApp%'; PickedApp = '{startup-missing}' }
+        # The step default expands to a concrete ID before the reference filter, so the write analysis must defer it.
+        # ImageFile at startup names PickedApp too, but the apply step's literal default replaces it.
+        $variables = @{ DeployRoot = $root; PickedApp = '{startup-missing}'; ImageFile = '%PickedApp%' }
         $appFailure = try { $null = Get-RdtApplicationPreflight -Variables $variables -Sequence (Import-RdtTaskSequence $ts) -Context @{ LogPath = $log }; '' } catch { $_.Exception.Message }
         @{ Image = Get-RdtTaskSequenceTargetStatus -Variables $variables -TaskSequencePath $ts -Wizard; AppFailure = $appFailure }
-    } $aliasTs $preflightTemp $preflightLog
-    Assert-True (-not ($aliased.Image.Reasons -match 'startup-missing')) 'preflight defers an image whose referenced variable an earlier step replaces'
-    Assert-Equal '' $aliased.AppFailure 'preflight defers a mandatory application whose referenced variable an earlier step replaces'
+    } $aliasAppTs $preflightTemp $preflightLog
+    Assert-Equal '' $aliasApps.AppFailure 'preflight defers a mandatory app whose step default names a variable an earlier step replaces'
+    Assert-Contains ($aliasApps.Image.Reasons -join ' ') 'fixed-missing.wim' 'a literal step default is still checked when the startup value it replaces names a changing variable'
+
+    # Step defaults expand in order: an alias they introduce follows an earlier write, a literal before the read replaces it.
+    $orderTs = Join-Path $preflightTemp 'Order.xml'
+    $ordered = foreach ($defaults in '<variable name="Selected">%Picked%</variable><variable name="ImageFile">%Selected%</variable>',
+        '<variable name="Picked">chosen-missing.wim</variable><variable name="ImageFile">%Picked%</variable>',
+        '<variable name="Selected">Picked</variable><variable name="ImageFile">%%Selected%%</variable>') {
+        Write-TestFile $orderTs @"
+<sequence name="Ordered defaults">
+  <step name="Pick image" type="SMS_TaskSequence_SetVariableAction">
+    <defaultVarList><variable name="VariableName">Picked</variable><variable name="VariableValue">later.wim</variable></defaultVarList>
+  </step>
+  <step name="Apply" type="BDD_InstallOS"><action>cscript.exe LTIApply.wsf</action><defaultVarList>$defaults</defaultVarList></step>
+</sequence>
+"@
+        & $preflightModule {
+            param($ts, $root)
+            $variables = @{ DeployRoot = $root; Selected = 'stale-missing.wim'; Picked = 'startup-missing.wim' }
+            (Get-RdtTaskSequenceTargetStatus -Variables $variables -TaskSequencePath $ts -Wizard).Reasons -join ' '
+        } $orderTs $preflightTemp
+    }
+    Assert-True (-not ($ordered[0] -match 'missing\.wim')) 'preflight defers an image a step default aliases to a variable an earlier step replaces'
+    Assert-Contains $ordered[1] 'chosen-missing.wim' 'preflight checks an image whose variable a step default fixes before the image reads it'
+    Assert-True (-not ($ordered[2] -match 'missing\.wim')) 'preflight defers an image whose reference is built by expansion from a variable an earlier step replaces'
 
     $tpmTs = Join-Path $preflightTemp 'Tpm.xml'
     Write-TestFile $tpmTs '<sequence minimumTpmVersion="1.2"><globalVarList><variable name="MinimumTpmVersion">2.0</variable></globalVarList></sequence>'

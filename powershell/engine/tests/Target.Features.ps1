@@ -12,6 +12,8 @@ Assert-Contains $ambiguous 'ambiguous' 'legacy step default disk 0 does not disa
 $refusal = & $mod { param($inventory)
     function Get-RdtDiskFacts { $inventory }
     function Invoke-RdtCommandPlan { throw 'The destructive action was reached.' }
+    function diskpart.exe { throw 'The destructive action was reached.' }
+    if (Get-Command diskpart.exe | Where-Object CommandType -NE Function) { throw 'diskpart.exe is not faked: stopping before a real launch.' }
     try { Invoke-RdtPartitionDisk -Context @{ Variables = @{ OSDDiskIndex = '0' }; LogPath = ''; Simulate = $false } 6>$null }
     catch { $_.Exception.Message }
 } $targetDisks
@@ -72,6 +74,7 @@ foreach ($case in $wipeCases) {
         Set-Alias -Scope Local -Name Get-CimInstance -Value Get-RdtMockCim
         function Invoke-RdtCommandPlan { throw 'The destructive action was reached.' }
         function format.exe { throw 'The destructive action was reached.' }
+        if (Get-Command format.exe | Where-Object CommandType -NE Function) { throw 'format.exe is not faked: stopping before a real format.' }
         try { Invoke-RdtWipeDisk -Context @{ Variables = $variables; LogPath = ''; Simulate = $false } 6>$null }
         catch { $_.Exception.Message }
     } $targetDisks (@{ WipeDisk = 'TRUE' } + $case.Variables)
@@ -88,6 +91,7 @@ $wipeCommands = @(& $mod { param($inventory)
     Set-Alias -Scope Local -Name Get-CimInstance -Value Get-RdtMockCim
     function Invoke-RdtCommandPlan { param($Commands) $Commands }
     function format.exe { throw 'The destructive action was reached.' }
+    if (Get-Command format.exe | Where-Object CommandType -NE Function) { throw 'format.exe is not faked: stopping before a real format of C:.' }
     Invoke-RdtWipeDisk -Context @{ Variables = @{ WipeDisk = 'TRUE'; OSDTargetDiskIndex = '0'; DeployRoot = 'F:\Media'; ResourceRoot = 'E:\Media' }; LogPath = ''; Simulate = $false } 6>$null
 } $targetDisks)
 Assert-Equal 1 $wipeCommands.Count 'wipe generates exactly one command for the fixed volume on the selected disk'
@@ -163,6 +167,9 @@ foreach ($cleanCase in @(@{ Folder = $true; Error = 'could not delete Q:\Windows
         Set-Alias -Scope Local -Name Remove-Item -Value Remove-RdtMockItem
         function cmd.exe { }
         function takeown.exe { }
+        if (Get-Command cmd.exe, takeown.exe, Test-Path, Get-ChildItem, Remove-Item | Where-Object CommandType -NotIn Function, Alias) {
+            throw 'A CleanDrive call is not faked: stopping before it reaches a real volume.'
+        }
         try { Clear-RdtTargetDrive -Context @{ Simulate = $false; LogPath = ''; Variables = @{} } -Drive 'Q:\' 6>$null; '' } catch { $_.Exception.Message }
     } $cleanCase
     Assert-Contains $cleanFailure $cleanCase.Error "CleanDrive fails instead of leaving a partly cleaned target: $($cleanCase.Error)"
@@ -234,6 +241,7 @@ $ambiguousEsp = & $mod {
     function Get-RdtVolumeExtent { [pscustomobject]@{ DiskNumber = 1; StartingOffset = 100 } }
     function Get-RdtEfiPartitions { @([pscustomobject]@{ Offset = 1 }, [pscustomobject]@{ Offset = 2 }) }
     function diskpart.exe { throw 'Mounting an ambiguous ESP is unsafe.' }
+    if (Get-Command diskpart.exe | Where-Object CommandType -NE Function) { throw 'diskpart.exe is not faked: stopping before a real launch.' }
     try { Resolve-RdtRefreshBootDrive -Variables @{} -WindowsDrive 'F:' } catch { $_.Exception.Message }
 }
 Assert-Contains $ambiguousEsp 'unique EFI System Partition' 'UEFI refresh refuses an ambiguous ESP before mounting a volume'
@@ -275,6 +283,7 @@ $uefiRefresh = & $mod {
     function Get-RdtEfiPartitions { param($DiskIndex) if ($DiskIndex -eq 0) { [pscustomobject]@{ Offset = 1; Number = 1 } } }
     function Get-RdtAvailableDrives { 'S:' }
     function diskpart.exe { $global:LASTEXITCODE = 0 }
+    if (Get-Command diskpart.exe | Where-Object CommandType -NE Function) { throw 'diskpart.exe is not faked: stopping before a real ESP mount.' }
     Resolve-RdtRefreshBootDrive -Variables @{ OSDTargetDiskIndex = '1' } -WindowsDrive 'F:'
 }
 Assert-Equal 'S:' $uefiRefresh 'UEFI refresh finds the ESP on the Windows disk, not on the selected or an ambiguous target disk'
@@ -290,14 +299,16 @@ $refreshMedia = & $mod {
     function Get-RdtVolumeDiskIndex { 0 }
     function Test-RdtCleanDriveTarget { }
     function Test-RdtEfiVolume { param($Drive, $DiskIndex) $Drive -eq 'S:' }
-    function Get-RdtVolumeRoot { param($Path) '\\?\Volume{' + $Path.Substring(0, 1).ToUpperInvariant() + '}\' }
-    foreach ($root in 'F:\Media', 'D:\Media', '\\server\deploy') {
+    # F:\Linked is a mount folder on the Windows volume for media on E:.
+    function Get-RdtVolumeRoot { param($Path) '\\?\Volume{' + $(if ($Path -like 'F:\Linked*') { 'E' } else { $Path.Substring(0, 1).ToUpperInvariant() }) + '}\' }
+    foreach ($root in 'F:\Media', 'D:\Media', '\\server\deploy', 'F:\Linked\Media') {
         try { Assert-RdtImageTarget -Variables @{ DeploymentType = 'REFRESH'; IsUEFI = 'TRUE'; DeployRoot = $root } -Plan @{ Destination = 'F:\'; BootDrive = 'S:' }; 'ok' } catch { $_.Exception.Message }
     }
 }
 Assert-Contains $refreshMedia[0] 'this refresh rewrites' 'a refresh refuses deployment media on the Windows volume it rewrites'
 Assert-Equal 'ok' $refreshMedia[1] 'a refresh keeps deployment media on another volume of the Windows disk'
 Assert-Equal 'ok' $refreshMedia[2] 'a refresh from a network share needs no volume check'
+Assert-Contains $refreshMedia[3] 'this refresh rewrites' 'a refresh refuses deployment media reached through a folder on the Windows volume it cleans'
 
 $oldCulture = [cultureinfo]::CurrentCulture
 $oldUiCulture = [cultureinfo]::CurrentUICulture
@@ -379,3 +390,80 @@ Set-Content -LiteralPath (Join-Path $targetControl 'Applications.xml') -Value @'
 $targetCatalog = & $mod { param($root) Get-RdtWizardChoices -DeployRoot $root } $targetFixture
 $selectedProfile = $targetCatalog.Profiles | Where-Object Value -EQ '{p}'
 Assert-Equal 'Optional App,Required App' ($selectedProfile.Details -join ',') 'profile preview unfolds nested application bundles in order'
+
+# Two Format-and-Partition steps through the real step path: each step's OSDDiskIndex default is applied.
+$twoDiskSteps = @{
+    Data = '<step type="SMS_TaskSequence_PartitionDiskAction" name="Data disk"><defaultVarList>' +
+        '<variable name="OSDDiskIndex" property="DiskIndex">1</variable><variable name="OSDPartitionStyle" property="PartitionStyle">GPT</variable>' +
+        '<variable name="OSDPartitions" property="Partitions">1</variable><variable name="OSDPartitions0Type">Primary</variable>' +
+        '<variable name="OSDPartitions0FileSystem">NTFS</variable><variable name="OSDPartitions0Bootable">FALSE</variable>' +
+        '<variable name="OSDPartitions0Size">100</variable><variable name="OSDPartitions0SizeUnits">%</variable>' +
+        '<variable name="OSDPartitions0VolumeName">Data</variable><variable name="OSDPartitions0VolumeLetterVariable">DataDrive</variable>' +
+        '</defaultVarList><action>cscript.exe "%SCRIPTROOT%\ZTIDiskpart.wsf"</action></step>'
+    OS = '<step type="SMS_TaskSequence_PartitionDiskAction" name="OS disk"><defaultVarList>' +
+        '<variable name="OSDDiskIndex" property="DiskIndex">0</variable><variable name="OSDPartitionStyle" property="PartitionStyle">GPT</variable>' +
+        '<variable name="OSDPartitions" property="Partitions">2</variable><variable name="OSDPartitions0Type">EFI</variable>' +
+        '<variable name="OSDPartitions0FileSystem">FAT32</variable><variable name="OSDPartitions0Bootable">TRUE</variable>' +
+        '<variable name="OSDPartitions0Size">499</variable><variable name="OSDPartitions0SizeUnits">MB</variable>' +
+        '<variable name="OSDPartitions0VolumeName">Boot</variable><variable name="OSDPartitions0VolumeLetterVariable"></variable>' +
+        '<variable name="OSDPartitions1Type">Primary</variable><variable name="OSDPartitions1FileSystem">NTFS</variable>' +
+        '<variable name="OSDPartitions1Bootable">FALSE</variable><variable name="OSDPartitions1Size">100</variable>' +
+        '<variable name="OSDPartitions1SizeUnits">%</variable><variable name="OSDPartitions1VolumeName">OS</variable>' +
+        '<variable name="OSDPartitions1VolumeLetterVariable">OSDisk</variable></defaultVarList><action>cscript.exe "%SCRIPTROOT%\ZTIDiskpart.wsf"</action></step>'
+}
+$twoDiskInventory = @(
+    [pscustomobject]@{ Index = 0; Bus = 'NVMe'; Letters = @(); Model = 'OS SSD'; Size = 100GB; Identity = 'disk-0'; Volumes = @() }
+    [pscustomobject]@{ Index = 1; Bus = 'SATA'; Letters = @(); Model = 'Data HDD'; Size = 200GB; Identity = 'disk-1'; Volumes = @() }
+)
+$twoDiskSteps.OS1 = $twoDiskSteps.OS.Replace('property="DiskIndex">0<', 'property="DiskIndex">1<')
+$twoDiskSteps.Data0 = $twoDiskSteps.Data.Replace('property="DiskIndex">1<', 'property="DiskIndex">0<')
+$runTwoDisks = { param([string[]]$Order, [hashtable]$Initial)
+    & $mod { param($inventory, [string]$xml, $initial)
+        $erased = [Collections.Generic.List[string]]::new()
+        function Get-RdtDiskFacts { $inventory }
+        function Get-RdtFirmwareMode { 'TRUE' }
+        function Get-RdtAvailableDrives { 'C:', 'D:', 'E:', 'W:' }
+        function Get-RdtDeploymentRootDiskIndex { throw 'No deployment media is configured in this fixture.' }
+        function Wait-RdtVolumes { @() }
+        function Write-RdtProgress { }
+        function Send-RdtMonitorEvent { }
+        function Invoke-RdtCommandPlan { param($Commands) $erased.Add((Get-Content -LiteralPath $Commands[0].Arguments[1] -TotalCount 1)); 0 }
+        function diskpart.exe { throw 'The destructive action was reached.' }
+        if (Get-Command diskpart.exe | Where-Object CommandType -NE Function) { throw 'diskpart.exe is not faked: stopping before a real launch.' }
+        [xml]$doc = "<sequence name=`"Two disks`">$xml</sequence>"
+        $vars = New-RdtVariableTable -Initial $initial
+        $context = @{ Variables = $vars; Completed = [Collections.Generic.HashSet[string]]::new(); LogPath = ''; Simulate = $false
+            Phase = 'WinPE'; TaskSequence = ''; StatePath = ''; Stop = $false }
+        $i = 0
+        $failure = try {
+            foreach ($step in $doc.DocumentElement.SelectNodes('step')) { $i++; Invoke-RdtStep -Step $step -Key "$i" -Context $context 6>$null }
+            ''
+        } catch { $_.Exception.Message }
+        $verified = try {
+            function Get-RdtVolumeDiskIndex { param($Drive) if ($Drive -in 'C:', 'W:') { 0 } else { 1 } }
+            function Test-RdtCleanDriveTarget { '' }
+            function Test-RdtEfiVolume { param($Drive) $Drive -eq 'W:' }
+            Assert-RdtImageTarget -Variables $vars -Plan @{ Destination = $vars['OSDisk']; BootDrive = $vars['BootPartitionDrive'] }
+            'ok'
+        } catch { $_.Exception.Message }
+        [pscustomobject]@{ Erased = $erased -join ','; Stopped = $context.Stop; Failure = $failure; Vars = $vars; Verified = $verified }
+    } $twoDiskInventory (($Order | ForEach-Object { $twoDiskSteps[$_] }) -join '') $Initial
+}
+$wizardDisk = @{ OSDTargetDiskIndex = '0'; OSDTargetDiskIdentity = 'disk-0' }
+foreach ($order in @(@('Data', 'OS'), @('OS', 'Data'))) {
+    $run = & $runTwoDisks $order $wizardDisk
+    $label = $order -join ' then '
+    $expected = (@($order | ForEach-Object { if ($_ -eq 'OS') { 'SELECT DISK 0' } else { 'SELECT DISK 1' } })) -join ','
+    Assert-Equal $expected $run.Erased "$label`: each step partitions its own disk, the data disk once"
+    Assert-True (-not $run.Stopped -and -not $run.Failure) "$label`: both partition steps succeed with the wizard's disk identity"
+    Assert-Equal '0' $run.Vars['OSDTargetDiskIndex'] "$label`: the partition steps keep the technician's disk choice"
+    Assert-Equal '0' $run.Vars['RdtOSDiskIndex'] "$label`: only the step that creates Windows records the OS disk"
+    Assert-Equal 'W:' $run.Vars['BootPartitionDrive'] "$label`: a data step keeps the EFI drive of the OS step"
+    Assert-Equal 'ok' $run.Verified "$label`: the image target check uses the OS disk, not the last partitioned disk"
+}
+$osOnOne = & $runTwoDisks @('OS1') $wizardDisk
+Assert-Equal 'SELECT DISK 0' $osOnOne.Erased "the step that creates Windows keeps the wizard's disk over its own OSDDiskIndex=1"
+Assert-Equal 'ok' $osOnOne.Verified 'Windows is verified on the disk the wizard previewed'
+$dataOnZero = & $runTwoDisks @('Data0', 'OS') @{ OSDTargetDiskIndex = '1'; OSDTargetDiskIdentity = 'disk-1' }
+Assert-Equal 'SELECT DISK 1' $dataOnZero.Erased 'a data step with OSDDiskIndex=0 cannot reach disk 0 and never erases the OS disk twice'
+Assert-Contains $dataOnZero.Failure 'already partitioned' 'the second erase of the same disk stops the deployment'

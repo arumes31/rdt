@@ -369,6 +369,24 @@ fn media_waits_for_the_source_and_recovers_before_loading_the_named_profile() {
 }
 
 #[test]
+fn a_bounded_lock_wait_reports_the_share_busy_instead_of_hanging() {
+    use rdt_share::mutation::ShareLock;
+    use std::time::{Duration, Instant};
+
+    let share = sample_share();
+    let held = ShareLock::acquire(share.path()).unwrap();
+    let started = Instant::now();
+    let error = ShareLock::acquire_within(share.path(), Duration::from_millis(200))
+        .err()
+        .expect("a held lock times out");
+    assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    assert!(error.to_string().contains("share busy"), "{error}");
+    assert!(started.elapsed() < Duration::from_secs(5));
+    drop(held);
+    assert!(ShareLock::acquire_within(share.path(), Duration::from_millis(200)).is_ok());
+}
+
+#[test]
 fn media_reads_an_initialized_source_without_write_access_to_its_lock() {
     let share = sample_share();
     let media_dir = TempDir::new("readonly-source-media");

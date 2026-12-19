@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use std::fs::{self, File, Metadata};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const STATE: &str = ".rdt-state";
 /// Name prefix of control replacements staged beside their destination.
@@ -16,8 +17,21 @@ pub struct ShareLock {
     _file: File,
 }
 
+/// How long the web UI and `rdt ui` startup wait before they report the share busy.
+pub const BUSY_TIMEOUT: Duration = Duration::from_secs(10);
+
 impl ShareLock {
+    /// Wait as long as another rdt command holds the lock, saying so once on stderr.
     pub fn acquire(root: &Path) -> io::Result<Self> {
+        Self::acquire_until(root, None)
+    }
+
+    /// Give up after `timeout` with `ErrorKind::TimedOut` ("share busy: ...").
+    pub fn acquire_within(root: &Path, timeout: Duration) -> io::Result<Self> {
+        Self::acquire_until(root, Some(Instant::now() + timeout))
+    }
+
+    fn acquire_until(root: &Path, deadline: Option<Instant>) -> io::Result<Self> {
         fs::create_dir_all(root)?;
         let state = root.join(STATE);
         ensure_plain(root, Path::new(STATE))?;
@@ -29,7 +43,7 @@ impl ShareLock {
             .create(true)
             .truncate(false)
             .open(state.join("write.lock"))?;
-        Self::wait(&file, false)?;
+        Self::wait(&file, false, deadline)?;
         recover_control(root)?;
         Ok(Self { _file: file })
     }
@@ -52,7 +66,7 @@ impl ShareLock {
             }
             Err(error) => return Err(error),
         };
-        Self::wait(&file, true)?;
+        Self::wait(&file, true, None)?;
         let journal = Path::new(STATE).join("control").join("ready.json");
         ensure_plain(root, &journal)?;
         if !root.join(journal).try_exists()? {
@@ -67,7 +81,8 @@ impl ShareLock {
         })
     }
 
-    fn wait(file: &File, shared: bool) -> io::Result<()> {
+    fn wait(file: &File, shared: bool, deadline: Option<Instant>) -> io::Result<()> {
+        let mut told = false;
         loop {
             crate::progress::check()?;
             let result = if shared {
@@ -77,7 +92,23 @@ impl ShareLock {
             };
             match result {
                 Ok(()) => return Ok(()),
-                Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(std::time::Duration::from_millis(25)),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    match deadline {
+                        Some(deadline) if Instant::now() >= deadline => {
+                            return Err(io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "share busy: another rdt command holds the share lock",
+                            ));
+                        }
+                        Some(_) => {}
+                        None if !told => {
+                            eprintln!("rdt: waiting for another rdt command to release the share lock");
+                            told = true;
+                        }
+                        None => {}
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
                 Err(std::fs::TryLockError::Error(error)) => return Err(error),
             }
         }
