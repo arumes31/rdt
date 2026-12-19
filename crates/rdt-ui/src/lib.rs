@@ -218,10 +218,8 @@ pub fn router(state: AppState) -> Router<()> {
         .nest("/api", api)
         // Event-only credentials never grant editor access.
         .route("/events", axum::routing::post(verified_monitor_event))
-        .route(
-            "/events/summary",
-            axum::routing::post(finish::upload).layer(axum::extract::DefaultBodyLimit::max(finish::UPLOAD_LIMIT)),
-        )
+        // Reads its body only once the event token checks out, up to finish::UPLOAD_LIMIT.
+        .route("/events/summary", axum::routing::post(finish::upload))
         // The key in the URL opens one deployment's finish page, nothing else.
         .route("/finish/{id}", get(finish::view))
         .route("/MDTMonitorEvent/PostEvent", get(post_monitor_event))
@@ -240,7 +238,7 @@ fn event_authorized(state: &AppState, headers: &axum::http::HeaderMap) -> Result
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|s| s.strip_prefix("Bearer "));
-    if provided != Some(token) {
+    if !provided.is_some_and(|p| finish::same(p, token)) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     Ok(())
@@ -295,7 +293,7 @@ async fn require_token(State(state): State<AppState>, request: Request, next: Ne
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.strip_prefix("Bearer "))
             .map(str::trim);
-        if provided != Some(expected.as_str()) {
+        if !provided.is_some_and(|p| finish::same(p, expected)) {
             return ApiError::new(StatusCode::UNAUTHORIZED, "authentication required").into_response();
         }
     }

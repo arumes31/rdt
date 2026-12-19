@@ -7,6 +7,7 @@
 use std::path::{Path as FsPath, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -21,6 +22,10 @@ pub const MAX_RETENTION_DAYS: u64 = 14;
 pub const UPLOAD_LIMIT: usize = 8 * 1024 * 1024;
 const MAX_LOG: usize = 2 * 1024 * 1024;
 const MAX_SUMMARY: usize = 256 * 1024;
+/// At most this many kept summaries; a full store refuses uploads (507) instead of dropping one inside retention.
+const MAX_STORED: usize = 5000;
+/// `/api/finish` lists the newest this many, by folder time, so a refresh never reads every summary.
+const LIST_MAX: usize = 500;
 const SUMMARY: &str = "summary.json";
 const LOG: &str = "deployment.log";
 
@@ -73,7 +78,8 @@ fn hash(key: &str) -> String {
         .collect()
 }
 
-fn same(a: &str, b: &str) -> bool {
+/// Constant-time string compare for keys and tokens.
+pub(crate) fn same(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
@@ -93,8 +99,29 @@ fn expired(received: u64, now: u64, days: u64) -> bool {
     now.saturating_sub(received) > days * 86_400
 }
 
-/// Store one upload; returns its id and viewer key.
-fn store(share: &FsPath, upload: Upload, received: u64) -> std::io::Result<(String, String)> {
+/// Our summary folders with their modified time.
+fn folders(share: &FsPath) -> Vec<(String, std::fs::DirEntry)> {
+    std::fs::read_dir(root(share))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            (valid_id(&name) && entry.file_type().is_ok_and(|t| t.is_dir())).then_some((name, entry))
+        })
+        .collect()
+}
+
+fn modified(entry: &std::fs::DirEntry) -> Option<u64> {
+    let modified = entry.metadata().ok()?.modified().ok()?;
+    Some(modified.duration_since(UNIX_EPOCH).ok()?.as_secs())
+}
+
+/// Store one upload; returns its id and viewer key. A store holding `cap` summaries purges, then refuses.
+fn store(share: &FsPath, upload: Upload, received: u64, days: u64, cap: usize) -> std::io::Result<(String, String)> {
+    if folders(share).len() >= cap && (purge(share, received, days) == 0 || folders(share).len() >= cap) {
+        return Err(std::io::ErrorKind::StorageFull.into());
+    }
     let id = uuid::Uuid::new_v4().simple().to_string();
     let key = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
     let dir = root(share).join(&id);
@@ -115,22 +142,21 @@ fn read(share: &FsPath, id: &str) -> Option<Stored> {
     serde_json::from_slice(&std::fs::read(root(share).join(id).join(SUMMARY)).ok()?).ok()
 }
 
-/// Delete every stored summary older than `days`; returns how many went.
+/// Delete every stored summary older than `days`; returns how many went. Runs under the write lock.
 pub fn purge(share: &FsPath, now: u64, days: u64) -> usize {
-    let Ok(entries) = std::fs::read_dir(root(share)) else {
-        return 0;
-    };
     let mut removed = 0;
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !valid_id(&name) || !entry.file_type().is_ok_and(|t| t.is_dir()) {
+    for (name, entry) in folders(share) {
+        let mut summary = read(share, &name);
+        // Received in the future (the clock went back): its age counts from now on.
+        if let Some(stored) = summary.as_mut().filter(|s| s.received > now) {
+            stored.received = now;
+            if let Ok(bytes) = serde_json::to_vec_pretty(&stored) {
+                let _ = crate::share::write_atomic(&entry.path().join(SUMMARY), &bytes);
+            }
             continue;
         }
         // A folder without a readable summary ages by its own time.
-        let received = read(share, &name).map(|s| s.received).or_else(|| {
-            let modified = entry.metadata().ok()?.modified().ok()?;
-            Some(modified.duration_since(UNIX_EPOCH).ok()?.as_secs())
-        });
+        let received = summary.map(|s| s.received).or_else(|| modified(&entry));
         if received.is_some_and(|r| expired(r, now, days)) && std::fs::remove_dir_all(entry.path()).is_ok() {
             removed += 1;
         }
@@ -163,10 +189,18 @@ pub(crate) fn spawn_retention(state: AppState) {
     });
 }
 
-pub(crate) async fn upload(State(state): State<AppState>, headers: HeaderMap, Json(upload): Json<Upload>) -> Response {
+pub(crate) async fn upload(State(state): State<AppState>, headers: HeaderMap, body: Body) -> Response {
+    // Authorize before reading the body: without the token the route reads and parses nothing.
     if let Err(status) = crate::event_authorized(&state, &headers) {
         return status.into_response();
     }
+    let Ok(bytes) = axum::body::to_bytes(body, UPLOAD_LIMIT).await else {
+        return ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "upload too large").into_response();
+    };
+    let upload: Upload = match serde_json::from_slice(&bytes) {
+        Ok(upload) => upload,
+        Err(error) => return ApiError::new(StatusCode::BAD_REQUEST, error.to_string()).into_response(),
+    };
     if serde_json::to_vec(&upload.summary).map_or(true, |s| s.len() > MAX_SUMMARY) {
         return ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "summary too large").into_response();
     }
@@ -178,9 +212,7 @@ pub(crate) async fn upload(State(state): State<AppState>, headers: HeaderMap, Js
     let days = state.finish_days;
     let stored = tokio::task::spawn_blocking(move || {
         let _lock = lock;
-        let time = now();
-        purge(&share, time, days);
-        store(&share, upload, time)
+        store(&share, upload, now(), days, MAX_STORED)
     })
     .await;
     match stored {
@@ -189,16 +221,25 @@ pub(crate) async fn upload(State(state): State<AppState>, headers: HeaderMap, Js
             Json(json!({ "id": id, "url": format!("/finish/{id}?k={key}"), "days": days })),
         )
             .into_response(),
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::StorageFull => ApiError::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            format!("{MAX_STORED} summaries are kept, none past retention"),
+        )
+        .into_response(),
         Ok(Err(error)) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
         Err(error) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
     }
 }
 
-async fn load(state: &AppState, id: String) -> Option<(Stored, String)> {
+/// A kept summary and its log; with `key`, only when the key matches, checked before the log is read.
+async fn load(state: &AppState, id: String, key: Option<String>) -> Option<(Stored, String)> {
     let share = state.share.root().to_path_buf();
     let days = state.finish_days;
     tokio::task::spawn_blocking(move || {
         let stored = read(&share, &id).filter(|s| !expired(s.received, now(), days))?;
+        if key.is_some_and(|k| !same(&stored.key_hash, &hash(&k))) {
+            return None;
+        }
         let log = std::fs::read(root(&share).join(&id).join(LOG)).unwrap_or_default();
         Some((stored, String::from_utf8_lossy(&log).into_owned()))
     })
@@ -220,8 +261,8 @@ fn page(stored: &Stored, log: &str, days: u64) -> Response {
 
 /// The client's finish screen. Unknown id and wrong key look the same.
 pub(crate) async fn view(State(state): State<AppState>, Path(id): Path<String>, Query(q): Query<KeyQuery>) -> Response {
-    match load(&state, id).await {
-        Some((stored, log)) if same(&stored.key_hash, &hash(&q.k)) => page(&stored, &log, state.finish_days),
+    match load(&state, id, Some(q.k)).await {
+        Some((stored, log)) => page(&stored, &log, state.finish_days),
         _ => (
             StatusCode::NOT_FOUND,
             [(header::CACHE_CONTROL, "no-store")],
@@ -233,24 +274,27 @@ pub(crate) async fn view(State(state): State<AppState>, Path(id): Path<String>, 
 
 /// Behind the editor token: the same page for the monitoring view.
 pub(crate) async fn admin_view(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    match load(&state, id).await {
+    match load(&state, id, None).await {
         Some((stored, log)) => page(&stored, &log, state.finish_days),
         None => ApiError::new(StatusCode::NOT_FOUND, "summary not found").into_response(),
     }
 }
 
-/// Stored summaries, newest first, for the monitoring view.
+/// Stored summaries, newest first (at most [`LIST_MAX`]), for the monitoring view.
 pub(crate) async fn list(State(state): State<AppState>) -> Json<Vec<Value>> {
     let share = state.share.root().to_path_buf();
     let days = state.finish_days;
     let list = tokio::task::spawn_blocking(move || {
         let time = now();
-        let mut list: Vec<(u64, Value)> = std::fs::read_dir(root(&share))
+        let mut newest: Vec<(u64, String)> = folders(&share)
             .into_iter()
-            .flatten()
-            .flatten()
-            .filter_map(|entry| {
-                let id = entry.file_name().to_string_lossy().into_owned();
+            .map(|(id, entry)| (modified(&entry).unwrap_or(0), id))
+            .collect();
+        newest.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+        newest.truncate(LIST_MAX);
+        let mut list: Vec<(u64, Value)> = newest
+            .into_iter()
+            .filter_map(|(_, id)| {
                 let s = read(&share, &id).filter(|s| !expired(s.received, time, days))?;
                 let field = |name: &str| s.summary.get(name).and_then(Value::as_str).unwrap_or("").to_owned();
                 Some((
@@ -284,11 +328,21 @@ mod tests {
     }
 
     fn post(token: &str, body: &Value) -> Request {
-        Request::post("/events/summary")
-            .header("Content-Type", "application/json")
-            .header("Authorization", format!("Bearer {token}"))
-            .body(Body::from(body.to_string()))
-            .unwrap()
+        raw(Some(token), body.to_string().into_bytes())
+    }
+
+    fn raw(token: Option<&str>, body: Vec<u8>) -> Request {
+        let request = Request::post("/events/summary").header("Content-Type", "application/json");
+        let request = match token {
+            Some(token) => request.header("Authorization", format!("Bearer {token}")),
+            None => request,
+        };
+        request.body(Body::from(body)).unwrap()
+    }
+
+    async fn answer(app: &axum::Router, request: Request) -> (StatusCode, String) {
+        let response = app.clone().oneshot(request).await.unwrap();
+        (response.status(), text(response).await)
     }
 
     async fn text(response: Response) -> String {
@@ -425,8 +479,8 @@ mod tests {
         };
         let day = 86_400;
         let t = 100 * day;
-        let (old, _) = store(dir.path(), upload(), t - 15 * day).unwrap();
-        let (recent, _) = store(dir.path(), upload(), t - 13 * day).unwrap();
+        let (old, _) = store(dir.path(), upload(), t - 15 * day, 14, MAX_STORED).unwrap();
+        let (recent, _) = store(dir.path(), upload(), t - 13 * day, 14, MAX_STORED).unwrap();
         std::fs::create_dir_all(root(dir.path()).join("not-ours")).unwrap();
         assert_eq!(purge(dir.path(), t, MAX_RETENTION_DAYS), 1);
         assert!(!root(dir.path()).join(old).exists() && root(dir.path()).join(&recent).exists());
@@ -440,5 +494,126 @@ mod tests {
         assert_eq!(retention_days(Some("3")), 3);
         assert_eq!(retention_days(Some("0")), 1);
         assert_eq!(tail("ab\u{e9}cd", 3), "cd");
+    }
+
+    fn empty() -> Upload {
+        Upload {
+            summary: Map::new(),
+            log: String::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn without_the_token_the_body_is_never_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::router(state(dir.path()));
+        let malformed = b"{not json".to_vec();
+        let oversized = vec![b'x'; UPLOAD_LIMIT + 1];
+        for token in [None, Some("wrong")] {
+            let unauthorized = answer(&app, post(token.unwrap_or("wrong"), &hostile())).await;
+            assert_eq!(unauthorized.0, StatusCode::UNAUTHORIZED);
+            for body in [malformed.clone(), oversized.clone()] {
+                assert_eq!(answer(&app, raw(token, body)).await, unauthorized, "{token:?}");
+            }
+        }
+        let mut no_token = state(dir.path());
+        no_token.event_token = None;
+        let app = crate::router(no_token);
+        let missing = answer(&app, post("reporter", &hostile())).await;
+        assert_eq!(missing.0, StatusCode::NOT_FOUND);
+        assert_eq!(answer(&app, raw(Some("reporter"), malformed)).await, missing);
+        assert_eq!(answer(&app, raw(Some("reporter"), oversized)).await, missing);
+    }
+
+    #[tokio::test]
+    async fn an_authorized_upload_is_checked_for_size_and_json() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::router(state(dir.path()));
+        let status = |r: (StatusCode, String)| r.0;
+        assert_eq!(
+            status(answer(&app, raw(Some("reporter"), b"{not json".to_vec())).await),
+            StatusCode::BAD_REQUEST
+        );
+        let too_big = vec![b' '; UPLOAD_LIMIT + 1];
+        assert_eq!(
+            status(answer(&app, raw(Some("reporter"), too_big)).await),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        let mut body = hostile();
+        body["summary"]["Message"] = Value::String("m".repeat(MAX_SUMMARY));
+        assert_eq!(
+            status(answer(&app, post("reporter", &body)).await),
+            StatusCode::PAYLOAD_TOO_LARGE
+        );
+        assert!(folders(dir.path()).is_empty(), "nothing refused is stored");
+    }
+
+    #[tokio::test]
+    async fn an_expired_summary_is_gone_before_it_is_purged() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = crate::router(state(dir.path()));
+        let (id, key) = store(dir.path(), empty(), now() - 15 * 86_400, 14, MAX_STORED).unwrap();
+        let get = |path: String| {
+            Request::get(path)
+                .header("Authorization", "Bearer editor")
+                .body(Body::empty())
+                .unwrap()
+        };
+        assert_eq!(
+            answer(&app, get(format!("/finish/{id}?k={key}"))).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(
+            answer(&app, get(format!("/api/finish/{id}"))).await.0,
+            StatusCode::NOT_FOUND
+        );
+        assert!(!answer(&app, get("/api/finish".into())).await.1.contains(&id));
+        assert!(
+            root(dir.path()).join(&id).exists(),
+            "the hourly purge removes it, not the read"
+        );
+    }
+
+    #[test]
+    fn a_full_store_purges_then_refuses_and_never_drops_a_kept_summary() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = 100 * 86_400;
+        let (old, _) = store(dir.path(), empty(), t - 15 * 86_400, 14, 2).unwrap();
+        let (kept, _) = store(dir.path(), empty(), t, 14, 2).unwrap();
+        let (new, _) = store(dir.path(), empty(), t, 14, 2).expect("an expired summary makes room");
+        assert!(!root(dir.path()).join(old).exists());
+        let full = store(dir.path(), empty(), t, 14, 2).unwrap_err();
+        assert_eq!(full.kind(), std::io::ErrorKind::StorageFull);
+        assert!(root(dir.path()).join(kept).exists() && root(dir.path()).join(new).exists());
+        assert_eq!(folders(dir.path()).len(), 2);
+    }
+
+    #[test]
+    fn purge_ages_broken_folders_by_their_time_and_future_summaries_from_now() {
+        let dir = tempfile::tempdir().unwrap();
+        let day = 86_400;
+        for (id, summary) in [("a".repeat(32), None), ("b".repeat(32), Some("{broken"))] {
+            let folder = root(dir.path()).join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            if let Some(text) = summary {
+                std::fs::write(folder.join(SUMMARY), text).unwrap();
+            }
+        }
+        assert_eq!(purge(dir.path(), now(), 14), 0);
+        assert_eq!(
+            purge(dir.path(), now() + 15 * day, 14),
+            2,
+            "no readable summary: the folder time counts"
+        );
+
+        let t = 100 * day;
+        let (future, _) = store(dir.path(), empty(), t + 30 * day, 14, MAX_STORED).unwrap();
+        assert_eq!(purge(dir.path(), t, 14), 0);
+        assert_eq!(
+            read(dir.path(), &future).unwrap().received,
+            t,
+            "a future time becomes now"
+        );
+        assert_eq!(purge(dir.path(), t + 15 * day, 14), 1);
     }
 }

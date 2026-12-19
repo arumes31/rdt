@@ -218,15 +218,18 @@ deployment ends, successful or failed, by sending its summary and log to the ser
 computer, task sequence, operating system, customer profile, start and end, deployment time, every step with its
 status and duration, the applications (installed or failed), the warning and error counts and the network. The log
 is the whole deployment's (WinPE's part included), at most its last 2 MB.
-On a signed-in Windows desktop the engine then opens the server's finish page in a small Edge window
-(`msedge --app`, the default browser without Edge). The page comes from the server: nothing of the summary is
-written on the PC, which the cleanup leaves empty as before. WinPE and a PC without a desktop send the
-summary but open nothing; `-Simulate` sends nothing. A summary that cannot be sent is a warning in the log, never a failed
+On a signed-in Windows desktop the engine then opens the server's finish page in a small InPrivate Edge window
+(`msedge --app --inprivate`), so its keyed address stays out of Edge's history. Without Edge the default browser
+opens it, and that browser's history keeps the address until the summary expires on the server. The page comes
+from the server: nothing of the summary is written on the PC, and the cleanup removes the one-shot `RDT Finish`
+task with the rest. WinPE and a PC without a desktop send the summary but open nothing; `-Simulate` sends nothing.
+A successful deployment whose `FinishAction` restarts or shuts down the PC opens no page either: the summary is
+still on the server's Monitoring page. A summary that cannot be sent is a warning in the log, never a failed
 deployment. It needs `EventToken` and HTTPS (plain HTTP only on loopback): legacy or plain-HTTP reporting shows no
 finish screen. Anyone who can read `Logs` on the share can read the kept logs.
 
 The server keeps each summary and log in `<share>\Logs\Deployments\<id>` for 14 days at most and deletes older
-ones at start, on every upload and every hour. `RDT_FINISH_RETENTION_DAYS` (1 to 14) shortens that, never lengthens
+ones at start and every hour; a share holding 5000 summaries refuses new ones (a warning in the client's log). `RDT_FINISH_RETENTION_DAYS` (1 to 14) shortens that, never lengthens
 it. The Monitoring page lists the kept summaries and links each finished PC to its own.
 
 ### winget applications

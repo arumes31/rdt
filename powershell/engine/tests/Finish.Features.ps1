@@ -35,7 +35,7 @@ try {
 
     $url = 'https://rdt.example/finish/0123456789abcdef0123456789abcdef?k=' + ('a' * 64)
     $edge = & $finishModule { param($u) Get-RdtFinishBrowserCommand -Url $u -EdgePath 'C:\Edge\msedge.exe' } $url
-    Assert-Equal "C:\Edge\msedge.exe|--app=$url|--window-size=980,760|--no-first-run" (@($edge.FilePath) + $edge.Arguments -join '|') 'Edge opens the page as a small app window'
+    Assert-Equal "C:\Edge\msedge.exe|--app=$url|--window-size=980,760|--no-first-run|--inprivate" (@($edge.FilePath) + $edge.Arguments -join '|') 'Edge opens the page as a small InPrivate app window'
     $plain = & $finishModule { param($u) Get-RdtFinishBrowserCommand -Url $u } $url
     Assert-True ($plain.FilePath -eq $url -and $plain.Arguments.Count -eq 0) 'without Edge the default browser opens the page'
     $launch = & $finishModule { param($u) Get-RdtFinishLaunchScript -Url $u -EdgePath "C:\It's\msedge.exe" } $url
@@ -81,6 +81,17 @@ try {
         $calls = & $finishModule $send $context 'https://evil.example/x'
         Assert-Equal 1 @($calls).Count 'a reply that is no finish page address opens nothing'
         Assert-Contains (Get-Content -LiteralPath $log -Raw) '[WARN] finish summary: the server sent no finish page address' 'a failed summary is a warning'
+        foreach ($action in 'REBOOT', 'SHUTDOWN') {
+            & $finishModule { $script:finishCalls.Clear() }
+            $context.Variables.FinishAction = $action
+            $calls = & $finishModule $send $context $reply
+            Assert-True (@($calls).Count -eq 1 -and @($calls)[0].Uri) "FinishAction $action uploads the summary but opens no page"
+        }
+        Assert-Contains (Get-Content -LiteralPath $log -Raw) 'FinishAction restarts or shuts down the PC, the page is not opened' 'a skipped page is logged'
+        & $finishModule { $script:finishCalls.Clear() }
+        $failed = { param($c, $reply) $script:finishReply = $reply; Send-RdtFinishSummary -Context $c; $script:finishCalls }
+        Assert-Equal 2 @(& $finishModule $failed $context $reply).Count 'a failed deployment opens its page whatever FinishAction says'
+        $context.Variables.Remove('FinishAction')
         foreach ($case in @(@{ Simulate = $true; Service = 'https://rdt.example' }, @{ Simulate = $false; Service = 'http://rdt.example' })) {
             & $finishModule { $script:finishCalls.Clear() }
             $context.Simulate = $case.Simulate; $context.Variables.EventService = $case.Service

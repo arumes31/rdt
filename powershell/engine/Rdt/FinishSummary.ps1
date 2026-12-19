@@ -94,10 +94,10 @@ function Get-RdtCatalogName {
 }
 
 function Get-RdtFinishBrowserCommand {
-    <# Edge as a small app window (no tabs, no address bar); without Edge, the default browser. #>
+    <# Edge as a small InPrivate app window (no tabs, no address bar, the keyed URL kept out of the history); without Edge, the default browser. #>
     param([Parameter(Mandatory)][string]$Url, [string]$EdgePath)
     if ($EdgePath) {
-        return [pscustomobject]@{ FilePath = $EdgePath; Arguments = @("--app=$Url", '--window-size=980,760', '--no-first-run') }
+        return [pscustomobject]@{ FilePath = $EdgePath; Arguments = @("--app=$Url", '--window-size=980,760', '--no-first-run', '--inprivate') }
     }
     [pscustomobject]@{ FilePath = $Url; Arguments = @() }
 }
@@ -150,7 +150,8 @@ function Send-RdtFinishSummary {
         At the end of a deployment, success or failure: posts the summary and the log (its last
         2 MB) to EventService's /events/summary with EventToken, then opens the page the server
         returns. Best effort, like monitoring: a summary never fails a deployment. Legacy reporting
-        (no EventToken) has no finish screen.
+        (no EventToken) has no finish screen. A success whose FinishAction restarts or shuts down the
+        PC (within 30 seconds) opens no page; the summary is still on the server's Monitoring page.
     #>
     param([Parameter(Mandatory)][hashtable]$Context, [switch]$Succeeded, [string]$Message)
     if ($Context.Simulate) { return }
@@ -176,7 +177,11 @@ function Send-RdtFinishSummary {
             -ContentType 'application/json; charset=utf-8' -Body $body -MaximumRedirection 0 -TimeoutSec 30 -ErrorAction Stop
         if ([string]$reply.url -notmatch '^/finish/[0-9a-f]{32}\?k=[0-9a-f]{64}$') { throw 'the server sent no finish page address' }
         Write-RdtLog -Message "finish summary sent, kept on the server for $($reply.days) days" -Path $Context.LogPath
-        Open-RdtFinishPage -Url "$service$($reply.url)" -LogPath $Context.LogPath
+        if ($Succeeded -and (Get-RdtFinishCommand -FinishAction (Get-RdtVariable $v 'FinishAction'))) {
+            Write-RdtLog -Message 'finish summary: FinishAction restarts or shuts down the PC, the page is not opened (see Monitoring)' -Path $Context.LogPath
+        } else {
+            Open-RdtFinishPage -Url "$service$($reply.url)" -LogPath $Context.LogPath
+        }
     } catch {
         Write-RdtLog -Message "finish summary: $($_.Exception.Message)" -Level WARN -Path $Context.LogPath
     }

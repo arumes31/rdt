@@ -869,12 +869,13 @@ function Invoke-RdtTaskSequence {
         $stopped = $_
         # Include the failure in monitoring even when a safety guard bypasses the normal step result.
         Send-RdtMonitorEvent -Context $context -MessageId 41014 -Severity 3 -Message 'Deployment stopped by the engine. Check the deployment log.'
-        Send-RdtFinishSummary -Context $context -Message $stopped.Exception.Message
         # Like a failed exit (Complete-RdtPhase): a stopped deployment starts again, its saved secrets must not stay readable.
         if (-not $Simulate) {
             try { Remove-RdtStateSecrets -Dirs @($(if ($StatePath) { Split-Path -Parent $StatePath })) }
             catch { Write-RdtLog -Message "cannot remove the state key: $($_.Exception.Message)" -Level WARN -Path $LogPath }
         }
+        # Only after the key is gone: the summary needs nothing but the variables already decrypted in memory.
+        Send-RdtFinishSummary -Context $context -Message $stopped.Exception.Message
         throw $stopped
     }
 

@@ -58,7 +58,7 @@ function finishButton(id) {
 
 function finishTable() {
   if (!finishSummaries.length) return '';
-  return `<div class="panel finish-list"><div class="panel-head"><h2>Deployment summaries</h2><span class="muted">Kept on the share for up to 14 days</span></div><div class="table-wrap"><table>
+  return `<div class="panel finish-list"><div class="panel-head"><h2>Deployment summaries</h2><span class="muted">Kept on the share for the retention window</span></div><div class="table-wrap"><table>
     <thead><tr><th>Computer</th><th>Task sequence</th><th>Result</th><th>Received</th><th></th></tr></thead>
     <tbody>${finishSummaries.map(s => `<tr><td><strong>${escapeHtml(s.computerName || '—')}</strong></td><td>${escapeHtml(s.taskSequence || '—')}</td>
       <td>${s.result === 'Success' ? badge('Success', 'ok') : badge('Failed', 'error')}</td>

@@ -31,6 +31,8 @@ Assert-True (!(& $module $canRemove $temporary $admin $marker)) 'renamed built-i
 $cleanup = & $module { Get-RdtCleanupScript 'C:' }
 Assert-Contains $cleanup 'Get-ScheduledTask -ErrorAction Stop' 'cleanup verifies scheduled tasks'
 Assert-Contains $cleanup 'msg.exe console' 'cleanup reports persistent failures to the console'
+Assert-Contains $cleanup "Unregister-ScheduledTask -TaskName 'RDT Finish' -Confirm:" 'cleanup removes the finish page task'
+Assert-Contains $cleanup "'RDT Deployment Progress', 'RDT Finish')" 'cleanup keeps retrying while the finish page task remains'
 $owned = & $module { Get-RdtCleanupScript 'C:' -RemoveBootstrap -DeploymentId "{it's}" }
 $ownedErrors = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($owned, [ref]$null, [ref]$ownedErrors)
 Assert-Equal 0 @($ownedErrors).Count 'the cleanup script with a deployment ID parses'
