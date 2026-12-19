@@ -390,8 +390,15 @@ function Start-RdtDeployment {
     # Bootstrap.ini belongs to the launch media/share; its DeployRoot decides
     # where CustomSettings.ini and content live (blank for offline media).
     $bootstrap = $null
-    if ($controlRoot -and (Test-Path -LiteralPath (Join-Path $controlRoot 'Bootstrap.ini'))) {
-        $bootstrap = Resolve-RdtSettings -Ini (Read-RdtIni (Join-Path $controlRoot 'Bootstrap.ini')) `
+    $bootstrapPath = if ($controlRoot) { Join-Path $controlRoot 'Bootstrap.ini' }
+    if ($bootstrapPath -and -not (Test-Path -LiteralPath $bootstrapPath)) {
+        # The boot image keeps it beside the scripts (X:\Deploy\Scripts, as LiteTouchPE.xml does). Without it a
+        # network boot never learns DeployRoot; offline media attached to the PC still goes first.
+        $beside = Join-Path (Split-Path -Parent $controlRoot) 'Scripts\Bootstrap.ini'
+        if ((Test-Path -LiteralPath $beside) -and -not (Find-RdtMediaRoot)) { $bootstrapPath = $beside }
+    }
+    if ($bootstrapPath -and (Test-Path -LiteralPath $bootstrapPath)) {
+        $bootstrap = Resolve-RdtSettings -Ini (Read-RdtIni $bootstrapPath) `
             -IncludeEnvironment `
             -ScriptRoot (Join-Path (Split-Path -Parent $controlRoot) 'Scripts')
         if ($bootstrap.ContainsKey('DeployRoot') -and $bootstrap['DeployRoot']) {

@@ -2447,6 +2447,24 @@ SkipWizard=YES
     Assert-Equal 0 $mediaRun.ExitCode 'media deployment runs'
     Assert-True ($mediaRun.TaskSequencePath.EndsWith('Control\W11\TS.xml')) 'TaskSequenceID resolved at Control\<ID>\TS.xml'
     Assert-Equal 'MEDIA' $mediaRun.Variables['MEDIAMARK'] 'DeploymentMethod=MEDIA'
+    # A network boot: the boot image keeps Bootstrap.ini in X:\Deploy\Scripts and no media is attached.
+    $pxeShare = Join-Path $temp 'pxe-share'
+    Write-TestFile (Join-Path $pxeShare 'Control\CustomSettings.ini') "[Settings]`r`nPriority=Default`r`n[Default]`r`nTaskSequenceID=W11`r`nSkipWizard=YES`r`nOSDComputerName=PXE-PC`r`n"
+    Copy-Item -LiteralPath (Join-Path $mediaDrive 'Deploy\Control\W11') -Destination (Join-Path $pxeShare 'Control') -Recurse
+    $pxeDisk = Join-Path $temp 'xdeploy-pxe'
+    Write-TestFile (Join-Path $pxeDisk 'Scripts\Bootstrap.ini') "[Settings]`r`nPriority=Default`r`n[Default]`r`nDeployRoot=$pxeShare`r`n"
+    $pxeRun = & $mod {
+        param($share, $log)
+        function Find-RdtMediaRoot { param([string[]]$Roots) $null }
+        Start-RdtDeployment -Share $share -Phase WinPE -SkipGather -Simulate -LogPath $log
+    } $pxeDisk (Join-Path $temp 'pxe.log')
+    Assert-Equal 'PXE-PC' $pxeRun.Variables['OSDComputerName'] 'a network boot takes DeployRoot from X:\Deploy\Scripts\Bootstrap.ini'
+    $pxeMedia = & $mod {
+        param($share, $media, $log)
+        function Find-RdtMediaRoot { param([string[]]$Roots) $media }
+        Start-RdtDeployment -Share $share -Phase WinPE -SkipGather -Simulate -LogPath $log
+    } $pxeDisk (Join-Path $mediaDrive 'Deploy') (Join-Path $temp 'pxe-media.log')
+    Assert-Equal 'MEDIA' $pxeMedia.Variables['MEDIAMARK'] 'attached offline media still goes before that DeployRoot'
 
     $noCatalog = & $mod { param($root, $log) Invoke-RdtInjectDrivers -Context @{ Variables = @{ DEPLOYROOT = $root }; LogPath = $log; Simulate = $true } } $ramDisk (Join-Path $temp 'drivers.log')
     Assert-Equal 0 $noCatalog 'no Drivers.xml means no drivers, not a failure'
