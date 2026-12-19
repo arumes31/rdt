@@ -192,12 +192,34 @@ function Invoke-RdtInstallApplication {
     $installed = @(Get-RdtListVariable $Context.Variables 'InstalledApplications')
     $reboot = $false
     $optionalFailures = @(Get-RdtListVariable $Context.Variables 'RdtOptionalApplicationFailures')
-    foreach ($guid in $plan.Queue) {
+    # Every application is a named substep on the progress screen; a bundle installs nothing itself, so it has none.
+    $itemOf = @{}
+    # XPath compares case-sensitively; GUIDs from rules or the wizard may differ in case from the catalog. @{} keys do not.
+    $nodeOf = @{}
+    foreach ($n in $catalog.SelectNodes('//application')) { $g = $n.GetAttribute('guid'); if (-not $nodeOf.ContainsKey($g)) { $nodeOf[$g] = $n } }
+    $items = @(foreach ($guid in $plan.Queue) {
+            $node = $nodeOf[$guid]
+            if ($node -and -not $node.SelectSingleNode('CommandLine')?.InnerText -and $node.SelectNodes('Dependency').Count) { continue }
+            $itemOf[$guid] = [ordered]@{ Name = if ($node) { [string]$node.SelectSingleNode('Name')?.InnerText } else { $guid }
+                Status = if ($installed -contains $guid) { 'done' } else { 'pending' } }
+            $itemOf[$guid]
+        })
+    for ($i = 0; $i -lt $plan.Queue.Count; $i++) {
+        $guid = $plan.Queue[$i]
         if ($installed -contains $guid) {
             Write-RdtLog -Message "install application: $guid is already installed, skipped" -Path $Context.LogPath
             continue
         }
+        $item = $itemOf[$guid]
+        if ($item) {
+            $item.Status = 'running'
+            Write-RdtProgress -Context $Context -Items $items
+        }
         $code = Install-RdtApplication -Guid $guid -Context $Context
+        if ($item) {
+            $item.Status = if ($code -in 0, 3010) { 'done' } else { 'failed' }
+            Write-RdtProgress -Context $Context -Items $items
+        }
         if ($code -eq 3010) {
             $reboot = $true
             $Context.Variables['RdtApplicationRebootPending'] = 'YES'

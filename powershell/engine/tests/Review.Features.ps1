@@ -36,6 +36,14 @@ try {
         Get-RdtProfileApplicationNames -Bundle @{ Value = 'bundle'; Dependencies = @('a','b') } -Catalog $items
     }
     Assert-Equal 'Dependency,Parent' ($preview -join ',') 'an installer with dependencies is shown after them exactly once'
+    $members = & $reviewModule {
+        $items = @{
+            a = [pscustomobject]@{ Value = 'a'; Label = 'Parent'; Dependencies = @('b'); Bundle = $false; Enabled = $true; Hidden = $false; Winget = $true }
+            b = [pscustomobject]@{ Value = 'b'; Label = 'Dependency'; Dependencies = @(); Bundle = $false; Enabled = $true; Hidden = $false; Winget = $false }
+        }
+        Get-RdtProfileApplicationNames -Bundle @{ Value = 'bundle'; Dependencies = @('a','b','gone') } -Catalog $items -Ids
+    }
+    Assert-Equal 'b,a,gone' ($members -join ',') 'a profile lists its application IDs without preview markers'
     $stopped = & $reviewModule {
         param($ts,$path)
         $reports = [Collections.Generic.List[int]]::new()

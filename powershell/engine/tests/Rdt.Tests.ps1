@@ -344,6 +344,12 @@ GoodKey=1
     Assert-Equal 'PC-Surface' $sim.Variables['COMPUTERNAME'] 'set-variable step expanded value'
     $simProgress = Get-Content -LiteralPath (Join-Path $temp 'RDTProgress.json') -Raw | ConvertFrom-Json
     Assert-Equal 'skipped,done,done,running,pending' (@($simProgress.Steps.Status) -join ',') 'progress: step statuses across a simulated run'
+    $wuDir = Join-Path $temp 'wu-off'; New-Item -ItemType Directory -Force -Path $wuDir | Out-Null
+    $wuTs = Join-Path $wuDir 'ts.xml'
+    Write-TestFile $wuTs '<sequence version="3.00" name="W"><step type="SMS_TaskSequence_RunCommandLineAction" name="Windows Update"><action>cscript.exe "%SCRIPTROOT%\ZTIWindowsUpdate.wsf"</action></step><step type="SMS_TaskSequence_RunCommandLineAction" name="Echo"><action>cmd.exe /c echo x</action></step></sequence>'
+    $null = Invoke-RdtTaskSequence -Path $wuTs -Variables @{ WindowsUpdate = 'NO' } -LogPath (Join-Path $wuDir 'rdt.log') -Simulate
+    $wuProgress = Get-Content -LiteralPath (Join-Path $wuDir 'RDTProgress.json') -Raw | ConvertFrom-Json
+    Assert-Equal 'skipped,done' (@($wuProgress.Steps.Status) -join ',') 'progress: Windows Update turned off in the wizard shows as skipped, not done'
     $resumeDir = Join-Path $temp 'resume'; New-Item -ItemType Directory -Force -Path $resumeDir | Out-Null
     $groupTs = Join-Path $resumeDir 'group.xml'
     Write-TestFile $groupTs '<sequence version="3.00" name="G"><group name="State Restore"><step type="x" name="A"><action>a</action></step></group><step type="x" name="B"><action>b</action></step></sequence>'
@@ -355,6 +361,12 @@ GoodKey=1
     & (Get-Module Rdt) { param($c) Write-RdtProgress -Context $c -Key '1/1' -Status running } $resumeCtx
     $resumeProgress = Get-Content -LiteralPath (Join-Path $resumeDir 'RDTProgress.json') -Raw | ConvertFrom-Json
     Assert-Equal 'running,skipped' (@($resumeProgress.Steps.Status) -join ',') 'progress: after a restart a skipped step stays skipped and the group runs'
+    $resumeCtx.Variables['RdtActiveSeconds'] = '600'; $resumeCtx.Remove('ProgressClock')  # as after a restart
+    & (Get-Module Rdt) { param($c) Write-RdtProgress -Context $c -Items @([ordered]@{ Name = 'Zoom Workplace'; Status = 'running' }) } $resumeCtx
+    $itemProgress = Get-Content -LiteralPath (Join-Path $resumeDir 'RDTProgress.json') -Raw | ConvertFrom-Json
+    Assert-Equal 'Zoom Workplace' $itemProgress.Steps[$itemProgress.Current].Items[0].Name 'progress: applications are substeps of the running step'
+    Assert-True ($itemProgress.Steps[0].PSObject.Properties.Name -contains 'Kind') 'progress: every step names its kind for the weighting'
+    Assert-True ($itemProgress.ActiveSeconds -ge 600) 'progress: active time continues from the earlier boots'
     Assert-Equal 'SkippedGroup' $simProgress.Steps[0].Group 'progress: step carries its group'
     Assert-Equal 3 $simProgress.Current 'progress: current index is the reboot step'
     Assert-Equal 'rebooting' $simProgress.State 'progress: reboot state'
@@ -362,7 +374,8 @@ GoodKey=1
     . (Join-Path (Split-Path -Parent $PSScriptRoot) 'Show-RdtProgress.ps1')
     $view = ConvertTo-RdtProgressView -Data $simProgress
     Assert-Equal 'Step 3 of 4' $view.Counter 'progress UI: step counter (skipped steps hidden)'
-    Assert-Equal 50 $view.Percent 'progress UI: percent of finished steps'
+    Assert-Equal 52 $view.Percent 'progress UI: percent of finished steps, a running step counted as a tenth begun'
+    Assert-Equal 2 $view.Done 'progress UI: finished visible steps'
     $successProgress = $simProgress | ConvertTo-Json -Depth 10 | ConvertFrom-Json
     $successProgress.State = 'succeeded'
     $successProgress.Current = 0 # the last reported index belongs to a hidden row
@@ -370,6 +383,33 @@ GoodKey=1
     $successView = ConvertTo-RdtProgressView -Data $successProgress
     Assert-Equal 'Step 4 of 4' $successView.Counter 'progress UI: a hidden final index never resets a successful run to step one'
     Assert-Equal 100 $successView.Percent 'progress UI: completed run with hidden steps shows 100 percent'
+    $mk = { param($kind, $status, $items) [pscustomobject]@{ Kind = $kind; Status = $status; Items = $items } }
+    $apps = @(foreach ($i in 1..10) { [pscustomobject]@{ Name = "App $i"; Status = $(if ($i -le 5) { 'done' } elseif ($i -eq 6) { 'running' } else { 'pending' }) } })
+    $weighted = Get-RdtProgressEstimate -Steps @((& $mk 'apply' 'done' @()), (& $mk 'application' 'running' $apps), (& $mk 'other' 'pending' @())) -ActiveSeconds 1800 -State running
+    Assert-Equal 78 $weighted.Percent 'progress estimate: the image weighs 30, ten applications 20 of which half are done, a plain step 1'
+    Assert-Equal 'About 9 min left' $weighted.TimeLeft 'progress estimate: time left from the active time and the share done'
+    # Image done in 300 s (10 s per weight), the drivers step (weight 6) should take 60 s.
+    $paced = { param($step) (Get-RdtProgressEstimate -Steps @((& $mk 'apply' 'done' @()), (& $mk 'drivers' 'running' @()), (& $mk 'other' 'pending' @())) -ActiveSeconds (300 + $step) -State running -StepSeconds $step).Seconds }
+    Assert-True ((& $paced 50) -lt (& $paced 30)) 'progress estimate: on pace the time left counts down within a step'
+    Assert-True ((& $paced 300) -gt (& $paced 120)) 'progress estimate: a step past its pace makes the time left grow'
+    Assert-Equal 40 ([int](& $paced 30)) 'progress estimate: half the expected step time done leaves half the step plus the rest'
+    Assert-Equal 'Estimating time left' (Get-RdtProgressEstimate -Steps @((& $mk 'apply' 'done' @()), (& $mk 'other' 'pending' @())) -ActiveSeconds 60 -State running).TimeLeft 'progress estimate: no guess in the first 90 seconds'
+    Assert-Equal 99 (Get-RdtProgressEstimate -Steps @((& $mk 'apply' 'done' @())) -ActiveSeconds 600 -State running).Percent 'progress estimate: 100 percent only once the run succeeded'
+    $mkNic = { param($ip, $dhcp, $speed, $gw) [pscustomobject]@{ Name = 'eth'; Address = $ip; Prefix = 24; Dhcp = $dhcp; Speed = $speed; Gateway = $gw } }
+    Assert-Equal "IP 10.77.0.5/24 $([char]0x00B7) DHCP|10 Gbit/s $([char]0x00B7) gateway 10.77.0.1" ((Format-RdtNetworkStatus -Status @((& $mkNic '192.168.9.9' $false 0 ''), (& $mkNic '10.77.0.5' $true 10e9 '10.77.0.1'))) -join '|') 'network lines: the adapter with a gateway, its address, DHCP, speed and gateway'
+    Assert-Equal "IP 169.254.3.4/24 $([char]0x00B7) no DHCP answer|100 Mbit/s $([char]0x00B7) no gateway" ((Format-RdtNetworkStatus -Status @(& $mkNic '169.254.3.4' $true 100e6 '')) -join '|') 'network lines: a self-assigned address says DHCP did not answer'
+    Assert-Equal 'No network connection' (Format-RdtNetworkStatus -Status @()) 'network lines: no adapter'
+    Assert-True (@(Get-RdtNetworkStatus).Count -ge 0) 'network status reads the adapters without failing'
+    $liveLog = Join-Path ([IO.Path]::GetTempPath()) "rdt-live-$PID.log"
+    Set-Content -LiteralPath $liveLog -Value @(('x' * 5000), '2026-12-18 10:00:00 [INFO] Applying image 1 of install.wim', '2026-12-18 10:00:01 [DEBUG] noise', '') -Encoding utf8
+    Assert-Equal 'Applying image 1 of install.wim' (Get-RdtProgressLogTail -Path $liveLog) 'live box: newest INFO line of the log tail, without time, level or debug lines'
+    Remove-Item -LiteralPath $liveLog
+    Assert-Equal '' (Get-RdtProgressLogTail -Path $liveLog) 'live box: no log yet shows nothing'
+    $display = @(Get-RdtProgressDisplayRows -Rows @([pscustomobject]@{ Name = 'Install applications'; Status = 'running'; Group = ''; Items = $apps }))
+    Assert-Equal '5 of 10 done' $display[0].Note 'progress rows: the applications step counts its applications'
+    Assert-Equal '5. App 5|6. App 6|7. App 7|8. App 8|9. App 9|10. App 10' (@($display | Where-Object Sub | ForEach-Object Name) -join '|') 'progress rows: six numbered applications from the one before the running one'
+    Assert-Equal 'Installing' ($display | Where-Object { $_.Name -eq '6. App 6' }).Note 'progress rows: the running application is installing'
+    Assert-Equal 1 @(Get-RdtProgressDisplayRows -Rows @([pscustomobject]@{ Name = 'Later'; Status = 'pending'; Group = ''; Items = $apps })).Count 'progress rows: a step that has not started keeps its applications closed'
     Assert-True (-not ($view.Rows.Name -contains 'ShouldNotRun')) 'progress UI: skipped step hidden'
     Assert-Equal 'Restart' $view.Current 'progress UI: current step name'
     Assert-Equal ([string][char]0x2713) $view.Rows[0].Glyph 'progress UI: done glyph'
@@ -2172,6 +2212,34 @@ exit $Code
     Assert-Equal 'YES' ($tfields | Where-Object Name -EQ 'WindowsUpdate').Choices[0].Value 'updates are on by default (first choice)'
     Assert-Equal '' ($tfields | Where-Object Name -EQ 'ApplicationProfile').Choices[0].Value 'a customer profile is optional'
     Assert-Contains ($tfields | Where-Object Name -EQ 'InstallDrivers').Choices[0].Label 'Lenovo 21CB' 'the drivers page names the detected vendor and model'
+    Assert-Equal '' ($tfields | Where-Object Name -EQ 'UILanguage').Choices[0].Value 'the image default is the first Windows language: German only for an image that has it'
+    Assert-Equal 'de-DE' ($tfields | Where-Object Name -EQ 'KeyboardLocale').Choices[0].Value 'the German keyboard is the default layout'
+    Assert-True (-not ($tfields.Name -contains 'DriverPack')) 'without packs in the share there is no driver pack to choose'
+    New-Item -ItemType Directory -Force -Path (Join-Path $temp 'DriverPacks\Lenovo\21HD') | Out-Null
+    $packPanes = @(Get-RdtWizardPanes -Variables $tvars -TaskSequences $tsChoices -Applications $gapps -Profiles $tprofiles)
+    Assert-Equal 'Lenovo\21HD' (@($packPanes | ForEach-Object Fields | Where-Object Name -EQ 'DriverPack').Choices.Value -join ',').TrimStart(',') 'a model without a pack can take another pack of the share'
+    $pageModel = @(& $mod { param($v, $p) Get-RdtWizardFormModel -Variables $v -Panes $p } $tvars $packPanes)
+    $pageGroups = @(& $mod { param($m) Get-RdtWizardPageGroups -Model $m } $pageModel)
+    Assert-Equal 'Windows,This PC,Customer,Apps' (@($pageGroups | Select-Object -First 4 | ForEach-Object Title) -join ',') 'the sidebar starts with Windows, this PC, customer and apps'
+    Assert-Equal (@($pageModel | ForEach-Object Fields).Count) (@($pageGroups | ForEach-Object Fields).Count) 'the sidebar pages keep every field of every pane'
+    $smoke = & $mod { param($v, $p) $form = Show-RdtWizardForm -Variables $v -Panes $p -PassThru; $form.Text; $form.Dispose() } $tvars $packPanes
+    Assert-Equal 'RDT Setup' $smoke 'the graphical wizard builds every page'
+    $offered = & $mod {
+        $items = @(
+            [pscustomobject]@{ Value = '{z}'; Label = '7-Zip'; Text = '7-Zip'; Mandatory = $false; Enabled = $true }
+            [pscustomobject]@{ Value = '{o}'; Label = 'Office'; Text = 'Office'; Mandatory = $false; Enabled = $true }
+            [pscustomobject]@{ Value = '{d}'; Label = 'Old'; Text = 'Old  [disabled]'; Mandatory = $false; Enabled = $false }
+            [pscustomobject]@{ Value = '{r}'; Label = 'Agent'; Text = 'Agent'; Mandatory = $true; Enabled = $true }
+            [pscustomobject]@{ Value = '{g}'; Label = 'Git'; Text = 'Git'; Mandatory = $false; Enabled = $true })
+        $checked = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase); [void]$checked.Add('{G}')
+        @(Get-RdtWizardCatalog -Items $items -Checked $checked -InProfile @('{O}') -Search '').Value -join ','
+        @(Get-RdtWizardCatalog -Items $items -Checked $checked -InProfile @() -Search 'zip').Value -join ','
+    }
+    Assert-Equal '{z}|{z}' ($offered -join '|') 'the apps catalog leaves out disabled, required, chosen and profile apps, and filters by search'
+    Assert-Equal 'de-DE,en-US' (@(($tfields | Where-Object Name -EQ 'UILanguage').Choices.Value | Where-Object { $_ -in 'de-DE', 'de-AT', 'en-US', 'fr-CH' }) -join ',') 'Windows languages are language-pack languages, not regional formats'
+    Assert-True (@(($tfields | Where-Object Name -EQ 'KeyboardLocale').Choices.Value) -contains 'de-CH') 'Swiss German stays a keyboard and format choice'
+    $noTs = @(& $mod { Get-RdtWizardPageGroups -Model @([pscustomobject]@{ Id = 'ApplicationSelection'; Title = 'Apps'; Fields = @([pscustomobject]@{ Name = 'Applications' }) }) })
+    Assert-Equal 'Apps' (@($noTs.Title) -join ',') 'without the Windows and PC panes (SkipTaskSequence) the wizard keeps the other pages'
     [void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ ApplicationProfile = '{p}'; Applications = @('{a}'); WindowsUpdate = 'YES'; InstallDrivers = 'YES' } } $tvars $tpanes)
     Assert-True ($tvars['ApplicationProfile'] -eq '{p}' -and $tvars['Applications001'] -eq '{a}') 'profile and additional applications are both kept'
     [void](& $mod { param($v, $p) Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ ApplicationProfile = '' } } $tvars $tpanes)
@@ -2203,6 +2271,8 @@ exit $Code
     Assert-Equal 'Microsoft\VIRTUAL MACHINE' (& $key @{ Make = 'Microsoft Corporation'; Model = 'Virtual Machine' }) 'Microsoft: model'
     Assert-Equal 'FUJITSU\LIFEBOOK U7413' (& $key @{ Make = 'FUJITSU'; Model = 'LIFEBOOK U7413' }) 'other makes: model'
     Assert-Equal '' (& $key @{ Make = 'Dell Inc.'; Model = 'X' }) 'no key without the SKU'
+    Assert-Equal 'Lenovo\21HD' (& $key @{ Make = 'LENOVO'; Model = '21MLS00100'; DriverPack = 'Lenovo\21hd' }) 'a pack chosen in the wizard replaces the detected one'
+    Assert-Equal 'Lenovo\21ML' (& $key @{ Make = 'LENOVO'; Model = '21MLS00100'; DriverPack = '..\Windows' }) 'a chosen pack cannot leave the DriverPacks folder'
     $drvShare = Join-Path $temp 'drv-share'
     $packDir = Join-Path $drvShare 'DriverPacks\Lenovo\21CB'
     New-Item -ItemType Directory -Force -Path $packDir, (Join-Path $drvShare 'Out\Nic'), (Join-Path $temp 'drv-os\Windows\System32') | Out-Null

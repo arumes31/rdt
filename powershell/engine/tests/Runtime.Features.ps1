@@ -12,6 +12,7 @@ try {
   <application guid="{second}"><Name>Second package</Name><CommandLine>second.exe</CommandLine><Dependency>{dependency}</Dependency><EstimatedInstallSeconds>70</EstimatedInstallSeconds></application>
   <application guid="{disabled}" enable="False"><Name>Disabled</Name><CommandLine>disabled.exe</CommandLine></application>
   <application guid="{bundle}"><Name>Bundle</Name><Dependency>{missing}</Dependency></application>
+  <application guid="{suite}"><Name>Office suite</Name><Dependency>{second}</Dependency></application>
 </applications>
 '@
     $runtimeTs = Join-Path $runtimeShare 'Control\RUNTIME\TS.xml'
@@ -67,6 +68,16 @@ try {
         @{ Result = $result; Calls = @($calls) }
     } $runtimeTs $runtimeShare $runtimeLog
     Assert-Equal '{dependency},{first},{second},{first}' ($appRun.Calls -join ',') 'optional failures are retried together after the original queue finishes'
+    $substepsOf = {
+        param($root, $log, $pick)
+        $seen = [System.Collections.Generic.List[string]]::new()
+        function Install-RdtApplication { param($Guid, $Context) 0 }
+        function Write-RdtProgress { param($Context, $Items) $seen.Add((@($Items | ForEach-Object { "$($_.Name)=$($_.Status)" }) -join ',')) }
+        $null = Invoke-RdtInstallApplication -Context @{ Variables = @{ DeployRoot = $root; Applications001 = $pick }; LogPath = $log }
+        $seen[-1]
+    }
+    Assert-Equal 'Dependency=done,Second package=done' (& $runtimeModule $substepsOf $runtimeShare $runtimeLog '{suite}') 'a bundle installs nothing itself and has no substep, its applications do'
+    Assert-Equal 'Dependency=done,Second package=done' (& $runtimeModule $substepsOf $runtimeShare $runtimeLog '{SUITE}') 'substeps find applications whose GUID differs in case from the catalog'
     Assert-Equal 1 $appRun.Result.Reboots.Count 'restart requests from all installers use one reboot boundary'
     Assert-Equal '' $appRun.Result.Variables['RdtOptionalApplicationFailures001'] 'successful optional retry clears the persisted failure'
 
