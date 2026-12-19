@@ -102,25 +102,34 @@ function Get-RdtDiskPreview {
 }
 
 function Get-RdtRequestedDiskIndex {
-    <# OSDTargetDiskIndex, else OSDDiskIndex unless it is the legacy step default 0, which does not choose a disk. #>
-    param($Variables)
+    <#
+        OSDTargetDiskIndex (the OS disk choice), else OSDDiskIndex unless it is the legacy step default 0, which does not choose a disk.
+        -Step: a partition step's own non-zero OSDDiskIndex (a data disk) comes first.
+    #>
+    param($Variables, [switch]$Step)
     $requested = Get-RdtVariable $Variables 'OSDTargetDiskIndex'
-    if ($requested) { return $requested }
     $legacy = Get-RdtVariable $Variables 'OSDDiskIndex'
     $index = 0
-    if ($legacy -and [int]::TryParse("$legacy".Trim(), [Globalization.NumberStyles]::None, [cultureinfo]::InvariantCulture, [ref]$index) -and $index -eq 0) { return '' }
+    if ($legacy -and [int]::TryParse("$legacy".Trim(), [Globalization.NumberStyles]::None, [cultureinfo]::InvariantCulture, [ref]$index) -and $index -eq 0) { $legacy = '' }
+    if ($requested -and -not ($Step -and $legacy)) { return $requested }
     return $legacy
 }
 
 function Select-RdtPartitionTarget {
-    param($Variables, $Disks)
+    <# -Step: see Get-RdtRequestedDiskIndex. -Index with -Identity: a recorded disk (the OS disk a partition step wrote). #>
+    param($Variables, $Disks, [switch]$Step, [string]$Index, [string]$Identity)
     $duplicate = $Disks | Where-Object { $null -ne $_.Index } | Group-Object -Property Index | Where-Object Count -GT 1
     if ($duplicate) { throw "The disk inventory contains duplicate disk numbers ($($duplicate.Name -join ', '))." }
     $root = Get-RdtVariable $Variables 'DeployRoot'
     $media = Get-RdtVariable $Variables 'ResourceRoot'
     $mediaOwners = Get-RdtDeploymentMediaOwners -DeployRoot $root -ResourceRoot $media -Disks $Disks
     $allowUsb = (Get-RdtVariable $Variables 'OSDAllowUsbDisk') -ieq 'YES'
-    $requested = Get-RdtRequestedDiskIndex $Variables
+    $requested = $Index
+    if (-not $requested) {
+        $requested = Get-RdtRequestedDiskIndex $Variables -Step:$Step
+        # The erase preview identity belongs to the OS disk choice, not to a data disk a step names.
+        if ($requested -eq (Get-RdtVariable $Variables 'OSDTargetDiskIndex')) { $Identity = Get-RdtVariable $Variables 'OSDTargetDiskIdentity' }
+    }
     if ($requested) {
         $index = 0
         if (-not [int]::TryParse($requested, [Globalization.NumberStyles]::None, [cultureinfo]::InvariantCulture, [ref]$index)) {
@@ -128,8 +137,7 @@ function Select-RdtPartitionTarget {
         }
         $disk = $Disks | Where-Object { $null -ne $_.Index -and $_.Index -eq $index } | Select-Object -First 1
         if (-not $disk) { throw "Target disk $index is missing from the disk inventory." }
-        $identity = Get-RdtVariable $Variables 'OSDTargetDiskIdentity'
-        if ($identity -and $identity -ne $disk.PSObject.Properties['Identity']?.Value) {
+        if ($Identity -and $Identity -ne $disk.PSObject.Properties['Identity']?.Value) {
             throw "Target disk $index has changed since the erase preview. Reopen deployment and select the target again."
         }
         $why = Test-RdtPartitionTarget -DiskIndex $index -Disks $Disks -MediaOwners $mediaOwners -AllowUsb:$allowUsb
@@ -453,7 +461,9 @@ function Assert-RdtImageTarget {
         Assert-RdtMediaOffVolumes -Variables $Variables -Drives @($Plan.Destination, $Plan.BootDrive)
         [pscustomobject]@{ Index = $owner }
     } else {
-        Select-RdtPartitionTarget -Variables $Variables -Disks @(Get-RdtDiskFacts)
+        # The disk of the step that created the Windows volume, not a data disk partitioned later.
+        Select-RdtPartitionTarget -Variables $Variables -Disks @(Get-RdtDiskFacts) `
+            -Index (Get-RdtVariable $Variables 'RdtOSDiskIndex') -Identity (Get-RdtVariable $Variables 'RdtOSDiskIdentity')
     }
     $boot = ([string]$Plan.BootDrive).TrimEnd('\')
     $uefi = (Get-RdtVariable $Variables 'IsUEFI') -ieq 'TRUE'

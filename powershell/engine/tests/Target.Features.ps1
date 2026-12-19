@@ -390,3 +390,65 @@ Set-Content -LiteralPath (Join-Path $targetControl 'Applications.xml') -Value @'
 $targetCatalog = & $mod { param($root) Get-RdtWizardChoices -DeployRoot $root } $targetFixture
 $selectedProfile = $targetCatalog.Profiles | Where-Object Value -EQ '{p}'
 Assert-Equal 'Optional App,Required App' ($selectedProfile.Details -join ',') 'profile preview unfolds nested application bundles in order'
+
+# Two Format-and-Partition steps through the real step path: each step's OSDDiskIndex default is applied.
+$twoDiskSteps = @{
+    Data = '<step type="SMS_TaskSequence_PartitionDiskAction" name="Data disk"><defaultVarList>' +
+        '<variable name="OSDDiskIndex" property="DiskIndex">1</variable><variable name="OSDPartitionStyle" property="PartitionStyle">GPT</variable>' +
+        '<variable name="OSDPartitions" property="Partitions">1</variable><variable name="OSDPartitions0Type">Primary</variable>' +
+        '<variable name="OSDPartitions0FileSystem">NTFS</variable><variable name="OSDPartitions0Bootable">FALSE</variable>' +
+        '<variable name="OSDPartitions0Size">100</variable><variable name="OSDPartitions0SizeUnits">%</variable>' +
+        '<variable name="OSDPartitions0VolumeName">Data</variable><variable name="OSDPartitions0VolumeLetterVariable">DataDrive</variable>' +
+        '</defaultVarList><action>cscript.exe "%SCRIPTROOT%\ZTIDiskpart.wsf"</action></step>'
+    OS = '<step type="SMS_TaskSequence_PartitionDiskAction" name="OS disk"><defaultVarList>' +
+        '<variable name="OSDDiskIndex" property="DiskIndex">0</variable><variable name="OSDPartitionStyle" property="PartitionStyle">GPT</variable>' +
+        '<variable name="OSDPartitions" property="Partitions">2</variable><variable name="OSDPartitions0Type">EFI</variable>' +
+        '<variable name="OSDPartitions0FileSystem">FAT32</variable><variable name="OSDPartitions0Bootable">TRUE</variable>' +
+        '<variable name="OSDPartitions0Size">499</variable><variable name="OSDPartitions0SizeUnits">MB</variable>' +
+        '<variable name="OSDPartitions0VolumeName">Boot</variable><variable name="OSDPartitions0VolumeLetterVariable"></variable>' +
+        '<variable name="OSDPartitions1Type">Primary</variable><variable name="OSDPartitions1FileSystem">NTFS</variable>' +
+        '<variable name="OSDPartitions1Bootable">FALSE</variable><variable name="OSDPartitions1Size">100</variable>' +
+        '<variable name="OSDPartitions1SizeUnits">%</variable><variable name="OSDPartitions1VolumeName">OS</variable>' +
+        '<variable name="OSDPartitions1VolumeLetterVariable">OSDisk</variable></defaultVarList><action>cscript.exe "%SCRIPTROOT%\ZTIDiskpart.wsf"</action></step>'
+}
+$twoDiskInventory = @(
+    [pscustomobject]@{ Index = 0; Bus = 'NVMe'; Letters = @(); Model = 'OS SSD'; Size = 100GB; Identity = 'disk-0'; Volumes = @() }
+    [pscustomobject]@{ Index = 1; Bus = 'SATA'; Letters = @(); Model = 'Data HDD'; Size = 200GB; Identity = 'disk-1'; Volumes = @() }
+)
+foreach ($order in @(@('Data', 'OS'), @('OS', 'Data'))) {
+    $run = & $mod { param($inventory, [string]$xml)
+        $erased = [Collections.Generic.List[string]]::new()
+        function Get-RdtDiskFacts { $inventory }
+        function Get-RdtFirmwareMode { 'TRUE' }
+        function Get-RdtAvailableDrives { 'C:', 'D:', 'E:', 'W:' }
+        function Get-RdtDeploymentRootDiskIndex { throw 'No deployment media is configured in this fixture.' }
+        function Wait-RdtVolumes { @() }
+        function Write-RdtProgress { }
+        function Send-RdtMonitorEvent { }
+        function Invoke-RdtCommandPlan { param($Commands) $erased.Add((Get-Content -LiteralPath $Commands[0].Arguments[1] -TotalCount 1)); 0 }
+        function diskpart.exe { throw 'The destructive action was reached.' }
+        if (Get-Command diskpart.exe | Where-Object CommandType -NE Function) { throw 'diskpart.exe is not faked: stopping before a real launch.' }
+        [xml]$doc = "<sequence name=`"Two disks`">$xml</sequence>"
+        $vars = New-RdtVariableTable -Initial @{ OSDTargetDiskIndex = '0'; OSDTargetDiskIdentity = 'disk-0' }
+        $context = @{ Variables = $vars; Completed = [Collections.Generic.HashSet[string]]::new(); LogPath = ''; Simulate = $false
+            Phase = 'WinPE'; TaskSequence = ''; StatePath = ''; Stop = $false }
+        $i = 0
+        foreach ($step in $doc.DocumentElement.SelectNodes('step')) { $i++; Invoke-RdtStep -Step $step -Key "$i" -Context $context 6>$null }
+        $verified = try {
+            function Get-RdtVolumeDiskIndex { param($Drive) if ($Drive -in 'C:', 'W:') { 0 } else { 1 } }
+            function Test-RdtCleanDriveTarget { '' }
+            function Test-RdtEfiVolume { param($Drive) $Drive -eq 'W:' }
+            Assert-RdtImageTarget -Variables $vars -Plan @{ Destination = $vars['OSDisk']; BootDrive = $vars['BootPartitionDrive'] }
+            'ok'
+        } catch { $_.Exception.Message }
+        [pscustomobject]@{ Erased = $erased -join ','; Stopped = $context.Stop; Vars = $vars; Verified = $verified }
+    } $twoDiskInventory (($order | ForEach-Object { $twoDiskSteps[$_] }) -join '')
+    $label = $order -join ' then '
+    $expected = (@($order | ForEach-Object { if ($_ -eq 'OS') { 'SELECT DISK 0' } else { 'SELECT DISK 1' } })) -join ','
+    Assert-Equal $expected $run.Erased "$label`: each step partitions its own disk, the data disk once"
+    Assert-True (-not $run.Stopped) "$label`: both partition steps succeed with the wizard's disk identity"
+    Assert-Equal '0' $run.Vars['OSDTargetDiskIndex'] "$label`: the partition steps keep the technician's disk choice"
+    Assert-Equal '0' $run.Vars['RdtOSDiskIndex'] "$label`: only the step that creates Windows records the OS disk"
+    Assert-Equal 'W:' $run.Vars['BootPartitionDrive'] "$label`: a data step keeps the EFI drive of the OS step"
+    Assert-Equal 'ok' $run.Verified "$label`: the image target check uses the OS disk, not the last partitioned disk"
+}

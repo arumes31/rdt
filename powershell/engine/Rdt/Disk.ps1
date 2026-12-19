@@ -136,7 +136,7 @@ function Get-RdtPartitionPlan {
     }
 
     $diskIndex = 0
-    $rawIndex = Get-RdtVariable $Variables 'OSDTargetDiskIndex' (Get-RdtVariable $Variables 'OSDDiskIndex')
+    $rawIndex = Get-RdtRequestedDiskIndex $Variables -Step
     if ($rawIndex) {
         $diskIndex = [int]$rawIndex
     }
@@ -321,17 +321,20 @@ function Invoke-RdtPartitionDisk {
             foreach ($disk in $inventory) {
                 foreach ($line in Get-RdtDiskPreview $disk) { Write-RdtLog -Message "disk preview: $line" -Path $Context.LogPath }
             }
-            $target = Select-RdtPartitionTarget -Variables $variables -Disks $inventory
+            $target = Select-RdtPartitionTarget -Variables $variables -Disks $inventory -Step
             $variables['OSDDiskIndex'] = [string]$target.Index
             $sizeMB = [double]$target.Size / 1MB
             $firmware = Get-RdtFirmwareMode
             if ($firmware) { $variables['IsUEFI'] = $firmware }
         } elseif (-not (ConvertTo-RdtInvariantDouble -Text (Get-RdtVariable $variables 'OSDDiskSizeMB') -Value ([ref]$sizeMB))) {
-            $index = [int](Get-RdtVariable $variables 'OSDTargetDiskIndex' (Get-RdtVariable $variables 'OSDDiskIndex' '0'))
+            $index = [int](Get-RdtRequestedDiskIndex $variables -Step)
             $disk = Get-CimInstance -ClassName Win32_DiskDrive -Filter "Index = $index" -ErrorAction Stop
             $sizeMB = [double]$disk.Size / 1MB
         }
         $plan = Get-RdtPartitionPlan -Variables $variables -DiskSizeMB $sizeMB
+        if (-not $Context.Simulate -and $plan.DiskIndex -ne $target.Index) {
+            throw "The DiskPart script selects disk $($plan.DiskIndex), not the target disk $($target.Index)."
+        }
     } catch {
         Write-RdtLog -Message "partition: $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
         # A later step must never apply an image to a fallback drive after target selection failed.
@@ -370,17 +373,18 @@ function Invoke-RdtPartitionDisk {
         }
     }
 
-    if (-not $Context.Simulate) {
-        $variables['OSDTargetDiskIndex'] = [string]$target.Index
-        $variables['OSDTargetDiskIdentity'] = [string]$target.PSObject.Properties['Identity']?.Value
+    # OSDTargetDiskIndex stays the technician's or rules' OS disk choice; only the step that creates Windows records its disk.
+    if (-not $Context.Simulate -and $plan.AssignedVariables.Contains('OSDisk')) {
+        $variables['RdtOSDiskIndex'] = [string]$target.Index
+        $variables['RdtOSDiskIdentity'] = [string]$target.PSObject.Properties['Identity']?.Value
     }
     $variables['OSDPartitionStyle'] = $plan.PartitionStyle
     foreach ($name in $plan.AssignedVariables.Keys) {
         $variables[$name] = [string]$plan.AssignedVariables[$name]
         Write-RdtLog -Message "partition: $name=$($variables[$name])" -Path $Context.LogPath
     }
-    $variables['BootPartitionDrive'] = [string]$plan.BootDrive
     if ($plan.BootDrive) {
+        $variables['BootPartitionDrive'] = [string]$plan.BootDrive
         Write-RdtLog -Message "partition: boot partition $($plan.BootDrive)" -Path $Context.LogPath
     }
     return 0
