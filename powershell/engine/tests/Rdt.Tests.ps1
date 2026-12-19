@@ -2413,7 +2413,7 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
             [pscustomobject]@{ Exit = $rc; Calls = @($calls) }
         } $v $code
     }
-    $upd = @{ DEPLOYROOT = $updShare; OSDisk = $updOs; PackageSelectionProfile = 'Security only' }
+    $upd = @{ DEPLOYROOT = $updShare; OSDisk = $updOs; OSVersion = 'WinPE'; PackageSelectionProfile = 'Security only' }
     $run = & $patches $upd 0
     $callText = $run.Calls -join '|'
     Assert-Equal '0|2' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: the .msu/.cab files of the profile packages are added'
@@ -2423,6 +2423,12 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     Assert-Equal "0|3" "$($run.Exit)|$($run.Calls.Count)" 'offline updates: All Packages and the ImageMountPoint fallback'
     $run = & $patches $upd 5
     Assert-Equal '5|1' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: a failing dism.exe fails the step'
+    $run = & $patches $upd 3010
+    Assert-Equal '3010|2' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: a restart request does not skip the remaining files'
+    $upd.OSVersion = 'Win11'
+    $run = & $patches $upd 0
+    Assert-Equal '0|0' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: never DISM /Image the running Windows'
+    $upd.OSVersion = 'WinPE'
     $upd.OSDisk = Join-Path $temp 'upd-none'
     $run = & $patches $upd 0
     Assert-Equal '0|0' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: before the OS is applied the step is skipped'

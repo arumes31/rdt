@@ -28,7 +28,9 @@ function Invoke-RdtInstallUpdatesOffline {
         return 0
     }
 
-    $target = ((Get-RdtVariable $v 'OSDisk' (Get-RdtVariable $v 'ImageMountPoint'))).TrimEnd('\')
+    # OSDisk only from WinPE: in the full OS it is the running Windows, which DISM /Image cannot service.
+    $osDisk = if ((Get-RdtVariable $v 'OSVersion') -eq 'WinPE') { Get-RdtVariable $v 'OSDisk' }
+    $target = ([string]$(if ($osDisk) { $osDisk } else { Get-RdtVariable $v 'ImageMountPoint' })).TrimEnd('\')
     if (-not $target -or -not (Test-Path -LiteralPath "$target\Windows\System32")) {
         Write-RdtLog -Message "install offline updates: no applied OS on '$target' yet, skipped" -Level WARN -Path $Context.LogPath
         $Context.StepSkipped = $true
@@ -51,7 +53,13 @@ function Invoke-RdtInstallUpdatesOffline {
         }
     })
     Write-RdtLog -Message "install offline updates: servicing $target with $($commands.Count) file(s) of $($packageList.Count) package(s)" -Path $Context.LogPath
-    return Invoke-RdtCommandPlan -Commands $commands -Context $Context -StepName 'install offline updates'
+    # 3010 (restart needed) must not skip the files after it: the step reports it once all are added.
+    $result = 0
+    foreach ($command in $commands) {
+        $exit = Invoke-RdtCommandPlan -Commands @($command) -Context $Context -StepName 'install offline updates'
+        if ($exit -eq 3010) { $result = 3010 } elseif ($exit) { return $exit }
+    }
+    return $result
 }
 
 function Invoke-RdtUpdateDownload {
