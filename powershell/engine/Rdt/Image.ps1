@@ -164,6 +164,9 @@ function Get-RdtCaptureImagePlan {
         $store = Get-RdtVariable $Variables 'BackupShare'
         if (-not $store) { $store = Get-RdtVariable $Variables 'CaptureShare' }
         if (-not $store) { $store = [System.IO.Path]::GetTempPath() }
+        # ZTIBackup: BackupShare\BackupDir\BackupFile (the wizard asks for the folder).
+        $dir = Get-RdtVariable $Variables 'BackupDir'
+        if ($dir) { $store = Join-Path $store $dir }
         $file = Join-Path $store $file
     }
 
@@ -219,7 +222,9 @@ function Get-RdtBootPEPlan {
         [switch]$BcdOnly,
         [bool]$HasRamdiskOptions = $false,
         # UEFI boot drives have no bootmgr; takeown would exit 1 there.
-        [bool]$BootmgrExists = $false
+        [bool]$BootmgrExists = $false,
+        # A UEFI full OS has no \boot on its system drive (the ESP has no letter).
+        [bool]$BootDirExists = $true
     )
 
     $arch = Get-RdtVariable $Variables 'ImageProcessor' (Get-RdtVariable $Variables 'Architecture' 'X64')
@@ -261,6 +266,9 @@ function Get-RdtBootPEPlan {
         }
         $g = '{d22e7e91-9ee7-46eb-89d7-c5859e4302f0}'
         $bcd = { param([string[]]$a, [string]$why) New-RdtCommand 'bcdedit.exe' (@($store) + $a) $why }
+        if (-not $BootDirExists) {
+            $commands.Add((New-RdtCommand 'cmd.exe' @('/c', 'if not exist', "$bd\boot", 'mkdir', "$bd\boot") 'create boot folder for the BCD backup'))
+        }
         $commands.Add((New-RdtCommand 'bcdedit.exe' @('/export', "$bd\boot\bcd.save") 'back up BCD'))
         # A previous attempt may have left the entry; delete it without failing the step.
         $commands.Add((New-RdtCommand 'cmd.exe' (@('/c', 'bcdedit') + $store + @('/delete', $g, '/cleanup', '>nul', '2>&1', '&', 'exit', '/b', '0')) 'remove stale WinPE entry'))
@@ -320,7 +328,8 @@ function Invoke-RdtBootPE {
         $hasRamdisk = $LASTEXITCODE -eq 0
     }
     $plan = Get-RdtBootPEPlan -Variables $vars -BootDrive $bootDrive -Stage:$Stage -BcdOnly:$BcdOnly -HasRamdiskOptions $hasRamdisk `
-        -BootmgrExists $(if ($Context.Simulate) { $false } else { Test-Path -LiteralPath (Join-Path $bootDrive 'bootmgr') })
+        -BootmgrExists $(if ($Context.Simulate) { $false } else { Test-Path -LiteralPath (Join-Path $bootDrive 'bootmgr') }) `
+        -BootDirExists $(if ($Context.Simulate) { $true } else { Test-Path -LiteralPath (Join-Path $bootDrive 'boot') })
     $vars['BootDrive'] = $plan.BootDrive
     foreach ($command in $plan.Commands) {
         # robocopy exit codes below 8 mean success.
