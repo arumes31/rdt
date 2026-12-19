@@ -387,26 +387,40 @@ fn pxe_serve(
         eprintln!("rdt: docker build of {} failed", rdt_share::pxe::IMAGE);
         return ExitCode::FAILURE;
     }
+    // The id of the container this run created: another run's container may hold the name.
+    let cidfile = std::env::temp_dir().join(format!("rdt-pxe-{}.cid", std::process::id()));
+    let _ = std::fs::remove_file(&cidfile);
     let served = std::process::Command::new("docker")
-        .args(&run)
+        .args(&run[..1])
+        .arg("--cidfile")
+        .arg(&cidfile)
+        .args(&run[1..])
         .spawn()
         .and_then(|child| {
             wait_or_stop(child, progress::interrupted, || {
-                // Killing the docker client leaves the container running: stop it by its --name.
-                let _ = std::process::Command::new("docker")
-                    .args(["stop", "rdt-pxe"])
+                // Killing the docker client leaves the container running. Once the client is reaped,
+                // a container it never recorded was never started.
+                let Some(id) = std::fs::read_to_string(&cidfile).ok().filter(|id| !id.trim().is_empty()) else {
+                    return;
+                };
+                let id = id.trim();
+                let stopped = std::process::Command::new("docker")
+                    .args(["stop", id])
                     .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
                     .status();
+                if !matches!(stopped, Ok(s) if s.success()) {
+                    eprintln!("rdt: PXE container {id} may still be serving DHCP and boot files; stop it with: docker stop {id}");
+                }
             })
         });
+    let _ = std::fs::remove_file(&cidfile);
     match served {
         Ok(Some(s)) if s.success() => ExitCode::SUCCESS,
         _ => ExitCode::FAILURE,
     }
 }
 
-/// Wait for `child`; once `cancelled` turns true, run `stop`, then kill and reap the child.
+/// Wait for `child`; once `cancelled` turns true, kill and reap the child, then run `stop`.
 fn wait_or_stop(
     mut child: std::process::Child,
     cancelled: impl Fn() -> bool,
@@ -417,9 +431,9 @@ fn wait_or_stop(
             return Ok(Some(status));
         }
         if cancelled() {
-            stop();
             let _ = child.kill();
             child.wait()?;
+            stop();
             return Ok(None);
         }
         std::thread::sleep(std::time::Duration::from_millis(100));

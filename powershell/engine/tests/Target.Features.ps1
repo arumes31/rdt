@@ -24,6 +24,15 @@ $changedDisk = & $mod { param($disks) try {
         Select-RdtPartitionTarget -Variables @{ OSDTargetDiskIndex = '0'; OSDTargetDiskIdentity = 'previewed-disk' } -Disks $disks
     } catch { $_.Exception.Message } } $targetDisks
 Assert-Contains $changedDisk 'changed since the erase preview' 'an explicit wizard selection is bound to the previewed disk'
+$paddedStep = & $mod { param($disks) try {
+        Select-RdtPartitionTarget -Variables @{ OSDDiskIndex = '01'; OSDTargetDiskIndex = '1'; OSDTargetDiskIdentity = 'previewed-disk' } -Disks $disks -Step
+    } catch { $_.Exception.Message } } $targetDisks
+Assert-Contains $paddedStep 'changed since the erase preview' "a step's OSDDiskIndex=01 names the wizard's disk 1 and keeps its preview identity"
+$mountedMedia = & $mod { param($disks) try {
+        function Get-RdtDeploymentRootDiskIndex { param($Path) switch ($Path) { 'D:\Mount\Media' { 1 } 'D:\' { 0 } } }
+        Select-RdtPartitionTarget -Variables @{ OSDTargetDiskIndex = '0'; DeployRoot = 'D:\Mount\Media' } -Disks $disks
+    } catch { $_.Exception.Message } } $targetDisks
+Assert-Contains $mountedMedia 'deployment media' 'the disk holding the mount folder of the media is protected as well as the media disk'
 $unique = & $mod { param($disks)
     function Get-RdtDeploymentRootDiskIndex { 0 }
     Select-RdtPartitionTarget -Variables @{ ResourceRoot = 'D:\Mount\Deploy' } -Disks $disks
@@ -66,7 +75,9 @@ foreach ($case in $wipeCases) {
             param($Path)
             switch ($Path) {
                 'D:\Mount\Deploy' { 0 }
+                'D:\' { 0 }
                 'E:\Media' { 2 }
+                'E:\' { 2 }
                 default { throw "Cannot verify which disk holds the deployment media ($Path)." }
             }
         }
@@ -417,7 +428,7 @@ $twoDiskInventory = @(
 )
 $twoDiskSteps.OS1 = $twoDiskSteps.OS.Replace('property="DiskIndex">0<', 'property="DiskIndex">1<')
 $twoDiskSteps.Data0 = $twoDiskSteps.Data.Replace('property="DiskIndex">1<', 'property="DiskIndex">0<')
-$runTwoDisks = { param([string[]]$Order, [hashtable]$Initial)
+$runTwoDisks = { param([string[]]$Order, [hashtable]$Initial, $Inventory = $twoDiskInventory)
     & $mod { param($inventory, [string]$xml, $initial)
         $erased = [Collections.Generic.List[string]]::new()
         function Get-RdtDiskFacts { $inventory }
@@ -447,7 +458,7 @@ $runTwoDisks = { param([string[]]$Order, [hashtable]$Initial)
             'ok'
         } catch { $_.Exception.Message }
         [pscustomobject]@{ Erased = $erased -join ','; Stopped = $context.Stop; Failure = $failure; Vars = $vars; Verified = $verified }
-    } $twoDiskInventory (($Order | ForEach-Object { $twoDiskSteps[$_] }) -join '') $Initial
+    } $Inventory (($Order | ForEach-Object { $twoDiskSteps[$_] }) -join '') $Initial
 }
 $wizardDisk = @{ OSDTargetDiskIndex = '0'; OSDTargetDiskIdentity = 'disk-0' }
 foreach ($order in @(@('Data', 'OS'), @('OS', 'Data'))) {
@@ -464,6 +475,10 @@ foreach ($order in @(@('Data', 'OS'), @('OS', 'Data'))) {
 $osOnOne = & $runTwoDisks @('OS1') $wizardDisk
 Assert-Equal 'SELECT DISK 0' $osOnOne.Erased "the step that creates Windows keeps the wizard's disk over its own OSDDiskIndex=1"
 Assert-Equal 'ok' $osOnOne.Verified 'Windows is verified on the disk the wizard previewed'
+$osOnMissing = & $runTwoDisks @('OS1') $wizardDisk @($twoDiskInventory[0])
+Assert-Equal 'SELECT DISK 0' $osOnMissing.Erased "the step that creates Windows uses the wizard's disk 0 although its own disk 1 is missing"
+$dataOnMissing = & $runTwoDisks @('Data') $wizardDisk @($twoDiskInventory[0])
+Assert-True (-not $dataOnMissing.Erased -and $dataOnMissing.Failure -match 'missing') 'a data step whose own disk is missing erases nothing'
 $dataOnZero = & $runTwoDisks @('Data0', 'OS') @{ OSDTargetDiskIndex = '1'; OSDTargetDiskIdentity = 'disk-1' }
 Assert-Equal 'SELECT DISK 1' $dataOnZero.Erased 'a data step with OSDDiskIndex=0 cannot reach disk 0 and never erases the OS disk twice'
 Assert-Contains $dataOnZero.Failure 'already partitioned' 'the second erase of the same disk stops the deployment'

@@ -110,12 +110,29 @@ impl AppState {
 
     /// Hold across load-edit-save, including any blocking worker doing the write.
     async fn writable(&self) -> Result<(tokio::sync::OwnedMutexGuard<()>, rdt_share::mutation::ShareLock), ApiError> {
+        self.writable_within(rdt_share::mutation::BUSY_TIMEOUT).await
+    }
+
+    /// One budget covers the wait behind earlier API writes and the wait for the share lock.
+    async fn writable_within(
+        &self,
+        budget: std::time::Duration,
+    ) -> Result<(tokio::sync::OwnedMutexGuard<()>, rdt_share::mutation::ShareLock), ApiError> {
         self.check_writable()?;
-        let local = self.write_lock.clone().lock_owned().await;
+        let deadline = tokio::time::Instant::now() + budget;
+        let local = tokio::time::timeout_at(deadline, self.write_lock.clone().lock_owned())
+            .await
+            .map_err(|_| {
+                ApiError::new(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "share busy: another write is in progress",
+                )
+            })?;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         let share = self.share.clone();
         tokio::task::spawn_blocking(move || {
-            use rdt_share::mutation::{ShareLock, BUSY_TIMEOUT};
-            let shared = ShareLock::acquire_within(share.root(), BUSY_TIMEOUT).map_err(|error| {
+            use rdt_share::mutation::ShareLock;
+            let shared = ShareLock::acquire_within(share.root(), remaining).map_err(|error| {
                 if error.kind() == std::io::ErrorKind::TimedOut {
                     ApiError::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string())
                 } else {
@@ -863,5 +880,19 @@ mod tests {
         let err = winget_refresh(State(active.clone())).await.unwrap_err();
         assert_eq!(err.status, StatusCode::CONFLICT);
         assert!(active.write_lock.try_lock().is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_write_queued_behind_another_reports_busy_within_its_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::new(Share::new(dir.path()).unwrap(), None, false);
+        let _earlier = state.write_lock.clone().lock_owned().await;
+        let queued = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            state.writable_within(std::time::Duration::from_millis(100)),
+        )
+        .await
+        .expect("the local wait counts against the budget");
+        assert!(matches!(queued, Err(error) if error.status == StatusCode::SERVICE_UNAVAILABLE));
     }
 }

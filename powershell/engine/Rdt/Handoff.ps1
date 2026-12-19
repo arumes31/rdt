@@ -438,7 +438,7 @@ function Start-RdtPhaseHandoff {
     $sequenceCopy = "$($paths.StateDir)\TS.xml"
     if ([IO.Path]::GetFullPath($TaskSequence) -ne [IO.Path]::GetFullPath($sequenceCopy)) {
         New-Item -ItemType Directory -Path $paths.StateDir -Force | Out-Null
-        Copy-Item -LiteralPath $TaskSequence -Destination $sequenceCopy -Force
+        Copy-Item -LiteralPath $TaskSequence -Destination $sequenceCopy -Force -ErrorAction Stop
     }
     $TaskSequence = $sequenceCopy
     $written += $sequenceCopy
