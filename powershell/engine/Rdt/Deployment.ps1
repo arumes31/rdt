@@ -529,7 +529,11 @@ function Start-RdtDeployment {
         # Named after the source: a rerun with another sequence must not resume this one's state.
         $sourceKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($TaskSequencePath.ToUpperInvariant())))
         $runSequence = Join-Path (Split-Path -Parent $LogPath) "RDT-TS-$($sourceKey.Substring(0, 16)).xml"
-        Copy-Item -LiteralPath $TaskSequencePath -Destination $runSequence -Force
+        # A retry resumes from the copy its saved state names; only a fresh start copies the share's sequence.
+        $savedSequence = try { (Get-Content -LiteralPath $statePath -Raw -ErrorAction Stop | ConvertFrom-Json).TaskSequence } catch { $null }
+        if ($savedSequence -ne $runSequence -or -not (Test-Path -LiteralPath $runSequence -PathType Leaf)) {
+            Copy-Item -LiteralPath $TaskSequencePath -Destination $runSequence -Force -ErrorAction Stop
+        }
     }
     $result = Invoke-RdtTaskSequence -Path $runSequence -Variables $vars `
         -LogPath $LogPath -StatePath $statePath -Phase $Phase -Simulate:$Simulate -SimulateReboots:$Simulate
@@ -547,6 +551,10 @@ function Start-RdtDeployment {
     }
     $handoff = Complete-RdtPhase -Result $result -Phase $Phase -TaskSequence $runSequence `
         -DeployRoot $deployRoot -TargetRoot $TargetRoot -LogPath $LogPath -Simulate:$Simulate
+    # Finished: the next start with this log folder is a new deployment of the share's sequence, not a resume of this one.
+    if (-not $Simulate -and $result.ExitCode -eq 0 -and -not $result.RebootRequired) {
+        Remove-Item -LiteralPath $statePath -Force -ErrorAction SilentlyContinue
+    }
 
     [pscustomobject]@{
         ExitCode         = $result.ExitCode

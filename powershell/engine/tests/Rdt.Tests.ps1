@@ -2062,6 +2062,16 @@ exit $Code
     Assert-True (Test-Path -LiteralPath (Join-Path $rt 'rerun\RDT-state.json')) 'rerun: the first sequence leaves its local state'
     $rerun = Start-RdtDeployment -Share $rtShare -TaskSequencePath $rtOther -Phase WinPE -SkipGather -LogPath $rerunLog -TargetRoot (Join-Path $rt 'rerun-target')
     Assert-Equal '1' $rerun.Variables['OTHER'] 'rerun: another sequence starts fresh instead of resuming the first one'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $rt 'rerun\RDT-state.json'))) 'rerun: a finished deployment leaves no state for the next start to resume'
+    # A retry of an interrupted deployment resumes from the copy it started with, although the share copy was saved since.
+    $resumeTs = Join-Path $rtShare 'retry.xml'
+    Write-TestFile $resumeTs ($(Get-Content -LiteralPath $rtTs -Raw).Replace('name="RT"', 'name="Retry"'))
+    $resumeArgs = @{ Share = $rtShare; TaskSequencePath = $resumeTs; Phase = 'WinPE'; SkipGather = $true; LogPath = (Join-Path $rt 'retry\rdt.log'); TargetRoot = (Join-Path $rt 'retry-target') }
+    Assert-True (Start-RdtDeployment @resumeArgs).RebootRequired 'retry: the first start stops at its restart'
+    Add-Content -LiteralPath $resumeTs -Value '<!-- saved again in the web UI -->'
+    $resumedRun = try { (Start-RdtDeployment @resumeArgs).ExitCode } catch { $_.Exception.Message }
+    Assert-Equal 0 $resumedRun 'retry: resumes from its started copy instead of refusing the saved share copy'
+    Assert-Contains (Get-Content -LiteralPath $resumeArgs.LogPath -Raw) 'skip (completed): First' 'retry: the completed step is not run again'
     $after = @(Get-ChildItem -LiteralPath $env:SystemDrive\ -Force -ErrorAction SilentlyContinue | ForEach-Object Name)
     Assert-Equal ($before -join '|') ($after -join '|') 'round trip: nothing written to the host system drive'
 

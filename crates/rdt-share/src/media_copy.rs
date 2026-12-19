@@ -210,7 +210,7 @@ impl CopyPlan {
         }
         // Parents sort before their descendants, so nothing below a stale file is visited.
         let mut files: Vec<PathBuf> = Vec::new();
-        let below_file = |files: &[PathBuf], path: &Path| files.iter().any(|file| below(path, file));
+        let below_file = |files: &[PathBuf], path: &Path| below_stale(media, path, files);
         for folder in folders.values() {
             progress::check()?;
             if below_file(&files, folder) {
@@ -250,7 +250,7 @@ impl CopyPlan {
             let dest = media.join(target);
             let bytes = source.len()?;
             // A stale folder at the target, or a stale file above it, is removed before publication.
-            let replaced = stale.1.contains(target) || stale.0.iter().any(|file| below(target, file));
+            let replaced = stale.1.contains(target) || below_stale(media, target, &stale.0);
             let matches = !replaced && source.matches(&dest, bytes)?;
             // A new file is claimed through the replacement journal once its rename publishes it.
             ownership.plan_file(deploy, target, matches);
@@ -516,6 +516,14 @@ fn below(path: &Path, ancestor: &Path) -> bool {
     Path::new(&path_key(path)).starts_with(path_key(ancestor))
 }
 
+/// Whether a stale file removes `path` with it. On case-sensitive media another
+/// spelling that exists on its own is a separate entry and is validated as one.
+fn below_stale(media: &Path, path: &Path, files: &[PathBuf]) -> bool {
+    files
+        .iter()
+        .any(|file| below(path, file) && fs::symlink_metadata(media.join(path)).is_err())
+}
+
 pub(crate) fn path_key(path: &Path) -> String {
     path.to_string_lossy()
         .replace('\\', "/")
@@ -676,6 +684,39 @@ mod tests {
 
         assert!(error.contains("did not publish"), "{error}");
         assert_eq!(fs::read(apps.join("APP")).unwrap(), b"operator");
+    }
+
+    #[test]
+    fn an_operator_folder_in_another_spelling_of_a_stale_file_is_refused_before_the_file_goes() {
+        let dir = tempfile::tempdir().unwrap();
+        let media = dir.path().join("media");
+        let apps = media.join(DEPLOY).join("Applications");
+        fs::create_dir_all(apps.join("App/a")).unwrap();
+        fs::write(apps.join("App/a/notes.txt"), b"operator").unwrap();
+        if fs::write(apps.join("app"), b"published").is_err() {
+            return; // Case-insensitive volume: app is the folder App.
+        }
+        fs::write(
+            media.join(".rdt-media-files.json"),
+            r#"["Content/Deploy/Applications/app"]"#,
+        )
+        .unwrap();
+        fs::write(dir.path().join("payload"), b"new").unwrap();
+        let mut plan = CopyPlan::default();
+        plan.file(
+            dir.path().join("payload"),
+            PathBuf::from("Content/Deploy/Applications/App/a"),
+        );
+        plan.file(
+            dir.path().join("payload"),
+            PathBuf::from("Content/Deploy/Applications/app/z"),
+        );
+
+        let error = plan.publish(&media, Path::new(DEPLOY)).unwrap_err().to_string();
+
+        assert!(error.contains("notes.txt"), "{error}");
+        assert_eq!(fs::read(apps.join("app")).unwrap(), b"published");
+        assert!(crate::media::require_complete(&media).is_ok());
     }
 
     #[test]
