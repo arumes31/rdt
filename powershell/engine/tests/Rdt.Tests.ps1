@@ -80,7 +80,7 @@ Flag=
     $rules = ConvertFrom-RdtIniText @'
 [Settings]
 Priority=Model, Default
-[Model]
+[Surface]
 OSDComputerName=Model-%MODEL%
 ImageName=%MODEL%-image
 [Default]
@@ -94,6 +94,25 @@ FullName=%OSDComputerName% (%MODEL%)
     Assert-Equal 'WIN10' $resolved['TaskSequenceID'] 'custom variable set'
     Assert-Equal 'Model-Surface (Surface)' $resolved['FullName'] 'chained substitution across values'
     Assert-True (-not $resolved.ContainsKey('Priority')) 'Priority directive is not a variable'
+
+    # Priority items name sections through variables, as rdt settings resolve: lists, then values, then literals.
+    $lookupRules = ConvertFrom-RdtIniText @'
+[Settings]
+Priority=Make, Model, Role, Default
+[Make]
+FromMake=literal
+[LENOVO]
+FromMake=make
+[21CB]
+FromModel=model
+[Kiosk]
+FromRole=kiosk
+[Default]
+FromDefault=default
+'@
+    $lookup = Resolve-RdtSettings -Ini $lookupRules -Variables @{ Make = 'LENOVO'; Model = '21CB'; Role001 = 'Kiosk' }
+    Assert-Equal 'make|model|kiosk|default' (($lookup['FromMake'], $lookup['FromModel'], $lookup['FromRole'], $lookup['FromDefault']) -join '|') 'Make and Model values and Role list items name their sections'
+    Assert-Equal 'literal' (Resolve-RdtSettings -Ini $lookupRules)['FromMake'] 'without a Make value [Make] itself applies'
 
     # legacy first-wins: gathered values and earlier sections are never overwritten,
     # and empty rule values never create a variable.
