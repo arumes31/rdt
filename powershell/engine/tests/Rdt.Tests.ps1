@@ -2170,7 +2170,7 @@ exit $Code
     Assert-Equal 'YES' ($tfields | Where-Object Name -EQ 'WindowsUpdate').Choices[0].Value 'updates are on by default (first choice)'
     Assert-Equal '' ($tfields | Where-Object Name -EQ 'ApplicationProfile').Choices[0].Value 'a customer profile is optional'
     Assert-Contains ($tfields | Where-Object Name -EQ 'InstallDrivers').Choices[0].Label 'Lenovo 21CB' 'the drivers page names the detected vendor and model'
-    Assert-Equal 'de-DE' ($tfields | Where-Object Name -EQ 'UILanguage').Choices[0].Value 'German is the first language, the default of the graphical wizard'
+    Assert-Equal '' ($tfields | Where-Object Name -EQ 'UILanguage').Choices[0].Value 'the image default is the first Windows language: German only for an image that has it'
     Assert-Equal 'de-DE' ($tfields | Where-Object Name -EQ 'KeyboardLocale').Choices[0].Value 'the German keyboard is the default layout'
     Assert-True (-not ($tfields.Name -contains 'DriverPack')) 'without packs in the share there is no driver pack to choose'
     New-Item -ItemType Directory -Force -Path (Join-Path $temp 'DriverPacks\Lenovo\21HD') | Out-Null

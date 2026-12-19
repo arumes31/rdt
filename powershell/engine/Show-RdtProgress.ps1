@@ -85,6 +85,10 @@ function ConvertTo-RdtProgressView {
     }
     $finished = @($steps | Where-Object { $_.Status -in 'done', 'failed' }).Count
     $current = if ($runningStep) { [array]::IndexOf($steps, $runningStep) } else { -1 }
+    # The engine's step is hidden (skipped, like Windows Update turned off): point at the next visible step, else the last.
+    if ($runningStep -and $current -lt 0 -and $steps.Count) {
+        $current = [Math]::Min($steps.Count - 1, @($all[0..[int]$Data.Current] | Where-Object { $_.Status -ne 'skipped' }).Count)
+    }
     # A successful run can end on a hidden step, leaving no selected visible row.
     $position = if ($Data.State -eq 'succeeded') { $steps.Count } else { [Math]::Max(1, $current + 1) }
     # Between writes of the file the deployment keeps running: count the time since.
@@ -167,10 +171,17 @@ $c = { param($hex) [System.Drawing.ColorTranslator]::FromHtml($hex) }
 $bg = & $c '#1C1C20'; $paper = & $c '#26272C'; $fg = & $c '#FFFFFF'; $muted = & $c '#9A9CA5'; $accent = & $c '#4CB8FF'; $red = & $c '#FF6B6B'
 # Sizes are pixels of a 1080-line screen, scaled to the window: WinPE often runs at 1024 x 768.
 $script:k = 1.0
-$font = { param($px, $style = 'Regular') [System.Drawing.Font]::new('Segoe UI', [float]([Math]::Max(8, $px * $script:k)), [System.Drawing.FontStyle]$style, [System.Drawing.GraphicsUnit]::Pixel) }
+# Paint tools are made once: fonts per size and style (dropped when the scale changes), one brush and one pen recoloured per use.
+$script:fonts = @{}
+$font = { param($px, $style = 'Regular')
+    $key = "$px|$style"
+    if (-not $script:fonts.ContainsKey($key)) { $script:fonts[$key] = [System.Drawing.Font]::new('Segoe UI', [float]([Math]::Max(8, $px * $script:k)), [System.Drawing.FontStyle]$style, [System.Drawing.GraphicsUnit]::Pixel) }
+    $script:fonts[$key] }
 $text = { param($g, $s, $f, $color, $x, $y, $flags = 'NoPadding')
     [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$s, $f, [System.Drawing.Point]::new([int]$x, [int]$y), $color, [System.Windows.Forms.TextFormatFlags]$flags) }
-$brush = { param($color) [System.Drawing.SolidBrush]::new($color) }
+$script:fill = [System.Drawing.SolidBrush]::new($fg); $script:line = [System.Drawing.Pen]::new($fg, 1)
+$brush = { param($color) $script:fill.Color = $color; $script:fill }
+$pen = { param($color, $width) $script:line.Color = $color; $script:line.Width = $width; $script:line }
 
 $form = [System.Windows.Forms.Form]@{ Text = 'RDT deployment'; BackColor = $bg; ForeColor = $fg
     FormBorderStyle = 'None'; WindowState = 'Maximized'; TopMost = $true; StartPosition = 'CenterScreen' }
@@ -180,7 +191,8 @@ $errorBox = [System.Windows.Forms.Label]@{ Dock = 'Bottom'; Height = 110; Visibl
     BackColor = (& $c '#5A1D1D'); ForeColor = $fg; Font = [System.Drawing.Font]::new('Segoe UI', 12) }
 $form.Controls.AddRange(@($right, $errorBox, $left))
 $form.Add_Resize({
-        $script:k = [Math]::Max(.6, [Math]::Min(1.4, $form.ClientSize.Height / 1080))
+        $k = [Math]::Max(.6, [Math]::Min(1.4, $form.ClientSize.Height / 1080))
+        if ($k -ne $script:k) { foreach ($f in $script:fonts.Values) { $f.Dispose() }; $script:fonts.Clear(); $script:k = $k }
         $left.Width = [int][Math]::Max(300, $form.ClientSize.Width * .27)
         $left.Invalidate(); $right.Invalidate() })
 $script:view = $null
@@ -301,7 +313,7 @@ $right.Add_Paint({
                 $color = & $c $style.Color
                 if ($r.Sub) {
                     $sx = $x + 64 * $k
-                    $g.DrawLine([System.Drawing.Pen]::new([System.Drawing.Color]::FromArgb(80, $muted), 2), $sx - 30 * $k, $y + $h / 2, $sx - 8 * $k, $y + $h / 2)
+                    $g.DrawLine((& $pen ([System.Drawing.Color]::FromArgb(80, $muted)) 2), $sx - 30 * $k, $y + $h / 2, $sx - 8 * $k, $y + $h / 2)
                     & $text $g $style.Glyph (& $font 17 'Bold') $color $sx ($y + 8 * $k)
                     & $text $g $r.Name (& $font 20 $(if ($r.Status -eq 'running') { 'Bold' } else { 'Regular' })) $(if ($r.Status -eq 'pending') { $muted } else { $fg }) ($sx + 34 * $k) ($y + 6 * $k)
                     $tw = [System.Windows.Forms.TextRenderer]::MeasureText($r.Note, (& $font 18)).Width
@@ -309,7 +321,7 @@ $right.Add_Paint({
                 } else {
                     if ($r.Status -eq 'running') {
                         $g.FillRectangle((& $brush ([System.Drawing.Color]::FromArgb(36, $accent))), $x, $y + 2, $w, $h - 4)
-                        $g.DrawRectangle([System.Drawing.Pen]::new($accent, [Math]::Max(1, 2 * $k)), $x, $y + 2, $w, $h - 4)
+                        $g.DrawRectangle((& $pen $accent ([Math]::Max(1, 2 * $k))), $x, $y + 2, $w, $h - 4)
                     }
                     & $text $g $style.Glyph (& $font 24 'Bold') $color ($x + 28 * $k) ($y + 13 * $k)
                     & $text $g $r.Name (& $font 27 $(if ($r.Status -eq 'pending') { 'Regular' } else { 'Bold' })) $(if ($r.Status -in 'pending', 'skipped') { $muted } else { $fg }) ($x + 74 * $k) ($y + 11 * $k)
@@ -382,10 +394,11 @@ $timer.Add_Tick({
         }
     })
 # The animation repaints only the bar and the live dot, 10 times a second.
+# Each rect is painted on its own: Windows would merge two pending rects into one clip, and that clip takes the full repaint.
 $animation = [System.Windows.Forms.Timer]@{ Interval = 100 }
 $animation.Add_Tick({
         $v = $script:view
         if (-not $v -or $v.Failed -or $v.Percent -ge 100 -or $form.WindowState -eq 'Minimized') { return }
-        foreach ($r in $script:barRect, $script:dotRect) { if ($r) { $left.Invalidate($r) } } })
+        foreach ($r in $script:barRect, $script:dotRect) { if ($r) { $left.Invalidate($r); $left.Update() } } })
 $form.Add_Shown({ $form.Activate(); $timer.Start(); $animation.Start() })
 [void]$form.ShowDialog()

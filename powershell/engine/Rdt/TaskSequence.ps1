@@ -472,10 +472,13 @@ function Write-RdtProgress {
         }
         if (-not $Context.ProgressPath) { return }
         $current = -1
+        # Updates turned off (WindowsUpdate=NO): their steps install nothing, so they are skipped from the start, not counted as work ahead.
+        $updatesOff = (Get-RdtVariable $Context.Variables 'WindowsUpdate') -ieq 'NO'
         for ($i = 0; $i -lt $Context.ProgressSteps.Count; $i++) {
             $s = $Context.ProgressSteps[$i]
             # A group key marks every step beneath it (skipped group).
             if ($Key -and ($s.Key -eq $Key -or $s.Key.StartsWith("$Key/"))) { $s.Status = $Status; $current = $i }
+            if ($updatesOff -and $s.Kind -eq 'windowsupdate' -and $s.Status -in 'pending', 'running') { $s.Status = 'skipped' }
         }
         if ($current -ge 0) { $Context.ProgressCurrent = $current }
         # Substeps (the applications) belong to the running step.

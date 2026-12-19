@@ -318,7 +318,7 @@ the named applications as they install.
 | Updates | `WindowsUpdate` (`YES` or `NO`) | `YES` | `SkipWindowsUpdate=YES` |
 | Drivers | `InstallDrivers` (`YES` or `NO`); the page names the detected vendor and model | `YES` | `SkipDriverSelection=YES` |
 | Driver pack (only when the model has none in the share) | `DriverPack` (`<Make>\<Key>` under `DriverPacks`) | none | `SkipDriverSelection=YES` |
-| Language, format, keyboard | `UILanguage`, `UserLocale`, `KeyboardLocale` | `de-DE` in the graphical wizard | `SkipLocaleSelection=YES` |
+| Language, format, keyboard | `UILanguage`, `UserLocale`, `KeyboardLocale` | formats and keyboard `de-DE`; Windows language `de-DE` in the graphical wizard only when the image lists it (`Language` of its entry in `OperatingSystems.xml`), else the image's first language, else the image's own | `SkipLocaleSelection=YES` |
 
 A customer profile is an application that only lists other applications. Create one on the Applications page of
 the web UI ("New customer profile") or by posting `dependencies` to `/api/applications`.
