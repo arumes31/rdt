@@ -425,14 +425,6 @@ function Start-RdtDeployment {
     }
     if (-not $controlRoot) { $controlRoot = Join-Path $deployRoot 'Control' }
 
-    if (-not $LogPath) {
-        if ($env:SystemDrive -eq 'X:') {
-            $LogPath = 'X:\MININT\SMSOSD\OSDLOGS\RDT.log'
-        } else {
-            $LogPath = Join-Path $env:TEMP 'RDT\rdt.log'
-        }
-    }
-
     # Bootstrap values seed the bag first-wins (ZTIGather applies Bootstrap.ini
     # before gathered data), so Bootstrap-declared hooks are visible below.
     $gather = New-RdtVariableTable
@@ -504,9 +496,14 @@ function Start-RdtDeployment {
         $wizardRan = Invoke-RdtDeploymentWizard -Variables $vars -TaskSequences $choices.TaskSequences -Applications $choices.Applications -Profiles $choices.Profiles
     }
 
+    # -LogPath, else LOGPATH from the rules, else the local default.
+    $localLog = if ($env:SystemDrive -eq 'X:') { 'X:\MININT\SMSOSD\OSDLOGS\RDT.log' } else { Join-Path $env:TEMP 'RDT\rdt.log' }
+    # The state stays local when the rules move the log: their LOGPATH can be one share folder for every PC.
+    $stateDir = Split-Path -Parent $(if ($LogPath) { $LogPath } else { $localLog })
     if (-not $LogPath -and $vars.ContainsKey('LOGPATH') -and $vars['LOGPATH']) {
         $LogPath = Join-Path $vars['LOGPATH'] 'RDT.log'
     }
+    if (-not $LogPath) { $LogPath = $localLog }
     $vars['LOGPATH'] = Split-Path -Parent $LogPath
     Write-RdtLog -Message "engine $script:RdtVersion, deploy root $deployRoot" -Path $LogPath
     if ($wizardRan) { Write-RdtLog -Message "deployment wizard: $wizardRan" -Path $LogPath }
@@ -522,13 +519,13 @@ function Start-RdtDeployment {
         if (-not $TaskSequencePath) { throw "task sequence '$id' not found under $deployRoot" }
     }
 
-    $statePath = Join-Path (Split-Path -Parent $LogPath) 'RDT-state.json'
+    $statePath = Join-Path $stateDir 'RDT-state.json'
     $runSequence = $TaskSequencePath
     if (-not $Simulate) {
         # Run (and later resume) the sequence as it was at the start: a save on the share must not stop this deployment.
         # Named after the source: a rerun with another sequence must not resume this one's state.
         $sourceKey = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($TaskSequencePath.ToUpperInvariant())))
-        $runSequence = Join-Path (Split-Path -Parent $LogPath) "RDT-TS-$($sourceKey.Substring(0, 16)).xml"
+        $runSequence = Join-Path $stateDir "RDT-TS-$($sourceKey.Substring(0, 16)).xml"
         # A retry resumes from the copy its saved state names; only a fresh start copies the share's sequence.
         $savedSequence = try { (Get-Content -LiteralPath $statePath -Raw -ErrorAction Stop | ConvertFrom-Json).TaskSequence } catch { $null }
         if ($savedSequence -ne $runSequence -or -not (Test-Path -LiteralPath $runSequence -PathType Leaf)) {
@@ -606,9 +603,17 @@ function Complete-RdtPhase {
             # of the share's sequence, not a resume of this one's state and copy. Only paths: WinPE's X: is gone after it.
             Remove-Item -LiteralPath ($startFiles -split '\|') -Force -ErrorAction SilentlyContinue
         }
-        if ($Result.ExitCode -eq 0 -and $Phase -ne 'WinPE' -and -not $Simulate) {
+        if ($Phase -ne 'WinPE' -and -not $Simulate) {
+            # Finished or failed, no later boot re-enters this deployment.
             if ($isHostOs) { & schtasks.exe /Delete /TN 'RDT\Resume' /F *> $null }
-            Remove-Item -LiteralPath (Get-RdtHandoffPaths -TargetRoot $TargetRoot).StateDir -Recurse -Force -ErrorAction SilentlyContinue
+            $handoffPaths = Get-RdtHandoffPaths -TargetRoot $TargetRoot
+            if ($Result.ExitCode -eq 0) {
+                Remove-Item -LiteralPath $handoffPaths.StateDir -Recurse -Force -ErrorAction SilentlyContinue
+            } elseif (Test-Path -LiteralPath $handoffPaths.StateFile -PathType Leaf) {
+                # Kept for troubleshooting under another name: a manual start, the setup hooks or a WinPE boot
+                # would otherwise resume it without its secrets (or send the PC back to this Windows).
+                Move-Item -LiteralPath $handoffPaths.StateFile -Destination "$($handoffPaths.StateDir)\handoff.failed.json" -Force -ErrorAction SilentlyContinue
+            }
         }
         # Finished or failed: shred the key (a failed deployment restarts from scratch, it cannot resume with secrets).
         if (-not $Simulate) { Remove-RdtStateSecrets -Dirs @((Get-RdtHandoffPaths -TargetRoot $TargetRoot).StateDir) }

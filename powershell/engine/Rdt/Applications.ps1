@@ -343,9 +343,10 @@ function Install-RdtApplication {
         if ($cmdLine.StartsWith('.\')) {
             $cmdLine = Join-Path $fullSource $cmdLine.Substring(2)
         }
-        if ($workDir -and $workDir.StartsWith('.\')) {
-            $workDir = Join-Path $fullSource $workDir.Substring(2)
-        }
+    }
+    # Like <Source>, a .\ working directory is share-relative (.\Applications\<name>), not source-relative.
+    if ($workDir -and $workDir.StartsWith('.\')) {
+        $workDir = Join-Path $shareRoot $workDir.Substring(2)
     }
 
     $isWinget = $cmdLine -match '^winget\s'
