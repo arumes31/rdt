@@ -2,82 +2,64 @@
 
 function Invoke-RdtInstallUpdatesOffline {
     <#
-        Installs offline updates/patches from Control/Packages.xml.
-        Uses DISM to add packages to the offline Windows image.
+        ZTIPatches replacement: adds the .msu/.cab files of the Packages.xml
+        packages that PackageSelectionProfile selects to the Windows the apply
+        step wrote (OSDisk; ImageMountPoint for a mounted image) with DISM.
+        A failing dism.exe fails the step. Before the OS is applied (a
+        Preinstall step) there is nothing to service and the step is skipped.
     #>
     param([hashtable]$Context)
 
-    $selectionName = Get-RdtVariable $Context.Variables 'PackageSelectionProfile'
-    $osdDrive = Get-RdtVariable $Context.Variables 'OSDisk'
-
-    $shareRoot = Get-RdtVariable $Context.Variables 'DEPLOYROOT'
-    # Load package database
+    $v = $Context.Variables
+    $shareRoot = Get-RdtVariable $v 'DEPLOYROOT'
     $packagesPath = Join-Path $shareRoot 'Control\Packages.xml'
     if (-not (Test-Path -LiteralPath $packagesPath)) {
         Write-RdtLog -Message "install offline updates: $packagesPath not found" -Level WARN -Path $Context.LogPath
         return 0
     }
+    [xml]$packages = Get-Content -LiteralPath $packagesPath -Raw
+    $packageList = @($packages.SelectNodes('//package') | Where-Object { $_.GetAttribute('enable') -ne 'False' })
+    $selectionName = Get-RdtVariable $v 'PackageSelectionProfile'
+    if ($selectionName) {
+        $packageList = @(Select-RdtProfileItems -Root $shareRoot -ProfileName $selectionName -Kind Packages -Items $packageList -LogPath $Context.LogPath)
+    }
+    if (-not $packageList.Count) {
+        Write-RdtLog -Message "install offline updates: no packages selected for profile '$selectionName'" -Path $Context.LogPath
+        return 0
+    }
 
-    [xml]$packages = Get-Content -LiteralPath $packagesPath
-    $packageList = $packages.SelectNodes('//package') | Where-Object { $_.enable -ne 'False' }
-
-    # Filter by selection profile if specified
-    $profilesPath = Join-Path $shareRoot 'Control\SelectionProfiles.xml'
-    if ($selectionName -and (Test-Path -LiteralPath $profilesPath)) {
-        [xml]$profiles = Get-Content -LiteralPath $profilesPath
-        $profileNode = $profiles.SelectNodes('//selectionProfile') | Where-Object { $_.name -eq $selectionName }
-        if ($profileNode) {
-            $profilePackages = $profileNode.SelectSingleNode('Packages')?.InnerText -split ',' | ForEach-Object { $_.Trim() }
-            $packageList = $packageList | Where-Object { $profilePackages -contains $_.guid }
+    # OSDisk only from WinPE: in the full OS it is the running Windows, which DISM /Image cannot service.
+    $osDisk = if ((Get-RdtVariable $v 'OSVersion') -eq 'WinPE') { Get-RdtVariable $v 'OSDisk' }
+    $target = ([string]$(if ($osDisk) { $osDisk } else { Get-RdtVariable $v 'ImageMountPoint' })).TrimEnd('\')
+    if (-not $target -or -not (Test-Path -LiteralPath "$target\Windows\System32")) {
+        Write-RdtLog -Message "install offline updates: no applied OS on '$target' yet, skipped" -Level WARN -Path $Context.LogPath
+        $Context.StepSkipped = $true
+        return 0
+    }
+    $commands = @(foreach ($package in $packageList) {
+        $source = [string]$package.SelectSingleNode('Source')?.InnerText
+        if ($source.StartsWith('.\')) { $source = $source.Substring(2) }
+        $full = Join-Path $shareRoot $source
+        if (-not $source -or -not (Test-Path -LiteralPath $full -PathType Container)) {
+            Write-RdtLog -Message "install offline updates: folder of package '$($package.SelectSingleNode('Name')?.InnerText)' not found ($full)" -Level WARN -Path $Context.LogPath
+            continue
         }
-    }
-
-    if (-not $packageList -or $packageList.Count -eq 0) {
-        Write-RdtLog -Message "install offline updates: no packages selected for profile '$selectionName'" -Level WARN -Path $Context.LogPath
-        return 0
-    }
-
-    # Determine the image path to service
-    $imagePath = Get-RdtVariable $Context.Variables 'ImageMountPoint'
-    if (-not $imagePath) {
-        Write-RdtLog -Message "install offline updates: no image mount point specified" -Level WARN -Path $Context.LogPath
-        return 0
-    }
-
-    Write-RdtLog -Message "install offline updates: servicing image at $imagePath with $($packageList.Count) packages" -Path $Context.LogPath
-
-    if ($Context.Simulate) {
-        return 0
-    }
-
-    try {
-        foreach ($package in $packageList) {
-            $packageSource = $package.SelectSingleNode('Source')?.InnerText
-            $packageName = $package.SelectSingleNode('Name')?.InnerText
-            if (-not $packageSource) { continue }
-
-            if ($packageSource.StartsWith('.\')) {
-                $packageSource = $packageSource.Substring(2)
-            }
-            $fullSource = Join-Path $shareRoot $packageSource
-
-            if (Test-Path -LiteralPath $fullSource) {
-                # Find package files (MSU, CAB, etc.)
-                $packageFiles = Get-ChildItem -Path $fullSource -Include '*.msu', '*.cab' -Recurse -ErrorAction SilentlyContinue
-                foreach ($file in $packageFiles) {
-                    $dismCmd = "dism.exe /Image:$imagePath /Add-Package /PackagePath:`"$($file.FullName)`""
-                    Write-RdtLog -Message "install offline updates: $dismCmd" -Path $Context.LogPath
-                    & $env:ComSpec /d /c $dismCmd 2>&1 | ForEach-Object {
-                        if ($_) { Write-RdtLog -Message "[install offline updates] $_" -Path $Context.LogPath }
-                    }
-                }
+        foreach ($file in @(Get-ChildItem -LiteralPath $full -Recurse -File | Where-Object Extension -in '.msu', '.cab' | Sort-Object FullName)) {
+            [pscustomobject]@{
+                Program = 'dism.exe'
+                Arguments = @("/Image:$target\", '/Add-Package', "/PackagePath:$($file.FullName)", "/ScratchDir:$target\Windows\Temp")
+                Description = "adding $($file.Name)"
             }
         }
-        return 0
-    } catch {
-        Write-RdtLog -Message "install offline updates: $_" -Level ERROR -Path $Context.LogPath
-        return 1
+    })
+    Write-RdtLog -Message "install offline updates: servicing $target with $($commands.Count) file(s) of $($packageList.Count) package(s)" -Path $Context.LogPath
+    # 3010 (restart needed) must not skip the files after it: the step reports it once all are added.
+    $result = 0
+    foreach ($command in $commands) {
+        $exit = Invoke-RdtCommandPlan -Commands @($command) -Context $Context -StepName 'install offline updates'
+        if ($exit -eq 3010) { $result = 3010 } elseif ($exit) { return $exit }
     }
+    return $result
 }
 
 function Invoke-RdtUpdateDownload {
