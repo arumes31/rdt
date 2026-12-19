@@ -390,8 +390,15 @@ function Start-RdtDeployment {
     # Bootstrap.ini belongs to the launch media/share; its DeployRoot decides
     # where CustomSettings.ini and content live (blank for offline media).
     $bootstrap = $null
-    if ($controlRoot -and (Test-Path -LiteralPath (Join-Path $controlRoot 'Bootstrap.ini'))) {
-        $bootstrap = Resolve-RdtSettings -Ini (Read-RdtIni (Join-Path $controlRoot 'Bootstrap.ini')) `
+    $bootstrapPath = if ($controlRoot) { Join-Path $controlRoot 'Bootstrap.ini' }
+    if ($bootstrapPath -and -not (Test-Path -LiteralPath $bootstrapPath)) {
+        # The boot image keeps it beside the scripts (X:\Deploy\Scripts, as LiteTouchPE.xml does). Without it a
+        # network boot never learns DeployRoot; offline media attached to the PC still goes first.
+        $beside = Join-Path (Split-Path -Parent $controlRoot) 'Scripts\Bootstrap.ini'
+        if ((Test-Path -LiteralPath $beside) -and -not (Find-RdtMediaRoot)) { $bootstrapPath = $beside }
+    }
+    if ($bootstrapPath -and (Test-Path -LiteralPath $bootstrapPath)) {
+        $bootstrap = Resolve-RdtSettings -Ini (Read-RdtIni $bootstrapPath) `
             -IncludeEnvironment `
             -ScriptRoot (Join-Path (Split-Path -Parent $controlRoot) 'Scripts')
         if ($bootstrap.ContainsKey('DeployRoot') -and $bootstrap['DeployRoot']) {
@@ -820,6 +827,18 @@ function Resume-RdtDeployment {
     # Refresh WinPE half: the handoff volume is the old OS volume, whatever letter PE gave it.
     if ($resolvedPhase -eq 'WinPE' -and $stateFull -match '\\RDT\\state\\') { $overrides['OSDisk'] = Split-Path -Qualifier $stateFull }
 
+    if (-not $LogPath) {
+        # Local, like the MININT\SMSOSD\OSDLOGS: the share may be read-only media.
+        $LogPath = "$($targetRoot.TrimEnd('\'))\MININT\SMSOSD\OSDLOGS\RDT.log"
+    }
+    if ((Test-RdtHandoffWaitsForWindows -State $state -Phase $resolvedPhase) -and -not $Simulate) {
+        # Its steps need the installed Windows (msiexec, WoW64): start that once instead of running them here.
+        Write-RdtLog -Message 'the handoff waits for the installed Windows: restarting into its boot manager' -Path $LogPath
+        & bcdedit.exe /set '{fwbootmgr}' bootsequence '{bootmgr}' | Out-Null
+        if ($LASTEXITCODE) { throw "this PC booted Windows PE again, but its installed Windows waits for the deployment: start the PC from its disk (bcdedit exit $LASTEXITCODE)" }
+        return [pscustomobject]@{ ExitCode = 0; RebootRequired = $true; Phase = $resolvedPhase; LogPath = $LogPath; Reboots = @() }
+    }
+
     $deployRoot = [string]$state.DeployRoot
     if ($deployRoot -and -not $Simulate) {
         $settings = @{}
@@ -828,11 +847,6 @@ function Resume-RdtDeployment {
     }
     if (-not (Test-Path -LiteralPath $state.TaskSequence)) {
         throw "task sequence not found: $($state.TaskSequence)"
-    }
-
-    if (-not $LogPath) {
-        # Local, like the MININT\SMSOSD\OSDLOGS: the share may be read-only media.
-        $LogPath = "$($targetRoot.TrimEnd('\'))\MININT\SMSOSD\OSDLOGS\RDT.log"
     }
 
     # The state carries the start's log folder (X:\MININT\... after WinPE): this phase writes, and later cleans up, here.

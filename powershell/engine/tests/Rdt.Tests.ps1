@@ -388,6 +388,10 @@ GoodKey=1
     $weighted = Get-RdtProgressEstimate -Steps @((& $mk 'apply' 'done' @()), (& $mk 'application' 'running' $apps), (& $mk 'other' 'pending' @())) -ActiveSeconds 1800 -State running
     Assert-Equal 78 $weighted.Percent 'progress estimate: the image weighs 30, ten applications 20 of which half are done, a plain step 1'
     Assert-Equal 'About 9 min left' $weighted.TimeLeft 'progress estimate: time left from the active time and the share done'
+    # Image in 300 s (10 s per weight), then five applications in 1500 s: the other five take as long again.
+    $appPaced = Get-RdtProgressEstimate -Steps @((& $mk 'apply' 'done' @()), (& $mk 'application' 'running' $apps), (& $mk 'other' 'pending' @())) -ActiveSeconds 1800 -State running -StepSeconds 1500
+    Assert-Equal 1510 ([int]$appPaced.Seconds) 'progress estimate: an application step counts its rest at its own pace, the other steps at theirs'
+    Assert-Equal 78 $appPaced.Percent 'progress estimate: the share done does not depend on the pace'
     # Image done in 300 s (10 s per weight), the drivers step (weight 6) should take 60 s.
     $paced = { param($step) (Get-RdtProgressEstimate -Steps @((& $mk 'apply' 'done' @()), (& $mk 'drivers' 'running' @()), (& $mk 'other' 'pending' @())) -ActiveSeconds (300 + $step) -State running -StepSeconds $step).Seconds }
     Assert-True ((& $paced 50) -lt (& $paced 30)) 'progress estimate: on pace the time left counts down within a step'
@@ -1214,6 +1218,20 @@ Set-Content -LiteralPath '$postApplyMarker' -Value 'ran'
     Assert-Equal 'LAB-PC' $loaded.Variables.OSDComputerName 'handoff state variables roundtrip'
     Assert-Equal 2 @($loaded.Completed).Count 'handoff state completed steps roundtrip'
     Assert-True ($null -eq (Read-RdtPhaseState -Path (Join-Path $temp 'does-not-exist.json'))) 'missing handoff state yields null'
+    # A resume saves its steps into the handoff file; a retry after a failure there still needs what only the handoff carries.
+    $keepPath = Join-Path $temp 'keep\handoff.json'
+    & (Get-Module Rdt) { param($p)
+        Save-RdtPhaseState -Path $p -Phase WinPE -NextPhase FullOS -TaskSequence 'C:\RDT\state\TS.xml' -DeployRoot '\\srv\Deploy$' -EngineRoot 'C:\RDT\Engine' -Completed @('A') -Variables @{ OSDComputerName = 'KEEP-PC' }
+        Save-RdtState -Path $p -TaskSequence 'C:\RDT\state\TS.xml' -Completed @('A', 'B') -Variables @{ OSDComputerName = 'KEEP-PC' } } $keepPath
+    $kept = Read-RdtPhaseState -Path $keepPath
+    Assert-Equal '\\srv\Deploy$' $kept.DeployRoot 'a resume saving its steps keeps the handoff DeployRoot'
+    Assert-Equal 'C:\RDT\Engine' $kept.EngineRoot 'and the engine root'
+    Assert-Equal 2 @($kept.Completed).Count 'and records the steps it finished'
+    $waits = { param($next, $phase) & (Get-Module Rdt) { param($n, $p) Test-RdtHandoffWaitsForWindows -State ([pscustomobject]@{ NextPhase = $n }) -Phase $p } $next $phase }
+    Assert-True (& $waits 'FullOS' 'WinPE') 'a network boot after the restart leaves the installed Windows its steps'
+    Assert-True (-not (& $waits 'FullOS' 'FullOS')) 'the installed Windows resumes them'
+    Assert-True (-not (& $waits 'WinPE' 'WinPE')) 'a refresh still resumes in WinPE'
+    Assert-True (-not (& $waits $null 'WinPE')) 'a state without a next phase resumes as before'
 
     # ------------------------------------------------------------------
     Write-Host "`n-- Handoff triggers (SetupComplete + resume task) --"
@@ -2471,6 +2489,24 @@ SkipWizard=YES
     Assert-Equal 0 $mediaRun.ExitCode 'media deployment runs'
     Assert-True ($mediaRun.TaskSequencePath.EndsWith('Control\W11\TS.xml')) 'TaskSequenceID resolved at Control\<ID>\TS.xml'
     Assert-Equal 'MEDIA' $mediaRun.Variables['MEDIAMARK'] 'DeploymentMethod=MEDIA'
+    # A network boot: the boot image keeps Bootstrap.ini in X:\Deploy\Scripts and no media is attached.
+    $pxeShare = Join-Path $temp 'pxe-share'
+    Write-TestFile (Join-Path $pxeShare 'Control\CustomSettings.ini') "[Settings]`r`nPriority=Default`r`n[Default]`r`nTaskSequenceID=W11`r`nSkipWizard=YES`r`nOSDComputerName=PXE-PC`r`n"
+    Copy-Item -LiteralPath (Join-Path $mediaDrive 'Deploy\Control\W11') -Destination (Join-Path $pxeShare 'Control') -Recurse
+    $pxeDisk = Join-Path $temp 'xdeploy-pxe'
+    Write-TestFile (Join-Path $pxeDisk 'Scripts\Bootstrap.ini') "[Settings]`r`nPriority=Default`r`n[Default]`r`nDeployRoot=$pxeShare`r`n"
+    $pxeRun = & $mod {
+        param($share, $log)
+        function Find-RdtMediaRoot { param([string[]]$Roots) $null }
+        Start-RdtDeployment -Share $share -Phase WinPE -SkipGather -Simulate -LogPath $log
+    } $pxeDisk (Join-Path $temp 'pxe.log')
+    Assert-Equal 'PXE-PC' $pxeRun.Variables['OSDComputerName'] 'a network boot takes DeployRoot from X:\Deploy\Scripts\Bootstrap.ini'
+    $pxeMedia = & $mod {
+        param($share, $media, $log)
+        function Find-RdtMediaRoot { param([string[]]$Roots) $media }
+        Start-RdtDeployment -Share $share -Phase WinPE -SkipGather -Simulate -LogPath $log
+    } $pxeDisk (Join-Path $mediaDrive 'Deploy') (Join-Path $temp 'pxe-media.log')
+    Assert-Equal 'MEDIA' $pxeMedia.Variables['MEDIAMARK'] 'attached offline media still goes before that DeployRoot'
 
     $noCatalog = & $mod { param($root, $log) Invoke-RdtInjectDrivers -Context @{ Variables = @{ DEPLOYROOT = $root }; LogPath = $log; Simulate = $true } } $ramDisk (Join-Path $temp 'drivers.log')
     Assert-Equal 0 $noCatalog 'no Drivers.xml means no drivers, not a failure'
