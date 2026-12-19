@@ -470,7 +470,7 @@ function Write-RdtProgress {
             # Skipped in an earlier phase, runs now: it must not show as skipped after the next restart.
             $Context.Variables['RDTSkippedSteps'] = @($skipped | Where-Object { $_ -ne $Key }) -join ' '
         }
-        if (-not $Context.ProgressPath) { return }
+        Update-RdtFinishRecord -Context $Context -Key $Key -Status $Status -Items $Items
         $current = -1
         # Updates turned off (WindowsUpdate=NO): their steps install nothing, so they are skipped from the start, not counted as work ahead.
         $updatesOff = (Get-RdtVariable $Context.Variables 'WindowsUpdate') -ieq 'NO'
@@ -491,6 +491,8 @@ function Write-RdtProgress {
         }
         $active = [int]($Context.ProgressBase + $Context.ProgressClock.Elapsed.TotalSeconds)
         $v['RdtActiveSeconds'] = [string]$active
+        # The finish summary reads the steps above; only the file needs a path.
+        if (-not $Context.ProgressPath) { return }
         $data = [ordered]@{
             TaskSequence = if ($v['TaskSequenceName']) { $v['TaskSequenceName'] } else { $Context.ProgressName }
             ComputerName = Get-RdtVariable $v 'OSDComputerName' $env:COMPUTERNAME
@@ -815,6 +817,7 @@ function Invoke-RdtTaskSequence {
     $vars['RdtSequenceHash'] = $sequenceHash
     # The cleanup task compares it with a later deployment's handoff.
     if (-not (Get-RdtVariable $vars 'LTIGUID')) { $vars['LTIGUID'] = [guid]::NewGuid().ToString('B') }
+    if (-not (Get-RdtVariable $vars 'RdtStarted')) { $vars['RdtStarted'] = [datetime]::UtcNow.ToString('u') }
 
     # Sequence-level defaults (<globalVarList>) apply before any group runs,
     # so conditions can use them even in the first phase.
@@ -873,6 +876,8 @@ function Invoke-RdtTaskSequence {
             try { Remove-RdtStateSecrets -Dirs @($(if ($StatePath) { Split-Path -Parent $StatePath })) }
             catch { Write-RdtLog -Message "cannot remove the state key: $($_.Exception.Message)" -Level WARN -Path $LogPath }
         }
+        # Only after the key is gone: the summary needs nothing but the variables already decrypted in memory.
+        Send-RdtFinishSummary -Context $context -Message $stopped.Exception.Message
         throw $stopped
     }
 
@@ -881,9 +886,11 @@ function Invoke-RdtTaskSequence {
     }
     if ($context.ExitCode -ne 0) {
         Send-RdtMonitorEvent -Context $context -MessageId 41014 -Severity 3 -Message "Deployment failed, exit $($context.ExitCode)"
+        Send-RdtFinishSummary -Context $context -Message "Deployment failed, exit $($context.ExitCode)"
     } elseif (-not $context.RebootRequired) {
         $context.StepNumber = $context.TotalSteps
         Send-RdtMonitorEvent -Context $context -MessageId 41015 -Message 'Deployment completed successfully'
+        Send-RdtFinishSummary -Context $context -Succeeded
     }
 
     [pscustomobject]@{

@@ -211,6 +211,27 @@ the event log. Set `EventService` to the reporting service URL in `CustomSetting
 Use [authenticated reporting](04-WEB-UI.md#monitoring-and-catalog-refresh) for production.
 The monitor distinguishes planned restarts, stale connections, and unverified legacy reports.
 
+### Finish screen
+
+With [authenticated reporting](04-WEB-UI.md#finish-summaries) (`EventService` over HTTPS and `EventToken`) every
+deployment ends, successful or failed, by sending its summary and log to the server. The summary lists the result,
+computer, task sequence, operating system, customer profile, start and end, deployment time, every step with its
+status and duration, the applications (installed or failed), the warning and error counts and the network. The log
+is the whole deployment's (WinPE's part included), at most its last 2 MB.
+On a signed-in Windows desktop the engine then opens the server's finish page in a small InPrivate Edge window
+(`msedge --app --inprivate`), so its keyed address stays out of Edge's history. Without Edge the default browser
+opens it, and that browser's history keeps the address (the link stops working when the summary expires). The page comes
+from the server: nothing of the summary is written on the PC, and the cleanup removes the one-shot `RDT Finish`
+task with the rest. WinPE and a PC without a desktop send the summary but open nothing; `-Simulate` sends nothing.
+A successful deployment whose `FinishAction` restarts or shuts down the PC opens no page either: the summary is
+still on the server's Monitoring page. A summary that cannot be sent is a warning in the log, never a failed
+deployment. It needs `EventToken` and HTTPS (plain HTTP only on loopback): legacy or plain-HTTP reporting shows no
+finish screen. Anyone who can read `Logs` on the share can read the kept logs.
+
+The server keeps each summary and log in `<share>\Logs\Deployments\<id>` for 14 days at most and deletes older
+ones at start and every hour; a share holding 5000 summaries refuses new ones (a warning in the client's log). `RDT_FINISH_RETENTION_DAYS` (1 to 14) shortens that, never lengthens
+it. The Monitoring page lists the kept summaries and links each finished PC to its own.
+
 ### winget applications
 
 The Applications page searches the public winget catalog. **Refresh catalog**
@@ -334,7 +355,8 @@ the automatic sign-in, and a one-time task then deletes the `RDT` folder (engine
 `SetupComplete.cmd`, `LTIBootstrap.vbs`, Setup's copy of the answer file and the RDT scheduled tasks, and finally itself. A PC
 that finishes before anyone has signed in keeps the answer file (no secrets left in it) and the task until the next
 start after the first sign-in. The logs go too; set
-`KeepDeploymentLogs=YES` to keep them in `%WINDIR%\Temp\DeploymentLogs`. A failed deployment retains diagnostics and removes the state key.
+`KeepDeploymentLogs=YES` to keep them in `%WINDIR%\Temp\DeploymentLogs`. The finish page opens InPrivate in Edge, so
+its address stays out of the history; a PC without Edge keeps it in the default browser's history. A failed deployment retains diagnostics and removes the state key.
 At completion, cleanup verifies scheduled tasks and files. If artifacts remain, it reports a warning
 on the Windows console and in the Application log (RDT event 125) and retries at startup.
 

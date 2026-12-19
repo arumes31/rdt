@@ -2,6 +2,7 @@
 
 let monitorTimer;
 let monitorGeneration = 0;
+let finishSummaries = [];
 const monitorOptions = { filter: 'all', order: 'computer', minutes: 10 };
 
 function deploymentStatus(d, now) {
@@ -34,6 +35,36 @@ function stepDuration(seconds) {
   return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map(x => String(x).padStart(2, '0')).join(':');
 }
 
+// The finish page needs the editor token, so it opens from a fetch and not from a link.
+async function openFinishSummary(id) {
+  const page = window.open('', '_blank');
+  try {
+    const response = await fetch('/api/finish/' + encodeURIComponent(id), { headers: state.token ? { Authorization: `Bearer ${state.token}` } : {} });
+    if (!response.ok) throw new Error(response.status === 404 ? 'The summary is no longer kept.' : `${response.status} ${response.statusText}`);
+    const html = await response.text();
+    if (!page) throw new Error('Allow pop-ups for this site to open the summary.');
+    page.document.open();
+    page.document.write(html);
+    page.document.close();
+  } catch (error) {
+    page?.close();
+    toast(error.message, 'error');
+  }
+}
+
+function finishButton(id) {
+  return `<button type="button" class="btn btn-sm" data-action="finish-view" data-id="${escapeHtml(id)}">Summary</button>`;
+}
+
+function finishTable() {
+  if (!finishSummaries.length) return '';
+  return `<div class="panel finish-list"><div class="panel-head"><h2>Deployment summaries</h2><span class="muted">Kept on the share for the retention window</span></div><div class="table-wrap"><table>
+    <thead><tr><th>Computer</th><th>Task sequence</th><th>Result</th><th>Received</th><th></th></tr></thead>
+    <tbody>${finishSummaries.map(s => `<tr><td><strong>${escapeHtml(s.computerName || '—')}</strong></td><td>${escapeHtml(s.taskSequence || '—')}</td>
+      <td>${s.result === 'Success' ? badge('Success', 'ok') : badge('Failed', 'error')}</td>
+      <td>${escapeHtml(new Date(s.received * 1000).toLocaleString())}</td><td>${finishButton(s.id)}</td></tr>`).join('')}</tbody></table></div></div>`;
+}
+
 function monitorTable(deployments, rows, now) {
   const open = new Set($$('details[data-id][open]', view).map(element => element.dataset.id));
   const log = d => `<details data-id="${escapeHtml(d.id)}" ${open.has(d.id) ? 'open' : ''}><summary>${d.events.length} event(s)</summary><ol class="event-log">${d.events.slice().reverse()
@@ -50,7 +81,7 @@ function monitorTable(deployments, rows, now) {
       return `<tr>
         <td><strong>${escapeHtml(d.computerName || '—')}</strong><div class="mono muted">${escapeHtml(d.id)}</div>
           ${d.authenticated ? badge('Authenticated', 'ok') : badge('Legacy · unverified', 'warn')}</td>
-        <td>${badge(status, kind)}</td>
+        <td>${badge(status, kind)}${(id => id ? ' ' + finishButton(id) : '')(d.authenticated && finishSummaries.find(s => 'verified:' + s.uniqueId === d.id)?.id)}</td>
         <td><div class="truncate" title="${escapeHtml(d.stepName)}">${escapeHtml(d.stepName || '—')}</div>
           ${d.stepName ? `<span class="mono muted" ${d.status === 'Running' && !d.rebootPending ? `data-since="${Number(d.stepStarted || d.started)}"` : ''}>${duration}</span>` : ''}
           ${latest?.messageId === 41017 ? `<div>${escapeHtml(latest.message)}</div>` : ''}${log(d)}</td>
@@ -73,14 +104,14 @@ async function viewMonitoring() {
     <label>Order by <select id="monitor-order"><option value="computer">Computer</option><option value="started">Start time</option><option value="lastSeen">Last contact</option></select></label>
     <label>Contact timeout <select id="monitor-minutes">${[1, 5, 10, 30, 60].map(n => `<option value="${n}">${n} min</option>`).join('')}</select></label>
     <span class="hint">Restarts get twice the selected time.</span></div>
-    <div id="monitor-error" role="status"></div><div id="monitor-list"></div>`;
+    <div id="monitor-error" role="status"></div><div id="monitor-list"></div><div id="finish-list"></div>`;
   let data = [];
   let failures = 0;
   let previous;
   const draw = () => {
     const now = Math.floor(Date.now() / 1000);
     const rows = monitorRows(data, now);
-    const signature = JSON.stringify([data.length, rows, rows.map(d => deploymentStatus(d, now)[0])]);
+    const signature = JSON.stringify([data.length, rows, rows.map(d => deploymentStatus(d, now)[0]), finishSummaries.length]);
     const list = $('#monitor-list');
     if (signature === previous) {
       for (const clock of $$('[data-since]', list)) clock.textContent = stepDuration(now - Number(clock.dataset.since));
@@ -96,11 +127,26 @@ async function viewMonitoring() {
     input.value = monitorOptions[key];
     input.onchange = () => { monitorOptions[key] = input.value; draw(); };
   }
+  let finished;
+  let polls = 0;
   async function poll() {
     if (!active()) return;
     try {
       data = await api('/api/monitoring', {signal: AbortSignal.timeout(15000)});
       if (!active()) return;
+      // A summary arrives just after its deployment ends: list them again then, every fifth poll
+      // while a deployment that ended in the last two minutes has none yet, and every twentieth
+      // poll anyway (a summary can arrive while its last progress report was lost).
+      const ended = data.filter(d => d.status !== 'Running').length;
+      const waiting = data.some(d => d.authenticated && d.status !== 'Running' && Date.now() / 1000 - d.lastSeen < 120 &&
+        !finishSummaries.some(f => 'verified:' + f.uniqueId === d.id));
+      if (ended !== finished || ++polls % (waiting ? 5 : 20) === 0) {
+        const summaries = await api('/api/finish', {signal: AbortSignal.timeout(15000)});
+        if (!active()) return;
+        finishSummaries = summaries;
+        finished = ended;
+        $('#finish-list').innerHTML = finishTable();
+      }
       failures = 0;
       $('#monitor-error').replaceChildren();
       $('#page-sub').textContent = data.length + ' deployment(s) reporting · refreshed every 3 seconds';
