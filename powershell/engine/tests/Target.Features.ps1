@@ -12,6 +12,8 @@ Assert-Contains $ambiguous 'ambiguous' 'legacy step default disk 0 does not disa
 $refusal = & $mod { param($inventory)
     function Get-RdtDiskFacts { $inventory }
     function Invoke-RdtCommandPlan { throw 'The destructive action was reached.' }
+    function diskpart.exe { throw 'The destructive action was reached.' }
+    if (Get-Command diskpart.exe | Where-Object CommandType -NE Function) { throw 'diskpart.exe is not faked: stopping before a real launch.' }
     try { Invoke-RdtPartitionDisk -Context @{ Variables = @{ OSDDiskIndex = '0' }; LogPath = ''; Simulate = $false } 6>$null }
     catch { $_.Exception.Message }
 } $targetDisks
@@ -72,6 +74,7 @@ foreach ($case in $wipeCases) {
         Set-Alias -Scope Local -Name Get-CimInstance -Value Get-RdtMockCim
         function Invoke-RdtCommandPlan { throw 'The destructive action was reached.' }
         function format.exe { throw 'The destructive action was reached.' }
+        if (Get-Command format.exe | Where-Object CommandType -NE Function) { throw 'format.exe is not faked: stopping before a real format.' }
         try { Invoke-RdtWipeDisk -Context @{ Variables = $variables; LogPath = ''; Simulate = $false } 6>$null }
         catch { $_.Exception.Message }
     } $targetDisks (@{ WipeDisk = 'TRUE' } + $case.Variables)
@@ -88,6 +91,7 @@ $wipeCommands = @(& $mod { param($inventory)
     Set-Alias -Scope Local -Name Get-CimInstance -Value Get-RdtMockCim
     function Invoke-RdtCommandPlan { param($Commands) $Commands }
     function format.exe { throw 'The destructive action was reached.' }
+    if (Get-Command format.exe | Where-Object CommandType -NE Function) { throw 'format.exe is not faked: stopping before a real format of C:.' }
     Invoke-RdtWipeDisk -Context @{ Variables = @{ WipeDisk = 'TRUE'; OSDTargetDiskIndex = '0'; DeployRoot = 'F:\Media'; ResourceRoot = 'E:\Media' }; LogPath = ''; Simulate = $false } 6>$null
 } $targetDisks)
 Assert-Equal 1 $wipeCommands.Count 'wipe generates exactly one command for the fixed volume on the selected disk'
@@ -163,6 +167,9 @@ foreach ($cleanCase in @(@{ Folder = $true; Error = 'could not delete Q:\Windows
         Set-Alias -Scope Local -Name Remove-Item -Value Remove-RdtMockItem
         function cmd.exe { }
         function takeown.exe { }
+        if (Get-Command cmd.exe, takeown.exe, Test-Path, Get-ChildItem, Remove-Item | Where-Object CommandType -NotIn Function, Alias) {
+            throw 'A CleanDrive call is not faked: stopping before it reaches a real volume.'
+        }
         try { Clear-RdtTargetDrive -Context @{ Simulate = $false; LogPath = ''; Variables = @{} } -Drive 'Q:\' 6>$null; '' } catch { $_.Exception.Message }
     } $cleanCase
     Assert-Contains $cleanFailure $cleanCase.Error "CleanDrive fails instead of leaving a partly cleaned target: $($cleanCase.Error)"
@@ -234,6 +241,7 @@ $ambiguousEsp = & $mod {
     function Get-RdtVolumeExtent { [pscustomobject]@{ DiskNumber = 1; StartingOffset = 100 } }
     function Get-RdtEfiPartitions { @([pscustomobject]@{ Offset = 1 }, [pscustomobject]@{ Offset = 2 }) }
     function diskpart.exe { throw 'Mounting an ambiguous ESP is unsafe.' }
+    if (Get-Command diskpart.exe | Where-Object CommandType -NE Function) { throw 'diskpart.exe is not faked: stopping before a real launch.' }
     try { Resolve-RdtRefreshBootDrive -Variables @{} -WindowsDrive 'F:' } catch { $_.Exception.Message }
 }
 Assert-Contains $ambiguousEsp 'unique EFI System Partition' 'UEFI refresh refuses an ambiguous ESP before mounting a volume'
@@ -275,6 +283,7 @@ $uefiRefresh = & $mod {
     function Get-RdtEfiPartitions { param($DiskIndex) if ($DiskIndex -eq 0) { [pscustomobject]@{ Offset = 1; Number = 1 } } }
     function Get-RdtAvailableDrives { 'S:' }
     function diskpart.exe { $global:LASTEXITCODE = 0 }
+    if (Get-Command diskpart.exe | Where-Object CommandType -NE Function) { throw 'diskpart.exe is not faked: stopping before a real ESP mount.' }
     Resolve-RdtRefreshBootDrive -Variables @{ OSDTargetDiskIndex = '1' } -WindowsDrive 'F:'
 }
 Assert-Equal 'S:' $uefiRefresh 'UEFI refresh finds the ESP on the Windows disk, not on the selected or an ambiguous target disk'
