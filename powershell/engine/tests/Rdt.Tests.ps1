@@ -2042,6 +2042,11 @@ exit $Code
     $rtDamaged = try { $null = Resume-RdtDeployment -StatePath $rtState -Phase FullOS -LogPath (Join-Path $rt 'logs\damaged.log') -Simulate; '' } catch { $_.Exception.Message }
     Assert-Contains $rtDamaged 'changed since this deployment started' 'round trip: a changed local sequence copy still stops the resume'
     Move-Item -LiteralPath "$rtCopy.good" -Destination $rtCopy -Force
+    # WinPE's log folder is on X:, which the installed Windows does not have.
+    $rtGone = [char[]](90..68) | Where-Object { -not (Get-PSDrive -Name $_ -ErrorAction SilentlyContinue) } | Select-Object -First 1
+    $rtJson = Get-Content -LiteralPath $rtState -Raw | ConvertFrom-Json
+    $rtJson.Variables.LOGPATH = "$($rtGone):\MININT\SMSOSD\OSDLOGS"
+    $rtJson | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $rtState -Encoding utf8
     $rtLog = Join-Path $rt 'logs\resume.log'
     $rtResumed = Resume-RdtDeployment -StatePath $rtState -Phase FullOS -LogPath $rtLog
     Assert-Equal 0 $rtResumed.ExitCode 'round trip: resumed half exits 0 although the share sequence was saved again'
@@ -2049,6 +2054,7 @@ exit $Code
     $rtText = Get-Content -LiteralPath $rtLog -Raw
     Assert-Contains $rtText 'skip (completed): First' 'round trip: completed steps are skipped'
     Assert-Equal '1' $rtResumed.Variables['FIRST'] 'round trip: variables survive the reboot'
+    Assert-Equal (Split-Path -Parent $rtLog) $rtResumed.Variables['LOGPATH'] 'round trip: the resumed half logs to its own folder, not to the drive WinPE had'
     Assert-Equal ([Environment]::OSVersion.Version.ToString()) $rtResumed.Variables['SECOND'] 'round trip: OSVersion corrected after the reboot'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $rtTarget 'RDT\state'))) 'round trip: finished deployment removes its state'
     Assert-Equal 0 @(Get-ChildItem -LiteralPath (Join-Path $rt 'logs') -Filter 'RDT-*' -File).Count 'round trip: finished after a restart, the start leaves no state or sequence copy for the next start to resume'
