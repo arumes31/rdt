@@ -12,6 +12,8 @@ use crate::share::{CopyStats, CONTENT_DIRS};
 
 const MEDIA_BOOTSTRAP: &str = "[Settings]\r\nPriority=Default\r\n\r\n[Default]\r\n";
 const MEDIA_OWNED: [&str; 3] = ["CustomSettings.ini", "Bootstrap.ini", "Settings.xml"];
+/// An OS import extracts into a folder with this prefix and renames it once complete: media never copies it.
+pub const IMPORT_PREFIX: &str = ".rdt-import-";
 
 #[derive(Debug, Clone)]
 pub struct MediaUpdate {

@@ -1,5 +1,6 @@
 //! Plan, reserve space for, and publish the files of an offline media update.
 
+use crate::media::IMPORT_PREFIX;
 use crate::mutation::{ensure_plain, is_link, reserve, write_atomic, ATOMIC_PREFIX};
 use crate::progress;
 use crate::share::{copy_into, make_writable, CopyStats};
@@ -103,7 +104,10 @@ impl CopyPlan {
             let entry = entry?;
             let path = relative.join(entry.file_name());
             let metadata = fs::symlink_metadata(entry.path())?;
-            if is_link(&metadata) {
+            // An unfinished OS import is not content, and its publishing rename would remove it under this copy.
+            if is_link(&metadata)
+                || (metadata.is_dir() && entry.file_name().to_string_lossy().starts_with(IMPORT_PREFIX))
+            {
                 continue;
             }
             if metadata.is_dir() {
@@ -554,6 +558,25 @@ mod tests {
         plan.dir(PathBuf::from(TARGET));
         assert!(plan.publish(&media, Path::new(DEPLOY)).is_err());
         media
+    }
+
+    #[test]
+    fn an_unfinished_os_import_is_not_media_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let stage = dir.path().join(format!("{IMPORT_PREFIX}1"));
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(stage.join("install.wim"), b"partial").unwrap();
+        fs::write(dir.path().join("install.wim"), b"wim").unwrap();
+        let mut plan = CopyPlan::default();
+        let stats = plan
+            .tree(
+                dir.path(),
+                Path::new("Content/Deploy/Operating Systems"),
+                |_| true,
+                |_| true,
+            )
+            .unwrap();
+        assert_eq!(stats.files, 1);
     }
 
     #[test]
