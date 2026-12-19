@@ -387,9 +387,16 @@ fn pxe_serve(
         eprintln!("rdt: docker build of {} failed", rdt_share::pxe::IMAGE);
         return ExitCode::FAILURE;
     }
-    // The id of the container this run created: another run's container may hold the name.
-    let cidfile = std::env::temp_dir().join(format!("rdt-pxe-{}.cid", std::process::id()));
-    let _ = std::fs::remove_file(&cidfile);
+    // The id of the container this run created: another run's container may hold the name. The folder is
+    // private: in a shared temp folder another user could plant the id of a container for this run to stop.
+    let cid_dir = match tempfile::Builder::new().prefix("rdt-pxe-").tempdir() {
+        Ok(dir) => dir,
+        Err(error) => {
+            eprintln!("rdt: cannot create a temporary folder: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let cidfile = cid_dir.path().join("container.cid");
     let served = std::process::Command::new("docker")
         .args(&run[..1])
         .arg("--cidfile")
@@ -404,11 +411,10 @@ fn pxe_serve(
                     return;
                 };
                 let id = id.trim();
-                let stopped = std::process::Command::new("docker")
-                    .args(["stop", id])
-                    .stdout(std::process::Stdio::null())
-                    .status();
-                if !matches!(stopped, Ok(s) if s.success()) {
+                let stopped = std::process::Command::new("docker").args(["stop", id]).output();
+                // With --rm the container may already be gone: Ctrl+C reaches it through the client too.
+                let gone = |out: &std::process::Output| String::from_utf8_lossy(&out.stderr).contains("No such container");
+                if !matches!(&stopped, Ok(out) if out.status.success() || gone(out)) {
                     eprintln!("rdt: PXE container {id} may still be serving DHCP and boot files; stop it with: docker stop {id}");
                 }
             })
