@@ -164,6 +164,7 @@ Add-Type -Namespace '' -Name RdtForeground -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);
 '@
 [System.Windows.Forms.Application]::EnableVisualStyles()
 [void][System.Windows.Forms.Application]::SetHighDpiMode('PerMonitorV2')
@@ -401,4 +402,6 @@ $animation.Add_Tick({
         if (-not $v -or $v.Failed -or $v.Percent -ge 100 -or $form.WindowState -eq 'Minimized') { return }
         foreach ($r in $script:barRect, $script:dotRect) { if ($r) { $left.Invalidate($r); $left.Update() } } })
 $form.Add_Shown({ $form.Activate(); $timer.Start(); $animation.Start() })
+# ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED: the screen stays on while this window is open.
+[void][RdtForeground]::SetThreadExecutionState(0x80000003u)
 [void]$form.ShowDialog()
