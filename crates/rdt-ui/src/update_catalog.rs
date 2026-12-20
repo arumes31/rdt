@@ -197,6 +197,9 @@ pub fn download(url: &str, dest: &std::path::Path) -> Result<(), String> {
     let mut response = ureq::get(url)
         .config()
         .timeout_connect(Some(Duration::from_secs(60)))
+        .timeout_recv_response(Some(Duration::from_secs(120)))
+        // A stalled transfer fails instead of waiting forever; the .part file is redone on the next run.
+        .timeout_per_read(Some(Duration::from_secs(120)))
         .build()
         .call()
         .map_err(|e| fail(&e))?;

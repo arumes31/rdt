@@ -139,11 +139,20 @@ fn discard(dism: &Path, mount: &Path) -> Invocation {
 /// The DISM steps that service every image of `wim` with the release's `package` into `out`. DISM finds the
 /// checkpoint updates the image still needs in the package's folder and skips those it already has (adding
 /// one it has on its own fails and leaves the image unserviceable: 552, then 14099).
-pub fn plan(dism: &Path, wim: &Path, mount: &Path, package: &Path, out: &Path, indexes: &[u32]) -> Vec<Invocation> {
+/// Only `service` gets the package (an edition already at the release has nothing to add); `all` are exported.
+pub fn plan(
+    dism: &Path,
+    wim: &Path,
+    mount: &Path,
+    package: &Path,
+    out: &Path,
+    service: &[u32],
+    all: &[u32],
+) -> Vec<Invocation> {
     let run = |args: Vec<String>| dism_call(dism, mount, args);
     let image = format!("/Image:{}", mount.display());
     let mut steps = Vec::new();
-    for index in indexes {
+    for index in service {
         steps.push(run(vec![
             "/Mount-Image".into(),
             format!("/ImageFile:{}", wim.display()),
@@ -167,7 +176,7 @@ pub fn plan(dism: &Path, wim: &Path, mount: &Path, package: &Path, out: &Path, i
             "/Commit".into(),
         ]));
     }
-    for index in indexes {
+    for index in all {
         steps.push(run(vec![
             "/Export-Image".into(),
             format!("/SourceImageFile:{}", wim.display()),
@@ -212,11 +221,11 @@ fn packages(release: &Release, arch: &str, dir: &Path, source: &Source) -> Resul
     own(names)
 }
 
-/// Replace `wim` with `serviced`, keeping the replaced file at `previous` (one generation).
+/// Replace `wim` with `serviced`, keeping the replaced file at `previous` (one generation). The share's image
+/// never goes missing: `previous` is a hard link to it (a copy where links do not work), then one rename
+/// replaces it.
 fn swap(wim: &Path, serviced: &Path, previous: &Path) -> Result<(), String> {
     let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-    let staged = wim.with_extension("wim.new");
-    rdt_share::share::copy_file(serviced, &staged).map_err(|e| err(&staged, e))?;
     if let Some(parent) = previous.parent() {
         fs::create_dir_all(parent).map_err(|e| err(parent, e))?;
     }
@@ -224,13 +233,30 @@ fn swap(wim: &Path, serviced: &Path, previous: &Path) -> Result<(), String> {
         writable(previous);
         fs::remove_file(previous).map_err(|e| err(previous, e))?;
     }
-    fs::rename(wim, previous).map_err(|e| err(wim, e))?;
+    if fs::hard_link(wim, previous).is_err() {
+        rdt_share::share::copy_file(wim, previous).map_err(|e| err(previous, e))?;
+    }
+    let staged = wim.with_extension("wim.new");
+    rdt_share::share::copy_file(serviced, &staged).map_err(|e| err(&staged, e))?;
+    writable(wim);
     if let Err(e) = fs::rename(&staged, wim) {
-        // Put the old image back rather than leave the share without one.
-        let _ = fs::rename(previous, wim);
+        let _ = fs::remove_file(&staged);
         return Err(err(wim, e));
     }
     Ok(())
+}
+
+/// Size and time of `wim`: a copy serviced from it may only replace it while they are unchanged.
+fn identity(wim: &Path) -> Result<(u64, Option<std::time::SystemTime>), String> {
+    let meta = fs::metadata(wim).map_err(|e| format!("{}: {e}", wim.display()))?;
+    Ok((meta.len(), meta.modified().ok()))
+}
+
+/// DISM's 0x800f0806 (CBS_E_PENDING): the image has pending operations and cannot be cleaned up. The update
+/// itself is in; Microsoft's guidance is to skip the cleanup then.
+fn pending_operations(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    error.contains("0x800f0806") || error.contains("-2146498554")
 }
 
 fn writable(path: &Path) {
@@ -239,6 +265,22 @@ fn writable(path: &Path) {
         #[allow(clippy::permissions_set_readonly_false)]
         permissions.set_readonly(false);
         let _ = fs::set_permissions(path, permissions);
+    }
+}
+
+/// Hold `work` for this run: two runs on one folder would discard each other's mounts and downloads. The OS
+/// drops the lock when the process ends, so a crash leaves nothing to clean up.
+fn lock_work(work: &Path) -> Result<fs::File, String> {
+    fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
+    let path = work.join(".rdt-os-update.lock");
+    let file = fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => Err(format!(
+            "another rdt os update is using {}; wait for it or give a different --work",
+            work.display()
+        )),
+        Err(fs::TryLockError::Error(e)) => Err(format!("{}: {e}", path.display())),
     }
 }
 
@@ -251,6 +293,7 @@ pub fn update(
     source: &Source,
 ) -> Result<Vec<String>, String> {
     let (targets, mut report) = targets(share);
+    let _work = lock_work(work)?;
     if targets.is_empty() {
         return Err(format!(
             "no WIM image to service in {}",
@@ -331,13 +374,25 @@ fn service(
     for folder in [&mount, &dir.join("scratch")] {
         fs::create_dir_all(folder).map_err(|e| io(folder, e))?;
     }
+    let source_identity = identity(&target.wim)?;
     rdt_share::share::copy_file(&target.wim, &copy).map_err(|e| io(&copy, e))?;
     writable(&copy);
-    let indexes: Vec<u32> = target.images.iter().map(|i| i.index).collect();
-    for step in plan(dism, &copy, &mount, &msu, &out, &indexes) {
+    let all: Vec<u32> = target.images.iter().map(|i| i.index).collect();
+    let behind: Vec<u32> = target
+        .images
+        .iter()
+        .filter(|i| i.revision < wanted)
+        .map(|i| i.index)
+        .collect();
+    for step in plan(dism, &copy, &mount, &msu, &out, &behind, &all) {
         if let Err(e) = runner.run(&step) {
+            let error = e.to_string();
+            if step.args.iter().any(|a| a == "/Cleanup-Image") && pending_operations(&error) {
+                println!("  component cleanup skipped: the image has pending operations ({error})");
+                continue;
+            }
             let _ = runner.run_cleanup(&discard(dism, &mount));
-            return Err(e.to_string());
+            return Err(error);
         }
     }
     let serviced = wim_images(&out)?;
@@ -356,6 +411,9 @@ fn service(
     // The swap is the only change to the share: hold its write lock only for that.
     let _lock = rdt_share::mutation::ShareLock::acquire_within(share, std::time::Duration::from_secs(300))
         .map_err(|e| format!("cannot lock the share: {e}"))?;
+    if identity(&target.wim)? != source_identity {
+        return Err("the share's image changed while it was serviced; the share keeps it, run again".into());
+    }
     swap(
         &target.wim,
         &out,
@@ -405,11 +463,26 @@ mod tests {
         fs::write(dir.join("Control/OperatingSystems.xml"), xml).unwrap();
     }
 
-    /// Plays DISM: the export writes a WIM at `revision`; a step named in `fail` fails.
+    /// Plays DISM: the export writes a WIM at `revision`; a step named in `fail` fails with `error`; the
+    /// export changes the file `change` (another run publishing meanwhile).
     struct FakeDism {
         revision: u32,
         fail: Option<&'static str>,
+        error: &'static str,
+        change: Option<PathBuf>,
         seen: RefCell<Vec<String>>,
+    }
+
+    impl FakeDism {
+        fn new(revision: u32, fail: Option<&'static str>) -> Self {
+            FakeDism {
+                revision,
+                fail,
+                error: "dism failed",
+                change: None,
+                seen: RefCell::new(Vec::new()),
+            }
+        }
     }
 
     impl Runner for FakeDism {
@@ -422,7 +495,7 @@ mod tests {
                 .unwrap_or_default();
             self.seen.borrow_mut().push(verb.clone());
             if self.fail.is_some_and(|f| inv.args.join(" ").contains(f)) {
-                return Err(io::Error::other("dism failed"));
+                return Err(io::Error::other(self.error));
             }
             if verb == "/Export-Image" {
                 let out = inv
@@ -431,6 +504,9 @@ mod tests {
                     .find_map(|a| a.strip_prefix("/DestinationImageFile:"))
                     .unwrap();
                 fs::write(out, wim(self.revision, 2)).unwrap();
+                if let Some(path) = &self.change {
+                    fs::write(path, wim(10300, 2)).unwrap();
+                }
             }
             Ok(())
         }
@@ -481,11 +557,7 @@ mod tests {
         );
         fs::create_dir_all(share.join("Operating Systems/W11")).unwrap();
         fs::write(share.join("Operating Systems/W11/install.wim"), wim(9457, 2)).unwrap();
-        let dism = FakeDism {
-            revision: 10253,
-            fail: None,
-            seen: RefCell::new(Vec::new()),
-        };
+        let dism = FakeDism::new(10253, None);
         let (result, downloads) = run(dir.path(), &dism);
         let report = result.unwrap();
         assert!(
@@ -520,11 +592,7 @@ mod tests {
         assert_eq!(kept[0].revision, 9457, "the replaced image is kept");
 
         // A second run finds the image current and downloads nothing.
-        let again = FakeDism {
-            revision: 10253,
-            fail: None,
-            seen: RefCell::new(Vec::new()),
-        };
+        let again = FakeDism::new(10253, None);
         let (result, downloads) = run(dir.path(), &again);
         assert!(result.unwrap().iter().any(|l| l.contains("current (26300.10253)")));
         assert!(downloads.borrow().is_empty() && again.seen.borrow().is_empty());
@@ -546,11 +614,7 @@ mod tests {
             share_with(&share, &[("A", ".\\Operating Systems\\W11\\install.wim")]);
             fs::create_dir_all(share.join("Operating Systems/W11")).unwrap();
             fs::write(share.join("Operating Systems/W11/install.wim"), wim(9457, 2)).unwrap();
-            let dism = FakeDism {
-                revision,
-                fail,
-                seen: RefCell::new(Vec::new()),
-            };
+            let dism = FakeDism::new(revision, fail);
             let (result, _) = run(dir.path(), &dism);
             let error = result.unwrap_err();
             assert!(error.contains("failed"), "{error}");
@@ -568,6 +632,72 @@ mod tests {
         }
     }
 
+    fn one_wim_share(dir: &Path, revision: u32) -> PathBuf {
+        let share = dir.join("share");
+        let image = share.join("Operating Systems/W11/install.wim");
+        share_with(&share, &[("A", ".\\Operating Systems\\W11\\install.wim")]);
+        fs::create_dir_all(image.parent().unwrap()).unwrap();
+        fs::write(&image, wim(revision, 2)).unwrap();
+        image
+    }
+
+    #[test]
+    fn an_edition_already_at_the_release_is_only_exported() {
+        let steps = plan(
+            Path::new("dism.exe"),
+            Path::new("w/install.wim"),
+            Path::new("w/mount"),
+            Path::new("p/target.msu"),
+            Path::new("w/out.wim"),
+            &[2],
+            &[1, 2],
+        );
+        let mounted: Vec<&String> = steps
+            .iter()
+            .filter(|s| s.args[0] == "/Mount-Image")
+            .map(|s| &s.args[2])
+            .collect();
+        assert_eq!(mounted, ["/Index:2"]);
+        assert_eq!(steps.iter().filter(|s| s.args[0] == "/Export-Image").count(), 2);
+    }
+
+    #[test]
+    fn pending_operations_skip_only_the_cleanup() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = one_wim_share(dir.path(), 9457);
+        let mut dism = FakeDism::new(10253, Some("/Cleanup-Image"));
+        dism.error = "dism.exe exited with exit code: 0x800f0806";
+        let (result, _) = run(dir.path(), &dism);
+        assert!(result.is_ok(), "{result:?}");
+        assert_eq!(wim_images(&image).unwrap()[0].revision, 10253);
+        // Any other cleanup failure still discards the image.
+        let dir = tempfile::tempdir().unwrap();
+        let image = one_wim_share(dir.path(), 9457);
+        assert!(run(dir.path(), &FakeDism::new(10253, Some("/Cleanup-Image")))
+            .0
+            .is_err());
+        assert_eq!(wim_images(&image).unwrap()[0].revision, 9457);
+    }
+
+    #[test]
+    fn a_share_image_changed_meanwhile_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let image = one_wim_share(dir.path(), 9457);
+        let mut dism = FakeDism::new(10253, None);
+        dism.change = Some(image.clone());
+        let error = run(dir.path(), &dism).0.unwrap_err();
+        assert!(error.contains("changed while it was serviced"), "{error}");
+        assert_eq!(wim_images(&image).unwrap()[0].revision, 10300, "the newer image stays");
+    }
+
+    #[test]
+    fn a_second_run_on_the_same_work_folder_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let _first = lock_work(dir.path()).unwrap();
+        let error = lock_work(dir.path()).unwrap_err();
+        assert!(error.contains("another rdt os update"), "{error}");
+    }
+
     #[test]
     fn the_plan_services_every_image_then_exports_them() {
         let steps = plan(
@@ -576,6 +706,7 @@ mod tests {
             Path::new("w/mount"),
             Path::new("p/target.msu"),
             Path::new("w/out.wim"),
+            &[1, 2],
             &[1, 2],
         );
         let verbs: Vec<&str> = steps

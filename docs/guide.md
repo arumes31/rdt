@@ -216,7 +216,7 @@ share's file, under the share's write lock; the replaced file stays in `Servicin
 already current is skipped, so the command can run on a schedule, for example monthly after Patch Tuesday:
 
 ```
-schtasks /Create /TN "RDT OS update" /SC MONTHLY /MO SECOND /D WED /ST 03:00 /RL HIGHEST /RU SYSTEM ^
+schtasks /Create /TN "RDT OS update" /SC MONTHLY /MO THIRD /D WED /ST 03:00 /RL HIGHEST /RU SYSTEM ^
   /TR "\"C:\RDT\rdt.exe\" os update D:\DeploymentShare"
 ```
 
