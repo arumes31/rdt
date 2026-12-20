@@ -288,17 +288,26 @@ function Complete-RdtOptionalApplications {
 }
 
 function Invoke-RdtInstallerProcess {
-    param([System.Diagnostics.ProcessStartInfo]$StartInfo)
+    <# Runs one installer; past TimeoutSeconds (0: no limit) it ends the installer with every process it started. #>
+    param([System.Diagnostics.ProcessStartInfo]$StartInfo, [int]$TimeoutSeconds = 0)
 
     $process = [System.Diagnostics.Process]::Start($StartInfo)
     try {
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
-        $process.WaitForExit()
+        $timedOut = $TimeoutSeconds -gt 0 -and -not $process.WaitForExit($TimeoutSeconds * 1000)
+        if ($timedOut) {
+            # Typically a prompt nobody can answer: no technician, or hidden behind the progress screen.
+            try { $process.Kill($true) } catch { Write-Warning "could not stop the installer: $_" }
+            $null = $process.WaitForExit(10000)
+        } else { $process.WaitForExit() }
+        # A process the installer left running can keep the output pipes open: never wait for them past the limit.
+        $read = { param($task) if (-not $timedOut -or $task.Wait(5000)) { $task.GetAwaiter().GetResult() } else { '' } }
         [pscustomobject]@{
-            ExitCode = $process.ExitCode
-            StandardOutput = $stdout.GetAwaiter().GetResult()
-            StandardError = $stderr.GetAwaiter().GetResult()
+            ExitCode = if ($process.HasExited) { $process.ExitCode }
+            StandardOutput = & $read $stdout
+            StandardError = & $read $stderr
+            TimedOut = $timedOut
         }
     } finally { $process.Dispose() }
 }
@@ -364,6 +373,13 @@ function Install-RdtApplication {
     }
 
     Write-RdtLog -Message "install application: $cmdLine" -Path $Context.LogPath
+    # Every installer gets a time limit, so a prompt nobody answers cannot stall the deployment.
+    $minutes = 60
+    $rawLimit = Get-RdtVariable $Context.Variables 'ApplicationTimeoutMinutes'
+    if ($rawLimit -and -not ([int]::TryParse($rawLimit, [ref]$minutes) -and $minutes -ge 0)) {
+        Write-RdtLog -Message "install application: ApplicationTimeoutMinutes '$rawLimit' is not a number of minutes, using 60" -Level WARN -Path $Context.LogPath
+        $minutes = 60
+    }
 
     if ($Context.Simulate) {
         return 0
@@ -381,13 +397,17 @@ function Install-RdtApplication {
             $psi.WorkingDirectory = $workDir
         }
 
-        $result = Invoke-RdtInstallerProcess -StartInfo $psi
+        $result = Invoke-RdtInstallerProcess -StartInfo $psi -TimeoutSeconds ($minutes * 60)
         $exitCode = $result.ExitCode
 
         foreach ($line in @($result.StandardOutput, $result.StandardError)) {
             if ($line) {
                 Write-RdtLog -Message "[install application] $line" -Path $Context.LogPath
             }
+        }
+        if ($result.TimedOut) {
+            Write-RdtLog -Message "install application: $($app.SelectSingleNode('Name')?.InnerText) did not finish within $minutes min, probably waiting for an answer in a window: stopped it and every process it started (ApplicationTimeoutMinutes sets the limit, 0 turns it off)" -Level ERROR -Path $Context.LogPath
+            return 1
         }
 
         $successCodes = @(0, 3010)

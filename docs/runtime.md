@@ -48,6 +48,13 @@ retry leaves a warning with the IDs still failing. A required install or a
 step that explicitly selects a single application keeps its step failure
 behavior.
 
+Each installer has a time limit of 60 minutes. An installer that is still
+running then, usually because it waits for an answer in a window nobody sees,
+is stopped together with every process it started, and its application counts
+as failed (optional or required as above). Set `ApplicationTimeoutMinutes` to
+change the limit, or to 0 to turn it off. After a stopped MSI installer the
+Windows Installer service can still be busy, so the next MSI may fail with 1618.
+
 Applications that indicate a pending restart share the next task sequence
 reboot boundary. If the sequence reaches its end with requests pending, the
 engine schedules one final restart. Configure installers to defer their own
