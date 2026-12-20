@@ -5,6 +5,11 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- A finish screen: the client sends its deployment summary and log to the server, which shows them at a keyed URL
+  and keeps them for up to 14 days.
+
 ## [0.1.0] - 2026-12-17
 
 ### Added

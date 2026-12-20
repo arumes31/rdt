@@ -199,7 +199,7 @@ cargo run --release --locked --bin rdt -- serve ./share
 | `RDT_READ_ONLY` | `0` | No | Set to `1` to prevent share edits. |
 | `RDT_ISO_DIR` | `<share>/ISO` | No | Windows ISO files for **Import from ISO** (`RDT_7Z`: path of 7-Zip). |
 
-Set a separate `RDT_EVENT_TOKEN` and `RDT_LEGACY_EVENTS=0` for [authenticated progress reports](docs/04-WEB-UI.md#monitoring-and-catalog-refresh).
+Set a separate `RDT_EVENT_TOKEN` and `RDT_LEGACY_EVENTS=0` for [authenticated progress reports](docs/04-WEB-UI.md#monitoring-and-catalog-refresh) and the [finish screen](docs/guide.md#finish-screen).
 Read the [security policy](SECURITY.md) before sharing access.
 
 ## Documentation
