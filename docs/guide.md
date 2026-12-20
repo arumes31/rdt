@@ -326,6 +326,10 @@ The graphical wizard shows its pages in a sidebar: Windows, This PC (computer na
 than one fits, drivers, language and keyboard), Customer (a search box over the customer profiles and the
 applications the chosen profile brings) and Apps (the catalog on the left, what this PC gets on the right; profile
 and mandatory applications cannot be removed). Every other page the rules leave on follows in the sidebar.
+The wizard has its own title bar instead of the WinPE window frame. Problems and the disk question show on the page,
+above the buttons, not in a pop-up: when Deploy erases a disk, the first click lists the disk and its volumes and
+turns the button into a red Erase disk and deploy; only that second click goes on, and Back keeps the disk. WinPE
+lacks the regular Segoe UI face, so the wizard and the progress screen draw regular text in Segoe UI Semilight there.
 
 The progress screen shows the overall share on the left, weighted by how long each kind of step usually takes
 (image, Windows Update and capture most, each application a little), the current step, the step counter and

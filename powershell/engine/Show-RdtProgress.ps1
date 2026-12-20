@@ -192,9 +192,12 @@ $bg = & $c '#1C1C20'; $paper = & $c '#26272C'; $fg = & $c '#FFFFFF'; $muted = & 
 $script:k = 1.0
 # Paint tools are made once: fonts per size and style (dropped when the scale changes), one brush and one pen recoloured per use.
 $script:fonts = @{}
+# WinPE lacks the regular Segoe UI face (segoeui.ttf) and draws regular text italic: Semilight stands in (Get-RdtUiFontFamily in the module).
+$fontDir = Join-Path ([string]$env:windir) 'Fonts'
+$script:regular = if ($env:windir -and -not (Test-Path -LiteralPath "$fontDir\segoeui.ttf") -and (Test-Path -LiteralPath "$fontDir\segoeuisl.ttf")) { 'Segoe UI Semilight' } else { 'Segoe UI' }
 $font = { param($px, $style = 'Regular')
     $key = "$px|$style"
-    if (-not $script:fonts.ContainsKey($key)) { $script:fonts[$key] = [System.Drawing.Font]::new('Segoe UI', [float]([Math]::Max(8, $px * $script:k)), [System.Drawing.FontStyle]$style, [System.Drawing.GraphicsUnit]::Pixel) }
+    if (-not $script:fonts.ContainsKey($key)) { $script:fonts[$key] = [System.Drawing.Font]::new($(if ($style -eq 'Regular') { $script:regular } else { 'Segoe UI' }), [float]([Math]::Max(8, $px * $script:k)), [System.Drawing.FontStyle]$style, [System.Drawing.GraphicsUnit]::Pixel) }
     $script:fonts[$key] }
 $text = { param($g, $s, $f, $color, $x, $y, $flags = 'NoPadding')
     [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$s, $f, [System.Drawing.Point]::new([int]$x, [int]$y), $color, [System.Windows.Forms.TextFormatFlags]$flags) }
@@ -207,7 +210,7 @@ $form = [System.Windows.Forms.Form]@{ Text = 'RDT deployment'; BackColor = $bg; 
 $left = [System.Windows.Forms.PictureBox]@{ Dock = 'Left'; BackColor = $paper }
 $right = [System.Windows.Forms.PictureBox]@{ Dock = 'Fill'; BackColor = $bg }
 $errorBox = [System.Windows.Forms.Label]@{ Dock = 'Bottom'; Height = 110; Visible = $false; Padding = '48,16,48,16'
-    BackColor = (& $c '#5A1D1D'); ForeColor = $fg; Font = [System.Drawing.Font]::new('Segoe UI', 12) }
+    BackColor = (& $c '#5A1D1D'); ForeColor = $fg; Font = [System.Drawing.Font]::new($script:regular, 12) }
 $form.Controls.AddRange(@($right, $errorBox, $left))
 $form.Add_Resize({
         $k = [Math]::Max(.6, [Math]::Min(1.4, $form.ClientSize.Height / 1080))
