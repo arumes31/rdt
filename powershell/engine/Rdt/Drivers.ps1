@@ -268,17 +268,9 @@ function Get-RdtDriverPlan {
         $selected = @($drivers.SelectNodes('//driver') | Where-Object { $_.GetAttribute('enable') -ne 'False' })
         $selectionName = [string](Get-RdtVariable $Variables 'DriverSelectionProfile')
         # As ZTIConfigFile: no profile or Everything selects all; otherwise profile plus groups.
-        if ($selectionName -and $selectionName -ne 'Everything') {
+        if ($selectionName) {
             $keep = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-            # Nothing is the empty profile: only the driver groups add to it.
-            $profileListed = $selectionName -eq 'Nothing'
-            $profilesPath = Join-Path $root 'Control\SelectionProfiles.xml'
-            if (Test-Path -LiteralPath $profilesPath) {
-                [xml]$profiles = Get-Content -LiteralPath $profilesPath -Raw
-                $node = $profiles.SelectNodes('//selectionProfile') | Where-Object { $_.name -eq $selectionName } | Select-Object -First 1
-                $list = ${node}?.SelectSingleNode('Drivers')?.InnerText
-                if ($list) { $profileListed = $true; $list -split ',' | ForEach-Object { [void]$keep.Add($_.Trim()) } }
-            }
+            foreach ($d in @(Select-RdtProfileItems -Root $root -ProfileName $selectionName -Kind Drivers -Items $selected)) { [void]$keep.Add($d.GetAttribute('guid')) }
             $groups = @(Get-RdtListVariable $Variables 'DriverGroup')
             $groupsPath = Join-Path $root 'Control\DriverGroups.xml'
             if ($groups -and (Test-Path -LiteralPath $groupsPath)) {
@@ -290,8 +282,7 @@ function Get-RdtDriverPlan {
                     if ($hit) { $g.SelectNodes('Member') | ForEach-Object { [void]$keep.Add($_.InnerText.Trim()) }; $notes.Add("driver group '$name' selected") }
                 }
             }
-            # A profile without a driver list (and no group) keeps everything, as before.
-            if ($profileListed -or $keep.Count) { $selected = @($selected | Where-Object { $keep.Contains($_.guid) }) }
+            $selected = @($selected | Where-Object { $keep.Contains($_.GetAttribute('guid')) })
         }
         $arch = [string](Get-RdtVariable $Variables 'Architecture')
         $all = (Get-RdtVariable $Variables 'DriverInjectionMode') -eq 'ALL'

@@ -80,7 +80,7 @@ Flag=
     $rules = ConvertFrom-RdtIniText @'
 [Settings]
 Priority=Model, Default
-[Model]
+[Surface]
 OSDComputerName=Model-%MODEL%
 ImageName=%MODEL%-image
 [Default]
@@ -94,6 +94,25 @@ FullName=%OSDComputerName% (%MODEL%)
     Assert-Equal 'WIN10' $resolved['TaskSequenceID'] 'custom variable set'
     Assert-Equal 'Model-Surface (Surface)' $resolved['FullName'] 'chained substitution across values'
     Assert-True (-not $resolved.ContainsKey('Priority')) 'Priority directive is not a variable'
+
+    # Priority items name sections through variables, as rdt settings resolve: lists, then values, then literals.
+    $lookupRules = ConvertFrom-RdtIniText @'
+[Settings]
+Priority=Make, Model, Role, Default
+[Make]
+FromMake=literal
+[LENOVO]
+FromMake=make
+[21CB]
+FromModel=model
+[Kiosk]
+FromRole=kiosk
+[Default]
+FromDefault=default
+'@
+    $lookup = Resolve-RdtSettings -Ini $lookupRules -Variables @{ Make = 'LENOVO'; Model = '21CB'; Role001 = 'Kiosk' }
+    Assert-Equal 'make|model|kiosk|default' (($lookup['FromMake'], $lookup['FromModel'], $lookup['FromRole'], $lookup['FromDefault']) -join '|') 'Make and Model values and Role list items name their sections'
+    Assert-Equal 'literal' (Resolve-RdtSettings -Ini $lookupRules)['FromMake'] 'without a Make value [Make] itself applies'
 
     # legacy first-wins: gathered values and earlier sections are never overwritten,
     # and empty rule values never create a variable.
@@ -2308,8 +2327,8 @@ exit $Code
 
     Write-Host "`n-- Driver selection (ZTIDrivers Auto/All, DriverGroup) --"
     $selShare = Join-Path $temp 'drv-sel'
-    foreach ($d in 'Nic', 'Wifi', 'Audio', 'Old') { New-Item -ItemType Directory -Force -Path (Join-Path $selShare "Out\$d") | Out-Null }
-    Write-TestFile (Join-Path $selShare 'Out\Wifi\wifi.inf') @'
+    foreach ($d in 'Net\Nic', 'Net\Wifi', 'Audio', 'Old') { New-Item -ItemType Directory -Force -Path (Join-Path $selShare "Out-of-Box Drivers\$d") | Out-Null }
+    Write-TestFile (Join-Path $selShare 'Out-of-Box Drivers\Net\Wifi\wifi.inf') @'
 [Version]
 Signature="$WINDOWS NT$"
 [Manufacturer]
@@ -2324,13 +2343,23 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
 '@
     Write-TestFile (Join-Path $selShare 'Control\Drivers.xml') @'
 <drivers>
-<driver guid="{A}"><Name>Nic</Name><Source>.\Out\Nic</Source><PNPID>PCI\VEN_8086&amp;DEV_15F3</PNPID></driver>
-<driver guid="{B}"><Name>Wifi</Name><Source>.\Out\Wifi</Source></driver>
-<driver guid="{C}"><Name>Audio</Name><Source>.\Out\Audio</Source><PNPID>HDAUDIO\FUNC_01</PNPID></driver>
-<driver guid="{D}"><Name>Old</Name><Source>.\Out\Old</Source><Platform>x86</Platform><PNPID>PCI\VEN_8086&amp;DEV_15F3</PNPID></driver>
+<driver guid="{A}"><Name>Nic</Name><Source>.\Out-of-Box Drivers\Net\Nic</Source><PNPID>PCI\VEN_8086&amp;DEV_15F3</PNPID></driver>
+<driver guid="{B}"><Name>Wifi</Name><Source>.\Out-of-Box Drivers\Net\Wifi</Source></driver>
+<driver guid="{C}"><Name>Audio</Name><Source>.\Out-of-Box Drivers\Audio</Source><PNPID>HDAUDIO\FUNC_01</PNPID></driver>
+<driver guid="{D}"><Name>Old</Name><Source>.\Out-of-Box Drivers\Old</Source><Platform>x86</Platform><PNPID>PCI\VEN_8086&amp;DEV_15F3</PNPID></driver>
 </drivers>
 '@
-    Write-TestFile (Join-Path $selShare 'Control\SelectionProfiles.xml') '<selectionProfiles><selectionProfile name="P"><Drivers>{A}</Drivers></selectionProfile></selectionProfiles>'
+    # The format Workbench and rdt write: <Name> and a <Definition> of escaped Include/Exclude folder rules.
+    Write-TestFile (Join-Path $selShare 'Control\SelectionProfiles.xml') @'
+<selectionProfiles>
+  <selectionProfile guid="{P1}" enable="True"><Name>P</Name><ReadOnly>False</ReadOnly>
+    <Definition>&lt;SelectionProfile&gt;&lt;Include path="Out-of-Box Drivers\Net" /&gt;&lt;Exclude path="Out-of-Box Drivers\Net\Wifi" /&gt;&lt;/SelectionProfile&gt;</Definition></selectionProfile>
+  <selectionProfile guid="{P2}" enable="True"><Name>Q</Name><ReadOnly>False</ReadOnly>
+    <Definition>&lt;SelectionProfile&gt;&lt;Include path="Out-of-Box Drivers" /&gt;&lt;Exclude path="Out-of-Box Drivers\Net" /&gt;&lt;Include path="out-of-box drivers/net/wifi/" /&gt;&lt;/SelectionProfile&gt;</Definition></selectionProfile>
+  <selectionProfile guid="{P3}" enable="True"><Name>Prefix</Name><ReadOnly>False</ReadOnly>
+    <Definition>&lt;SelectionProfile&gt;&lt;Include path="Out-of-Box Drivers\Aud" /&gt;&lt;/SelectionProfile&gt;</Definition></selectionProfile>
+</selectionProfiles>
+'@
     Write-TestFile (Join-Path $selShare 'Control\DriverGroups.xml') '<groups><group guid="{G}"><Name>Win11\Lenovo</Name><Member>{C}</Member></group></groups>'
     $names = { param($v, $ids) @((& $mod { param($v, $ids) Get-RdtDriverPlan $v -HardwareIds $ids } $v $ids).Sources | ForEach-Object { Split-Path $_ -Leaf }) -join ',' }
     $sel = @{ DEPLOYROOT = $selShare; Architecture = 'x64' }
@@ -2344,6 +2373,11 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     Assert-Equal 'Audio' (& $names ($sel + @{ DriverSelectionProfile = 'P'; DriverGroup001 = 'Win11\Lenovo' }) @('HDAUDIO\FUNC_01')) 'Auto within the group'
     Assert-Equal '' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'Nothing' }) @()) 'Nothing: no out-of-box driver, only the vendor pack'
     Assert-Equal 'Audio' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'Nothing'; DriverGroup001 = 'Win11' }) @()) 'Nothing plus a DriverGroup: the group drivers'
+    Assert-Equal 'Nic' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'p' }) @()) 'profile: an Exclude under an Include drops that folder'
+    Assert-Equal 'Wifi,Audio' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'Q' }) @()) 'profile: the last matching rule wins, paths compare case- and slash-insensitively'
+    Assert-Equal '' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'Prefix' }) @()) 'profile: a folder name prefix is not a parent folder'
+    Assert-Equal 'Nic,Wifi,Audio' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'All Drivers' }) @()) 'All Drivers keeps every driver without a profile entry'
+    Assert-Equal '' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'Missing' }) @()) 'a profile that is not in the file selects no driver'
     Assert-Contains ((& $mod { param($v) Get-RdtDriverPlan $v -HardwareIds @('HDAUDIO\FUNC_01') } $sel).Notes -join '|') 'Audio matches HDAUDIO\FUNC_01' 'the log says what matched'
     Assert-Equal $packDir $plan.Sources[1] 'pack folder of the machine type'
     $drvLog = Join-Path $temp 'drivers-pack.log'
@@ -2360,6 +2394,51 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     1..2 | ForEach-Object { & $mod { param($v, $l) Invoke-RdtInjectDrivers -Context @{ Variables = $v; LogPath = $l; Simulate = $false } } $newVars $drvLog | Out-Null }
     Assert-Equal 'Lenovo 21XY' ((Get-Content -LiteralPath (Join-Path $drvShare 'DriverPacks\Models.txt')) -join '|') 'a model without a pack is requested once for rdt drivers sync'
     Assert-True ((Get-Content -LiteralPath $drvLog -Raw) -match 'no applied OS') 'before the OS is applied nothing is injected'
+
+    Write-Host "`n-- Offline updates (ZTIPatches) --"
+    $updShare = Join-Path $temp 'upd-share'
+    $updOs = Join-Path $temp 'upd-os'
+    New-Item -ItemType Directory -Force -Path (Join-Path $updOs 'Windows\System32') | Out-Null
+    foreach ($file in 'Packages\Security\kb1.msu', 'Packages\Security\Old\kb0.cab', 'Packages\Security\readme.txt', 'Packages\Language\lp.cab') { Write-TestFile (Join-Path $updShare $file) 'x' }
+    Write-TestFile (Join-Path $updShare 'Control\Packages.xml') @'
+<packages>
+<package guid="{S}"><Name>Security</Name><Source>.\Packages\Security</Source></package>
+<package guid="{L}"><Name>Language</Name><Source>.\Packages\Language</Source></package>
+<package guid="{O}" enable="False"><Name>Off</Name><Source>.\Packages\Language</Source></package>
+</packages>
+'@
+    Write-TestFile (Join-Path $updShare 'Control\SelectionProfiles.xml') @'
+<selectionProfiles><selectionProfile guid="{U}" enable="True"><Name>Security only</Name><ReadOnly>False</ReadOnly>
+<Definition>&lt;SelectionProfile&gt;&lt;Include path="Packages\Security" /&gt;&lt;/SelectionProfile&gt;</Definition></selectionProfile></selectionProfiles>
+'@
+    $patches = { param($v, [int]$code)
+        & $mod { param($v, $code)
+            $calls = [System.Collections.Generic.List[string]]::new()
+            function dism.exe { $calls.Add(@($args | ForEach-Object { $_ }) -join ' '); $global:LASTEXITCODE = $code }
+            if (Get-Command dism.exe | Where-Object CommandType -NE Function) { throw 'dism.exe is not faked: stopping before a real DISM run.' }
+            $rc = Invoke-RdtInstallUpdatesOffline -Context @{ Variables = $v; LogPath = ''; Simulate = $false } 6>$null
+            [pscustomobject]@{ Exit = $rc; Calls = @($calls) }
+        } $v $code
+    }
+    $upd = @{ DEPLOYROOT = $updShare; OSDisk = $updOs; OSVersion = 'WinPE'; PackageSelectionProfile = 'Security only' }
+    $run = & $patches $upd 0
+    $callText = $run.Calls -join '|'
+    Assert-Equal '0|2' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: the .msu/.cab files of the profile packages are added'
+    Assert-Contains $callText "/Image:$updOs\ /Add-Package /PackagePath:$updShare\Packages\Security\Old\kb0.cab /ScratchDir:$updOs\Windows\Temp" 'offline updates: DISM services the OSDisk the apply step wrote'
+    Assert-True (-not $callText.Contains('lp.cab')) 'offline updates: a package outside the profile folders is left out'
+    $run = & $patches @{ DEPLOYROOT = $updShare; ImageMountPoint = $updOs; PackageSelectionProfile = 'All Packages' } 0
+    Assert-Equal "0|3" "$($run.Exit)|$($run.Calls.Count)" 'offline updates: All Packages and the ImageMountPoint fallback'
+    $run = & $patches $upd 5
+    Assert-Equal '5|1' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: a failing dism.exe fails the step'
+    $run = & $patches $upd 3010
+    Assert-Equal '3010|2' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: a restart request does not skip the remaining files'
+    $upd.OSVersion = 'Win11'
+    $run = & $patches $upd 0
+    Assert-Equal '0|0' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: never DISM /Image the running Windows'
+    $upd.OSVersion = 'WinPE'
+    $upd.OSDisk = Join-Path $temp 'upd-none'
+    $run = & $patches $upd 0
+    Assert-Equal '0|0' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: before the OS is applied the step is skipped'
 
     Write-Host "`n-- Application queue (ZTIApplications) --"
     $catalog = [xml]@'
