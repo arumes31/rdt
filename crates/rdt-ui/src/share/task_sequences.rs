@@ -17,7 +17,7 @@ impl Share {
             .unwrap_or_else(|| "x64".to_string());
         let template = self.root.join("Templates").join(format!("Unattend_{platform}.xml"));
         if template.try_exists()? && !dest.try_exists()? {
-            return Ok(Some(modern_oobe(&fs::read_to_string(&template)?)));
+            return Ok(Some(modern_oobe(&read_text(&template)?)));
         }
         Ok(None)
     }
@@ -89,11 +89,10 @@ impl Share {
             return dto;
         }
         dto.exists = true;
-        let Ok(xml) = fs::read_to_string(&path) else {
+        let Ok(xml) = read_text(&path) else {
             return dto;
         };
-        let xml = xml.strip_prefix('\u{feff}').unwrap_or(&xml);
-        let Ok(ts) = rdt_core::ts::parse(xml) else {
+        let Ok(ts) = rdt_core::ts::parse(&xml) else {
             return dto;
         };
         dto.parseable = true;
@@ -128,8 +127,7 @@ impl Share {
         let canonical = entry.child_text("ID");
         let summary = self.ts_summary(entry, &self.app_names(), &self.os_names());
         let xml = if summary.exists {
-            let text = fs::read_to_string(self.ts_body_path(&canonical)?)?;
-            text.strip_prefix('\u{feff}').unwrap_or(&text).to_string()
+            read_text(&self.ts_body_path(&canonical)?)?
         } else {
             String::new()
         };

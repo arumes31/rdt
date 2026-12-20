@@ -170,6 +170,9 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let mut temp = atomic_temp(dir)?;
     write_staged(temp.as_file_mut(), path, data, None)?;
+    // Windows refuses to replace or delete a read-only file (seeded from optical media).
+    #[cfg(windows)]
+    crate::share::make_writable(path)?;
     temp.persist(path)?;
     Ok(())
 }
@@ -348,6 +351,8 @@ fn recover_control(root: &Path) -> io::Result<()> {
                 let staged = change.staged_path(root, &journal, index)?;
                 if staged.try_exists()? {
                     fs::create_dir_all(path.parent().expect("validated control path"))?;
+                    #[cfg(windows)]
+                    crate::share::make_writable(&path)?;
                     if let Err(error) = fs::rename(&staged, &path) {
                         if change.staged.is_some() || error.kind() != io::ErrorKind::CrossesDevices {
                             return Err(error);
@@ -369,6 +374,8 @@ fn recover_control(root: &Path) -> io::Result<()> {
                 }
                 dirs.insert(parent);
             } else {
+                #[cfg(windows)]
+                crate::share::make_writable(&path)?;
                 match fs::remove_file(path) {
                     Ok(()) => {
                         dirs.insert(parent);
@@ -512,6 +519,29 @@ mod tests {
         let result = write_control(root, &[(&body, Some(b"new body")), (&index, Some(b"catalog"))]);
         assert!(result.is_err());
         assert_eq!(fs::read(body).unwrap(), b"old body");
+    }
+
+    #[test]
+    fn read_only_control_files_are_replaced_and_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let read_only = |path: &Path| {
+            let mut perms = fs::metadata(path).unwrap().permissions();
+            perms.set_readonly(true);
+            fs::set_permissions(path, perms).unwrap();
+        };
+        let ini = root.join("Control/CustomSettings.ini");
+        let gone = root.join("Control/Old.xml");
+        write_atomic(&ini, b"seeded").unwrap();
+        write_atomic(&gone, b"seeded").unwrap();
+        read_only(&ini);
+        read_only(&gone);
+        write_control(root, &[(&ini, Some(b"edited")), (&gone, None)]).unwrap();
+        assert_eq!(fs::read(&ini).unwrap(), b"edited");
+        assert!(!gone.exists());
+        read_only(&ini);
+        write_atomic(&ini, b"again").unwrap();
+        assert_eq!(fs::read(&ini).unwrap(), b"again");
     }
 
     #[test]

@@ -58,11 +58,6 @@ pub fn command_line(id: &str) -> String {
     )
 }
 
-/// Download the current source package and replace the cached index.
-pub fn refresh(share_root: &Path) -> Result<CatalogInfo, String> {
-    install(share_root, &download()?, SOURCE_URL)
-}
-
 pub(crate) fn download() -> Result<Vec<u8>, String> {
     let mut response = ureq::get(SOURCE_URL)
         .config()

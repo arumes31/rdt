@@ -255,26 +255,38 @@ fn us_date(date: &str) -> String {
 /// product `product` (one of the comma-separated `SystemId`s of a
 /// `ProductOSDriverPack`), joined with their `SoftPaq` for URL and SHA-256.
 pub fn hp_packs(catalog: &str, product: &str) -> Result<Vec<DriverPack>, quick_xml::Error> {
+    // No reader trimming: it would also cut the spaces around an `&amp;` inside a value.
     let mut reader = Reader::from_str(catalog.trim_start_matches('\u{feff}'));
-    reader.config_mut().trim_text(true);
     let wanted = product.trim();
 
     let mut softpaqs: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut products: Vec<HashMap<String, String>> = Vec::new();
     let mut fields: HashMap<String, String> = HashMap::new();
     let mut element = String::new();
+    // quick_xml splits `a&amp;b` into Text, GeneralRef and Text events.
+    let mut text = String::new();
     loop {
         match reader.read_event()? {
             Event::Start(el) => {
                 element = el.local_name().as_ref().to_string();
+                text.clear();
                 if element == "SoftPaq" || element == "ProductOSDriverPack" {
                     fields.clear();
                 }
             }
-            Event::Text(t) => {
-                fields.insert(element.clone(), t.as_ref().trim().to_string());
-            }
+            Event::Text(t) => text.push_str(&t),
+            Event::GeneralRef(r) => match r.resolve_char_ref()? {
+                Some(c) => text.push(c),
+                None => match quick_xml::escape::resolve_xml_entity(&r) {
+                    Some(decoded) => text.push_str(decoded),
+                    None => text.push_str(&format!("&{};", &*r)),
+                },
+            },
             Event::End(el) => {
+                if el.local_name().as_ref() == element {
+                    fields.insert(element.clone(), text.trim().to_string());
+                }
+                text.clear();
                 match el.local_name().as_ref() {
                     "SoftPaq" => {
                         let f = std::mem::take(&mut fields);
@@ -419,6 +431,8 @@ src=$(find /work/x -mindepth 1 -maxdepth 1 -type d | head -1)"
         "set -e; curl -fsSL -o /work/pack.exe {url}; \
 echo {sha}'  /work/pack.exe' | sha256sum -c -; \
 rm -rf /work/x; {unpack}; \
+[ -n \"$src\" ] || src=/work/x; \
+ls -A \"$src\" | grep -q . || {{ echo 'the driver pack extracted no files' >&2; exit 1; }}; \
 rm -rf /out/.new; mkdir /out/.new; cp -a \"$src\"/. /out/.new/; \
 find /out -mindepth 1 -maxdepth 1 ! -name .new -exec rm -rf {{}} +; \
 find /out/.new -mindepth 1 -maxdepth 1 -exec mv -t /out {{}} +; rmdir /out/.new; \
@@ -817,6 +831,12 @@ mod tests {
         assert_eq!(select_pack(&packs, "win10", "22H2").unwrap().url, "https://x/sp1.exe");
         assert_eq!(hp_packs(HP, "8861").unwrap().len(), 1);
         assert!(hp_packs(HP, "9999").unwrap().is_empty());
+        let amp = HP
+            .replace("https://x/sp1.exe", "https://x/a?b=1&amp;c=&#50;")
+            .replace("HP ProBook 445 G7", "HP ProBook &amp; Elite");
+        let packs = hp_packs(&amp, "8a8e").unwrap();
+        assert_eq!(select_pack(&packs, "win10", "22H2").unwrap().url, "https://x/a?b=1&c=2");
+        assert_eq!(packs[0].model, "HP ProBook & Elite");
     }
 
     #[test]
@@ -837,6 +857,14 @@ mod tests {
         assert!(script(Vendor::Dell, "https://x/a.CAB").contains("cabextract -q -d /work/x"));
         assert!(script(Vendor::Dell, "https://x/a.exe").contains("7z x"));
         assert!(script(Vendor::Hp, "https://x/sp1.exe").contains("7z x"));
+        // A flat Lenovo pack has no subfolder: copy /work/x, never the container root.
+        let lenovo = script(Vendor::Lenovo, "https://x/a.exe");
+        let guard = lenovo.find("[ -n \"$src\" ] || src=/work/x").unwrap();
+        assert!(guard < lenovo.find("cp -a").unwrap());
+        for v in [Vendor::Lenovo, Vendor::Dell, Vendor::Hp] {
+            let s = script(v, "https://x/a.exe");
+            assert!(s.find("ls -A \"$src\" | grep -q .").unwrap() < s.find("rm -rf /out/.new").unwrap());
+        }
         let dl = download(Path::new("w"), HP_CATALOG_URL, "HPClientDriverPackCatalog.cab");
         assert!(dl
             .args
