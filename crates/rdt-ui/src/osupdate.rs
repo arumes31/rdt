@@ -112,10 +112,11 @@ pub fn targets(share: &Path) -> (Vec<Target>, Vec<String>) {
     (targets, notes)
 }
 
-/// A DISM call with its scratch folder beside `mount`: without one DISM uses the running Windows' temp
-/// folder, which in WinPE is the small RAM disk (error 112 already at the mount).
+/// A DISM call with its scratch folder and log beside `mount`: by default both go to the running Windows,
+/// which in WinPE is a RAM disk of a few MB (error 112, and a cumulative update's log alone fills it).
 fn dism_call(dism: &Path, mount: &Path, mut args: Vec<String>) -> Invocation {
     args.push(format!("/ScratchDir:{}", mount.with_file_name("scratch").display()));
+    args.push(format!("/LogPath:{}", mount.with_file_name("dism.log").display()));
     Invocation {
         program: dism.to_path_buf(),
         args,
@@ -606,9 +607,10 @@ mod tests {
             "/ScratchDir:{}",
             Path::new("w/mount").with_file_name("scratch").display()
         );
+        let log = format!("/LogPath:{}", Path::new("w/mount").with_file_name("dism.log").display());
         assert!(
-            steps.iter().all(|s| s.args.last() == Some(&scratch)),
-            "every call has its scratch folder"
+            steps.iter().all(|s| s.args.ends_with(&[scratch.clone(), log.clone()])),
+            "every call has its scratch folder and log off the RAM disk"
         );
     }
 }
