@@ -61,6 +61,17 @@ impl Share {
         apps: &HashMap<String, String>,
         os: &HashMap<String, String>,
     ) -> TaskSequenceDto {
+        self.ts_read(entry, apps, os).0
+    }
+
+    /// The summary of a task sequence with its TS.xml text and, when the
+    /// guided builder can rewrite it, its builder request; TS.xml is read once.
+    fn ts_read(
+        &self,
+        entry: &Element,
+        apps: &HashMap<String, String>,
+        os: &HashMap<String, String>,
+    ) -> (TaskSequenceDto, Result<String>, Option<TaskSequenceRequest>) {
         let id = entry.child_text("ID");
         let mut dto = TaskSequenceDto {
             id: id.clone(),
@@ -83,21 +94,23 @@ impl Share {
         };
 
         let Ok(path) = self.ts_body_path(&id) else {
-            return dto;
+            return (dto, Ok(String::new()), None);
         };
         if !path.is_file() {
-            return dto;
+            return (dto, Ok(String::new()), None);
         }
         dto.exists = true;
-        let Ok(xml) = read_text(&path) else {
-            return dto;
+        let xml = match read_text(&path) {
+            Ok(xml) => xml,
+            Err(e) => return (dto, Err(e), None),
         };
         let Ok(ts) = rdt_core::ts::parse(&xml) else {
-            return dto;
+            return (dto, Ok(xml), None);
         };
         dto.parseable = true;
         dto.steps = ts::summarize(&ts, apps);
-        if let Some(request) = ts::analyze(&ts) {
+        let request = ts::analyze(&ts);
+        if let Some(request) = &request {
             // Preserve unknown attributes, comments and other raw XML customizations.
             dto.editable = xml.trim() == rdt_core::ts::write(&ts).trim();
             dto.os_guid = request.os_guid.clone();
@@ -108,7 +121,8 @@ impl Share {
             dto.online_updates = request.online_updates;
             dto.capture = request.capture;
         }
-        dto
+        let request = request.filter(|_| dto.editable);
+        (dto, Ok(xml), request)
     }
 
     pub fn task_sequences(&self) -> Result<Vec<TaskSequenceDto>> {
@@ -124,19 +138,12 @@ impl Share {
     pub fn task_sequence(&self, id: &str) -> Result<TaskSequenceDetail> {
         let doc = self.load_doc(TS_INDEX, "taskSequences")?;
         let entry = Self::find_ts(&doc, id).ok_or_else(|| Error::NotFound(format!("task sequence {id} not found")))?;
-        let canonical = entry.child_text("ID");
-        let summary = self.ts_summary(entry, &self.app_names(), &self.os_names());
-        let xml = if summary.exists {
-            read_text(&self.ts_body_path(&canonical)?)?
-        } else {
-            String::new()
-        };
-        let request = if summary.editable {
-            rdt_core::ts::parse(&xml).ok().and_then(|ts| ts::analyze(&ts))
-        } else {
-            None
-        };
-        Ok(TaskSequenceDetail { summary, xml, request })
+        let (summary, xml, request) = self.ts_read(entry, &self.app_names(), &self.os_names());
+        Ok(TaskSequenceDetail {
+            summary,
+            xml: xml?,
+            request,
+        })
     }
 
     pub fn create_task_sequence(&self, request: &TaskSequenceRequest) -> Result<TaskSequenceDetail> {
@@ -222,6 +229,8 @@ impl Share {
                 "task sequence XML must have a <sequence> root element".into(),
             ));
         }
+        // The list and the guided builder read TS.xml with this parser: refuse what it cannot read.
+        rdt_core::ts::parse(xml).map_err(|e| Error::Invalid(format!("task sequence XML: {e}")))?;
 
         if let Some(name) = parsed.attr("name").filter(|v| !v.trim().is_empty()) {
             entry.set_child_text("Name", name.trim());

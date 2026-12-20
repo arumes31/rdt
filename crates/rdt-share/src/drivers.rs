@@ -357,12 +357,24 @@ pub fn select_pack<'a>(packs: &'a [DriverPack], os: &str, release: &str) -> Opti
         .or_else(|| candidates.min_by_key(|p| release_key(&p.release)))
 }
 
+/// A model key (Lenovo machine type, Dell SKU, HP product) is four ASCII
+/// letters or digits; it becomes a folder that Docker empties as `/out`.
+pub fn valid_model_key(key: &str) -> bool {
+    key.len() == 4 && key.chars().all(|c| c.is_ascii_alphanumeric())
+}
+
 /// Where a model's drivers sit in the share, e.g. `DriverPacks\Lenovo\21CB`.
-pub fn pack_dir(share: &Path, make: &str, model_key: &str) -> PathBuf {
-    share
+pub fn pack_dir(share: &Path, make: &str, model_key: &str) -> io::Result<PathBuf> {
+    if !valid_model_key(model_key) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid {make} model key '{model_key}': expected four letters or digits"),
+        ));
+    }
+    Ok(share
         .join("DriverPacks")
         .join(make)
-        .join(model_key.to_ascii_uppercase())
+        .join(model_key.to_ascii_uppercase()))
 }
 
 /// A quoted shell word; URLs come from the vendor's catalog.
@@ -507,7 +519,7 @@ fn install(
     pack: DriverPack,
     runner: &dyn Runner,
 ) -> io::Result<Fetched> {
-    let dest = pack_dir(share, vendor.make(), key);
+    let dest = pack_dir(share, vendor.make(), key)?;
     fs::create_dir_all(&dest)?;
     for step in plan_pack_fetch(vendor, &work_dir.join("docker"), work_dir, &pack, &dest) {
         runner.run(&step)?;
@@ -555,6 +567,7 @@ pub enum SyncOutcome {
 /// Models to keep current: every `DriverPacks\<Make>\<Key>` folder plus the
 /// `<Make> <Key>` lines of `DriverPacks\Models.txt` (new models, also
 /// reported there by the engine when it meets a model without a pack).
+/// Keys are not checked here: [`sync`] reports an invalid one as failed.
 pub fn sync_models(share: &Path) -> Vec<(Vendor, String)> {
     let root = share.join("DriverPacks");
     let vendors = [Vendor::Lenovo, Vendor::Dell, Vendor::Hp];
@@ -624,7 +637,13 @@ pub fn sync(
             }
         };
         for key in keys {
-            let dir = pack_dir(share, vendor.make(), key);
+            let dir = match pack_dir(share, vendor.make(), key) {
+                Ok(dir) => dir,
+                Err(e) => {
+                    report.push((vendor, key.clone(), SyncOutcome::Failed(e.to_string())));
+                    continue;
+                }
+            };
             let outcome = match find_pack(vendor, &xml, key, os, release) {
                 Err(e) => SyncOutcome::Failed(e.to_string()),
                 Ok(pack) if recorded(&dir, "SHA256").as_deref() == Some(pack.sha256.as_str()) => SyncOutcome::Unchanged,
@@ -871,6 +890,43 @@ mod tests {
             .last()
             .unwrap()
             .contains("cabextract -q -d /work /work/HPClientDriverPackCatalog.cab"));
+    }
+
+    #[test]
+    fn rejects_model_keys_that_leave_the_vendor_folder() {
+        for key in ["..", "../..", "21/B", "21\\B", "21CB/..", "", "21CB1"] {
+            assert!(pack_dir(Path::new("s"), "Lenovo", key).is_err(), "{key}");
+        }
+        assert!(pack_dir(Path::new("s"), "Lenovo", "21cb")
+            .unwrap()
+            .ends_with("DriverPacks/Lenovo/21CB"));
+
+        // A hostile Models.txt line is reported and never reaches Docker.
+        let tmp = tempfile::tempdir().unwrap();
+        let share = tmp.path().join("share");
+        fs::create_dir_all(share.join("DriverPacks")).unwrap();
+        fs::write(
+            share.join("DriverPacks").join("Models.txt"),
+            "Lenovo ../..
+",
+        )
+        .unwrap();
+        let catalog = tmp.path().join("catalog.xml");
+        fs::write(&catalog, CATALOG).unwrap();
+        let runner = Recording(RefCell::new(Vec::new()));
+        let report = sync(
+            &share,
+            tmp.path(),
+            "win11",
+            "24H2",
+            &[(Vendor::Lenovo, catalog)],
+            &runner,
+        );
+        assert!(
+            matches!(report.as_slice(), [(Vendor::Lenovo, key, SyncOutcome::Failed(_))] if key == "../.."),
+            "{report:?}"
+        );
+        assert!(runner.0.into_inner().is_empty());
     }
 
     #[test]

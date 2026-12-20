@@ -106,7 +106,11 @@ impl CondItem {
 
 impl VarExpr {
     fn evaluate(&self, env: &HashMap<String, String>) -> bool {
-        let actual = env.get(&self.variable).map(String::as_str).unwrap_or("");
+        // Task-sequence variables are case-insensitive, as in the engine's VariableStore.
+        let actual = env
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(&self.variable))
+            .map_or("", |(_, value)| value.as_str());
         match self.operator.to_ascii_lowercase().as_str() {
             "equals" => actual.eq_ignore_ascii_case(&self.value),
             "notequals" => !actual.eq_ignore_ascii_case(&self.value),
@@ -155,6 +159,10 @@ mod tests {
         };
         assert!(e.evaluate(&env(&[("PHASE", "validation")])));
         assert!(!e.evaluate(&env(&[("PHASE", "INSTALL")])));
+        assert!(
+            e.evaluate(&env(&[("Phase", "validation")])),
+            "variable names ignore case"
+        );
         assert!(!e.evaluate(&env(&[]))); // missing variable != value
     }
 
