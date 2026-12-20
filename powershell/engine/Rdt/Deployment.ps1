@@ -667,7 +667,8 @@ function Find-RdtMediaRoot {
     }
     foreach ($root in $Roots) {
         $deploy = Join-Path $root 'Deploy'
-        if (Test-Path -LiteralPath (Join-Path $deploy 'Scripts\Media.tag') -PathType Leaf) { return $deploy }
+        # Ignore: a locked or not-ready drive must not stop the search.
+        if (Test-Path -LiteralPath (Join-Path $deploy 'Scripts\Media.tag') -PathType Leaf -ErrorAction Ignore) { return $deploy }
     }
     return ''
 }
@@ -866,8 +867,17 @@ function Resume-RdtDeployment {
     # The state carries the start's log folder (X:\MININT\... after WinPE): this phase writes, and later cleans up, here.
     $overrides['LOGPATH'] = Split-Path -Parent $LogPath
     Write-RdtLog -Message "resuming task sequence '$($state.TaskSequence)' in phase $resolvedPhase" -Path $LogPath
-    $result = Invoke-RdtTaskSequence -Path $state.TaskSequence -Variables @{} -LogPath $LogPath `
-        -StatePath $StatePath -Phase $resolvedPhase -Overrides $overrides -Simulate:$Simulate -SimulateReboots:$Simulate -ResumeState $state
+    # Only the running Windows' own deployment, like Complete-RdtPhase's task handling.
+    $resumeTask = $resolvedPhase -eq 'FullOS' -and -not $Simulate -and $targetRoot.TrimEnd('\') -ieq $env:SystemDrive
+    if ($resumeTask) { Register-RdtResumeTask -TargetRoot $targetRoot -StatePath $stateFull -DeployRoot $deployRoot -LogPath $LogPath }
+    try {
+        $result = Invoke-RdtTaskSequence -Path $state.TaskSequence -Variables @{} -LogPath $LogPath `
+            -StatePath $StatePath -Phase $resolvedPhase -Overrides $overrides -Simulate:$Simulate -SimulateReboots:$Simulate -ResumeState $state
+    } catch {
+        # Stopped: no later start continues it. Before a requested restart the task stays: that restart resumes.
+        if ($resumeTask -and -not (Test-RdtRestartPending)) { & schtasks.exe /Delete /TN 'RDT\Resume' /F *> $null }
+        throw
+    }
     $handoff = Complete-RdtPhase -Result $result -Phase $resolvedPhase -TaskSequence $state.TaskSequence `
         -DeployRoot $deployRoot -TargetRoot $targetRoot -LogPath $LogPath -Simulate:$Simulate
     $result | Add-Member -NotePropertyName Handoff -NotePropertyValue $handoff -Force

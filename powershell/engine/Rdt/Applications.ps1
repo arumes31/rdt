@@ -349,8 +349,9 @@ function Install-RdtApplication {
     }
     if ($sourceDir) {
         $fullSource = Join-Path $shareRoot $sourceDir
-        if ($cmdLine.StartsWith('.\')) {
-            $cmdLine = Join-Path $fullSource $cmdLine.Substring(2)
+        # Quoted: cmd.exe /c splits an unquoted program path at the first space of the share path.
+        if ($cmdLine -match '^\.\\(\S+)(.*)$') {
+            $cmdLine = "`"$(Join-Path $fullSource $Matches[1])`"$($Matches[2])"
         }
     }
     # Like <Source>, a .\ working directory is share-relative (.\Applications\<name>), not source-relative.

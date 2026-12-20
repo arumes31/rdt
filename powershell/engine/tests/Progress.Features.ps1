@@ -49,6 +49,9 @@ try {
     foreach ($line in 'mkdir -path C:\Temp', 'msiexec /passive /qn', 'Install-Thing -PassThru') {
         Assert-Equal $line (& $progressModule { param($m) Hide-RdtSecrets $m } $line) "secrets: '$line' is left as it is"
     }
+    # Registered shortest first: the HashSet's order must not leave the tail of the longer secret visible.
+    $nested = & $progressModule { Add-RdtSecret 'Kx9q'; Add-RdtSecret 'Kx9qZ7mw'; Hide-RdtSecrets 'join with Kx9qZ7mw' }
+    Assert-Equal 'join with ********' $nested 'secrets: a secret containing a shorter one is masked whole'
 
     # The screen's paint handlers, run on a bitmap: the script without its window.
     $screen = (Get-Content -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'Show-RdtProgress.ps1') -Raw).Replace('$PSScriptRoot', "'$(Split-Path -Parent $PSScriptRoot)'")

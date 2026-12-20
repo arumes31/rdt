@@ -672,8 +672,11 @@ function Invoke-RdtStep {
     }
 
     if ($ok -and $exitCode -eq 3010) {
+        # Done before the reboot request, whose state save then also keeps what the progress write changed.
         [void]$Context.Completed.Add($Key)
+        Write-RdtProgress -Context $Context -Key $Key -Status $(if ($Context.StepSkipped) { 'skipped' } else { 'done' })
         Request-RdtPhaseReboot -Context $Context -StepName $name
+        return
     }
 
     if (-not $ok) {

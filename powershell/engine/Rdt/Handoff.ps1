@@ -30,7 +30,7 @@ function Find-RdtHandoffState {
     }
     foreach ($root in $Roots) {
         $file = (Get-RdtHandoffPaths -TargetRoot $root).StateFile
-        if (Test-Path -LiteralPath $file -PathType Leaf) { return $file }
+        if (Test-Path -LiteralPath $file -PathType Leaf -ErrorAction Ignore) { return $file }
     }
     return ''
 }
@@ -160,7 +160,7 @@ rem With an enabled autologon in the answer file, run after logon (LTIBootstrap.
 rem: as SYSTEM before logon the progress screen cannot be seen. A disabled or missing
 rem autologon runs here, or the deployment would wait for a sign-in that never comes.
 if /i "%~1"=="logon" goto run
-"%RDT_PWSH%" -NoLogo -NoProfile -Command "try { `$u = [xml](Get-Content -Raw `$env:WINDIR\Panther\Unattend.xml); if (@(`$u.GetElementsByTagName('AutoLogon') | Where-Object { `$_.Enabled -eq 'true' }).Count) { exit 0 } } catch { }; exit 1"
+"%RDT_PWSH%" -NoLogo -NoProfile -Command "try { `$u = [xml](Get-Content -Raw `$env:WINDIR\Panther\Unattend.xml -ErrorAction Stop); if (@(`$u.GetElementsByTagName('AutoLogon') | Where-Object { `$_.Enabled -eq 'true' }).Count) { exit 0 } } catch { }; exit 1"
 if not errorlevel 1 exit /b 0
 :run
 "%RDT_PWSH%" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%RDT_ENGINE%\Start-Rdt.ps1" -Share "%RDT_SHARE%" -StatePath "%RDT_STATE%" -Phase "$Phase"
@@ -229,6 +229,27 @@ function New-RdtResumeTaskXml {
   </Actions>
 </Task>
 "@
+}
+
+function Register-RdtResumeTask {
+    <#
+        RDT\Resume for the full OS phase running now, so a restart nobody planned (power loss, a crash)
+        continues the deployment at the step it interrupted (not yet in the completed list). The XML is
+        written here with this boot's paths, never WinPE's %SystemDrive% copy. Complete-RdtPhase removes
+        the task when the deployment finishes or fails. Best effort: without it the deployment still runs.
+    #>
+    param([Parameter(Mandatory)][string]$TargetRoot, [Parameter(Mandatory)][string]$StatePath, [string]$DeployRoot, [string]$LogPath)
+
+    $paths = Get-RdtHandoffPaths -TargetRoot $TargetRoot
+    try {
+        $xml = New-RdtResumeTaskXml -EngineRoot "$($paths.TargetRoot)\RDT\Engine" -ShareRoot $DeployRoot `
+            -StateFile $StatePath -Phase FullOS -Launcher (Get-Process -Id $PID).Path
+        Set-Content -LiteralPath $paths.ResumeTaskFile -Value $xml -Encoding unicode -ErrorAction Stop
+        & schtasks.exe /Create /XML $paths.ResumeTaskFile /TN 'RDT\Resume' /F *> $null
+        if ($LASTEXITCODE -ne 0) { throw "schtasks exit $LASTEXITCODE" }
+    } catch {
+        Write-RdtLog -Message "resume task not registered, a restart will not continue the deployment: $($_.Exception.Message)" -Level WARN -Path $LogPath
+    }
 }
 
 function Add-RdtUnattendResume {

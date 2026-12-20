@@ -186,19 +186,22 @@ function Get-RdtPartitionPlan {
     $remaining = $DiskSizeMB - $(if ($corrected) { 2 } else { 0 })
     $bootLetter = ''
     $windowsLetter = ''
+    $restTaken = $false
 
     for ($i = 0; $i -lt $count; $i++) {
         $prefix = "OSDPartitions$i"
         $type = Get-RdtVariable $Variables "${prefix}Type" 'Primary'
         $size = Get-RdtVariable $Variables "${prefix}Size" '100'
         $units = Get-RdtVariable $Variables "${prefix}SizeUnits" '%'
+        if ($restTaken) { throw "Partition $i does not fit the disk: an earlier partition takes the rest of it." }
         $sizeMB = ConvertTo-RdtPartitionSizeMB -Size $size -Units $units -RemainingMB $remaining
         # A size that does not fit becomes a remainder partition, which leaves no space for the partitions after it.
         if ($null -eq $sizeMB -and $i -lt $count - 1 -and
             ($units -notin @('%', 'PERCENT') -or [double]::Parse($size, [cultureinfo]::InvariantCulture) -ne 100)) {
             throw "Partition $i does not fit the disk."
         }
-        if ($null -ne $sizeMB) { $remaining -= $sizeMB }
+        # The logical partitions after an extended remainder partition live inside it.
+        if ($null -ne $sizeMB) { $remaining -= $sizeMB } elseif ($type -ine 'Extended') { $restTaken = $true }
 
         $translated = switch ($type.ToUpperInvariant()) {
             'RECOVERY' { 'PRIMARY' }
