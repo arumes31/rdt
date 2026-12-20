@@ -129,6 +129,16 @@ function ConvertTo-RdtProgressView {
     }
 }
 
+function Test-RdtProgressClose {
+    <# Whether the screen closes: the file says so, the deployment ended (not failed), or its cleanup removed the file. #>
+    param($Data, [bool]$EngineGone, [bool]$FileGone)
+    if ($FileGone) {
+        # The finish page opens next: it must not open behind this topmost window.
+        return $EngineGone -or ($Data -and [bool]@($Data.Steps | Where-Object { $_ -and $_.Key -eq 'cleanup' -and $_.Status -eq 'running' }).Count)
+    }
+    [bool]($Data -and ($Data.Close -or ($EngineGone -and $Data.State -ne 'failed')))
+}
+
 function Get-RdtProgressLogTail {
     <# The newest INFO or WARN message of the engine log for the live box, '' when there is none. Reads only the last 4 KB. #>
     param([string]$Path)
@@ -370,7 +380,7 @@ $timer.Add_Tick({
         }
         try {
             $engineGone = $EnginePid -and -not (Get-Process -Id $EnginePid -ErrorAction SilentlyContinue)
-            if (-not (Test-Path -LiteralPath $ProgressPath)) { if ($engineGone) { $form.Close() }; return }
+            if (-not (Test-Path -LiteralPath $ProgressPath)) { if (Test-RdtProgressClose -Data $script:data -EngineGone $engineGone -FileGone $true) { $form.Close() }; return }
             $stamp = (Get-Item -LiteralPath $ProgressPath).LastWriteTimeUtc
             $data = $null
             if ($stamp -ne $script:stamp) {
@@ -384,7 +394,7 @@ $timer.Add_Tick({
             $d = $script:data
             if ($script:ticks % 20 -eq 1) { $script:network = @(Format-RdtNetworkStatus -Status @(Get-RdtNetworkStatus)); $left.Invalidate() }
             if ($d -and $script:ticks % 2 -eq 0) { $script:live = Get-RdtProgressLogTail -Path ([string]$d.PSObject.Properties['LogPath']?.Value) }
-            if ($d -and ($d.Close -or ($engineGone -and $d.State -ne 'failed'))) { $form.Close(); return }
+            if (Test-RdtProgressClose -Data $d -EngineGone $engineGone -FileGone $false) { $form.Close(); return }
             if (-not $d) { return }
             # Every tick, not only on a new write: the time left counts down, or grows when a step runs long.
             $since = $script:dataClock.Elapsed.TotalSeconds

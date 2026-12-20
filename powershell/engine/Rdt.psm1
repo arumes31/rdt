@@ -81,5 +81,6 @@ Export-ModuleMember -Function @(
     'Get-RdtHandoff',
     'Start-RdtPhaseHandoff',
     'Resume-RdtDeployment',
-    'Complete-RdtDeployment'
+    'Complete-RdtDeployment',
+    'Complete-RdtFinish'
 )

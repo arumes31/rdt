@@ -889,7 +889,9 @@ function Invoke-RdtTaskSequence {
     }
 
     if ($context.ExitCode -eq 0) {
-        Write-RdtProgress -Context $context -State $(if ($context.RebootRequired) { 'rebooting' } else { 'succeeded' })
+        # A finish that cleans up (Start-Rdt sets RDT_CLEANUP) ends on that step: "complete" must not show before it.
+        if (-not $context.RebootRequired -and $env:RDT_CLEANUP -eq '1') { Add-RdtCleanupStep -Context $context }
+        else { Write-RdtProgress -Context $context -State $(if ($context.RebootRequired) { 'rebooting' } else { 'succeeded' }) }
     }
     if ($context.ExitCode -ne 0) {
         Send-RdtMonitorEvent -Context $context -MessageId 41014 -Severity 3 -Message "Deployment failed, exit $($context.ExitCode)"
@@ -897,7 +899,7 @@ function Invoke-RdtTaskSequence {
     } elseif (-not $context.RebootRequired) {
         $context.StepNumber = $context.TotalSteps
         Send-RdtMonitorEvent -Context $context -MessageId 41015 -Message 'Deployment completed successfully'
-        Send-RdtFinishSummary -Context $context -Succeeded
+        # The summary waits for the cleanup (Complete-RdtFinish): it reports a PC the deployment has left.
     }
 
     [pscustomobject]@{
@@ -908,6 +910,7 @@ function Invoke-RdtTaskSequence {
         Reboots        = @($context.Reboots)
         Completed      = @($completed)
         Variables      = $vars
+        FinishContext  = $context
     }
 }
 

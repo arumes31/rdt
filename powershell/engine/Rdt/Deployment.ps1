@@ -564,6 +564,7 @@ function Start-RdtDeployment {
         Variables        = $result.Variables
         Completed        = $result.Completed
         Handoff          = $handoff
+        FinishContext    = $result.PSObject.Properties['FinishContext']?.Value
     }
 }
 
@@ -766,7 +767,7 @@ function Complete-RdtDeployment {
         The logs are removed with the rest; KeepDeploymentLogs=YES keeps them
         in %WINDIR%\Temp\DeploymentLogs. Returns the kept log path, or ''.
     #>
-    param([Parameter(Mandatory)][string]$LogPath, $Variables = @{}, [string]$TargetRoot = $env:SystemDrive)
+    param([Parameter(Mandatory)][string]$LogPath, $Variables = @{}, [string]$TargetRoot = $env:SystemDrive, [switch]$Deferred)
     if ($TargetRoot.TrimEnd('\') -eq $env:SystemDrive.TrimEnd('\')) {
         Remove-RdtTemporaryAccounts -Variables $Variables -LogPath $LogPath
     }
@@ -792,10 +793,17 @@ function Complete-RdtDeployment {
     if ((Test-Path -LiteralPath $unattend) -and (Select-String -LiteralPath $unattend -Pattern '<(\w+:)?CommandLine>[^<]*LTIBootstrap' -Quiet)) {
         Set-Content -LiteralPath $bootstrap -Encoding ascii -Value 'CreateObject("Scripting.FileSystemObject").DeleteFile WScript.ScriptFullName' -ErrorAction SilentlyContinue
     } else { Remove-Item -LiteralPath $bootstrap -Force -ErrorAction SilentlyContinue }
+    # -Deferred: the caller sends the finish summary first, then calls Start-RdtFinalCleanup.
+    if (-not $Deferred) { Start-RdtFinalCleanup -Variables $Variables -TargetRoot $TargetRoot }
+    if ($keep) { Join-Path $kept (Split-Path -Leaf $LogPath) } else { '' }
+}
+
+function Start-RdtFinalCleanup {
+    <# The end of the cleanup: the task that removes the RDT folder, scripts and tasks, then FinishAction. #>
+    param($Variables = @{}, [string]$TargetRoot = $env:SystemDrive)
     $finish = Get-RdtFinishCommand -FinishAction ([string](Get-RdtVariable $Variables 'FinishAction'))
     Register-RdtCleanup -TargetRoot $TargetRoot -DeploymentId (Get-RdtVariable $Variables 'LTIGUID')
     if ($finish) { & shutdown.exe @finish }
-    if ($keep) { Join-Path $kept (Split-Path -Leaf $LogPath) } else { '' }
 }
 
 function Resume-RdtDeployment {

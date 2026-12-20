@@ -109,6 +109,41 @@ try {
     $run = Invoke-RdtTaskSequence -Path $sequence -LogPath (Join-Path $finishDir 'ts.log') -Simulate
     Assert-True ($run.Variables['RdtStarted'] -match '^\d{4}-\d\d-\d\d \d\d:\d\d:\d\dZ$') 'a deployment records its start time'
     Assert-True ($run.Variables['RdtStepSeconds'] -match '^1=\d+$') 'a deployment records each step''s duration'
+    Assert-True ($run.FinishContext -is [hashtable] -and $run.FinishContext.ProgressSteps.Count -eq 1) 'a finished sequence hands its context to the finish, which sends the summary'
+
+    # The cleanup shows as the last step before the summary; after it nothing is written to the PC.
+    $finishLog = Join-Path $finishDir 'finish\RDT.log'
+    Write-TestFile $finishLog '2026-12-20 09:00:00 [INFO] last step done'
+    $finishProgress = Join-Path $finishDir 'finish\RDTProgress.json'
+    $savedProgress = $env:RDT_PROGRESS; $env:RDT_PROGRESS = $finishProgress
+    try {
+        # A sequence whose finish cleans up ends on that running step, not on "complete".
+        $env:RDT_CLEANUP = '1'
+        $null = Invoke-RdtTaskSequence -Path $sequence -LogPath (Join-Path $finishDir 'ts-clean.log') -Simulate
+        $screen = Get-Content -LiteralPath $finishProgress -Raw | ConvertFrom-Json
+        Assert-Equal 'running|cleanup|running|Clean up' ("$($screen.State)|$($screen.Steps[-1].Key)|$($screen.Steps[-1].Status)|$($screen.Steps[-1].Name)") 'the cleanup shows as the running last step before the deployment shows as complete'
+        Remove-Item Env:RDT_CLEANUP
+        $order = & $finishModule {
+            param($ts, $log, $progress)
+            $calls = [System.Collections.Generic.List[string]]::new()
+            function Start-RdtFinalCleanup { param($Variables) $calls.Add('final') }
+            function Complete-RdtDeployment { param($LogPath, $Variables, [switch]$Deferred)
+                if (-not $Deferred) { throw 'the summary must go before FinishAction' }
+                $file = Get-Content -LiteralPath $progress -Raw | ConvertFrom-Json
+                $calls.Add("cleanup:$($file.State):$(@($file.Steps | Where-Object Key -EQ 'cleanup').Status)")
+                Remove-Item -LiteralPath (Split-Path -Parent $LogPath) -Recurse -Force; '' }
+            function Send-RdtFinishSummary { param($Context, [switch]$Succeeded, $LogText)
+                $calls.Add("summary:${Succeeded}:$($LogText.Contains('last step done')):[$($Context.LogPath)]:$($Context.ProgressSteps[-1].Status)") }
+            $context = @{ Completed = [Collections.Generic.HashSet[string]]::new(); Variables = @{}; TaskSequence = $ts; LogPath = $log; Phase = 'FullOS' }
+            Write-RdtProgress -Context $context -Key '1' -Status done
+            Add-RdtCleanupStep -Context $context
+            $result = [pscustomobject]@{ LogPath = $log; Variables = @{}; FinishContext = $context }
+            $null = Complete-RdtFinish -Result $result -CleanUp
+            $calls -join ' | '
+        } $sequence $finishLog $finishProgress
+    } finally { $env:RDT_PROGRESS = $savedProgress }
+    Assert-Equal 'cleanup:running:running | summary:True:True:[]:done | final' $order 'the cleanup runs as the last step, then the summary with the log read before it, then FinishAction'
+    Assert-True (-not (Test-Path -LiteralPath (Split-Path -Parent $finishLog))) 'nothing is written to the PC after the cleanup'
 
     # Without a path or RDT_PROGRESS no progress file is written, but the summary still sees finished steps.
     $savedProgress = $env:RDT_PROGRESS; $env:RDT_PROGRESS = $null
