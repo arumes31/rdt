@@ -218,6 +218,9 @@ deployment ends, successful or failed, by sending its summary and log to the ser
 computer, task sequence, operating system, customer profile, start and end, deployment time, every step with its
 status and duration, the applications (installed or failed), the warning and error counts and the network. The log
 is the whole deployment's (WinPE's part included), at most its last 2 MB.
+A successful deployment in Windows sends it after the cleanup: the progress screen shows `Clean up` as the last step
+and steps aside once the cleanup is done, then the finish page opens. The log is read before the cleanup, and nothing
+is written to the PC after it (only a log kept with `KeepDeploymentLogs=YES`).
 On a signed-in Windows desktop the engine then opens the server's finish page in a small InPrivate Edge window
 (`msedge --app --inprivate`), so its keyed address stays out of Edge's history. Without Edge the default browser
 opens it, and that browser's history keeps the address (the link stops working when the summary expires). The page comes

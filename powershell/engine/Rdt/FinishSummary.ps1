@@ -153,7 +153,7 @@ function Send-RdtFinishSummary {
         (no EventToken) has no finish screen. A success whose FinishAction restarts or shuts down the
         PC (within 30 seconds) opens no page; the summary is still on the server's Monitoring page.
     #>
-    param([Parameter(Mandatory)][hashtable]$Context, [switch]$Succeeded, [string]$Message)
+    param([Parameter(Mandatory)][hashtable]$Context, [switch]$Succeeded, [string]$Message, [string]$LogText)
     if ($Context.Simulate) { return }
     $v = $Context.Variables
     $token = Get-RdtVariable $v 'EventToken'
@@ -161,7 +161,8 @@ function Send-RdtFinishSummary {
     try {
         $service = Get-RdtEventService -Variables $v -LogPath $Context.LogPath
         if (-not $service) { return }
-        $log = if ($Context.LogPath -and (Test-Path -LiteralPath $Context.LogPath)) { [string](Get-Content -LiteralPath $Context.LogPath -Raw) } else { '' }
+        $log = if ($PSBoundParameters.ContainsKey('LogText')) { $LogText }
+            elseif ($Context.LogPath -and (Test-Path -LiteralPath $Context.LogPath)) { [string](Get-Content -LiteralPath $Context.LogPath -Raw) } else { '' }
         $root = Get-RdtVariable $v 'DEPLOYROOT'
         $os = if ($root) { Get-RdtCatalogName -Path (Join-Path $root 'Control\OperatingSystems.xml') -Guid (Get-RdtVariable $v 'OSGUID') }
         if (-not $os -and (Get-RdtCurrentPhase) -eq 'FullOS') { $os = [string](Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).Caption }
@@ -185,6 +186,37 @@ function Send-RdtFinishSummary {
     } catch {
         Write-RdtLog -Message "finish summary: $($_.Exception.Message)" -Level WARN -Path $Context.LogPath
     }
+}
+
+function Complete-RdtFinish {
+    <#
+        The end of a successful deployment: with -CleanUp the cleanup (Complete-RdtDeployment) shows on the
+        progress screen as the last step, then the summary goes to the server and its page opens.
+        Nothing is written to the PC after the cleanup: the log is read before it, and only a kept log
+        (KeepDeploymentLogs) is written to after. Returns the kept log path, or ''.
+    #>
+    param([Parameter(Mandatory)]$Result, [switch]$CleanUp)
+    $context = $Result.PSObject.Properties['FinishContext']?.Value
+    $logPath = [string]$Result.PSObject.Properties['LogPath']?.Value
+    $log = if ($logPath -and (Test-Path -LiteralPath $logPath)) { [string](Get-Content -LiteralPath $logPath -Raw) } else { '' }
+    $kept = ''
+    if ($CleanUp) {
+        $step = $null
+        if ($context -and $context.ContainsKey('ProgressSteps')) {
+            $step = [ordered]@{ Key = 'cleanup'; Name = 'Clean up'; Group = ''; Kind = 'cleanup'; Status = 'pending' }
+            $context.ProgressSteps.Add($step)
+            Write-RdtProgress -Context $context -Key 'cleanup' -Status running -State succeeded
+        }
+        $kept = Complete-RdtDeployment -LogPath $logPath -Variables $Result.Variables
+        if ($step) {
+            # The progress file went with the cleanup: the step is done for the summary only.
+            $step.Status = 'done'
+            Update-RdtFinishRecord -Context $context -Key 'cleanup' -Status done
+        }
+        if ($context) { $context.LogPath = $kept }
+    }
+    if ($context) { Send-RdtFinishSummary -Context $context -Succeeded -LogText $log }
+    $kept
 }
 
 function Copy-RdtPhaseLog {

@@ -564,6 +564,7 @@ function Start-RdtDeployment {
         Variables        = $result.Variables
         Completed        = $result.Completed
         Handoff          = $handoff
+        FinishContext    = $result.PSObject.Properties['FinishContext']?.Value
     }
 }
 

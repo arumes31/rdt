@@ -137,9 +137,9 @@ try {
     elseif ($StatePath -and -not $Simulate -and (Get-RdtCurrentPhase) -eq 'FullOS' -and
         [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($StatePath)).TrimEnd('\') -eq $env:SystemDrive) {
         Stop-RdtProgressTask
-        $keptLog = Complete-RdtDeployment -LogPath $result.LogPath -Variables $result.Variables
+        $keptLog = Complete-RdtFinish -Result $result -CleanUp
         Write-Host $(if ($keptLog) { "RDT: deployment complete, logs in $keptLog" } else { 'RDT: deployment complete, cleaning up' })
-    }
+    } else { $null = Complete-RdtFinish -Result $result }
     exit ([int]$result.ExitCode)
 } catch {
     # The topmost progress screen steps back once it shows a failed state.

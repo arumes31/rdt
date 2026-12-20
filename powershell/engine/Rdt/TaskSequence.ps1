@@ -897,7 +897,7 @@ function Invoke-RdtTaskSequence {
     } elseif (-not $context.RebootRequired) {
         $context.StepNumber = $context.TotalSteps
         Send-RdtMonitorEvent -Context $context -MessageId 41015 -Message 'Deployment completed successfully'
-        Send-RdtFinishSummary -Context $context -Succeeded
+        # The summary waits for the cleanup (Complete-RdtFinish): it reports a PC the deployment has left.
     }
 
     [pscustomobject]@{
@@ -908,6 +908,7 @@ function Invoke-RdtTaskSequence {
         Reboots        = @($context.Reboots)
         Completed      = @($completed)
         Variables      = $vars
+        FinishContext  = $context
     }
 }
 

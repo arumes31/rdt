@@ -29,6 +29,15 @@ try {
     $hiddenLast = $last.Data | ConvertTo-Json -Depth 6 | ConvertFrom-Json; $hiddenLast.Steps[2].Status = 'skipped'; $hiddenLast.Current = 2
     Assert-Equal 'Step 1 of 1' (ConvertTo-RdtProgressView -Data $hiddenLast).Counter 'progress: a hidden last step points at the last visible one'
 
+    # The screen closes when told, when the deployment ended (not failed), and once the cleanup removed its file.
+    $cleaning = [pscustomobject]@{ State = 'succeeded'; Close = $false; Steps = @([pscustomobject]@{ Key = 'cleanup'; Status = 'running' }) }
+    $working = [pscustomobject]@{ State = 'running'; Close = $false; Steps = @([pscustomobject]@{ Key = '1'; Status = 'running' }) }
+    $failedRun = [pscustomobject]@{ State = 'failed'; Close = $false; Steps = @() }
+    Assert-True (Test-RdtProgressClose -Data $cleaning -EngineGone $false -FileGone $true) 'progress: the screen steps aside once the cleanup removed its file, before the finish page opens'
+    Assert-True (-not (Test-RdtProgressClose -Data $working -EngineGone $false -FileGone $true)) 'progress: a missing file during the deployment keeps the screen'
+    Assert-True (-not (Test-RdtProgressClose -Data $failedRun -EngineGone $true -FileGone $false)) 'progress: a failed deployment keeps its screen'
+    Assert-True (Test-RdtProgressClose -Data $working -EngineGone $true -FileGone $false) 'progress: the screen closes when the engine ends without a failure'
+
     # The newest log line on screen never shows a password typed as a command-line switch.
     $log = Join-Path $progressTemp 'secrets.log'
     foreach ($line in 'run setup.exe -p s3cret /quiet', 'run tool -pw s3cret', 'run tool --password s3cret', 'run tool /password:s3cret', 'run tool /p:s3cret') {
