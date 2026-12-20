@@ -210,6 +210,10 @@ The Monitoring page refreshes every three seconds and shows, for each PC, the ru
 the event log. Set `EventService` to the reporting service URL in `CustomSettings.ini`.
 Use [authenticated reporting](04-WEB-UI.md#monitoring-and-catalog-refresh) for production.
 The monitor distinguishes planned restarts, stale connections, and unverified legacy reports.
+WinPE reads the hardware clock as Pacific time, so its clock can be hours off and the server's certificate would
+look expired or not yet valid. With an HTTPS `EventService`, WinPE first sets the time zone the new Windows gets
+(`TimeZoneName`) and takes the time from the server's `Date` header when it is more than two minutes off. That one
+request accepts a certificate whose dates fail but nothing else: the name and the chain to a trusted root still count.
 
 ### Finish screen
 
@@ -353,7 +357,9 @@ A customer profile is an application that only lists other applications. Create 
 the web UI ("New customer profile") or by posting `dependencies` to `/api/applications`.
 
 The Windows Update step repeats until no update is left. It stops with a warning after 8 rounds, or when the
-updates that are left cannot be installed, so one bad update neither keeps a PC restarting nor fails the deployment. The task sequence needs the "Install updates from Windows Update"
+updates that are left cannot be installed, so one bad update neither keeps a PC restarting nor fails the deployment.
+It asks only for software updates: drivers come from the driver packs and the vendor update step, and Windows Update
+offering older or generic drivers on top only costs time. The task sequence needs the "Install updates from Windows Update"
 option, which is on by default for new sequences.
 
 ### What stays on the PC
