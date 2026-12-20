@@ -722,6 +722,9 @@ GoodKey=1
     $capture = Get-RdtCaptureImagePlan -Variables $captureVars
     $captureArgs = $capture.Commands[0].Arguments -join ' '
     Assert-Equal (Join-Path $temp 'LAB-PC.wim') $capture.ImageFile 'BackupFile resolves against BackupShare'
+    $captureVars['BackupDir'] = 'Captures'
+    Assert-Equal (Join-Path $temp 'Captures\LAB-PC.wim') (Get-RdtCaptureImagePlan -Variables $captureVars).ImageFile 'the wizard''s BackupDir is the folder on BackupShare'
+    $captureVars.Remove('BackupDir')
     Assert-Contains $captureArgs '/Capture-Image' 'capture uses DISM /Capture-Image'
     Assert-Contains $captureArgs '/CaptureDir:C:\' 'capture reads OSDisk'
     Assert-Contains $captureArgs '/Compress:max' 'capture compresses like ZTIBackup'
@@ -1891,6 +1894,10 @@ exit $Code
     Assert-True (-not ($stage.Commands.Program -contains 'bcdedit.exe')) '/PE /STAGE leaves BCD alone'
     $bcdOnly = & $mod { Get-RdtBootPEPlan -Variables @{ DEPLOYROOT = 'D:\DS' } -BootDrive 'C:' -BcdOnly -HasRamdiskOptions $true }
     Assert-True (-not ($bcdOnly.Commands.Program -contains 'robocopy.exe') -and -not (($bcdOnly.Commands.Arguments) -contains '{ramdiskoptions}')) '/PE /BCD only edits BCD, reuses ramdisk options'
+    $uefiBcd = & $mod { Get-RdtBootPEPlan -Variables @{ DEPLOYROOT = 'D:\DS'; IsUEFI = 'TRUE' } -BootDrive 'C:' -BcdOnly -BootDirExists $false }
+    $uefiBcdLines = @($uefiBcd.Commands | Select-Object -First 2 | ForEach-Object { "$($_.Program) $($_.Arguments -join ' ')" })
+    Assert-Equal 'cmd.exe /c if not exist C:\boot mkdir C:\boot|bcdedit.exe /export C:\boot\bcd.save' ($uefiBcdLines -join '|') '/PE /BCD on a UEFI full OS creates \boot before the BCD backup'
+    Assert-True (-not (($bcdOnly.Commands.Arguments) -contains 'mkdir')) '/PE /BCD with an existing \boot only backs up'
 
     $sp = & $mod { Get-RdtSysprepPlan -Variables @{ OSDAnswerFilePath = 'C:\MININT\Unattend.xml' } -DomainRole 1 }
     Assert-Equal 7002 $sp.Code 'sysprep refuses a domain member'

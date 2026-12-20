@@ -116,6 +116,39 @@ exit 42
         }
     } finally { Remove-Job -Job $job -Force }
 
+    # A stalled installer (a prompt nobody answers) is ended with the processes it started.
+    $stalledInstaller = Join-Path $runtimeTemp 'install-stalls.ps1'
+    $grandchildFile = Join-Path $runtimeTemp 'grandchild.pid'
+    Write-TestFile $stalledInstaller @"
+`$child = Start-Process -FilePath '$((Get-Process -Id $PID).Path)' -ArgumentList '-NoProfile', '-Command', 'Start-Sleep 120' -NoNewWindow -PassThru
+Set-Content -LiteralPath '$grandchildFile' -Value `$child.Id
+Start-Sleep 120
+"@
+    $stallTest = {
+        param($engine, $installer)
+        Import-Module $engine -Force
+        & (Get-Module Rdt) {
+            param($file)
+            $psi = [Diagnostics.ProcessStartInfo]::new((Get-Process -Id $PID).Path)
+            foreach ($arg in '-NoProfile', '-File', $file) { $psi.ArgumentList.Add($arg) }
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            Invoke-RdtInstallerProcess -StartInfo $psi -TimeoutSeconds 5
+        } $installer
+    }
+    $job = Start-Job -ArgumentList $runtimeModule.Path, $stalledInstaller -ScriptBlock $stallTest
+    try {
+        $done = Wait-Job -Job $job -Timeout 60
+        Assert-True ($null -ne $done) 'a stalled installer returns once its time limit passes'
+        if ($done) {
+            $stalled = Receive-Job -Job $job -ErrorAction Stop
+            Assert-True ([bool]$stalled.TimedOut) 'a stalled installer is reported as timed out'
+            $grandchild = if (Test-Path -LiteralPath $grandchildFile) { [int](Get-Content -LiteralPath $grandchildFile -Raw) }
+            Assert-True ($grandchild -and -not (Get-Process -Id $grandchild -ErrorAction SilentlyContinue)) 'the processes a stalled installer started are ended with it'
+        }
+    } finally { Remove-Job -Job $job -Force }
+
     $simRuntimeTs = Join-Path $runtimeTemp 'phase.xml'
     Write-TestFile $simRuntimeTs @'
 <sequence name="Simulation phases">
