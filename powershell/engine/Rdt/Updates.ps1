@@ -123,7 +123,7 @@ function Get-RdtWindowsUpdateApi {
     <# The Windows Update Agent calls Invoke-RdtWindowsUpdate needs; tests pass their own. #>
     @{
         RebootPending = { [bool](New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired }
-        Search        = { (New-Object -ComObject Microsoft.Update.Searcher).Search('IsInstalled=0 and IsHidden=0').Updates }
+        Search        = { (New-Object -ComObject Microsoft.Update.Searcher).Search("IsInstalled=0 and IsHidden=0 and Type='Software'").Updates }
         Install       = { param($Updates, [scriptblock]$Progress)
             $download = New-Object -ComObject Microsoft.Update.UpdateColl
             $ready = New-Object -ComObject Microsoft.Update.UpdateColl
