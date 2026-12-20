@@ -239,14 +239,20 @@ function Resolve-RdtSettings {
         $Priority = @($text -split '[;,]' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     }
 
-    foreach ($rawSection in $Priority) {
-        $sectionName = Expand-RdtVariables -Text $rawSection -Variables $vars
-        if (-not $Ini.Sections.Contains($sectionName)) {
-            continue
+    foreach ($rule in $Priority) {
+        # As rdt-core's Engine::resolve (ZTIGather ProcessRules): a list variable
+        # (Role001...) names one section per item, a variable's value (Make=LENOVO)
+        # names its section, anything else is a literal section name.
+        # shortcut: a declared but empty list property (Properties=X(*)) falls through to [X]; Rust skips it.
+        if ($rule -ieq 'DefaultGateway') { continue }
+        $names = @(Get-RdtListVariable $vars $rule)
+        if (-not $names) { $names = @(Get-RdtVariable $vars $rule (Expand-RdtVariables -Text $rule -Variables $vars)) }
+        foreach ($sectionName in $names) {
+            if (-not $Ini.Sections.Contains($sectionName)) { continue }
+            # Cycle guard: a Subsection chain that revisits a section already on
+            # the current path is skipped instead of looping forever.
+            Invoke-RdtSection -Ini $Ini -Name $sectionName -Vars $vars -Path @() -ScriptRoot $ScriptRoot
         }
-        # Cycle guard: a Subsection chain that revisits a section already on
-        # the current path is skipped instead of looping forever.
-        Invoke-RdtSection -Ini $Ini -Name $sectionName -Vars $vars -Path @() -ScriptRoot $ScriptRoot
     }
 
     return $vars
