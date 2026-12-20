@@ -417,14 +417,18 @@ function Save-RdtState {
 
     if (-not $Path) { return }
     $map = ConvertTo-RdtStateVariables -Variables $Variables -Dir (Split-Path -Parent $Path)
-    $state = [ordered]@{
-        TaskSequence = $TaskSequence
-        Completed    = @($Completed)
-        Variables    = $map
-        PhaseNumber  = Get-RdtPhaseNumber $Variables
-        NextPhaseNumber = if (Test-RdtYes $Variables 'RdtRebootPending') { (Get-RdtPhaseNumber $Variables) + 1 } else { $null }
-        Updated      = (Get-Date).ToString('o')
+    $state = [ordered]@{}
+    # A resume saves its steps into the handoff file: keep what only the handoff carries (Phase, DeployRoot,
+    # EngineRoot), or a retry after a failure in this phase cannot read it.
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+        try { foreach ($p in (Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json).PSObject.Properties) { $state[$p.Name] = $p.Value } } catch { $state.Clear() }
     }
+    $state['TaskSequence'] = $TaskSequence
+    $state['Completed'] = @($Completed)
+    $state['Variables'] = $map
+    $state['PhaseNumber'] = Get-RdtPhaseNumber $Variables
+    $state['NextPhaseNumber'] = if (Test-RdtYes $Variables 'RdtRebootPending') { (Get-RdtPhaseNumber $Variables) + 1 } else { $null }
+    $state['Updated'] = (Get-Date).ToString('o')
     $dir = Split-Path -Parent $Path
     if ($dir -and -not (Test-Path -LiteralPath $dir)) {
         New-Item -ItemType Directory -Path $dir -Force | Out-Null

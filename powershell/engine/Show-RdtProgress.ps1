@@ -35,6 +35,8 @@ function Get-RdtProgressEstimate {
         StepSeconds (time in the running step) lets a step without substeps
         count by time at the pace of the finished steps: on pace the time left
         counts down, past it the step stops at 95 percent and the time left grows.
+        A step with substeps (applications) estimates its own rest at its own pace:
+        one slow installer must not be spread over the fast steps before it.
     #>
     param([object[]]$Steps, [double]$ActiveSeconds, [string]$State, [double]$StepSeconds = -1)
     $weight = { param($s)
@@ -50,10 +52,13 @@ function Get-RdtProgressEstimate {
         if ($s.Status -in 'done', 'failed') { $done += $w } elseif ($s.Status -eq 'running') { $running = $s; $runWeight = $w }
     }
     $finished = $done
+    $stepLeft = $null
     if ($running) {
         # A running step counts its finished substeps, else its time at the pace so far, else a tenth.
         $items = @($running.PSObject.Properties['Items']?.Value | Where-Object { $_ })
-        $part = if ($items.Count) { @($items | Where-Object { $_.Status -in 'done', 'failed' }).Count / $items.Count }
+        $closed = @($items | Where-Object { $_.Status -in 'done', 'failed' }).Count
+        if ($closed -and $StepSeconds -gt 0) { $stepLeft = $StepSeconds * ($items.Count - $closed) / $closed }
+        $part = if ($items.Count) { $closed / $items.Count }
         elseif ($StepSeconds -ge 0 -and $done -gt 0 -and $ActiveSeconds -gt $StepSeconds) {
             [Math]::Min(.95, $StepSeconds / ($runWeight * ($ActiveSeconds - $StepSeconds) / $done))
         } else { .1 }
@@ -64,7 +69,10 @@ function Get-RdtProgressEstimate {
     elseif ($State -eq 'failed') { 'Stopped' }
     elseif ($ActiveSeconds -lt 90 -or $percent -lt 5) { 'Estimating time left' }
     else {
-        $seconds = $ActiveSeconds * ($total - $finished) / $finished
+        $seconds = if ($null -ne $stepLeft) {
+            $before = $ActiveSeconds - $StepSeconds
+            $stepLeft + $(if ($done -gt 0 -and $before -gt 0) { ($total - $done - $runWeight) * $before / $done } else { 0 })
+        } else { $ActiveSeconds * ($total - $finished) / $finished }
         $minutes = [Math]::Ceiling($seconds / 60)
         if ($minutes -le 1) { 'About a minute left' } else { "About $minutes min left" }
     }
@@ -164,6 +172,7 @@ Add-Type -Namespace '' -Name RdtForeground -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+[DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);
 '@
 [System.Windows.Forms.Application]::EnableVisualStyles()
 [void][System.Windows.Forms.Application]::SetHighDpiMode('PerMonitorV2')
@@ -401,4 +410,6 @@ $animation.Add_Tick({
         if (-not $v -or $v.Failed -or $v.Percent -ge 100 -or $form.WindowState -eq 'Minimized') { return }
         foreach ($r in $script:barRect, $script:dotRect) { if ($r) { $left.Invalidate($r); $left.Update() } } })
 $form.Add_Shown({ $form.Activate(); $timer.Start(); $animation.Start() })
+# ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED: the screen stays on while this window is open.
+[void][RdtForeground]::SetThreadExecutionState(0x80000003u)
 [void]$form.ShowDialog()
