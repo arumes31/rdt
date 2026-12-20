@@ -41,6 +41,8 @@ function ConvertTo-RdtProgressView {
     }
     $finished = @($steps | Where-Object { $_.Status -in 'done', 'failed' }).Count
     $current = if ($runningStep) { [array]::IndexOf($steps, $runningStep) } else { -1 }
+    # A successful run can end on a hidden step, leaving no selected visible row.
+    $position = if ($Data.State -eq 'succeeded') { $steps.Count } else { [Math]::Max(1, $current + 1) }
     $phase = switch ($Data.Phase) { 'WinPE' { 'WinPE' } 'FullOS' { 'Windows setup / State Restore' } default { [string]$Data.Phase } }
     $title = switch ($Data.State) {
         'failed' { 'Deployment failed' } 'succeeded' { 'Deployment complete' }
@@ -48,10 +50,15 @@ function ConvertTo-RdtProgressView {
     }
     [pscustomobject]@{
         Title    = $title
-        Subtitle = (@($Data.TaskSequence, $Data.ComputerName, $phase) | Where-Object { $_ }) -join '   |   '
+        Subtitle = (@($Data.TaskSequence, $Data.ComputerName, $phase
+            if ($Data.PSObject.Properties['PhaseNumber']) { "Phase $($Data.PhaseNumber)" }
+            if ($Data.PSObject.Properties['ApplicationSeconds'] -and $Data.ApplicationSeconds) {
+                "Apps ~ $([math]::Ceiling([double]$Data.ApplicationSeconds / 60)) min"
+            }
+        ) | Where-Object { $_ }) -join '   |   '
         Current  = if ($current -ge 0 -and $current -lt $steps.Count) { $steps[$current].Name } else { [string]$Data.Message }
         Index    = $current
-        Counter  = if (-not $steps.Count) { '' } else { 'Step {0} of {1}' -f [Math]::Max(1, [Math]::Min($current + 1, $steps.Count)), $steps.Count }
+        Counter  = if (-not $steps.Count) { '' } else { 'Step {0} of {1}' -f $position, $steps.Count }
         Percent  = if ($steps.Count) { [int](100 * $finished / $steps.Count) } else { 0 }
         Failed   = $Data.State -eq 'failed'
         Error    = if ($Data.State -eq 'failed') { "$($Data.Message)`nLog: $($Data.LogPath)" } else { '' }

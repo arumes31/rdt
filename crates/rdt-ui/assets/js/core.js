@@ -48,6 +48,7 @@ async function api(path, options = {}) {
   if (state.token) headers.Authorization = `Bearer ${state.token}`;
 
   const response = await fetch(path, {
+    signal: options.signal,
     method: options.method || 'GET',
     headers,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
@@ -55,7 +56,7 @@ async function api(path, options = {}) {
 
   if (response.status === 401) {
     promptToken();
-    throw new Error('Authentication required. Enter the server token.');
+    throw Object.assign(new Error('Authentication required. Enter the server token.'), { status: 401 });
   }
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`;
@@ -65,7 +66,7 @@ async function api(path, options = {}) {
     } catch {
       /* body was not JSON */
     }
-    throw new Error(message);
+    throw Object.assign(new Error(message), { status: response.status });
   }
   if (response.status === 204) return null;
   return response.json();
@@ -118,6 +119,7 @@ function openModal(title, html, wide = false) {
 }
 
 function closeModal() {
+  $('#os-import-form')?.dispatchEvent(new Event('dismiss'));
   modalRoot.hidden = true;
   modalRoot.innerHTML = '';
 }

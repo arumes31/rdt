@@ -14,8 +14,10 @@ scripts, packages, templates and command lines as executable code.
 Keep HTTP on loopback. For remote access, use an authenticated TLS proxy on
 a restricted management network. Set a random bearer token and rotate it if
 exposed. The browser stores this token in local storage. Read-only mode still
-allows access to sensitive settings. Progress reports are unauthenticated
-and can be forged. Restrict access to the monitoring endpoint.
+allows access to sensitive settings. Legacy progress reports can be forged. Set `RDT_LEGACY_EVENTS=0` to disable them.
+Use a separate `RDT_EVENT_TOKEN` for reports over TLS. The shared reporting token
+identifies a trusted sender group. It does not prove which PC sent a report.
+Keep it separate from the editor token and restrict access to the monitoring endpoint.
 
 Use a separate read-only identity for deployment clients. Avoid permanent
 credentials in configuration and images. Protect state files and logs, including

@@ -76,17 +76,36 @@ async function osImportForm() {
   if (!form) return;
   form.iso.addEventListener('change', () => { form.folder.value = folderOf(form.iso.value); });
   let imported = null;
+  let activeJob = null;
+  let postSettled = false;
+  form.addEventListener('dismiss', async () => {
+    const id = activeJob;
+    // DELETE can arrive before POST registers the job: retry 404 until POST settles, then a 404 means the job is gone.
+    for (let delay = 50; id && activeJob === id; delay = Math.min(delay * 2, 1000)) {
+      try {
+        await api('/api/os-import/' + id, { method: 'DELETE' });
+        return;
+      } catch (error) {
+        if (error.status !== 404 || postSettled) { if (error.status !== 404) toast(error.message, 'error'); return; }
+        await new Promise(resolve => setTimeout(resolve, delay));
+      }
+    }
+  }, { once: true });
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     const go = $('#os-import-go');
     go.disabled = true;
+    let locked = false;
     try {
       if (!imported) {
         go.textContent = 'Copying the image, this takes a few minutes…';
-        imported = await api('/api/os-import', { method: 'POST', body: { iso: form.iso.value, folder: form.folder.value.trim() } });
-        // The dialog was closed while the image was copied: the copy is in the share, a second import of the same folder lists it.
-        if (!document.body.contains(form)) return;
+        activeJob = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
         form.iso.disabled = form.folder.disabled = true;
+        form.querySelector('[data-action="close-modal"]').textContent = 'Cancel import';
+        imported = await api('/api/os-import', { method: 'POST', body: { jobId: activeJob, iso: form.iso.value, folder: form.folder.value.trim() } });
+        activeJob = null;
+        if (!form.isConnected) return;
+        form.querySelector('[data-action="close-modal"]').textContent = 'Close';
         $('#os-import-result').innerHTML = `<fieldset><legend>Editions to register</legend>${imported.images
           .map((image) => {
             const usable = image.platform !== 'arm64';
@@ -127,9 +146,22 @@ async function osImportForm() {
       render();
     } catch (error) {
       toast(error.message, 'error');
-      if (!imported) go.textContent = 'Import';
+      // Only a 4xx proves no import started. After a lost answer (network, proxy timeout) the copy may still run:
+      // keep its ID so closing the dialog cancels it, and block a second import into the same folder.
+      if (!imported && activeJob && !(error.status >= 400 && error.status < 500)) {
+        postSettled = true;
+        locked = true;
+        go.textContent = 'Outcome unknown: close the dialog to cancel the import';
+        return;
+      }
+      activeJob = null;
+      if (!imported) {
+        form.iso.disabled = form.folder.disabled = false;
+        form.querySelector('[data-action="close-modal"]').textContent = 'Cancel';
+        go.textContent = 'Import';
+      }
     } finally {
-      go.disabled = false;
+      go.disabled = locked;
     }
   });
 }

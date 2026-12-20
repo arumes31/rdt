@@ -252,6 +252,14 @@ td.tight { width: 1%; white-space: nowrap; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 
 .inline-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.monitor-controls { margin-bottom: 16px; gap: 14px; }
+.monitor-controls label { display: grid; gap: 4px; }
+#condition-tree { overflow-x: auto; margin: 14px 0; }
+#condition-tree fieldset { margin: 8px 0; min-width: 0; border-left: 3px solid var(--accent); }
+#condition-tree select { width: auto; }
+.condition-rule { display: flex; gap: 6px; margin: 10px 0; flex-wrap: wrap; }
+.condition-rule input[type="text"] { flex: 1 1 100px; min-width: 80px; }
+.condition-rule code { overflow-wrap: anywhere; }
 
 .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 14px; }
 .field > label, .field > .label { font-size: 12px; font-weight: 600; color: var(--text); }

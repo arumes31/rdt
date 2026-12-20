@@ -59,6 +59,10 @@ pub fn serve_stdio(share: &FsPath) -> Result<(), String> {
     let read_only = std::env::var("RDT_READ_ONLY")
         .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
         .unwrap_or(false);
+    if !read_only {
+        use rdt_share::mutation::{ShareLock, BUSY_TIMEOUT};
+        ShareLock::acquire_within(share.root(), BUSY_TIMEOUT).map_err(|error| error.to_string())?;
+    }
     // Local stdio: the client already runs as this user, so no bearer token.
     let app = router(AppState::new(share, None, read_only));
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -72,7 +76,7 @@ pub fn serve_stdio(share: &FsPath) -> Result<(), String> {
             continue;
         }
         let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) => runtime.block_on(handle(&app, msg)),
+            Ok(msg) => runtime.block_on(handle_with_policy(&app, msg, Some(read_only))),
             Err(e) => Some(json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":e.to_string()}})),
         };
         if let Some(reply) = reply {
@@ -86,6 +90,10 @@ pub fn serve_stdio(share: &FsPath) -> Result<(), String> {
 
 /// Handle one JSON-RPC message; notifications (no id) get no reply.
 pub async fn handle(app: &Router, msg: Value) -> Option<Value> {
+    handle_with_policy(app, msg, None).await
+}
+
+async fn handle_with_policy(app: &Router, msg: Value, read_only: Option<bool>) -> Option<Value> {
     let id = msg.get("id")?.clone();
     let params = msg.get("params").cloned().unwrap_or(Value::Null);
     let result = match msg.get("method").and_then(Value::as_str).unwrap_or("") {
@@ -99,7 +107,7 @@ pub async fn handle(app: &Router, msg: Value) -> Option<Value> {
             json!({"tools": tools().into_iter().map(|(name, description, _, _, schema)|
             json!({"name": name, "description": description, "inputSchema": schema})).collect::<Vec<_>>()}),
         ),
-        "tools/call" => Ok(call(app, &params).await),
+        "tools/call" => Ok(call(app, &params, read_only).await),
         other => Err(json!({"code": -32601, "message": format!("unknown method {other}")})),
     };
     Some(match result {
@@ -112,7 +120,7 @@ fn text(body: String, is_error: bool) -> Value {
     json!({"content":[{"type":"text","text":body}],"isError":is_error})
 }
 
-async fn call(app: &Router, params: &Value) -> Value {
+async fn call(app: &Router, params: &Value, read_only: Option<bool>) -> Value {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
     let arg = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -120,7 +128,13 @@ async fn call(app: &Router, params: &Value) -> Value {
         return text(format!("unknown tool {name}"), true);
     };
     let (method, path, body) = match name {
-        "rdt_build" => return build(&args),
+        "rdt_build" => {
+            let read_only = match read_only {
+                Some(value) => value,
+                None => router_read_only(app).await,
+            };
+            return build(&args, read_only);
+        }
         "rdt_api" => {
             let path = arg("path");
             if !path.starts_with("/api/") {
@@ -180,21 +194,41 @@ fn encode(s: &str) -> String {
         .collect()
 }
 
-fn build(args: &Value) -> Value {
-    let args: Vec<String> = args
+async fn router_read_only(app: &Router) -> bool {
+    let response = app
+        .clone()
+        .oneshot(Request::builder().uri("/api/state").body(Body::empty()).unwrap())
+        .await
+        .expect("Axum router is infallible");
+    let Ok(body) = response.into_body().collect().await else {
+        return true;
+    };
+    serde_json::from_slice::<Value>(&body.to_bytes())
+        .ok()
+        .and_then(|state| state.get("readOnly").and_then(Value::as_bool))
+        .unwrap_or(true)
+}
+
+fn build(args: &Value, read_only: bool) -> Value {
+    let Some(args): Option<Vec<&str>> = args
         .get("args")
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect())
-        .unwrap_or_default();
+        .and_then(|args| args.iter().map(Value::as_str).collect())
+    else {
+        return text("args must be an array of strings".into(), true);
+    };
     // Only build commands: never `serve`/`mcp`/`pxe serve`, which would block forever.
     if !matches!(
-        args.first().map(String::as_str),
+        args.first().copied(),
         Some("share" | "media" | "boot" | "drivers" | "settings")
     ) {
         return text(
             "args must start with share, media, boot, drivers or settings".into(),
             true,
         );
+    }
+    if read_only && !matches!(args.as_slice(), ["settings", "resolve", _]) {
+        return text("the share is mounted read-only (RDT_READ_ONLY)".into(), true);
     }
     let exe = match std::env::current_exe() {
         Ok(e) => e,
@@ -214,5 +248,26 @@ fn build(args: &Value) -> Value {
             )
         }
         Err(e) => text(e.to_string(), true),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn read_only_router_rejects_build_before_spawning() {
+        let directory = tempfile::tempdir().unwrap();
+        let app = router(AppState::new(Share::new(directory.path()).unwrap(), None, true));
+        let msg = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "rdt_build", "arguments": {"args": ["share", "update", "somewhere"]}}
+        });
+        let reply = handle(&app, msg).await.unwrap();
+        assert_eq!(reply["result"]["isError"], true);
+        assert!(reply["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("RDT_READ_ONLY"));
     }
 }

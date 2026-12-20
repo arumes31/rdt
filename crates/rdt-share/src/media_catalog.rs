@@ -1,0 +1,665 @@
+//! Filter deployment catalogs against files that are actually present on media.
+
+use crate::media_copy::CopyPlan;
+use crate::mutation::ensure_plain;
+use crate::progress;
+use crate::settings::read_text;
+use rdt_core::profile::Profile;
+use roxmltree::{Document, Node};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+pub(crate) const CATALOGS: [(&str, &str, &str); 5] = [
+    ("Applications.xml", "ApplicationGroups.xml", "application"),
+    ("OperatingSystems.xml", "OperatingSystemGroups.xml", "os"),
+    ("Drivers.xml", "DriverGroups.xml", "driver"),
+    ("Packages.xml", "PackageGroups.xml", "package"),
+    ("TaskSequences.xml", "TaskSequenceGroups.xml", "ts"),
+];
+const ROOT_GROUP: &str = "00000000-0000-0000-0000-000000000000";
+pub(crate) const MACHINES: &str = "Machines.xml";
+
+pub(crate) fn is_catalog(name: &str) -> bool {
+    name.eq_ignore_ascii_case(MACHINES)
+        || CATALOGS
+            .iter()
+            .any(|(catalog, groups, _)| name.eq_ignore_ascii_case(catalog) || name.eq_ignore_ascii_case(groups))
+}
+
+/// Recognize files on media made before the ownership manifest was introduced.
+pub(crate) fn legacy_owned_files(media: &Path, deploy: &Path) -> io::Result<Vec<PathBuf>> {
+    let control = deploy.join("Control");
+    ensure_plain(media, &control)?;
+    let mut paths = Vec::new();
+    paths.push(control.join(MACHINES));
+    for (catalog, groups, record) in CATALOGS {
+        let relative = control.join(catalog);
+        paths.push(control.join(groups));
+        paths.push(relative.clone());
+        ensure_plain(media, &relative)?;
+        let Some(xml) = source_xml(&media.join(relative))? else {
+            continue;
+        };
+        let Ok(doc) = parse(&xml, catalog) else {
+            continue;
+        };
+        for node in doc.root_element().children().filter(|node| named(*node, record)) {
+            if record == "ts" {
+                if let Some(id) = safe_relative(field(node, "ID")).filter(|id| id.components().count() == 1) {
+                    paths.push(control.join(&id).join("TS.xml"));
+                    paths.push(control.join(&id).join("Unattend.xml"));
+                }
+                continue;
+            }
+            let (folder, field_name) = match record {
+                "application" => ("Applications", "Source"),
+                "os" => ("Operating Systems", "ImageFile"),
+                "driver" => ("Out-of-Box Drivers", "Source"),
+                "package" => ("Packages", "Source"),
+                _ => continue,
+            };
+            if let Some(path) = safe_relative(field(node, field_name)).filter(|path| path.starts_with(folder)) {
+                paths.push(deploy.join(path));
+            }
+        }
+    }
+    Ok(paths)
+}
+
+pub(crate) fn filter_catalogs(
+    share: &Path,
+    deploy: &Path,
+    plan: &mut CopyPlan,
+    directories: &[(String, PathBuf)],
+    profile: &Profile,
+    warnings: &mut Vec<String>,
+) -> io::Result<()> {
+    let mut applications = BTreeSet::new();
+    let mut systems = BTreeSet::new();
+    let mut sequences = BTreeSet::new();
+    let sequence_groups = SequenceGroups::load(share)?;
+    for (catalog, groups, entry) in CATALOGS {
+        let mut available = BTreeSet::new();
+        if let Some(xml) = control_xml(share, catalog)? {
+            let doc = parse(&xml, catalog)?;
+            let records: Vec<_> = doc
+                .root_element()
+                .children()
+                .filter(|node| named(*node, entry))
+                .collect();
+            let mut selected = Vec::new();
+            for record in &records {
+                let keep = match entry {
+                    "application" => {
+                        let source = field(*record, "Source");
+                        let command = field(*record, "CommandLine");
+                        let fallback = format!("Applications/{}", field(*record, "ShortName"));
+                        let source = if source.is_empty() { &fallback } else { source };
+                        ((command.is_empty() && field_values(*record, "Dependency").next().is_some())
+                            && safe_relative(source).is_some_and(|path| profile.is_included(&path.to_string_lossy())))
+                            || included(plan, deploy, source, false, profile)
+                    }
+                    "os" => included(plan, deploy, field(*record, "ImageFile"), true, profile),
+                    "ts" => {
+                        let id = field(*record, "ID");
+                        let folder = directories.iter().find(|(name, _)| name.eq_ignore_ascii_case(id));
+                        let selected = folder.is_some()
+                            && safe_relative(id).is_some_and(|id| id.components().count() == 1)
+                            && sequence_groups.selected(*record, id, profile)?;
+                        if let Some((_, source)) = folder.filter(|_| selected) {
+                            let body = source.join("TS.xml");
+                            ensure_plain(source, Path::new("TS.xml"))?;
+                            if let Some(xml) = source_xml(&body)? {
+                                let sequence = parse(&xml, &body.display().to_string())?;
+                                if let Some(reference) = unavailable_reference(&sequence, &systems, &applications) {
+                                    warnings.push(format!(
+                                        "task sequence '{id}' omitted because {reference} is unavailable"
+                                    ));
+                                    false
+                                } else {
+                                    plan.tree(source, &deploy.join("Control").join(id), |_| true, |_| true)?;
+                                    true
+                                }
+                            } else {
+                                warnings.push(format!("task sequence '{id}' omitted because TS.xml is missing"));
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    }
+                    _ => {
+                        let source = field(*record, "Source");
+                        included(plan, deploy, source, false, profile) || included(plan, deploy, source, true, profile)
+                    }
+                };
+                if keep {
+                    selected.push(*record);
+                }
+            }
+            if entry == "application" {
+                loop {
+                    let guids: BTreeSet<_> = selected.iter().filter_map(|node| guid(*node)).collect();
+                    let count = selected.len();
+                    selected
+                        .retain(|node| field_values(*node, "Dependency").all(|value| guids.contains(&guid_key(value))));
+                    if selected.len() == count {
+                        break;
+                    }
+                }
+            }
+            available.extend(selected.iter().filter_map(|node| guid(*node)));
+            if entry == "ts" {
+                sequences.extend(selected.iter().map(|node| field(*node, "ID").to_ascii_lowercase()));
+            }
+            let retained: BTreeSet<_> = selected.iter().map(|node| node.range().start).collect();
+            let removed = records
+                .iter()
+                .filter(|node| !retained.contains(&node.range().start))
+                .map(Node::range);
+            plan.bytes(deploy.join("Control").join(catalog), without_ranges(&xml, removed));
+        }
+        filter_groups(share, deploy, plan, groups, &available)?;
+        match entry {
+            "os" => systems = available,
+            "application" => applications = available,
+            _ => {}
+        }
+    }
+    filter_machines(share, deploy, plan, &applications, &sequences, warnings)
+}
+
+fn filter_machines(
+    share: &Path,
+    deploy: &Path,
+    plan: &mut CopyPlan,
+    applications: &BTreeSet<String>,
+    sequences: &BTreeSet<String>,
+    warnings: &mut Vec<String>,
+) -> io::Result<()> {
+    let Some(origin) = control_path(share, MACHINES)? else {
+        return Ok(());
+    };
+    let Some(xml) = source_xml(&origin)? else {
+        return Ok(());
+    };
+    let xml = filter_machine_xml(&xml, applications, sequences, warnings)?;
+    // Machine records can hold credentials: keep the share file's permissions.
+    plan.bytes_from(&origin, deploy.join("Control").join(MACHINES), xml);
+    Ok(())
+}
+
+fn filter_machine_xml(
+    xml: &str,
+    applications: &BTreeSet<String>,
+    sequences: &BTreeSet<String>,
+    warnings: &mut Vec<String>,
+) -> io::Result<String> {
+    let doc = parse(xml, MACHINES)?;
+    let mut edits = Vec::new();
+    for machine in doc.root_element().children().filter(|node| named(*node, "machine")) {
+        let mut removed_mandatory = BTreeMap::new();
+        let variables: Vec<_> = machine
+            .children()
+            .filter(|node| named(*node, "variables"))
+            .flat_map(|node| node.children().filter(|child| named(*child, "variable")))
+            .collect();
+        for &node in &variables {
+            let name = node.attribute("name").unwrap_or_default();
+            let value = node.text().unwrap_or_default().trim();
+            if value.is_empty() {
+                continue;
+            }
+            if name.eq_ignore_ascii_case("MandatoryApplications") {
+                let values: Vec<_> = value
+                    .split([',', ';'])
+                    .map(str::trim)
+                    .filter(|id| !id.is_empty())
+                    .collect();
+                let (selected, removed): (Vec<_>, Vec<_>) =
+                    values.into_iter().partition(|id| applications.contains(&guid_key(id)));
+                if !removed.is_empty() {
+                    removed_mandatory.extend(removed.into_iter().map(|id| (guid_key(id), id)));
+                    let replacement = if selected.is_empty() {
+                        String::new()
+                    } else {
+                        machine_variable(name, &selected.join(","))
+                    };
+                    edits.push((node.range(), replacement));
+                }
+            } else if (name.eq_ignore_ascii_case("TaskSequenceID") && !sequences.contains(&value.to_ascii_lowercase()))
+                || (["ApplicationGUID", "ApplicationProfile"]
+                    .iter()
+                    .any(|key| name.eq_ignore_ascii_case(key))
+                    && !applications.contains(&guid_key(value)))
+            {
+                edits.push((node.range(), String::new()));
+            }
+        }
+        for prefix in ["Applications", "MandatoryApplications"] {
+            let lower = prefix.to_ascii_lowercase();
+            let indexed: Vec<_> = variables
+                .iter()
+                .filter(|node| {
+                    let name = node.attribute("name").unwrap_or_default().to_ascii_lowercase();
+                    name.strip_prefix(&lower)
+                        .is_some_and(|index| !index.is_empty() && index.bytes().all(|byte| byte.is_ascii_digit()))
+                })
+                .collect();
+            let value = |name: String| {
+                indexed.iter().find_map(|node| {
+                    let text = node.text().unwrap_or_default().trim();
+                    (node.attribute("name").is_some_and(|n| n.eq_ignore_ascii_case(&name)) && !text.is_empty())
+                        .then_some(text)
+                })
+            };
+            // Read the list as the engine does: Name001 before the Name1 alias, up to the first gap.
+            let (selected, removed): (Vec<&str>, Vec<&str>) = (1..=999)
+                .map_while(|index| value(format!("{prefix}{index:03}")).or_else(|| value(format!("{prefix}{index}"))))
+                .partition(|id| applications.contains(&guid_key(id)));
+            if prefix == "MandatoryApplications" {
+                removed_mandatory.extend(removed.iter().map(|id| (guid_key(id), *id)));
+            }
+            if !removed.is_empty() {
+                let mut selected = selected.into_iter();
+                for (offset, node) in indexed.iter().enumerate() {
+                    let replacement = selected
+                        .next()
+                        .map(|kept| machine_variable(&format!("{prefix}{:03}", offset + 1), kept))
+                        .unwrap_or_default();
+                    edits.push((node.range(), replacement));
+                }
+            }
+        }
+        let machine_id = machine.attribute("guid").unwrap_or("unknown");
+        warnings.extend(removed_mandatory.into_values().map(|id| {
+            format!("machine '{machine_id}' assignment to mandatory application {id} removed because it is unavailable on the media")
+        }));
+        for node in machine
+            .children()
+            .filter(|node| named(*node, "applications"))
+            .flat_map(|node| node.children().filter(|child| named(*child, "application")))
+        {
+            if !applications.contains(&guid_key(node.text().unwrap_or_default())) {
+                edits.push((node.range(), String::new()));
+            }
+        }
+    }
+    Ok(rewrite_ranges(xml, edits))
+}
+
+fn machine_variable(name: &str, value: &str) -> String {
+    let value = value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    format!("<variable name=\"{name}\">{value}</variable>")
+}
+
+fn filter_groups(
+    share: &Path,
+    deploy: &Path,
+    plan: &mut CopyPlan,
+    name: &str,
+    available: &BTreeSet<String>,
+) -> io::Result<()> {
+    let Some(xml) = control_xml(share, name)? else {
+        return Ok(());
+    };
+    let doc = parse(&xml, name)?;
+    let groups: Vec<_> = doc
+        .root_element()
+        .children()
+        .filter(|node| named(*node, "group"))
+        .collect();
+    let mut retained = available.clone();
+    loop {
+        let count = retained.len();
+        for &group in &groups {
+            if let Some(key) = guid(group) {
+                if field_values(group, "Member").any(|member| retained.contains(&guid_key(member))) {
+                    retained.insert(key);
+                }
+            }
+        }
+        if retained.len() == count {
+            break;
+        }
+    }
+    let mut removed = Vec::new();
+    for group in groups {
+        let key = guid(group).unwrap_or_default();
+        if key == ROOT_GROUP || retained.contains(&key) {
+            removed.extend(
+                group
+                    .children()
+                    .filter(|node| named(*node, "Member") && !retained.contains(&guid_key(node.text().unwrap_or(""))))
+                    .map(|node| node.range()),
+            );
+        } else {
+            removed.push(group.range());
+        }
+    }
+    plan.bytes(deploy.join("Control").join(name), without_ranges(&xml, removed));
+    Ok(())
+}
+
+#[derive(Default)]
+struct SequenceGroups {
+    names: BTreeMap<String, String>,
+    parents: BTreeMap<String, Vec<String>>,
+}
+
+impl SequenceGroups {
+    fn load(share: &Path) -> io::Result<Self> {
+        let mut layout = Self::default();
+        let Some(xml) = control_xml(share, "TaskSequenceGroups.xml")? else {
+            return Ok(layout);
+        };
+        let doc = parse(&xml, "TaskSequenceGroups.xml")?;
+        for group in doc.root_element().children().filter(|node| named(*node, "group")) {
+            let Some(key) = guid(group) else { continue };
+            layout.names.insert(key.clone(), field(group, "Name").to_string());
+            for member in field_values(group, "Member") {
+                layout.parents.entry(guid_key(member)).or_default().push(key.clone());
+            }
+        }
+        Ok(layout)
+    }
+
+    fn selected(&self, sequence: Node<'_, '_>, id: &str, profile: &Profile) -> io::Result<bool> {
+        let key = guid(sequence).unwrap_or_default();
+        Ok(self
+            .selected_at(&key, id, profile, &mut BTreeSet::new(), &mut BTreeSet::new())?
+            .0)
+    }
+
+    fn selected_at(
+        &self,
+        key: &str,
+        suffix: &str,
+        profile: &Profile,
+        ancestors: &mut BTreeSet<String>,
+        seen: &mut BTreeSet<(String, String)>,
+    ) -> io::Result<(bool, bool)> {
+        // Returns (matched, the failure holds on every route): a route the ancestor guard cut short may match elsewhere.
+        progress::check()?;
+        if key == ROOT_GROUP || !self.parents.contains_key(key) {
+            return Ok((profile.is_included(&format!("Task Sequences/{suffix}")), true));
+        }
+        // A match ends the whole search, so a state seen before has already failed.
+        // shortcut: distinct folder names on many shared parents still give distinct paths; bound by profile prefixes if real data needs it.
+        let state = (key.to_string(), suffix.to_lowercase());
+        if seen.contains(&state) {
+            return Ok((false, true));
+        }
+        if !ancestors.insert(key.to_string()) {
+            return Ok((false, false));
+        }
+        let mut settled = true;
+        for parent in self.parents.get(key).into_iter().flatten() {
+            let folder = self.names.get(parent).map(String::as_str).unwrap_or_default();
+            let suffix = if parent == ROOT_GROUP || folder.is_empty() {
+                suffix.to_string()
+            } else {
+                format!("{folder}/{suffix}")
+            };
+            let (matched, holds) = self.selected_at(parent, &suffix, profile, ancestors, seen)?;
+            if matched {
+                return Ok((true, true));
+            }
+            settled &= holds;
+        }
+        ancestors.remove(key);
+        if settled {
+            seen.insert(state);
+        }
+        Ok((false, settled))
+    }
+}
+
+fn unavailable_reference(
+    doc: &Document<'_>,
+    systems: &BTreeSet<String>,
+    applications: &BTreeSet<String>,
+) -> Option<String> {
+    doc.descendants()
+        .filter(|node| named(*node, "variable"))
+        .filter(|node| {
+            !node.ancestors().any(|ancestor| {
+                ancestor
+                    .attribute("disable")
+                    .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+            })
+        })
+        .find_map(|node| {
+            let name = node.attribute("name").unwrap_or_default();
+            let value = node.text().unwrap_or("").trim();
+            if value.is_empty() || value.contains('%') {
+                return None;
+            }
+            let available = if name.eq_ignore_ascii_case("OSGUID") {
+                systems
+            } else if name.eq_ignore_ascii_case("ApplicationGUID") {
+                applications
+            } else {
+                return None;
+            };
+            (!available.contains(&guid_key(value))).then(|| format!("{name} {value}"))
+        })
+}
+
+fn included(plan: &CopyPlan, deploy: &Path, path: &str, file: bool, profile: &Profile) -> bool {
+    safe_relative(path).is_some_and(|path| {
+        let folder = if file { path.parent().unwrap_or(&path) } else { &path };
+        profile.is_included(&folder.to_string_lossy()) && plan.includes(&deploy.join(path), file)
+    })
+}
+
+fn safe_relative(value: &str) -> Option<PathBuf> {
+    let value = value.trim();
+    if value.contains(':') || value.starts_with(['/', '\\']) {
+        return None;
+    }
+    let mut path = PathBuf::new();
+    for part in value.split(['/', '\\']) {
+        if part == ".." {
+            return None;
+        }
+        if !part.is_empty() && part != "." {
+            path.push(part);
+        }
+    }
+    (!path.as_os_str().is_empty()).then_some(path)
+}
+
+/// Read a share catalog whose on-disk spelling may differ in case, as Workbench treats names.
+fn control_xml(share: &Path, name: &str) -> io::Result<Option<String>> {
+    match control_path(share, name)? {
+        Some(path) => source_xml(&path),
+        None => Ok(None),
+    }
+}
+
+/// The share's control file with this name in any case.
+fn control_path(share: &Path, name: &str) -> io::Result<Option<PathBuf>> {
+    ensure_plain(share, Path::new("Control"))?;
+    let entries = match fs::read_dir(share.join("Control")) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let mut found = None;
+    for entry in entries {
+        let file = entry?.file_name();
+        if file.to_str().is_some_and(|file| file.eq_ignore_ascii_case(name)) && found.replace(file).is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "{} has more than one {name} differing only in case",
+                    share.join("Control").display()
+                ),
+            ));
+        }
+    }
+    let Some(file) = found else { return Ok(None) };
+    let relative = Path::new("Control").join(file);
+    ensure_plain(share, &relative)?;
+    Ok(Some(share.join(relative)))
+}
+
+fn source_xml(path: &Path) -> io::Result<Option<String>> {
+    if !path.try_exists()? {
+        return Ok(None);
+    }
+    read_text(path)
+        .map(Some)
+        .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))
+}
+
+fn parse<'a>(xml: &'a str, name: &str) -> io::Result<Document<'a>> {
+    Document::parse(xml).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{name}: {error}")))
+}
+
+fn named(node: Node<'_, '_>, name: &str) -> bool {
+    node.is_element() && node.tag_name().name().eq_ignore_ascii_case(name)
+}
+
+fn field<'a>(node: Node<'a, '_>, field: &str) -> &'a str {
+    field_values(node, field).next().unwrap_or_default()
+}
+
+fn field_values<'a, 'input, 'field>(
+    node: Node<'a, 'input>,
+    field: &'field str,
+) -> impl Iterator<Item = &'a str> + use<'a, 'input, 'field> {
+    node.children().filter_map(move |child| {
+        named(child, field)
+            .then(|| child.text())
+            .flatten()
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+    })
+}
+
+fn guid(node: Node<'_, '_>) -> Option<String> {
+    node.attribute("guid").map(guid_key)
+}
+
+fn guid_key(value: &str) -> String {
+    value.trim().trim_matches(['{', '}']).to_ascii_lowercase()
+}
+
+fn without_ranges(xml: &str, ranges: impl IntoIterator<Item = Range<usize>>) -> String {
+    rewrite_ranges(xml, ranges.into_iter().map(|range| (range, String::new())).collect())
+}
+
+fn rewrite_ranges(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
+    edits.sort_unstable_by_key(|(range, _)| range.start);
+    let mut pos = 0;
+    let mut result = String::new();
+    for (range, replacement) in edits {
+        result.push_str(&xml[pos..range.start]);
+        result.push_str(&replacement);
+        pos = range.end;
+    }
+    result.push_str(&xml[pos..]);
+    // Workbench can emit UTF-16. The rewritten document contains UTF-8 bytes.
+    let body = result.trim_start_matches('\u{feff}').trim_start();
+    if body.starts_with("<?xml") {
+        if let Some((_, rest)) = body.split_once("?>") {
+            return format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>{rest}");
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn profile() -> Profile {
+        Profile {
+            name: "Media".into(),
+            guid: String::new(),
+            comments: String::new(),
+            read_only: false,
+            enabled: true,
+            entries: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn catalogs_resolve_their_spelling_and_reject_ambiguous_names() {
+        let share = tempfile::tempdir().unwrap();
+        let control = share.path().join("Control");
+        fs::create_dir(&control).unwrap();
+        fs::write(control.join("applications.xml"), "<applications />").unwrap();
+        let deploy = Path::new("Content").join("Deploy");
+        let mut plan = CopyPlan::default();
+        filter_catalogs(share.path(), &deploy, &mut plan, &[], &profile(), &mut Vec::new()).unwrap();
+        assert!(plan.includes(&deploy.join("Control").join("Applications.xml"), true));
+
+        fs::write(control.join("Applications.xml"), "<applications />").unwrap();
+        // Only a case-sensitive file system can hold both spellings.
+        if fs::read_dir(&control).unwrap().count() == 2 {
+            let error = filter_catalogs(share.path(), &deploy, &mut plan, &[], &profile(), &mut Vec::new());
+            assert!(error.unwrap_err().to_string().contains("differing only in case"));
+        }
+    }
+
+    #[test]
+    fn machine_lists_use_padded_names_before_aliases_and_stop_at_a_gap() {
+        let xml = r#"<machines><machine guid="m"><variables><variable name="Applications001">{A}</variable><variable name="Applications1">{B}</variable><variable name="Applications002">{C}</variable><variable name="Applications004">{D}</variable></variables></machine></machines>"#;
+        let applications = ["a", "b", "d"].map(String::from).into();
+        let result = filter_machine_xml(xml, &applications, &BTreeSet::new(), &mut Vec::new()).unwrap();
+        assert!(
+            result.contains(r#"<variable name="Applications001">{A}</variable></variables>"#),
+            "{result}"
+        );
+    }
+
+    #[test]
+    fn sequence_group_search_does_not_revisit_equal_states() {
+        let mut groups = SequenceGroups::default();
+        for layer in 0..64 {
+            for side in ["a", "b"] {
+                let key = format!("{layer}{side}");
+                groups.names.insert(key.clone(), "Folder".into());
+                let parents = if layer == 63 {
+                    vec![ROOT_GROUP.to_string()]
+                } else {
+                    vec![format!("{}a", layer + 1), format!("{}b", layer + 1)]
+                };
+                groups.parents.insert(key, parents);
+            }
+        }
+        groups.parents.insert("ts".into(), vec!["0a".into(), "0b".into()]);
+        let found = groups.selected_at("ts", "ID", &profile(), &mut BTreeSet::new(), &mut BTreeSet::new());
+        assert!(!found.unwrap().0);
+    }
+
+    #[test]
+    fn a_route_cut_short_by_a_cycle_is_not_cached_as_failed() {
+        // s -> a -> x -> a is cut by the cycle guard; s -> b -> x -> a -> ROOT gives Task Sequences/a/x/a/ID.
+        let mut groups = SequenceGroups::default();
+        for (key, name, parents) in [
+            ("a", "a", vec!["x", ROOT_GROUP]),
+            ("b", "a", vec!["x"]),
+            ("x", "x", vec!["a"]),
+        ] {
+            groups.names.insert(key.into(), name.into());
+            groups
+                .parents
+                .insert(key.into(), parents.into_iter().map(String::from).collect());
+        }
+        groups.parents.insert("s".into(), vec!["a".into(), "b".into()]);
+        let mut only = profile();
+        only.entries.push(rdt_core::profile::Entry {
+            include: true,
+            path: "task sequences\\a\\x\\a\\id".into(),
+        });
+        let found = groups.selected_at("s", "ID", &only, &mut BTreeSet::new(), &mut BTreeSet::new());
+        assert!(found.unwrap().0);
+    }
+}

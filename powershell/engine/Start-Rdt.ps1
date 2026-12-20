@@ -11,7 +11,8 @@
 
     With -StatePath (or a handoff state found on a local volume) the engine
     resumes a deployment handed off at a reboot instead of starting a fresh
-    run. In the full OS a pending reboot restarts the machine.
+    run. In the full OS a pending reboot restarts the machine. Simulation
+    traverses reboot boundaries in memory until the sequence finishes.
 #>
 [CmdletBinding()]
 param(
@@ -122,6 +123,7 @@ try {
         $result = Start-RdtDeployment @PSBoundParameters
     }
     Write-Host ("RDT: exit {0}, reboot required: {1}" -f $result.ExitCode, $result.RebootRequired)
+    if ($Simulate) { Write-Host "RDT: simulated $($result.Reboots.Count) reboot(s), ending in phase $($result.PhaseNumber) ($($result.Phase))" }
     if ($result.LogPath) {
         Write-Host ("RDT: log {0}" -f $result.LogPath)
     }

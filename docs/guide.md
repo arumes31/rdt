@@ -9,7 +9,7 @@ rdt share update D:\Deploy --templates D:\Resources\Templates
 # Build an offline media tree for a selection profile
 rdt media update D:\Deploy D:\Media --profile Everything
 
-# Run one deployment phase (simulate first; no reboot is performed by the engine)
+# Simulate all phases and planned restarts without rebooting the host
 pwsh -File D:\Deploy\Engine\Start-Rdt.ps1 -Share D:\Deploy -TaskSequenceId Windows10 -Simulate
 
 # Boot image, once per ADK version (elevated: DISM adds the WinPE packages)
@@ -207,7 +207,9 @@ copies nothing and lists that image's editions, so an import whose dialog was cl
 ### Watch deployments
 
 The Monitoring page refreshes every three seconds and shows, for each PC, the running step, a progress bar and
-the event log. PCs report when `EventService=http://<server>:<port>` is set in `CustomSettings.ini`.
+the event log. Set `EventService` to the reporting service URL in `CustomSettings.ini`.
+Use [authenticated reporting](04-WEB-UI.md#monitoring-and-catalog-refresh) for production.
+The monitor distinguishes planned restarts, stale connections, and unverified legacy reports.
 
 ### winget applications
 
@@ -249,9 +251,9 @@ The matched record (or no match) is logged.
 ## MCP server
 
 `rdt mcp <share-dir>` speaks the Model Context Protocol on stdio, so an AI client
-can create, edit and build task sequences. Every tool goes through the same API
-as the web UI (same validation; `RDT_READ_ONLY=1` also applies). Saves are serialized inside one process only:
-do not edit the same share through `rdt serve` and `rdt mcp` at the same moment.
+can create, edit and build task sequences. Catalog tools use the web API. Web and MCP
+writers coordinate through a [share lock and recovery journal](share.md).
+`rdt_build` launches the CLI and rejects write operations under `RDT_READ_ONLY=1`.
 
 ```json
 { "mcpServers": { "rdt": { "command": "C:/src/rdt/target/release/rdt.exe", "args": ["mcp", "C:/Deploy"] } } }
@@ -265,9 +267,12 @@ do not edit the same share through `rdt serve` and `rdt mcp` at the same moment.
 | `delete_task_sequence` | remove one |
 | `list_operating_systems`, `list_applications`, `winget_search`, `rdt_state` | lookups |
 | `rdt_api` | any other `/api/...` endpoint (apps, drivers, packages, machines, settings) |
-| `rdt_build` | runs `rdt share/media/boot/drivers/db ...` (e.g. `boot wim`, `boot iso`) and returns the output |
+| `rdt_build` | runs `rdt share/media/boot/drivers/settings ...` (e.g. `boot wim`, `boot iso`) and returns the output |
 
 ## Target engine
+
+See [target checks](target.md) for disk selection, TPM, machine conflicts and image compatibility.
+[Runtime settings](runtime.md) covers application estimates, retry behavior, vendor tool sources and update progress.
 
 The engine lives in `powershell/engine` and is deployed to `<share>\Engine`
 (and `Media\Content\Deploy\Engine`). It implements:
@@ -280,7 +285,7 @@ The engine lives in `powershell/engine` and is deployed to `<share>\Engine`
 - TS XML v3.00 parsing, `equals`/`notequals`/numeric conditions, `or`/`and`
 - sequential step execution, success codes, `continueOnError`, per-step
   conditions, `SMS_TaskSequence_SetVariableAction`, reboot requests
-- JSON state + log for reboot/resume across phases
+- JSON state + log for reboot/resume across phases; a deployment runs and resumes from a copy of TS.xml taken at its start, so saving the sequence on the share does not affect running deployments
 - `-Simulate` mode for dry runs
 
 Native handlers now support partitioning, image apply/capture,
@@ -311,9 +316,19 @@ option, which is on by default for new sequences.
 
 Nothing from the deployment. When the task sequence has finished, the engine removes `MININT`, the secrets and
 the automatic sign-in, and a one-time task then deletes the `RDT` folder (engine, PowerShell, state),
-`SetupComplete.cmd`, `LTIBootstrap.vbs`, Setup's copy of the answer file and the RDT scheduled tasks, and finally itself. A PC that finishes before anyone has signed in keeps the answer file (no secrets left in it) and the task until the next start after the first sign-in. The logs go too; set
-`KeepDeploymentLogs=YES` to keep them in `%WINDIR%\Temp\DeploymentLogs`. A failed deployment keeps everything
-for troubleshooting.
+`SetupComplete.cmd`, `LTIBootstrap.vbs`, Setup's copy of the answer file and the RDT scheduled tasks, and finally itself. A PC
+that finishes before anyone has signed in keeps the answer file (no secrets left in it) and the task until the next
+start after the first sign-in. The logs go too; set
+`KeepDeploymentLogs=YES` to keep them in `%WINDIR%\Temp\DeploymentLogs`. A failed deployment retains diagnostics and removes the state key.
+At completion, cleanup verifies scheduled tasks and files. If artifacts remain, it reports a warning
+on the Windows console and in the Application log (RDT event 125) and retries at startup.
+
+On new-computer deployments, RDT tags `TempAccount` and any additional accounts listed in
+`RdtTemporaryAccount001` and following entries when the answer file explicitly adds them.
+At successful completion it disables and deletes only matching accounts with this run's marker, using
+their local SIDs. It retains the built-in administrator and keeps a temporary account if it cannot
+confirm a separate enabled, permanent local administrator. A matching name alone never authorizes removal.
+On a refresh with a custom answer file that creates `TempAccount`, the account is not removed.
 
 ### Progress screen
 

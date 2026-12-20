@@ -363,6 +363,13 @@ GoodKey=1
     $view = ConvertTo-RdtProgressView -Data $simProgress
     Assert-Equal 'Step 3 of 4' $view.Counter 'progress UI: step counter (skipped steps hidden)'
     Assert-Equal 50 $view.Percent 'progress UI: percent of finished steps'
+    $successProgress = $simProgress | ConvertTo-Json -Depth 10 | ConvertFrom-Json
+    $successProgress.State = 'succeeded'
+    $successProgress.Current = 0 # the last reported index belongs to a hidden row
+    foreach ($row in $successProgress.Steps) { if ($row.Status -ne 'skipped') { $row.Status = 'done' } }
+    $successView = ConvertTo-RdtProgressView -Data $successProgress
+    Assert-Equal 'Step 4 of 4' $successView.Counter 'progress UI: a hidden final index never resets a successful run to step one'
+    Assert-Equal 100 $successView.Percent 'progress UI: completed run with hidden steps shows 100 percent'
     Assert-True (-not ($view.Rows.Name -contains 'ShouldNotRun')) 'progress UI: skipped step hidden'
     Assert-Equal 'Restart' $view.Current 'progress UI: current step name'
     Assert-Equal ([string][char]0x2713) $view.Rows[0].Glyph 'progress UI: done glyph'
@@ -766,14 +773,21 @@ GoodKey=1
         [pscustomobject]@{ DeviceID = 'D:'; DriveType = 3 }
         [pscustomobject]@{ DeviceID = 'X:'; DriveType = 3 }
         [pscustomobject]@{ DeviceID = 'E:'; DriveType = 5 }
+        [pscustomobject]@{ DeviceID = 'F:'; DriveType = 3 }
     )
-    $wipePlan = Get-RdtWipeDiskPlan -Variables @{ WipeDisk = 'TRUE' } -Drives $wipeDrives
+    $wipeDisks = @(
+        [pscustomobject]@{ Index = 0; Bus = 'SATA'; Letters = @('C:', 'D:', 'E:') }
+        [pscustomobject]@{ Index = 1; Bus = 'SATA'; Letters = @('F:') }
+        [pscustomobject]@{ Index = 2; Bus = ''; Letters = @('X:') }
+    )
+    $wipePlan = Get-RdtWipeDiskPlan -Variables @{ WipeDisk = 'TRUE'; OSDTargetDiskIndex = '0' } -Drives $wipeDrives -Disks $wipeDisks
     Assert-True (-not $wipePlan.Skipped) 'WipeDisk=TRUE runs the wipe'
-    Assert-Equal 2 $wipePlan.Drives.Count 'fixed disks are targeted'
+    Assert-Equal 2 $wipePlan.Drives.Count 'only fixed volumes on the selected disk are targeted'
     Assert-Equal 'C:' $wipePlan.Drives[0].DeviceID 'first target is C:'
     Assert-Equal 'D:' $wipePlan.Drives[1].DeviceID 'second target is D:'
     Assert-True (-not ($wipePlan.Drives | Where-Object { $_.DeviceID -eq 'X:' })) 'X: boot volume is excluded'
     Assert-True (-not ($wipePlan.Drives | Where-Object { $_.DeviceID -eq 'E:' })) 'optical drives are excluded'
+    Assert-True (-not ($wipePlan.Drives | Where-Object { $_.DeviceID -eq 'F:' })) 'fixed volumes on other disks are excluded'
 
     $noWipePlan = Get-RdtWipeDiskPlan -Variables @{ WipeDisk = 'NO' } -Drives $wipeDrives
     Assert-True $noWipePlan.Skipped 'WipeDisk=NO skips the wipe'
@@ -1203,10 +1217,13 @@ Set-Content -LiteralPath '$postApplyMarker' -Value 'ran'
     '<unattend xmlns="urn:schemas-microsoft-com:unattend"><settings pass="oobeSystem" /></unattend>' |
         Set-Content -LiteralPath $unattend -Encoding utf8
 
-    $plan = Start-RdtPhaseHandoff -TargetRoot $targetRoot -TaskSequence 'Lab-Deploy' `
+    $labSequence = Join-Path $temp 'Lab-Deploy.xml'
+    Write-TestFile $labSequence '<sequence name="Lab-Deploy" />'
+    $plan = Start-RdtPhaseHandoff -TargetRoot $targetRoot -TaskSequence $labSequence `
         -DeployRoot '\\srv\deploy$\Deploy' -EngineRoot 'D:\RDT\Engine' -Phase 'WinPE' `
         -Variables @{ OSDComputerName = 'LAB-01' } -Completed @('Apply') -UnattendPath $unattend
-    Assert-Equal 5 $plan.Written.Count 'handoff writes state, SetupComplete, LTIBootstrap, resume task and patched unattend'
+    Assert-Equal 6 $plan.Written.Count 'handoff writes the sequence copy, state, SetupComplete, LTIBootstrap, resume task and patched unattend'
+    Assert-Equal (Get-FileHash -LiteralPath $labSequence).Hash (Get-FileHash -LiteralPath (Join-Path $targetRoot 'RDT\state\TS.xml')).Hash 'handoff carries a copy of the sequence'
     Assert-True (Test-Path -LiteralPath $plan.StateFile) 'handoff state file exists on target'
     Assert-True (Test-Path -LiteralPath $plan.SetupCompleteFile) 'SetupComplete.cmd exists on target'
     Assert-Contains (Get-Content -LiteralPath $plan.BootstrapFile -Raw) 'SetupComplete.cmd' 'LTIBootstrap.vbs hands first logon to the resume hook'
@@ -1861,8 +1878,14 @@ exit $Code
     $disks = @([pscustomobject]@{ Index = 0; Bus = 'USB'; Letters = @('D:') }, [pscustomobject]@{ Index = 1; Bus = 'SCSI'; Letters = @() }, [pscustomobject]@{ Index = 2; Bus = 'SCSI'; Letters = @('E:') })
     Assert-Contains (& $mod { param($d) Test-RdtPartitionTarget -DiskIndex 0 -Disks $d -DeployRoot '\\srv\Deploy' } $disks) 'USB disk' 'partition refuses a USB disk'
     Assert-Equal '' (& $mod { param($d) Test-RdtPartitionTarget -DiskIndex 0 -Disks $d -DeployRoot '\\srv\Deploy' -AllowUsb } $disks) 'partition allows a USB disk with OSDAllowUsbDisk'
-    Assert-Contains (& $mod { param($d) Test-RdtPartitionTarget -DiskIndex 2 -Disks $d -DeployRoot 'e:\Deploy' } $disks) 'deployment media' 'partition refuses the disk that holds the media'
-    Assert-Equal '' (& $mod { param($d) Test-RdtPartitionTarget -DiskIndex 1 -Disks $d -DeployRoot 'E:\Deploy' } $disks) 'partition accepts the internal disk'
+    Assert-Contains (& $mod { param($d)
+        function Get-RdtDeploymentRootDiskIndex { 2 }
+        Test-RdtPartitionTarget -DiskIndex 2 -Disks $d -DeployRoot 'e:\Deploy'
+    } $disks) 'deployment media' 'partition refuses the disk that holds the media'
+    Assert-Equal '' (& $mod { param($d)
+        function Get-RdtDeploymentRootDiskIndex { 2 }
+        Test-RdtPartitionTarget -DiskIndex 1 -Disks $d -DeployRoot 'E:\Deploy'
+    } $disks) 'partition accepts the internal disk'
     Assert-Equal '' (& $mod { Test-RdtPartitionTarget -DiskIndex 0 -Disks @() -DeployRoot 'E:\Deploy' }) 'partition proceeds when disk facts are unavailable'
 
     $bdeLog = Join-Path $temp 'bde-redact.log'
@@ -1971,15 +1994,54 @@ exit $Code
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $rtTarget 'RDT\Engine\tests'))) 'round trip: engine copy excludes tests'
     Assert-Contains (Get-Content -LiteralPath (Join-Path $rtTarget 'Windows\Setup\Scripts\SetupComplete.cmd') -Raw) `
         (Join-Path $rtTarget 'RDT\Engine') 'round trip: SetupComplete runs the local engine'
-    $rtLog = Join-Path $rt 'logs\resume.log'
+    # An admin save on the share after the start must not stop the deployment; a changed local copy still does.
+    Add-Content -LiteralPath $rtTs -Value '<!-- saved again in the web UI -->'
+    $rtCopy = Join-Path $rtTarget 'RDT\state\TS.xml'
+    Copy-Item -LiteralPath $rtCopy -Destination "$rtCopy.good"
+    Add-Content -LiteralPath $rtCopy -Value '<!-- damaged copy -->'
+    $rtDamaged = try { $null = Resume-RdtDeployment -StatePath $rtState -Phase FullOS -LogPath (Join-Path $rt 'logs\damaged.log') -Simulate; '' } catch { $_.Exception.Message }
+    Assert-Contains $rtDamaged 'changed since this deployment started' 'round trip: a changed local sequence copy still stops the resume'
+    Move-Item -LiteralPath "$rtCopy.good" -Destination $rtCopy -Force
+    # WinPE's log folder is on X:, which the installed Windows does not have.
+    $rtGone = [char[]](90..68) | Where-Object { -not (Get-PSDrive -Name $_ -ErrorAction SilentlyContinue) } | Select-Object -First 1
+    $rtJson = Get-Content -LiteralPath $rtState -Raw | ConvertFrom-Json
+    $rtJson.Variables.LOGPATH = "$($rtGone):\MININT\SMSOSD\OSDLOGS"
+    $rtJson | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $rtState -Encoding utf8
+    # Another folder than the start's: the finish still removes the start's state and copy.
+    $rtLog = Join-Path $rt 'resumed\rdt.log'
     $rtResumed = Resume-RdtDeployment -StatePath $rtState -Phase FullOS -LogPath $rtLog
-    Assert-Equal 0 $rtResumed.ExitCode 'round trip: resumed half exits 0'
+    Assert-Equal 0 $rtResumed.ExitCode 'round trip: resumed half exits 0 although the share sequence was saved again'
     Assert-True (-not $rtResumed.RebootRequired) 'round trip: resumed half finishes'
     $rtText = Get-Content -LiteralPath $rtLog -Raw
     Assert-Contains $rtText 'skip (completed): First' 'round trip: completed steps are skipped'
     Assert-Equal '1' $rtResumed.Variables['FIRST'] 'round trip: variables survive the reboot'
+    Assert-Equal (Split-Path -Parent $rtLog) $rtResumed.Variables['LOGPATH'] 'round trip: the resumed half logs to its own folder, not to the drive WinPE had'
     Assert-Equal ([Environment]::OSVersion.Version.ToString()) $rtResumed.Variables['SECOND'] 'round trip: OSVersion corrected after the reboot'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $rtTarget 'RDT\state'))) 'round trip: finished deployment removes its state'
+    Assert-Equal 0 @(Get-ChildItem -LiteralPath (Join-Path $rt 'logs') -Filter 'RDT-*' -File).Count 'round trip: finished after a restart, the start leaves no state or sequence copy for the next start to resume'
+    $rtOther = Join-Path $rtShare 'other.xml'
+    Write-TestFile $rtOther '<sequence version="3.00" name="Other"><step type="SMS_TaskSequence_SetVariableAction" name="Other"><defaultVarList><variable name="VariableName">OTHER</variable><variable name="VariableValue">1</variable></defaultVarList><action>legacy</action></step></sequence>'
+    $rerunLog = Join-Path $rt 'rerun\rdt.log'
+    $null = Start-RdtDeployment -Share $rtShare -TaskSequencePath $rtTs -Phase WinPE -SkipGather -LogPath $rerunLog -TargetRoot (Join-Path $rt 'rerun-target')
+    Assert-True (Test-Path -LiteralPath (Join-Path $rt 'rerun\RDT-state.json')) 'rerun: the first sequence leaves its local state'
+    $rerun = Start-RdtDeployment -Share $rtShare -TaskSequencePath $rtOther -Phase WinPE -SkipGather -LogPath $rerunLog -TargetRoot (Join-Path $rt 'rerun-target')
+    Assert-Equal '1' $rerun.Variables['OTHER'] 'rerun: another sequence starts fresh instead of resuming the first one'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $rt 'rerun\RDT-state.json'))) 'rerun: a finished deployment leaves no state for the next start to resume'
+    # The finish removes the start's own files only: a caller's RDT-TS-*.xml stays, and a moved LOGPATH changes nothing.
+    $ownDir = Join-Path $rt 'own'
+    $ownTs = Join-Path $ownDir 'RDT-TS-Lab.xml'
+    Write-TestFile $ownTs ('<sequence version="3.00" name="Own"><step type="SMS_TaskSequence_SetVariableAction" name="Move logs"><defaultVarList><variable name="VariableName">LOGPATH</variable><variable name="VariableValue">' + (Join-Path $rt 'elsewhere') + '</variable></defaultVarList><action>legacy</action></step></sequence>')
+    $null = Start-RdtDeployment -Share $rtShare -TaskSequencePath $ownTs -Phase WinPE -SkipGather -LogPath (Join-Path $ownDir 'rdt.log') -TargetRoot (Join-Path $rt 'own-target')
+    Assert-Equal 'RDT-TS-Lab.xml' ((Get-ChildItem -LiteralPath $ownDir -Filter 'RDT-*' -File).Name -join ',') 'finish: removes its own state and copy, keeps the caller sequence, although a step moved LOGPATH'
+    # A retry of an interrupted deployment resumes from the copy it started with, although the share copy was saved since.
+    $resumeTs = Join-Path $rtShare 'retry.xml'
+    Write-TestFile $resumeTs ($(Get-Content -LiteralPath $rtTs -Raw).Replace('name="RT"', 'name="Retry"'))
+    $resumeArgs = @{ Share = $rtShare; TaskSequencePath = $resumeTs; Phase = 'WinPE'; SkipGather = $true; LogPath = (Join-Path $rt 'retry\rdt.log'); TargetRoot = (Join-Path $rt 'retry-target') }
+    Assert-True (Start-RdtDeployment @resumeArgs).RebootRequired 'retry: the first start stops at its restart'
+    Add-Content -LiteralPath $resumeTs -Value '<!-- saved again in the web UI -->'
+    $resumedRun = try { (Start-RdtDeployment @resumeArgs).ExitCode } catch { $_.Exception.Message }
+    Assert-Equal 0 $resumedRun 'retry: resumes from its started copy instead of refusing the saved share copy'
+    Assert-Contains (Get-Content -LiteralPath $resumeArgs.LogPath -Raw) 'skip (completed): First' 'retry: the completed step is not run again'
     $after = @(Get-ChildItem -LiteralPath $env:SystemDrive\ -Force -ErrorAction SilentlyContinue | ForEach-Object Name)
     Assert-Equal ($before -join '|') ($after -join '|') 'round trip: nothing written to the host system drive'
 
@@ -2273,7 +2335,7 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     $early = & $mod { Get-RdtCleanupScript -TargetRoot 'C:' }
     Assert-True ($early -notmatch "Remove-Item -LiteralPath [^\n]*'C:\\LTIBootstrap\.vbs'") 'before the first sign-in LTIBootstrap.vbs stays (it removes itself)'
     Assert-Contains $early "if (-not (Test-Path -LiteralPath 'C:\LTIBootstrap.vbs')) { Remove-Item -LiteralPath 'C:\Windows\Panther\Unattend.xml'" 'the answer file goes once LTIBootstrap.vbs has removed itself'
-    Assert-Contains $early "-not (Test-Path -LiteralPath 'C:\LTIBootstrap.vbs')) { Unregister-ScheduledTask -TaskName 'RDT Cleanup'" 'until then the task stays for the next start'
+    Assert-Contains $early "if (Test-Path -LiteralPath 'C:\LTIBootstrap.vbs' -ErrorAction Stop) { exit 0 }" 'until then the task stays for the next start'
     Assert-True (& $mod { Test-RdtSecureBootCa -Issuer 'CN=Windows UEFI CA 2023, O=Microsoft Corporation, C=US' -Ca '2023' }) 'CA 2023 signer accepted'
     Assert-True (-not (& $mod { Test-RdtSecureBootCa -Issuer 'CN=Microsoft Windows Production PCA 2011, O=Microsoft Corporation' -Ca '2023' })) 'PCA 2011 signer rejected for SecureBootCA=2023'
     $cim = & $mod { ConvertTo-RdtCimProperties @{ DeploymentTimestamp = '20261216014007.000000+000'; DeploymentMethod = 'MEDIA' } }
@@ -2436,7 +2498,9 @@ SkipWizard=YES
     $sTarget = Join-Path $temp 'secrets-os'
     $sLog = Join-Path $temp 'secrets.log'
     $sVars = @{ AdminPassword = 'Adm1n-S3cret!'; DomainAdminPassword = 'J0in-S3cret!'; SkipAdminPassword = 'YES'; OSDComputerName = 'PC-1' }
-    $sHand = Start-RdtPhaseHandoff -TargetRoot $sTarget -TaskSequence 'TS' -DeployRoot '\\srv\DS' -Phase 'WinPE' -NextPhase 'FullOS' -Variables $sVars
+    $sSequence = Join-Path $temp 'secrets-ts.xml'
+    Write-TestFile $sSequence '<sequence name="TS" />'
+    $sHand = Start-RdtPhaseHandoff -TargetRoot $sTarget -TaskSequence $sSequence -DeployRoot '\\srv\DS' -Phase 'WinPE' -NextPhase 'FullOS' -Variables $sVars
     Write-RdtLog -Message "joining with $($sVars['DomainAdminPassword']) and UserPassword=other-secret" -Path $sLog
     $sState = Get-Content -LiteralPath $sHand.StateFile -Raw
     Assert-True (-not $sState.Contains('Adm1n-S3cret!') -and -not $sState.Contains('J0in-S3cret!')) 'no plain secret in the handoff state'
@@ -2448,6 +2512,11 @@ SkipWizard=YES
     Assert-True (Test-Path -LiteralPath (Join-Path $sKeyDir 'rdt.key')) 'WinPE handoff keeps a plain key for the next boot'
     # A new process (the full OS) has no key in memory: it loads the file, decrypts and re-wraps with DPAPI.
     & $mod { $script:RdtStateKey = $null }
+    $sPreview = Read-RdtPhaseState -Path $sHand.StateFile -ReadOnly
+    Assert-Equal 'Adm1n-S3cret!' $sPreview.Variables.AdminPassword 'simulation can read the original handoff'
+    Assert-True (Test-Path -LiteralPath (Join-Path $sKeyDir 'rdt.key')) 'simulation keeps the original WinPE key'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $sKeyDir 'rdt.key.dpapi'))) 'simulation does not bind the key to the host'
+    Assert-True (& $mod { $null -eq $script:RdtStateKey }) 'a simulated resume does not retain the key'
     $sRead = Read-RdtPhaseState -Path $sHand.StateFile
     Assert-Equal 'Adm1n-S3cret!' $sRead.Variables.AdminPassword 'resume decrypts the secrets'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $sKeyDir 'rdt.key'))) 'full OS deletes the plain key'
@@ -2458,6 +2527,8 @@ SkipWizard=YES
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $sKeyDir 'rdt.key.dpapi'))) 'cleanup removes the key'
     $sGone = Read-RdtPhaseState -Path $sHand.StateFile 3> $null
     Assert-Equal '' $sGone.Variables.AdminPassword 'without the key a secret reads empty, never as ciphertext'
+    Assert-True ([bool]$sGone.PSObject.Properties['RdtSecretsLost']) 'a state whose secrets cannot be decrypted is marked, so the runner refuses to resume it'
+    Assert-True (-not $sRead.PSObject.Properties['RdtSecretsLost']) 'a decrypted state is not marked'
 
     $sPanther = Join-Path $sTarget 'Windows\Panther'
     Write-TestFile (Join-Path $sPanther 'unattend.xml') '<unattend xmlns="urn:schemas-microsoft-com:unattend"><settings pass="oobeSystem"><component name="Microsoft-Windows-Shell-Setup"><AutoLogon><Password><Value>Adm1n-S3cret!</Value></Password></AutoLogon><UserAccounts><AdministratorPassword><Value>Adm1n-S3cret!</Value></AdministratorPassword></UserAccounts><TimeZone>UTC</TimeZone></component></settings></unattend>'
@@ -2622,6 +2693,10 @@ $p = Get-RdtNetUsePlan -Root '\\srv\Deploy' -Settings @{ UserID = 'svc@lab.local
 Assert-Equal 'use|\\srv\Deploy|/user:svc@lab.local|/persistent:no' ($p.Arguments -join '|') 'a UPN user keeps its form and no password is passed'
 Assert-Equal 'use|\\srv\Deploy|/persistent:no' ((Get-RdtNetUsePlan -Root '\\srv\Deploy' -Settings @{}).Arguments -join '|') 'no UserID connects as the current user'
 Assert-True ($null -eq (Get-RdtNetUsePlan -Root 'D:\Deploy' -Settings @{})) 'a local root needs no connection'
+
+foreach ($suite in Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.Features.ps1' -File) {
+    & { . $suite.FullName }
+}
 
 Write-Host ("`n{0} passed, {1} failed" -f $script:Passed, $script:Failed)
 if ($script:Failed -gt 0) { exit 1 }

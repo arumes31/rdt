@@ -498,13 +498,15 @@ fn install(
     for step in plan_pack_fetch(vendor, &work_dir.join("docker"), work_dir, &pack, &dest) {
         runner.run(&step)?;
     }
-    fs::write(
-        dest.join("DriverPack.txt"),
+    crate::mutation::write_atomic(
+        &dest.join("DriverPack.txt"),
         format!(
             "Model={}\r\nOS={}\r\nRelease={}\r\nDate={}\r\nUrl={}\r\nSHA256={}\r\n",
             pack.model, pack.os, pack.release, pack.date, pack.url, pack.sha256
-        ),
+        )
+        .as_bytes(),
     )?;
+    crate::progress::checkpoint(&dest);
     Ok(Fetched { pack, dest })
 }
 
