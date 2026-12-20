@@ -61,34 +61,6 @@ pub fn builtin_properties() -> Vec<PropertyDef> {
     super::catalog::load()
 }
 
-/// Hook for user-exit scripts (legacy `UserExit` VBS hooks become native hooks or
-/// PowerShell in the modern engine).
-pub trait UserExit {
-    fn run(&mut self, kind: ExitKind, when: ExitWhen, detail: &str, section: &str) -> ExitOutcome {
-        let _ = (kind, when, detail, section);
-        ExitOutcome::Ok
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExitKind {
-    Section,
-    Global,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ExitWhen {
-    Before,
-    After,
-}
-
-#[derive(Debug, Clone)]
-pub enum ExitOutcome {
-    Ok,
-    SkipSection,
-    Fail(String),
-}
-
 #[derive(Debug, Clone)]
 pub enum TraceEvent {
     PriorityMissing,
@@ -98,13 +70,6 @@ pub enum TraceEvent {
     },
     SectionEntered {
         section: String,
-    },
-    UserExitSkip {
-        section: String,
-    },
-    UserExitFail {
-        section: String,
-        error: String,
     },
     DataSourceDeclared {
         section: String,
@@ -153,13 +118,6 @@ impl std::fmt::Display for TraceEvent {
             }
             TraceEvent::SectionMissing { section } => write!(f, "SKIP: section [{section}] not found"),
             TraceEvent::SectionEntered { section } => write!(f, "------ Processing the [{section}] section ------"),
-            TraceEvent::UserExitSkip { section } => write!(
-                f,
-                "SKIP: user exit requested to skip processing this section [{section}]"
-            ),
-            TraceEvent::UserExitFail { section, error } => {
-                write!(f, "ERROR: user exit failed for [{section}]: {error}")
-            }
             TraceEvent::DataSourceDeclared { section, kind, target } => {
                 write!(f, "DATASOURCE: [{section}] uses {kind} -> {target}")
             }
@@ -219,7 +177,7 @@ impl Engine {
     }
 
     /// Resolve the INI into the environment.
-    pub fn resolve(&mut self, mut user_exit: Option<&mut dyn UserExit>) -> Resolution {
+    pub fn resolve(&mut self) -> Resolution {
         let mut trace = Vec::new();
         let Some(ini) = self.ini.clone() else {
             trace.push(TraceEvent::PriorityMissing);
@@ -260,7 +218,7 @@ impl Engine {
             let env_list = self.env.list_items(&rule);
             if is_list_prop || !env_list.is_empty() {
                 for item in env_list {
-                    self.process_section(&ini, &item, &mut Vec::new(), &mut trace, &mut user_exit);
+                    self.process_section(&ini, &item, &mut Vec::new(), &mut trace);
                 }
                 continue;
             }
@@ -269,13 +227,13 @@ impl Engine {
             if let Some(v) = self.env.get(&rule) {
                 if !v.is_empty() {
                     let v = v.to_string();
-                    self.process_section(&ini, &v, &mut Vec::new(), &mut trace, &mut user_exit);
+                    self.process_section(&ini, &v, &mut Vec::new(), &mut trace);
                     continue;
                 }
             }
 
             // Literal section name.
-            self.process_section(&ini, &rule, &mut Vec::new(), &mut trace, &mut user_exit);
+            self.process_section(&ini, &rule, &mut Vec::new(), &mut trace);
         }
 
         Resolution {
@@ -319,14 +277,7 @@ impl Engine {
         }
     }
 
-    fn process_section(
-        &mut self,
-        ini: &Ini,
-        name: &str,
-        active: &mut Vec<String>,
-        trace: &mut Vec<TraceEvent>,
-        user_exit: &mut Option<&mut dyn UserExit>,
-    ) {
+    fn process_section(&mut self, ini: &Ini, name: &str, active: &mut Vec<String>, trace: &mut Vec<TraceEvent>) {
         // A Subsection loop ([A] Subsection=B, [B] Subsection=A) ends where it re-enters.
         let key = name.to_lowercase();
         if active.contains(&key) {
@@ -341,25 +292,6 @@ impl Engine {
         trace.push(TraceEvent::SectionEntered {
             section: name.to_string(),
         });
-
-        if let Some(ue) = user_exit.as_mut() {
-            match ue.run(ExitKind::Section, ExitWhen::Before, name, name) {
-                ExitOutcome::Ok => {}
-                ExitOutcome::SkipSection => {
-                    trace.push(TraceEvent::UserExitSkip {
-                        section: name.to_string(),
-                    });
-                    return;
-                }
-                ExitOutcome::Fail(error) => {
-                    trace.push(TraceEvent::UserExitFail {
-                        section: name.to_string(),
-                        error,
-                    });
-                    return;
-                }
-            }
-        }
 
         let mut data_source = false;
         if let Some(v) = ini.get(name, "SQLServer") {
@@ -390,7 +322,7 @@ impl Engine {
                 parent: name.to_string(),
                 subsection: sub.clone(),
             });
-            self.process_section(ini, &sub, active, trace, user_exit);
+            self.process_section(ini, &sub, active, trace);
         }
         if let Some(v) = ini.get(name, "SQLDefault") {
             let sub = self.substitute(v, trace);
@@ -398,7 +330,7 @@ impl Engine {
                 parent: name.to_string(),
                 subsection: sub.clone(),
             });
-            self.process_section(ini, &sub, active, trace, user_exit);
+            self.process_section(ini, &sub, active, trace);
         }
         active.pop();
 
@@ -473,10 +405,6 @@ impl Engine {
                     });
                 }
             }
-        }
-
-        if let Some(ue) = user_exit.as_mut() {
-            ue.run(ExitKind::Section, ExitWhen::After, name, name);
         }
     }
 
@@ -571,7 +499,7 @@ mod tests {
         let mut e = eng(
             "[Settings]\nPriority=A,C\nProperties=X,Y,Z\n[A]\nSubsection=b\nSQLDefault=C\nX=1\n[B]\nSubsection=a\nY=2\n[C]\nSubsection=C\nZ=3\n",
         );
-        let res = e.resolve(None);
+        let res = e.resolve();
         assert_eq!(
             (res.env.get("X"), res.env.get("Y"), res.env.get("Z")),
             (Some("1"), Some("2"), Some("3"))

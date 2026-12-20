@@ -134,6 +134,12 @@ impl Profile {
                         }
                     }
                 }
+                Event::CData(t) => {
+                    if in_definition {
+                        // CDATA is literal text: escape it so the unescape at the close restores it.
+                        definition.push_str(&quick_xml::escape::escape(&*t.into_inner()));
+                    }
+                }
                 Event::GeneralRef(r) => {
                     if in_definition {
                         definition.push('&');
@@ -279,6 +285,16 @@ mod tests {
         assert!(everything.is_included("applications"));
         assert!(everything.is_included("Applications/Studio"));
         assert!(everything.is_included("OPERATING SYSTEMS\\X86"));
+    }
+
+    #[test]
+    fn reads_a_definition_written_as_cdata() {
+        let xml = r#"<selectionProfiles><selectionProfile guid="{1}" enable="True"><Name>C</Name>
+<Definition><![CDATA[<SelectionProfile><Include path="Apps\R&amp;D" /></SelectionProfile>]]></Definition>
+</selectionProfile></selectionProfiles>"#;
+        let profiles = Profile::parse_all(xml).unwrap();
+        assert!(profiles[0].is_included("Apps\\R&D\\Tool"), "{:?}", profiles[0].entries);
+        assert!(!profiles[0].is_included("Apps"));
     }
 
     #[test]

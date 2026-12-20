@@ -32,10 +32,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Copy binary from build stage
 COPY --from=builder /build/target/release/rdt /usr/local/bin/rdt
 
-# Copy PowerShell engine and web UI assets
+# Copy the PowerShell engine (the web UI assets are embedded in the binary)
 COPY LICENSE /opt/rdt/LICENSE
 COPY powershell/ /opt/rdt/powershell/
-COPY crates/rdt-ui/assets/ /opt/rdt/ui/
 
 # Create non-root user
 RUN groupadd -g 1001 rdt && useradd -u 1001 -g rdt -m -d /home/rdt rdt && \

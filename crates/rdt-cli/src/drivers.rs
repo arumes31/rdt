@@ -61,9 +61,7 @@ pub(super) fn drivers_fetch(
             "the machine type is the first four characters of the model, e.g. 21CB",
         ),
     };
-    // all three keys are four hex/alphanumeric characters and become a folder name
-    let valid = machine_type.len() == 4 && machine_type.chars().all(|c| c.is_ascii_alphanumeric());
-    if !valid {
+    if !rdt_share::drivers::valid_model_key(machine_type) {
         eprintln!("rdt: expected {hint}");
         return ExitCode::FAILURE;
     }
