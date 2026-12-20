@@ -112,12 +112,32 @@ pub fn targets(share: &Path) -> (Vec<Target>, Vec<String>) {
     (targets, notes)
 }
 
-/// The DISM steps that service every image of `wim` with the packages in `packages` into `out`.
-pub fn plan(dism: &Path, wim: &Path, mount: &Path, packages: &[PathBuf], out: &Path, indexes: &[u32]) -> Vec<Step> {
-    let call = |args: Vec<String>| Invocation {
+/// A DISM call with its scratch folder beside `mount`: without one DISM uses the running Windows' temp
+/// folder, which in WinPE is the small RAM disk (error 112 already at the mount).
+fn dism_call(dism: &Path, mount: &Path, mut args: Vec<String>) -> Invocation {
+    args.push(format!("/ScratchDir:{}", mount.with_file_name("scratch").display()));
+    Invocation {
         program: dism.to_path_buf(),
         args,
-    };
+    }
+}
+
+/// Unmount whatever is mounted at `mount`, dropping the changes.
+fn discard(dism: &Path, mount: &Path) -> Invocation {
+    dism_call(
+        dism,
+        mount,
+        vec![
+            "/Unmount-Image".into(),
+            format!("/MountDir:{}", mount.display()),
+            "/Discard".into(),
+        ],
+    )
+}
+
+/// The DISM steps that service every image of `wim` with the packages in `packages` into `out`.
+pub fn plan(dism: &Path, wim: &Path, mount: &Path, packages: &[PathBuf], out: &Path, indexes: &[u32]) -> Vec<Step> {
+    let call = |args: Vec<String>| dism_call(dism, mount, args);
     let run = |args: Vec<String>| Step {
         run: call(args),
         may_fail: false,
@@ -316,17 +336,12 @@ fn service(
     let (copy, mount, out) = (dir.join("install.wim"), dir.join("mount"), dir.join("serviced.wim"));
     if dir.exists() {
         // A run that stopped half way may have left an image mounted there.
-        let _ = runner.run_cleanup(&Invocation {
-            program: dism.to_path_buf(),
-            args: vec![
-                "/Unmount-Image".into(),
-                format!("/MountDir:{}", mount.display()),
-                "/Discard".into(),
-            ],
-        });
+        let _ = runner.run_cleanup(&discard(dism, &mount));
         fs::remove_dir_all(&dir).map_err(|e| io(&dir, e))?;
     }
-    fs::create_dir_all(&mount).map_err(|e| io(&mount, e))?;
+    for folder in [&mount, &dir.join("scratch")] {
+        fs::create_dir_all(folder).map_err(|e| io(folder, e))?;
+    }
     rdt_share::share::copy_file(&target.wim, &copy).map_err(|e| io(&copy, e))?;
     writable(&copy);
     let indexes: Vec<u32> = target.images.iter().map(|i| i.index).collect();
@@ -339,14 +354,7 @@ fn service(
                 );
                 continue;
             }
-            let _ = runner.run_cleanup(&Invocation {
-                program: dism.to_path_buf(),
-                args: vec![
-                    "/Unmount-Image".into(),
-                    format!("/MountDir:{}", mount.display()),
-                    "/Discard".into(),
-                ],
-            });
+            let _ = runner.run_cleanup(&discard(dism, &mount));
             return Err(e.to_string());
         }
     }
@@ -625,5 +633,13 @@ mod tests {
         assert!(steps[2].run.args.iter().any(|a| a.ends_with("target.msu")));
         assert!(steps[4].run.args.contains(&"/Commit".to_string()));
         assert!(steps[11].run.args.contains(&"/SourceIndex:2".to_string()));
+        let scratch = format!(
+            "/ScratchDir:{}",
+            Path::new("w/mount").with_file_name("scratch").display()
+        );
+        assert!(
+            steps.iter().all(|s| s.run.args.last() == Some(&scratch)),
+            "every call has its scratch folder"
+        );
     }
 }
