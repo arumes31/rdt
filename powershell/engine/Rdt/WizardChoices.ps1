@@ -49,18 +49,14 @@ function Add-RdtWizardChoiceList {
                 Disabled = [bool]$_.PSObject.Properties['DisabledReason']?.Value; Details = @($_.PSObject.Properties['Details']?.Value)
                 Default = [bool]$_.PSObject.Properties['Default']?.Value }
         })
-    $list = [Windows.Forms.ListBox]@{ Width = 640; Height = 145; HorizontalScrollbar = $true; DrawMode = 'OwnerDrawFixed'; DisplayMember = 'Text'; ItemHeight = 30 }
-    $details = [Windows.Forms.TextBox]@{ Width = 640; Height = 155; Multiline = $true; ReadOnly = $true; ScrollBars = 'Vertical'; Visible = $false }
+    # The wizard draws the list (Set-RdtUiList): disabled choices grey, the selection as a tinted row.
+    $list = [Windows.Forms.ListBox]@{ Width = 640; Height = 160; IntegralHeight = $false; DisplayMember = 'Text' }
+    $details = [Windows.Forms.Label]@{ Width = 640; AutoSize = $false; Padding = '12,8,12,8'; Margin = '3,8,3,3'; Visible = $false }
+    # The details grow with their text, so nothing is cut off and no scroll bar shows.
+    $fitDetails = { $details.Height = [Windows.Forms.TextRenderer]::MeasureText($details.Text, $details.Font, [Drawing.Size]::new($details.Width - 24, 0), [Windows.Forms.TextFormatFlags]::WordBreak).Height + 18 }.GetNewClosure()
+    $details.Add_TextChanged($fitDetails); $details.Add_SizeChanged({ if ($details.Visible) { & $fitDetails } }.GetNewClosure())
     $selected = @{ Value = $Field.Current }
     $needsExplicitChoice = $Field.Name -eq 'OSDTargetDiskIndex' -and @($items | Where-Object { -not $_.Disabled }).Count -gt 1
-    $list.Add_DrawItem({ param($control, $e)
-            if ($e.Index -lt 0) { return }
-            $item = $control.Items[$e.Index]
-            $color = if ($item.Disabled) { [Drawing.SystemColors]::GrayText } else { $e.ForeColor }
-            $e.DrawBackground()
-            [Windows.Forms.TextRenderer]::DrawText($e.Graphics, $item.Text, $e.Font, $e.Bounds, $color, [Windows.Forms.TextFormatFlags]'Left, VerticalCenter, EndEllipsis')
-            $e.DrawFocusRectangle()
-        })
     $list.Add_SelectedIndexChanged({
             $item = $list.SelectedItem
             if (-not $item) { $details.Visible = $false; return }

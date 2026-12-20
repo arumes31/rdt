@@ -69,6 +69,45 @@ try {
         } catch { "failed: $($_.Exception.InnerException.Message)" } finally { $g.Dispose(); $bitmap.Dispose(); $form.Dispose() }
     } $vars $panes $onPaint $all
     Assert-Equal 'painted' $painted 'the wizard sidebar paints without errors'
+
+    # WinPE has no regular Segoe UI face: regular text takes Semilight there, not the italic face.
+    $fontDir = Join-Path $wizardTemp 'fonts'; Write-TestFile (Join-Path $fontDir 'segoeuisl.ttf') 'x'
+    $family = { param($d, $s) & $wizardModule { param($d, $s) Get-RdtUiFontFamily -Style $s -FontsDir $d } $d $s }
+    Assert-Equal 'Segoe UI Semilight|Segoe UI' ('{0}|{1}' -f (& $family $fontDir 'Regular'), (& $family $fontDir 'Bold')) 'without segoeui.ttf regular text uses Semilight, bold keeps Segoe UI'
+    Write-TestFile (Join-Path $fontDir 'segoeui.ttf') 'x'
+    Assert-Equal 'Segoe UI' (& $family $fontDir 'Regular') 'with segoeui.ttf regular text keeps Segoe UI'
+
+    # Erasing a disk asks on the page: the first Deploy shows the question, a double-click does not answer it,
+    # Back takes it back, another disk asks again, and only a later second Deploy goes on.
+    $diskTargets = [pscustomobject]@{ Notice = @(); Choices = @(
+            [pscustomobject]@{ Value = '0'; Label = 'Disk 0'; Details = @('Disk 0', '  C: 60 GB'); DisabledReason = ''; Default = $true }
+            [pscustomobject]@{ Value = '1'; Label = 'Disk 1'; Details = @('Disk 1', '  D: 20 GB'); DisabledReason = ''; Default = $false }) }
+    $diskVars = @{ DeploymentType = 'NEWCOMPUTER'; OSDComputerName = 'PC01' }
+    $diskPanes = @(Get-RdtWizardPanes -Variables $diskVars -DiskTargets $diskTargets)
+    $flow = & $wizardModule { param($v, $p, $click, $all)
+        $form = Show-RdtWizardForm -Variables $v -Panes $p -PassThru
+        try {
+            $controls = @(& $all $form)
+            $button = { param($t) $controls | Where-Object { $_ -is [Windows.Forms.Button] -and $_.Text -eq $t } | Select-Object -First 1 }
+            $next = & $button 'Next'; $back = & $button 'Back'
+            $disks = $controls | Where-Object { $_ -is [Windows.Forms.ListBox] -and $_.Items.Count -eq 2 } | Select-Object -First 1
+            $press = { param($b) [void]$click.Invoke($b, @([EventArgs]::Empty)) }
+            for ($i = 0; $i -lt 20 -and $next.Text -eq 'Next'; $i++) { & $press $next }
+            $disks.SelectedIndex = 0
+            & $press $next
+            $body = $controls | Where-Object { $_ -is [Windows.Forms.Label] -and $_.Text -eq 'Erase this disk and all listed volumes?' } | Select-Object -First 1
+            $text = { ($body.Parent.Controls | Where-Object Dock -EQ 'Fill').Text -split "`r`n" | Select-Object -First 1 }
+            & $press $next  # the second click of a double-click
+            $asked = "$($next.Text)|$($form.DialogResult)|$(& $text)"
+            & $press $back
+            $backed = $next.Text
+            & $press $next; $disks.SelectedIndex = 1; Start-Sleep -Milliseconds 1100; & $press $next
+            $other = "$($form.DialogResult)|$(& $text)"
+            Start-Sleep -Milliseconds 1100; & $press $next
+            "$asked;$backed;$other;$($form.DialogResult)"
+        } finally { $form.Dispose() }
+    } $diskVars $diskPanes $onClick $all
+    Assert-Equal 'Erase disk and deploy|None|Disk 0;Deploy;None|Disk 1;OK' $flow 'the disk erase question is on the page, names the disk and needs a later second Deploy'
 } finally {
     Remove-Item -LiteralPath $wizardTemp -Recurse -Force -ErrorAction SilentlyContinue
 }
