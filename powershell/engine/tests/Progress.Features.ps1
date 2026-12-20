@@ -37,6 +37,7 @@ try {
     Assert-True (-not (Test-RdtProgressClose -Data $working -EngineGone $false -FileGone $true)) 'progress: a missing file during the deployment keeps the screen'
     Assert-True (-not (Test-RdtProgressClose -Data $failedRun -EngineGone $true -FileGone $false)) 'progress: a failed deployment keeps its screen'
     Assert-True (Test-RdtProgressClose -Data $working -EngineGone $true -FileGone $false) 'progress: the screen closes when the engine ends without a failure'
+    Assert-True (-not (Test-RdtProgressClose -Data $null -EngineGone $false -FileGone $true)) 'progress: no file read yet keeps the screen'
 
     # The newest log line on screen never shows a password typed as a command-line switch.
     $log = Join-Path $progressTemp 'secrets.log'

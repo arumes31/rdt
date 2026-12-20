@@ -188,34 +188,61 @@ function Send-RdtFinishSummary {
     }
 }
 
+function Add-RdtCleanupStep {
+    <# The cleanup after a successful deployment, as the running last step on the progress screen (Complete-RdtFinish runs it). #>
+    param([Parameter(Mandatory)][hashtable]$Context)
+    if (-not $Context.ContainsKey('ProgressSteps')) { Write-RdtProgress -Context $Context }
+    if (-not $Context.ContainsKey('ProgressSteps')) { return }
+    $Context.ProgressSteps.Add([ordered]@{ Key = 'cleanup'; Name = 'Clean up'; Group = ''; Kind = 'cleanup'; Status = 'pending' })
+    Write-RdtProgress -Context $Context -Key 'cleanup' -Status running
+}
+
+function Wait-RdtProgressClosed {
+    <# The finish page must not open behind the topmost progress screen: waits (10 seconds at most) until it has closed. #>
+    for ($i = 0; $i -lt 20; $i++) {
+        $open = @(Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" -ErrorAction SilentlyContinue |
+            Where-Object { $_.CommandLine -like '*Show-RdtProgress.ps1*' })
+        if (-not $open.Count) { return }
+        Start-Sleep -Milliseconds 500
+    }
+}
+
 function Complete-RdtFinish {
     <#
-        The end of a successful deployment: with -CleanUp the cleanup (Complete-RdtDeployment) shows on the
-        progress screen as the last step, then the summary goes to the server and its page opens.
-        Nothing is written to the PC after the cleanup: the log is read before it, and only a kept log
-        (KeepDeploymentLogs) is written to after. Returns the kept log path, or ''.
+        The end of a successful deployment. With -CleanUp the cleanup runs as the last progress step
+        (Add-RdtCleanupStep put it on screen), the screen steps aside, and only then the summary goes to the
+        server and its page opens. FinishAction and the task that removes the RDT folder follow the summary:
+        they would cut its upload or its page short. Nothing is written to the PC after the cleanup: the log is
+        read before it, and only a kept log (KeepDeploymentLogs) is written to after. Returns the kept log, or ''.
     #>
     param([Parameter(Mandatory)]$Result, [switch]$CleanUp)
     $context = $Result.PSObject.Properties['FinishContext']?.Value
     $logPath = [string]$Result.PSObject.Properties['LogPath']?.Value
+    if (-not $CleanUp) {
+        if ($context) { Send-RdtFinishSummary -Context $context -Succeeded }
+        return ''
+    }
+    $step = if ($context -and $context.ContainsKey('ProgressSteps')) { $context.ProgressSteps | Where-Object { $_.Key -eq 'cleanup' } | Select-Object -First 1 }
+    # The screen reads its file twice a second: it shows the step before the cleanup removes the file.
+    if ($step) { Start-Sleep -Milliseconds 1500 }
     $log = if ($logPath -and (Test-Path -LiteralPath $logPath)) { [string](Get-Content -LiteralPath $logPath -Raw) } else { '' }
     $kept = ''
-    if ($CleanUp) {
-        $step = $null
-        if ($context -and $context.ContainsKey('ProgressSteps')) {
-            $step = [ordered]@{ Key = 'cleanup'; Name = 'Clean up'; Group = ''; Kind = 'cleanup'; Status = 'pending' }
-            $context.ProgressSteps.Add($step)
-            Write-RdtProgress -Context $context -Key 'cleanup' -Status running -State succeeded
-        }
-        $kept = Complete-RdtDeployment -LogPath $logPath -Variables $Result.Variables
+    try {
+        $kept = Complete-RdtDeployment -LogPath $logPath -Variables $Result.Variables -Deferred
         if ($step) {
-            # The progress file went with the cleanup: the step is done for the summary only.
+            # A file outside MININT (a start on the desktop) goes too: the screen closes once its file is gone.
+            if ($env:RDT_PROGRESS) { Remove-Item -LiteralPath $env:RDT_PROGRESS -Force -ErrorAction SilentlyContinue }
+            Wait-RdtProgressClosed
             $step.Status = 'done'
             Update-RdtFinishRecord -Context $context -Key 'cleanup' -Status done
         }
-        if ($context) { $context.LogPath = $kept }
+        if ($context) {
+            $context.LogPath = $kept
+            Send-RdtFinishSummary -Context $context -Succeeded -LogText $log
+        }
+    } finally {
+        Start-RdtFinalCleanup -Variables $Result.Variables
     }
-    if ($context) { Send-RdtFinishSummary -Context $context -Succeeded -LogText $log }
     $kept
 }
 

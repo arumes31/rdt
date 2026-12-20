@@ -116,6 +116,11 @@ try {
     if (-not $StatePath -and -not $Simulate -and -not $TaskSequenceId -and -not $TaskSequencePath) {
         $StatePath = Find-RdtHandoffState
     }
+    # Only the Windows that is running is cleaned up: a handoff on another volume belongs to another installation.
+    $cleanUp = $StatePath -and -not $Simulate -and (Get-RdtCurrentPhase) -eq 'FullOS' -and
+        [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($StatePath)).TrimEnd('\') -eq $env:SystemDrive
+    # A finished sequence then ends on its cleanup step instead of "complete" (Add-RdtCleanupStep).
+    if ($cleanUp) { $env:RDT_CLEANUP = '1' }
     if ($StatePath) {
         $result = Resume-RdtDeployment -StatePath $StatePath -Phase $Phase `
             -LogPath $LogPath -Simulate:$Simulate
@@ -133,11 +138,9 @@ try {
         exit 3010
     }
     if ([int]$result.ExitCode -ne 0) { Wait-RdtFailure -Log $result.LogPath }
-    # Only the Windows that is running is cleaned up: a handoff on another volume belongs to another installation.
-    elseif ($StatePath -and -not $Simulate -and (Get-RdtCurrentPhase) -eq 'FullOS' -and
-        [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($StatePath)).TrimEnd('\') -eq $env:SystemDrive) {
-        Stop-RdtProgressTask
+    elseif ($cleanUp) {
         $keptLog = Complete-RdtFinish -Result $result -CleanUp
+        Stop-RdtProgressTask
         Write-Host $(if ($keptLog) { "RDT: deployment complete, logs in $keptLog" } else { 'RDT: deployment complete, cleaning up' })
     } else { $null = Complete-RdtFinish -Result $result }
     exit ([int]$result.ExitCode)

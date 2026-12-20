@@ -220,7 +220,8 @@ status and duration, the applications (installed or failed), the warning and err
 is the whole deployment's (WinPE's part included), at most its last 2 MB.
 A successful deployment in Windows sends it after the cleanup: the progress screen shows `Clean up` as the last step
 and steps aside once the cleanup is done, then the finish page opens. The log is read before the cleanup, and nothing
-is written to the PC after it (only a log kept with `KeepDeploymentLogs=YES`).
+is written to the PC after it (only a log kept with `KeepDeploymentLogs=YES`). `FinishAction` and the task that removes
+`C:\RDT` follow the summary.
 On a signed-in Windows desktop the engine then opens the server's finish page in a small InPrivate Edge window
 (`msedge --app --inprivate`), so its keyed address stays out of Edge's history. Without Edge the default browser
 opens it, and that browser's history keeps the address (the link stops working when the summary expires). The page comes

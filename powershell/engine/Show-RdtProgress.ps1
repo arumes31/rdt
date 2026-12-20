@@ -134,7 +134,7 @@ function Test-RdtProgressClose {
     param($Data, [bool]$EngineGone, [bool]$FileGone)
     if ($FileGone) {
         # The finish page opens next: it must not open behind this topmost window.
-        return $EngineGone -or [bool]@($Data.Steps | Where-Object { $_ -and $_.Key -eq 'cleanup' -and $_.Status -eq 'running' }).Count
+        return $EngineGone -or ($Data -and [bool]@($Data.Steps | Where-Object { $_ -and $_.Key -eq 'cleanup' -and $_.Status -eq 'running' }).Count)
     }
     [bool]($Data -and ($Data.Close -or ($EngineGone -and $Data.State -ne 'failed')))
 }
