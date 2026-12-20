@@ -72,15 +72,9 @@ a:hover { text-decoration: underline; }
 }
 
 .mark {
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
-  background: linear-gradient(135deg, #12b981, #0a7a52);
-  color: #fff;
-  font-weight: 700;
-  font-size: 17px;
-  display: grid;
-  place-items: center;
+  width: 40px;
+  height: 40px;
+  flex: none;
 }
 
 .brand-text { display: flex; flex-direction: column; line-height: 1.2; }

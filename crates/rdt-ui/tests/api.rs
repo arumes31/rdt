@@ -696,6 +696,15 @@ async fn every_script_index_html_loads_is_served() {
         .map(|s| s.split('"').next().unwrap())
         .collect();
     assert!(scripts.len() > 1, "{scripts:?}");
+    for (src, kind) in [("/logo.png", "image/png"), ("/favicon.ico", "image/x-icon")] {
+        assert!(html.contains(src), "the page uses {src}");
+        let res = app.clone().oneshot(empty_request("GET", src)).await.unwrap();
+        assert_eq!(
+            (res.status().as_u16(), res.headers()["content-type"].to_str().unwrap()),
+            (200, kind),
+            "{src}"
+        );
+    }
     for src in scripts {
         assert_eq!(
             app.clone().oneshot(empty_request("GET", src)).await.unwrap().status(),

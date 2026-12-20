@@ -7,6 +7,10 @@ function Get-RdtDriverPackKey {
         baseboard product, anything else by its model.
     #>
     param($Variables)
+    # The wizard can name another model's pack (DriverPack=<Make>\<Key>) when this model has none.
+    if ((Get-RdtVariable $Variables 'DriverPack') -match '\A([^\\/:*?"<>|.][^\\/:*?"<>|]*)\\([^\\/:*?"<>|.][^\\/:*?"<>|]*)\z') {
+        return [pscustomobject]@{ Make = $Matches[1]; Key = $Matches[2].ToUpperInvariant() }
+    }
     $make = [string](Get-RdtVariable $Variables 'Make')
     $model = [string](Get-RdtVariable $Variables 'Model')
     $pick = switch -Regex ($make) {

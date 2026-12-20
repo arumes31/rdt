@@ -435,7 +435,7 @@ function Save-RdtState {
 function Write-RdtProgress {
     <# Publish step progress for the client progress screen (Show-RdtProgress.ps1).
        Best effort: a progress write never fails a deployment. #>
-    param([Parameter(Mandatory)][hashtable]$Context, [string]$Key, [string]$Status, [string]$State = 'running', [string]$Message)
+    param([Parameter(Mandatory)][hashtable]$Context, [string]$Key, [string]$Status, [string]$State = 'running', [string]$Message, [object[]]$Items)
     try {
         # Each phase's starter sets RDT_PROGRESS; a resumed context may still carry WinPE's path.
         $Context.ProgressPath = if ($env:RDT_PROGRESS) { $env:RDT_PROGRESS }
@@ -453,6 +453,7 @@ function Write-RdtProgress {
                     if ($n.GetAttribute('disable') -eq 'true') { continue }  # never runs: not shown
                     if ($n.LocalName -eq 'group') { & $walk $n $k $n.GetAttribute('name') }
                     else { $steps.Add([ordered]@{ Key = $k; Name = $n.GetAttribute('name'); Group = $Group
+                            Kind = Get-RdtNativeHandler -Type $n.GetAttribute('type') -Action ([string]$n.SelectSingleNode('action')?.InnerText)
                             Status = if ($k -in $skipped) { 'skipped' }
                             elseif ($Context.Completed.Contains($k)) { 'done' } else { 'pending' } }) }
                 }
@@ -471,19 +472,32 @@ function Write-RdtProgress {
         }
         if (-not $Context.ProgressPath) { return }
         $current = -1
+        # Updates turned off (WindowsUpdate=NO): their steps install nothing, so they are skipped from the start, not counted as work ahead.
+        $updatesOff = (Get-RdtVariable $Context.Variables 'WindowsUpdate') -ieq 'NO'
         for ($i = 0; $i -lt $Context.ProgressSteps.Count; $i++) {
             $s = $Context.ProgressSteps[$i]
             # A group key marks every step beneath it (skipped group).
             if ($Key -and ($s.Key -eq $Key -or $s.Key.StartsWith("$Key/"))) { $s.Status = $Status; $current = $i }
+            if ($updatesOff -and $s.Kind -eq 'windowsupdate' -and $s.Status -in 'pending', 'running') { $s.Status = 'skipped' }
         }
         if ($current -ge 0) { $Context.ProgressCurrent = $current }
+        # Substeps (the applications) belong to the running step.
+        if ($PSBoundParameters.ContainsKey('Items') -and $Context.ContainsKey('ProgressCurrent')) { $Context.ProgressSteps[$Context.ProgressCurrent].Items = @($Items) }
         $v = $Context.Variables
+        # Time spent deploying, summed over every boot: the clocks of WinPE and Windows can disagree.
+        if (-not $Context.ContainsKey('ProgressClock')) {
+            $Context.ProgressClock = [Diagnostics.Stopwatch]::StartNew()
+            $Context.ProgressBase = [double](Get-RdtVariable $v 'RdtActiveSeconds' '0')
+        }
+        $active = [int]($Context.ProgressBase + $Context.ProgressClock.Elapsed.TotalSeconds)
+        $v['RdtActiveSeconds'] = [string]$active
         $data = [ordered]@{
             TaskSequence = if ($v['TaskSequenceName']) { $v['TaskSequenceName'] } else { $Context.ProgressName }
             ComputerName = Get-RdtVariable $v 'OSDComputerName' $env:COMPUTERNAME
             Phase        = $Context.Phase
             PhaseNumber  = Get-RdtPhaseNumber $v
             ApplicationSeconds = Get-RdtVariable $v 'RdtEstimatedApplicationSeconds'
+            ActiveSeconds = $active
             State        = $State
             Message      = Hide-RdtSecrets $Message
             LogPath      = $Context.LogPath
@@ -572,6 +586,8 @@ function Invoke-RdtStep {
     $exitCode = 0
     $reboot = $false
     $message = ''
+    # A step turned off by its own setting (WindowsUpdate=NO) sets this: it shows as skipped, not done.
+    $Context.StepSkipped = $false
 
     switch -Regex ($type) {
         'SetVariableAction' {
@@ -665,7 +681,7 @@ function Invoke-RdtStep {
     }
 
     [void]$Context.Completed.Add($Key)
-    Write-RdtProgress -Context $Context -Key $Key -Status done
+    Write-RdtProgress -Context $Context -Key $Key -Status $(if ($Context.StepSkipped) { 'skipped' } else { 'done' })
     if (-not $Context.Simulate) {
         Save-RdtState -Path $Context.StatePath -TaskSequence $Context.TaskSequence `
             -Completed $Context.Completed -Variables $variables
