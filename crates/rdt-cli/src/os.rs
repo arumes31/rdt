@@ -31,7 +31,9 @@ pub(super) fn os_update(share: &str, work: Option<&str>) -> ExitCode {
         }
         Err(e) => {
             eprintln!("rdt: {e}");
-            eprintln!("rdt: os update needs an elevated prompt on Windows (DISM mounts the images)");
+            if e.contains("exit code: 740") {
+                eprintln!("rdt: os update needs an elevated prompt (DISM mounts the images)");
+            }
             ExitCode::FAILURE
         }
     }

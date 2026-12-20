@@ -221,7 +221,7 @@ schtasks /Create /TN "RDT OS update" /SC MONTHLY /MO SECOND /D WED /ST 03:00 /RL
 ```
 
 The release comes from Microsoft's Windows 11 update history pages (preview updates are skipped) and the files
-from the Microsoft Update catalog. ESD and split images are listed and left alone; Windows 10 images are not
+from the Microsoft Update catalog; behind a proxy set `HTTPS_PROXY` (and `NO_PROXY`) for the task. ESD and split images are listed and left alone; Windows 10 images are not
 serviced. Run `rdt media update` afterwards to carry the new images to offline media.
 
 ### Watch deployments
