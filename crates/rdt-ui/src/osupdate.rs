@@ -113,10 +113,14 @@ pub fn targets(share: &Path) -> (Vec<Target>, Vec<String>) {
 }
 
 /// The DISM steps that service every image of `wim` with the packages in `packages` into `out`.
-pub fn plan(dism: &Path, wim: &Path, mount: &Path, packages: &Path, out: &Path, indexes: &[u32]) -> Vec<Invocation> {
-    let run = |args: Vec<String>| Invocation {
+pub fn plan(dism: &Path, wim: &Path, mount: &Path, packages: &[PathBuf], out: &Path, indexes: &[u32]) -> Vec<Step> {
+    let call = |args: Vec<String>| Invocation {
         program: dism.to_path_buf(),
         args,
+    };
+    let run = |args: Vec<String>| Step {
+        run: call(args),
+        may_fail: false,
     };
     let image = format!("/Image:{}", mount.display());
     let mut steps = Vec::new();
@@ -127,11 +131,18 @@ pub fn plan(dism: &Path, wim: &Path, mount: &Path, packages: &Path, out: &Path, 
             format!("/Index:{index}"),
             format!("/MountDir:{}", mount.display()),
         ]));
-        steps.push(run(vec![
-            image.clone(),
-            "/Add-Package".into(),
-            format!("/PackagePath:{}", packages.display()),
-        ]));
+        // One package at a time, checkpoints first: a checkpoint the image already contains fails
+        // (0x80070228 on 26300 for the 26100 checkpoint), and only the export's build check decides.
+        for (n, package) in packages.iter().enumerate() {
+            steps.push(Step {
+                run: call(vec![
+                    image.clone(),
+                    "/Add-Package".into(),
+                    format!("/PackagePath:{}", package.display()),
+                ]),
+                may_fail: n + 1 < packages.len(),
+            });
+        }
         steps.push(run(vec![
             image.clone(),
             "/Cleanup-Image".into(),
@@ -156,24 +167,40 @@ pub fn plan(dism: &Path, wim: &Path, mount: &Path, packages: &Path, out: &Path, 
     steps
 }
 
-/// Download the .msu files of `release` for `arch` into `dir` once; a finished set is marked by `complete`.
-fn packages(release: &Release, arch: &str, dir: &Path, source: &Source) -> Result<(), String> {
-    if dir.join("complete").is_file() {
-        return Ok(());
+/// One DISM call of the plan; a checkpoint package `may_fail`.
+#[derive(Debug)]
+pub struct Step {
+    pub run: Invocation,
+    pub may_fail: bool,
+}
+
+/// Download the .msu files of `release` for `arch` into `dir` once (a finished set is listed in `complete`).
+/// Returns them checkpoints first, the release's own package last.
+fn packages(release: &Release, arch: &str, dir: &Path, source: &Source) -> Result<Vec<PathBuf>, String> {
+    let order = |mut names: Vec<String>| {
+        let own = format!("-{}-", release.kb.to_ascii_lowercase());
+        names.sort_by_key(|n| n.to_ascii_lowercase().contains(&own));
+        names.iter().map(|n| dir.join(n)).collect::<Vec<_>>()
+    };
+    if let Ok(done) = fs::read_to_string(dir.join("complete")) {
+        return Ok(order(done.lines().map(str::to_string).collect()));
     }
     let links = update_catalog::msu_links(&(source.page)(&release.url)?, arch);
     if links.is_empty() {
         return Err(format!("{}: no {arch} .msu file on {}", release.kb, release.url));
     }
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut names = Vec::new();
     for url in &links {
         let name = update_catalog::msu_name(url).ok_or_else(|| format!("{url}: unexpected file name"))?;
         if !dir.join(name).is_file() {
             println!("  download {name}");
             (source.download)(url, &dir.join(name))?;
         }
+        names.push(name.to_string());
     }
-    fs::write(dir.join("complete"), links.join("\r\n")).map_err(|e| format!("{}: {e}", dir.display()))
+    fs::write(dir.join("complete"), names.join("\n")).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(order(names))
 }
 
 /// Replace `wim` with `serviced`, keeping the replaced file at `previous` (one generation).
@@ -284,7 +311,7 @@ fn service(
     let msu = work
         .join("packages")
         .join(format!("{}-{}", release.kb, target.platform));
-    packages(release, &target.platform, &msu, source)?;
+    let msu = packages(release, &target.platform, &msu, source)?;
     let dir = work.join(format!("image{n}"));
     let (copy, mount, out) = (dir.join("install.wim"), dir.join("mount"), dir.join("serviced.wim"));
     if dir.exists() {
@@ -304,7 +331,14 @@ fn service(
     writable(&copy);
     let indexes: Vec<u32> = target.images.iter().map(|i| i.index).collect();
     for step in plan(dism, &copy, &mount, &msu, &out, &indexes) {
-        if let Err(e) = runner.run(&step) {
+        if let Err(e) = runner.run(&step.run) {
+            if step.may_fail {
+                println!(
+                    "  {} not added ({e}); the build check after the export decides",
+                    step.run.args[2]
+                );
+                continue;
+            }
             let _ = runner.run_cleanup(&Invocation {
                 program: dism.to_path_buf(),
                 args: vec![
@@ -397,7 +431,7 @@ mod tests {
                 .cloned()
                 .unwrap_or_default();
             self.seen.borrow_mut().push(verb.clone());
-            if self.fail == Some(verb.as_str()) {
+            if self.fail.is_some_and(|f| inv.args.join(" ").contains(f)) {
                 return Err(io::Error::other("dism failed"));
             }
             if verb == "/Export-Image" {
@@ -506,8 +540,28 @@ mod tests {
     }
 
     #[test]
+    fn a_checkpoint_the_image_already_has_may_fail() {
+        let dir = tempfile::tempdir().unwrap();
+        let share = dir.path().join("share");
+        share_with(&share, &[("A", ".\\Operating Systems\\W11\\install.wim")]);
+        fs::create_dir_all(share.join("Operating Systems/W11")).unwrap();
+        fs::write(share.join("Operating Systems/W11/install.wim"), wim(9457, 2)).unwrap();
+        let dism = FakeDism {
+            revision: 10253,
+            fail: Some("kb5043080"),
+            seen: RefCell::new(Vec::new()),
+        };
+        let (result, _) = run(dir.path(), &dism);
+        assert!(result.unwrap().iter().any(|l| l.contains("updated to 26300.10253")));
+        assert_eq!(
+            wim_images(&share.join("Operating Systems/W11/install.wim")).unwrap()[0].revision,
+            10253
+        );
+    }
+
+    #[test]
     fn a_failed_or_short_servicing_leaves_the_share_image_alone() {
-        for (fail, revision) in [(Some("/Add-Package"), 10253), (None, 9999)] {
+        for (fail, revision) in [(Some("kb5143899"), 10253), (None, 9999)] {
             let dir = tempfile::tempdir().unwrap();
             let share = dir.path().join("share");
             share_with(&share, &[("A", ".\\Operating Systems\\W11\\install.wim")]);
@@ -541,22 +595,24 @@ mod tests {
             Path::new("dism.exe"),
             Path::new("w/install.wim"),
             Path::new("w/mount"),
-            Path::new("p"),
+            &[PathBuf::from("p/checkpoint.msu"), PathBuf::from("p/target.msu")],
             Path::new("w/out.wim"),
             &[1, 2],
         );
         let verbs: Vec<&str> = steps
             .iter()
-            .map(|s| s.args.iter().find(|a| !a.starts_with("/Image:")).unwrap().as_str())
+            .map(|s| s.run.args.iter().find(|a| !a.starts_with("/Image:")).unwrap().as_str())
             .collect();
         assert_eq!(
             verbs,
             [
                 "/Mount-Image",
                 "/Add-Package",
+                "/Add-Package",
                 "/Cleanup-Image",
                 "/Unmount-Image",
                 "/Mount-Image",
+                "/Add-Package",
                 "/Add-Package",
                 "/Cleanup-Image",
                 "/Unmount-Image",
@@ -564,7 +620,10 @@ mod tests {
                 "/Export-Image"
             ]
         );
-        assert!(steps[3].args.contains(&"/Commit".to_string()));
-        assert!(steps[9].args.contains(&"/SourceIndex:2".to_string()));
+        let may_fail: Vec<bool> = steps.iter().map(|s| s.may_fail).collect();
+        assert_eq!(&may_fail[..3], [false, true, false], "only the checkpoint may fail");
+        assert!(steps[2].run.args.iter().any(|a| a.ends_with("target.msu")));
+        assert!(steps[4].run.args.contains(&"/Commit".to_string()));
+        assert!(steps[11].run.args.contains(&"/SourceIndex:2".to_string()));
     }
 }

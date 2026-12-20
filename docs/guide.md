@@ -210,7 +210,7 @@ copies nothing and lists that image's editions, so an import whose dialog was cl
 `OperatingSystems.xml` names, so a new PC starts on this month's build and Windows Update has little left to do.
 It runs on Windows from an elevated prompt (DISM mounts the images; the ADK's DISM is used when installed). Each
 WIM file is serviced once, with all its editions: copied into the work folder (default `%TEMP%\rdt-os-update`,
-it needs about three times the image size), given the release's `.msu` files (the checkpoint update included),
+it needs about three times the image size), given the release's `.msu` files one at a time (checkpoint updates first; one the image already contains may fail),
 cleaned up with `/ResetBase` and exported. Only a result whose editions all report the new build replaces the
 share's file, under the share's write lock; the replaced file stays in `Servicing\Previous`. An image that is
 already current is skipped, so the command can run on a schedule, for example monthly after Patch Tuesday:
