@@ -134,9 +134,8 @@ impl Share {
         if !path.exists() {
             return Ok(Element::new(root));
         }
-        let text = fs::read_to_string(&path)?;
-        let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-        let doc = crate::xml::parse(text).map_err(|e| Error::Xml(format!("Control/{file}: {e}")))?;
+        let text = read_text(&path)?;
+        let doc = crate::xml::parse(&text).map_err(|e| Error::Xml(format!("Control/{file}: {e}")))?;
         if doc.name != root {
             return Err(Error::Xml(format!(
                 "Control/{file}: root element is <{}>, expected <{root}>",
@@ -172,8 +171,7 @@ impl Share {
         if !path.exists() {
             return Ok(String::new());
         }
-        let text = fs::read_to_string(path)?;
-        Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
+        read_text(&path)
     }
 
     pub fn save_settings(&self, file: SettingFile, content: &str) -> Result<()> {
@@ -291,6 +289,24 @@ impl SettingFile {
     }
 }
 
+/// Read a share file that Deployment Workbench may have saved as UTF-16; RDT writes it back as UTF-8.
+fn read_text(path: &Path) -> Result<String> {
+    let text = rdt_share::settings::read_text(path)
+        .map_err(|e| Error::Io(io::Error::other(format!("{}: {e}", path.display()))))?;
+    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    // A kept `encoding="utf-16"` declaration would make the UTF-8 copy unreadable for .NET.
+    let decl = if text.starts_with("<?xml") {
+        text.find("?>").unwrap_or(0)
+    } else {
+        0
+    };
+    let at = text[..decl].to_ascii_lowercase().find("utf-16");
+    Ok(match at {
+        Some(at) => format!("{}utf-8{}", &text[..at], &text[at + "utf-16".len()..]),
+        None => text.to_string(),
+    })
+}
+
 fn new_guid() -> String {
     format!("{{{}}}", Uuid::new_v4().to_string().to_uppercase())
 }
@@ -368,3 +384,48 @@ fn set_platforms(parent: &mut Element, platforms: &[String]) {
 }
 
 pub use rdt_share::mutation::write_atomic;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn utf16(text: &str) -> Vec<u8> {
+        [0xFF, 0xFE]
+            .into_iter()
+            .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+            .collect()
+    }
+
+    #[test]
+    fn utf16_share_files_are_read_and_saved_back_as_utf8() {
+        let dir = tempfile::tempdir().unwrap();
+        let control = dir.path().join("Control");
+        fs::create_dir_all(control.join("SEQ")).unwrap();
+        fs::write(
+            control.join("CustomSettings.ini"),
+            utf16("[Settings]\r\nPriority=Default\r\n"),
+        )
+        .unwrap();
+        let apps = "<?xml version=\"1.0\" encoding=\"utf-16\"?>\r\n<applications><application guid=\"{1}\"><Name>7-Zip</Name><ShortName>7-Zip</ShortName></application></applications>";
+        fs::write(control.join("Applications.xml"), utf16(apps)).unwrap();
+        let index = "<?xml version=\"1.0\" encoding=\"utf-16\"?><taskSequences><ts guid=\"{2}\"><ID>SEQ</ID><Name>Seq</Name></ts></taskSequences>";
+        fs::write(control.join("TaskSequences.xml"), utf16(index)).unwrap();
+        let body = "<?xml version=\"1.0\" encoding=\"utf-16\"?><sequence name=\"Seq\"></sequence>";
+        fs::write(control.join("SEQ").join("TS.xml"), utf16(body)).unwrap();
+        let share = Share::new(dir.path()).unwrap();
+
+        assert!(share
+            .settings(SettingFile::CustomSettings)
+            .unwrap()
+            .starts_with("[Settings]"));
+        assert!(share.task_sequences().unwrap()[0].parseable);
+        let detail = share.task_sequence("SEQ").unwrap();
+        assert!(detail.xml.contains("encoding=\"utf-8\""), "{}", detail.xml);
+        assert_eq!(share.applications().unwrap()[0].name, "7-Zip");
+        let input: ApplicationInput = serde_json::from_str("{\"name\":\"Notepad++\"}").unwrap();
+        share.add_application(&input).unwrap();
+        assert_eq!(share.applications().unwrap().len(), 2);
+        let saved = fs::read_to_string(control.join("Applications.xml")).unwrap();
+        assert!(saved.starts_with("<?xml version=\"1.0\" encoding=\"utf-8\"?>"));
+    }
+}

@@ -260,7 +260,7 @@ impl Engine {
             let env_list = self.env.list_items(&rule);
             if is_list_prop || !env_list.is_empty() {
                 for item in env_list {
-                    self.process_section(&ini, &item, &mut trace, &mut user_exit);
+                    self.process_section(&ini, &item, &mut Vec::new(), &mut trace, &mut user_exit);
                 }
                 continue;
             }
@@ -269,13 +269,13 @@ impl Engine {
             if let Some(v) = self.env.get(&rule) {
                 if !v.is_empty() {
                     let v = v.to_string();
-                    self.process_section(&ini, &v, &mut trace, &mut user_exit);
+                    self.process_section(&ini, &v, &mut Vec::new(), &mut trace, &mut user_exit);
                     continue;
                 }
             }
 
             // Literal section name.
-            self.process_section(&ini, &rule, &mut trace, &mut user_exit);
+            self.process_section(&ini, &rule, &mut Vec::new(), &mut trace, &mut user_exit);
         }
 
         Resolution {
@@ -323,9 +323,15 @@ impl Engine {
         &mut self,
         ini: &Ini,
         name: &str,
+        active: &mut Vec<String>,
         trace: &mut Vec<TraceEvent>,
         user_exit: &mut Option<&mut dyn UserExit>,
     ) {
+        // A Subsection loop ([A] Subsection=B, [B] Subsection=A) ends where it re-enters.
+        let key = name.to_lowercase();
+        if active.contains(&key) {
+            return;
+        }
         let Some(section) = ini.section(name) else {
             trace.push(TraceEvent::SectionMissing {
                 section: name.to_string(),
@@ -377,13 +383,14 @@ impl Engine {
             }
         }
 
+        active.push(key);
         if let Some(v) = ini.get(name, "Subsection") {
             let sub = self.substitute(v, trace);
             trace.push(TraceEvent::SubsectionEntered {
                 parent: name.to_string(),
                 subsection: sub.clone(),
             });
-            self.process_section(ini, &sub, trace, user_exit);
+            self.process_section(ini, &sub, active, trace, user_exit);
         }
         if let Some(v) = ini.get(name, "SQLDefault") {
             let sub = self.substitute(v, trace);
@@ -391,8 +398,9 @@ impl Engine {
                 parent: name.to_string(),
                 subsection: sub.clone(),
             });
-            self.process_section(ini, &sub, trace, user_exit);
+            self.process_section(ini, &sub, active, trace, user_exit);
         }
+        active.pop();
 
         if !data_source {
             // Iterate the section's own keys (like the dicSection loop).
@@ -556,6 +564,27 @@ mod tests {
     fn unknown_variable_expands_to_empty() {
         let e = eng("[Default]\nX=1\n");
         assert_eq!(e.substitute("a%Nope%b", &mut vec![]), "ab");
+    }
+
+    #[test]
+    fn subsection_loops_stop_and_shared_sections_still_apply() {
+        let mut e = eng(
+            "[Settings]\nPriority=A,C\nProperties=X,Y,Z\n[A]\nSubsection=b\nSQLDefault=C\nX=1\n[B]\nSubsection=a\nY=2\n[C]\nSubsection=C\nZ=3\n",
+        );
+        let res = e.resolve(None);
+        assert_eq!(
+            (res.env.get("X"), res.env.get("Y"), res.env.get("Z")),
+            (Some("1"), Some("2"), Some("3"))
+        );
+        let entered = res
+            .trace
+            .iter()
+            .filter(|t| matches!(t, TraceEvent::SectionEntered { section } if section == "C"));
+        assert_eq!(
+            entered.count(),
+            2,
+            "a section reached twice from different places still runs"
+        );
     }
 
     #[test]

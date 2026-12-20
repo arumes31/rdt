@@ -26,7 +26,5 @@ zip = { version = "9", default-features = false, features = ["deflate-flate2-zli
 tempfile = "3"
 
 [dev-dependencies]
-tower = { version = "0.5", features = ["util"] }
-http-body-util = "0.1"
 hyper = "1"
 bytes = "1"

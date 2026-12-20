@@ -43,7 +43,7 @@ impl Adk {
         adk.dism().exists().then_some(adk)
     }
 
-    /// DISM/oscdimg/bcdboot are host tools; on a 64-bit host they live under
+    /// DISM and oscdimg are host tools; on a 64-bit host they live under
     /// `amd64` even when building x86 WinPE.
     fn host_tools(&self) -> PathBuf {
         let dir = if cfg!(target_pointer_width = "64") {
@@ -60,10 +60,6 @@ impl Adk {
 
     pub fn oscdimg(&self) -> PathBuf {
         self.host_tools().join("Oscdimg").join("oscdimg.exe")
-    }
-
-    pub fn bcdboot(&self) -> PathBuf {
-        self.host_tools().join("BCDBoot").join("bcdboot.exe")
     }
 
     pub fn etfsboot(&self) -> PathBuf {

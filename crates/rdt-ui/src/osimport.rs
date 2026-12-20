@@ -182,7 +182,8 @@ pub fn list_isos(dir: &Path) -> Vec<Iso> {
     isos
 }
 
-/// Present while an import copies into its folder.
+/// Older RDT versions extracted in place and marked the folder with this file until the
+/// copy finished; a killed import left it beside a partial image, so it still means "not complete".
 pub const IMPORTING: &str = ".rdt-importing";
 
 fn image_in(dir: &Path) -> Result<PathBuf, String> {
