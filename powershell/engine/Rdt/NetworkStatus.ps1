@@ -21,6 +21,14 @@ function Get-RdtNetworkStatus {
     }
 }
 
+function Test-RdtNetworkDegraded {
+    <# True when no adapter is up, DHCP failed (169.254.*), or no default gateway exists. #>
+    param([object[]]$Status)
+    $nic = @($Status | Sort-Object { -not $_.Gateway }) | Select-Object -First 1
+    if (-not $nic) { return $true }
+    ($nic.Address -like '169.254.*') -or (-not $nic.Gateway)
+}
+
 function Format-RdtNetworkStatus {
     <# Two short lines for a sidebar: address and how it came, then speed and gateway. An adapter with a gateway goes first. #>
     param([object[]]$Status)

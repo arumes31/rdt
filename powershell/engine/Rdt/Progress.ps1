@@ -45,7 +45,16 @@ function Save-RdtState {
 function Write-RdtProgress {
     <# Publish step progress for the client progress screen (Show-RdtProgress.ps1).
        Best effort: a progress write never fails a deployment. #>
-    param([Parameter(Mandatory)][hashtable]$Context, [string]$Key, [string]$Status, [string]$State = 'running', [string]$Message, [object[]]$Items)
+    param(
+        [Parameter(Mandatory)][hashtable]$Context,
+        [string]$Key,
+        [string]$Status,
+        [string]$State = 'running',
+        [string]$Message,
+        [object[]]$Items,
+        [Nullable[int]]$StepPercent = $null,
+        [Nullable[int]]$RebootSeconds = $null
+    )
     try {
         # Each phase's starter sets RDT_PROGRESS; a resumed context may still carry WinPE's path.
         $Context.ProgressPath = if ($env:RDT_PROGRESS) { $env:RDT_PROGRESS }
@@ -81,17 +90,28 @@ function Write-RdtProgress {
             # Skipped in an earlier phase, runs now: it must not show as skipped after the next restart.
             $Context.Variables['RDTSkippedSteps'] = @($skipped | Where-Object { $_ -ne $Key }) -join ' '
         }
-        Update-RdtFinishRecord -Context $Context -Key $Key -Status $Status -Items $Items
+        if ($Key -or $PSBoundParameters.ContainsKey('Items')) {
+            Update-RdtFinishRecord -Context $Context -Key $Key -Status $Status -Items $Items
+        }
         $current = -1
+        $stepDurations = ConvertFrom-RdtStepSeconds (Get-RdtVariable $Context.Variables 'RdtStepSeconds')
         # Updates turned off (WindowsUpdate=NO): their steps install nothing, so they are skipped from the start, not counted as work ahead.
         $updatesOff = (Get-RdtVariable $Context.Variables 'WindowsUpdate') -ieq 'NO'
         for ($i = 0; $i -lt $Context.ProgressSteps.Count; $i++) {
             $s = $Context.ProgressSteps[$i]
             # A group key marks every step beneath it (skipped group).
-            if ($Key -and ($s.Key -eq $Key -or $s.Key.StartsWith("$Key/"))) { $s.Status = $Status; $current = $i }
+            if ($Key -and ($s.Key -eq $Key -or $s.Key.StartsWith("$Key/"))) {
+                $s.Status = $Status
+                if ($Status -in 'done', 'failed', 'skipped') { [void]$s.Remove('Percent') }
+                $current = $i
+            }
+            if ($stepDurations.Contains([string]$s.Key)) { $s.Seconds = [int]$stepDurations[[string]$s.Key] }
             if ($updatesOff -and $s.Kind -eq 'windowsupdate' -and $s.Status -in 'pending', 'running') { $s.Status = 'skipped' }
         }
         if ($current -ge 0) { $Context.ProgressCurrent = $current }
+        if ($null -ne $StepPercent -and $Context.ContainsKey('ProgressCurrent')) {
+            $Context.ProgressSteps[$Context.ProgressCurrent].Percent = [Math]::Clamp([int]$StepPercent, 0, 100)
+        }
         # Substeps (the applications) belong to the running step.
         if ($PSBoundParameters.ContainsKey('Items') -and $Context.ContainsKey('ProgressCurrent')) { $Context.ProgressSteps[$Context.ProgressCurrent].Items = @($Items) }
         $v = $Context.Variables
@@ -104,6 +124,8 @@ function Write-RdtProgress {
         $v['RdtActiveSeconds'] = [string]$active
         # The finish summary reads the steps above; only the file needs a path.
         if (-not $Context.ProgressPath) { return }
+        if (-not $Context.ContainsKey('LogCountCache')) { $Context.LogCountCache = @{} }
+        $counts = Get-RdtProgressLogCounts -Path $Context.LogPath -Cache $Context.LogCountCache
         $data = [ordered]@{
             TaskSequence = if ($v['TaskSequenceName']) { $v['TaskSequenceName'] } else { $Context.ProgressName }
             ComputerName = Get-RdtVariable $v 'OSDComputerName' $env:COMPUTERNAME
@@ -111,6 +133,9 @@ function Write-RdtProgress {
             PhaseNumber  = Get-RdtPhaseNumber $v
             ApplicationSeconds = Get-RdtVariable $v 'RdtEstimatedApplicationSeconds'
             ActiveSeconds = $active
+            Started      = Get-RdtVariable $v 'RdtStarted'
+            Warnings     = [int]$counts.Warnings
+            Errors       = [int]$counts.Errors
             State        = $State
             Message      = Hide-RdtSecrets $Message
             LogPath      = $Context.LogPath
@@ -118,6 +143,7 @@ function Write-RdtProgress {
             Close        = (Get-RdtVariable $v 'ProgressUI') -eq 'NO'
             Steps        = @($Context.ProgressSteps)
         }
+        if ($State -eq 'rebooting' -and $null -ne $RebootSeconds) { $data.RebootSeconds = [int]$RebootSeconds }
         $tmp = "$($Context.ProgressPath).tmp"
         $data | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $tmp -Encoding utf8
         # The progress screen may be reading the file this instant: retry the replace briefly.

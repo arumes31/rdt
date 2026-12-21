@@ -1,0 +1,305 @@
+﻿# Display model, estimates, log diagnostics, stall detection and close policy for Show-RdtProgress.ps1.
+# Part of the Rdt module and dot-sourced by Show-RdtProgress.ps1.
+
+function Get-RdtProgressStatusStyle {
+    <# Glyph and colour for one step status. #>
+    param([string]$Status)
+    switch ($Status) {
+        'done'    { @{ Glyph = [string][char]0x2713; Color = '#6CCB5F'; Bold = $false } }
+        'running' { @{ Glyph = [string][char]0x25B6; Color = '#4CB8FF'; Bold = $true } }
+        'failed'  { @{ Glyph = [string][char]0x2715; Color = '#FF6B6B'; Bold = $true } }
+        'skipped' { @{ Glyph = [string][char]0x2013; Color = '#7A7A7A'; Bold = $false } }
+        default   { @{ Glyph = [string][char]0x25CB; Color = '#9A9CA5'; Bold = $false } }
+    }
+}
+
+function Format-RdtDuration {
+    param([int]$Seconds)
+    $s = [Math]::Max(0, $Seconds)
+    if ($s -ge 3600) {
+        return '{0}:{1:00}:{2:00}' -f [Math]::Floor($s / 3600), [Math]::Floor(($s % 3600) / 60), ($s % 60)
+    }
+    '{0}:{1:00}' -f [Math]::Floor($s / 60), ($s % 60)
+}
+
+function Get-RdtProgressEstimate {
+    <#
+        Overall share and time left of the visible steps. Uses substeps for
+        applications, Percent for long single steps (apply, capture, updates),
+        else elapsed time at the pace so far.
+    #>
+    param([object[]]$Steps, [double]$ActiveSeconds, [string]$State, [double]$StepSeconds = -1, [datetime]$Now = [datetime]::Now)
+    $weight = { param($s)
+        $items = @($s.PSObject.Properties['Items']?.Value | Where-Object { $_ })
+        switch ([string]$s.PSObject.Properties['Kind']?.Value) {
+            'apply' { 30 } 'windowsupdate' { 20 } 'capture' { 20 } 'drivers' { 6 } 'userstate-capture' { 6 } 'userstate-restore' { 6 } 'patches' { 4 }
+            'application' { [Math]::Max(4, 2 * $items.Count) } default { 1 }
+        } }
+    $total = 0.0; $done = 0.0; $running = $null; $runWeight = 0.0; $seconds = $null
+    foreach ($s in $Steps) {
+        $w = & $weight $s
+        $total += $w
+        if ($s.Status -in 'done', 'failed') { $done += $w } elseif ($s.Status -eq 'running') { $running = $s; $runWeight = $w }
+    }
+    $finished = $done
+    $stepLeft = $null
+    if ($running) {
+        $items = @($running.PSObject.Properties['Items']?.Value | Where-Object { $_ })
+        $closed = @($items | Where-Object { $_.Status -in 'done', 'failed' }).Count
+        $pctVal = $running.PSObject.Properties['Percent']?.Value
+        if ($closed -and $StepSeconds -gt 0) { $stepLeft = $StepSeconds * ($items.Count - $closed) / $closed }
+        elseif ($null -ne $pctVal -and [double]$pctVal -gt 0 -and $StepSeconds -gt 0) {
+            $stepLeft = $StepSeconds * (100.0 - [Math]::Min(100.0, [double]$pctVal)) / [double]$pctVal
+        }
+        $part = if ($items.Count) { $closed / $items.Count }
+        elseif ($null -ne $pctVal) { [Math]::Max(0.0, [Math]::Min(0.99, [double]$pctVal / 100.0)) }
+        elseif ($StepSeconds -ge 0 -and $done -gt 0 -and $ActiveSeconds -gt $StepSeconds) {
+            [Math]::Min(.95, $StepSeconds / ($runWeight * ($ActiveSeconds - $StepSeconds) / $done))
+        } else { .1 }
+        $finished += $runWeight * $part
+    }
+    $percent = if ($State -eq 'succeeded') { 100 } elseif ($total) { [Math]::Min(99, [int][Math]::Floor(100 * $finished / $total)) } else { 0 }
+    $etaClock = ''
+    $left = if ($State -eq 'succeeded') { '' }
+    elseif ($State -eq 'failed') { 'Stopped' }
+    elseif ($ActiveSeconds -lt 90 -or $percent -lt 5) { 'Estimating time left' }
+    else {
+        $seconds = if ($null -ne $stepLeft) {
+            $before = $ActiveSeconds - $StepSeconds
+            $stepLeft + $(if ($done -gt 0 -and $before -gt 0) { ($total - $done - $runWeight) * $before / $done } else { 0 })
+        } else { $ActiveSeconds * ($total - $finished) / $finished }
+        $minutes = [Math]::Ceiling($seconds / 60)
+        $etaClock = $Now.AddSeconds($seconds).ToString('HH:mm', [Globalization.CultureInfo]::InvariantCulture)
+        if ($minutes -le 1) { 'About a minute left' } else { "About $minutes min left" }
+    }
+    [pscustomobject]@{ Percent = $percent; TimeLeft = $left; EtaClock = $etaClock; Seconds = $seconds }
+}
+
+function ConvertTo-RdtProgressView {
+    <# Screen model from the progress JSON: rows, header texts, percent, durations, counts. #>
+    param([Parameter(Mandatory)]$Data, [double]$StepSeconds = -1, [double]$SinceWrite = 0, [datetime]$Now = [datetime]::Now)
+    $all = @($Data.Steps)
+    $skippedCount = @($all | Where-Object { $_.Status -eq 'skipped' }).Count
+    $runningStep = if ([int]$Data.Current -ge 0 -and [int]$Data.Current -lt $all.Count) { $all[[int]$Data.Current] } else { $null }
+    $steps = @($all | Where-Object { $_.Status -ne 'skipped' })
+    $phaseSeconds = [ordered]@{}
+    $rows = foreach ($s in $steps) {
+        $style = Get-RdtProgressStatusStyle -Status $s.Status
+        $rawSec = $s.PSObject.Properties['Seconds']?.Value
+        $sec = if ($null -ne $rawSec -and "$rawSec" -match '^\d+$') { [int]$rawSec } else { $null }
+        $rawPct = $s.PSObject.Properties['Percent']?.Value
+        $pct = if ($null -ne $rawPct -and "$rawPct" -match '^\d+$') { [Math]::Clamp([int]$rawPct, 0, 100) } else { $null }
+        if ($null -ne $sec -and $s.Group) {
+            $grp = [string]$s.Group
+            $phaseSeconds[$grp] = [int]($(if ($phaseSeconds.Contains($grp)) { $phaseSeconds[$grp] } else { 0 }) + $sec)
+        }
+        [pscustomobject]@{
+            Name    = $s.Name
+            Group   = $s.Group
+            Status  = $s.Status
+            Glyph   = $style.Glyph
+            Color   = $style.Color
+            Bold    = $style.Bold
+            Seconds = $sec
+            Percent = $pct
+            Items   = @($s.PSObject.Properties['Items']?.Value | Where-Object { $_ })
+        }
+    }
+    $finished = @($steps | Where-Object { $_.Status -in 'done', 'failed' }).Count
+    $current = if ($runningStep) { [array]::IndexOf($steps, $runningStep) } else { -1 }
+    if ($runningStep -and $current -lt 0 -and $steps.Count) {
+        $current = [Math]::Min($steps.Count - 1, @($all[0..[int]$Data.Current] | Where-Object { $_.Status -ne 'skipped' }).Count)
+    }
+    $position = if ($Data.State -eq 'succeeded') { $steps.Count } else { [Math]::Max(1, $current + 1) }
+    $active = [double]$Data.PSObject.Properties['ActiveSeconds']?.Value + $(if ($Data.State -eq 'running') { $SinceWrite } else { 0 })
+    $estimate = Get-RdtProgressEstimate -Steps $steps -ActiveSeconds $active -State $Data.State -StepSeconds $StepSeconds -Now $Now
+    $phase = switch ($Data.Phase) { 'WinPE' { 'WinPE' } 'FullOS' { 'Windows setup / State Restore' } default { [string]$Data.Phase } }
+    $title = switch ($Data.State) {
+        'failed'    { 'Deployment failed' }
+        'succeeded' { 'Deployment complete' }
+        'rebooting' { 'Restarting to continue' }
+        default     { 'Deploying Windows' }
+    }
+    $doneText = if ($skippedCount -gt 0) {
+        "$finished of $($steps.Count) done $([char]0x00B7) $skippedCount skipped"
+    } else {
+        "$finished of $($steps.Count) done"
+    }
+    $startedRaw = [string]$Data.PSObject.Properties['Started']?.Value
+    $startedText = ''
+    $startedDt = [datetime]::MinValue
+    if ($startedRaw -and [datetime]::TryParse($startedRaw, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal', [ref]$startedDt)) {
+        $startedText = "Started $($startedDt.ToLocalTime().ToString('HH:mm', [Globalization.CultureInfo]::InvariantCulture))"
+    }
+    $rebootRaw = $Data.PSObject.Properties['RebootSeconds']?.Value
+    $rebootSeconds = if ($Data.State -eq 'rebooting' -and $null -ne $rebootRaw -and "$rebootRaw" -match '^\d+$') { [int]$rebootRaw } else { $null }
+    $warnings = [int]($Data.PSObject.Properties['Warnings']?.Value ?? 0)
+    $errors = [int]($Data.PSObject.Properties['Errors']?.Value ?? 0)
+    $timeLeftDisplay = if ($estimate.EtaClock) { "$($estimate.TimeLeft) (done ~$($estimate.EtaClock))" } else { $estimate.TimeLeft }
+
+    [pscustomobject]@{
+        Title           = $title
+        State           = [string]$Data.State
+        Subtitle        = (@($Data.TaskSequence, $Data.ComputerName, $phase
+            if ($Data.PSObject.Properties['PhaseNumber']) { "Phase $($Data.PhaseNumber)" }
+            if ($Data.PSObject.Properties['ApplicationSeconds'] -and $Data.ApplicationSeconds) {
+                "Apps ~ $([math]::Ceiling([double]$Data.ApplicationSeconds / 60)) min"
+            }
+        ) | Where-Object { $_ }) -join '   |   '
+        Current         = if ($current -ge 0 -and $current -lt $steps.Count) { $steps[$current].Name } else { [string]$Data.Message }
+        Index           = $current
+        Counter         = if (-not $steps.Count) { '' } else { 'Step {0} of {1}' -f $position, $steps.Count }
+        Percent         = $estimate.Percent
+        TimeLeft        = $estimate.TimeLeft
+        EtaClock        = $estimate.EtaClock
+        TimeLeftDisplay = $timeLeftDisplay
+        StartedText     = $startedText
+        RebootSeconds   = $rebootSeconds
+        Done            = $finished
+        Total           = $steps.Count
+        Skipped         = $skippedCount
+        DoneText        = $doneText
+        PhaseDurations  = $phaseSeconds
+        Warnings        = $warnings
+        Errors          = $errors
+        ComputerName    = [string]$Data.ComputerName
+        LogPath         = [string]$Data.PSObject.Properties['LogPath']?.Value
+        Failed          = $Data.State -eq 'failed'
+        Succeeded       = $Data.State -eq 'succeeded'
+        Error           = if ($Data.State -eq 'failed') { "$($Data.Message)`nLog: $($Data.LogPath)" } else { '' }
+        Rows            = @($rows)
+    }
+}
+
+function Test-RdtProgressClose {
+    <# Closes on Close flag, ended non-failed engine, or cleanup removal — holding briefly on success so watchers see it. #>
+    param($Data, [bool]$EngineGone, [bool]$FileGone, [double]$HoldElapsedSeconds = 999, [double]$SuccessHoldSeconds = 5)
+    $cleanupRunning = $Data -and [bool]@($Data.Steps | Where-Object { $_ -and $_.Key -eq 'cleanup' -and $_.Status -eq 'running' }).Count
+    if ($FileGone) {
+        if (-not $EngineGone -and -not $cleanupRunning) { return $false }
+        if ($Data -and $Data.State -eq 'succeeded' -and $HoldElapsedSeconds -lt $SuccessHoldSeconds) { return $false }
+        return $true
+    }
+    if (-not $Data) { return $false }
+    if ($Data.Close) { return $true }
+    if ($EngineGone -and $Data.State -ne 'failed') {
+        if ($Data.State -eq 'succeeded' -and $HoldElapsedSeconds -lt $SuccessHoldSeconds) { return $false }
+        return $true
+    }
+    return $false
+}
+
+function Test-RdtProgressStall {
+    param([string]$State, [double]$SinceWriteSeconds, [int]$ThresholdSeconds = 300)
+    if ($State -ne 'running' -or $SinceWriteSeconds -lt $ThresholdSeconds) { return '' }
+    $mins = [Math]::Max(1, [int][Math]::Floor($SinceWriteSeconds / 60))
+    "No update for $mins min $([char]0x2014) check network/share"
+}
+
+function Get-RdtProgressLogTail {
+    <# Newest INFO or WARN message of the engine log, '' when none. Reads only the last 4 KB. #>
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return '' }
+    $stream = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete')
+    try {
+        [void]$stream.Seek([Math]::Max(0, $stream.Length - 4096), 'Begin')
+        $tail = [IO.StreamReader]::new($stream).ReadToEnd()
+    } finally { $stream.Dispose() }
+    $line = @($tail -split '\r?\n' | Where-Object { $_ -match '^\S+ \S+ \[(INFO|WARN)\] ' }) | Select-Object -Last 1
+    if ($line) { $line -replace '^\S+ \S+ \[\w+\] ', '' } else { '' }
+}
+
+function Get-RdtProgressLogErrors {
+    <# Last ERROR/WARN lines of the engine log for the failure panel (reads tail up to 32 KB). #>
+    param([string]$Path, [int]$MaxLines = 25)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return @() }
+    $stream = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete')
+    try {
+        [void]$stream.Seek([Math]::Max(0, $stream.Length - 32768), 'Begin')
+        $tail = [IO.StreamReader]::new($stream).ReadToEnd()
+    } finally { $stream.Dispose() }
+    @($tail -split '\r?\n' | Where-Object { $_ -match '^\S+ \S+ \[(ERROR|WARN)\] ' } | Select-Object -Last $MaxLines)
+}
+
+function Get-RdtProgressLogCounts {
+    <# Incremental WARN/ERROR count across the log file, cached by file length. #>
+    param([string]$Path, [hashtable]$Cache = $null)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        return [pscustomobject]@{ Warnings = 0; Errors = 0 }
+    }
+    try {
+        $stream = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete')
+        try {
+            $len = [long]$stream.Length
+            $offset = 0L; $warns = 0; $errs = 0
+            if ($Cache -and $Cache.ContainsKey('Path') -and $Cache['Path'] -eq $Path -and $len -ge [long]$Cache['Length']) {
+                $offset = [long]$Cache['Length']; $warns = [int]$Cache['Warnings']; $errs = [int]$Cache['Errors']
+            }
+            if ($len -gt $offset) {
+                [void]$stream.Seek($offset, 'Begin')
+                $chunk = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8, $true).ReadToEnd()
+                $warns += [regex]::Matches($chunk, '(?m)^\S+ \S+ \[WARN\]').Count
+                $errs += [regex]::Matches($chunk, '(?m)^\S+ \S+ \[ERROR\]').Count
+            }
+            if ($Cache) { $Cache.Path = $Path; $Cache.Length = $len; $Cache.Warnings = $warns; $Cache.Errors = $errs }
+            return [pscustomobject]@{ Warnings = $warns; Errors = $errs }
+        } finally { $stream.Dispose() }
+    } catch {
+        return [pscustomobject]@{ Warnings = 0; Errors = 0 }
+    }
+}
+
+function Copy-RdtLogToRemovableMedia {
+    param([string]$LogPath)
+    if (-not $LogPath -or -not (Test-Path -LiteralPath $LogPath -PathType Leaf)) {
+        return [pscustomobject]@{ Ok = $false; Message = 'Log file not found.' }
+    }
+    $drive = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Removable' -and $_.IsReady }) | Select-Object -First 1
+    if (-not $drive) {
+        return [pscustomobject]@{ Ok = $false; Message = 'No removable USB drive detected.' }
+    }
+    try {
+        $dest = Join-Path $drive.RootDirectory.FullName ("RDT-Failure-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+        Copy-Item -LiteralPath $LogPath -Destination $dest -Force -ErrorAction Stop
+        return [pscustomobject]@{ Ok = $true; Path = $dest; Message = "Copied to $dest" }
+    } catch {
+        return [pscustomobject]@{ Ok = $false; Message = "Copy failed: $($_.Exception.Message)" }
+    }
+}
+
+function Get-RdtProgressDisplayRows {
+    <# Checklist rows: every step (with duration or percent note), plus applications around the running one and any failed app pinned in view. #>
+    param([object[]]$Rows, [int]$Visible = 6, [switch]$IncludeMore)
+    foreach ($r in $Rows) {
+        $items = @($r.Items | Where-Object { $_ })
+        $finished = @($items | Where-Object { $_.Status -in 'done', 'failed' }).Count
+        $sec = $r.PSObject.Properties['Seconds']?.Value
+        $pct = $r.PSObject.Properties['Percent']?.Value
+        $dur = if ($null -ne $sec -and $r.Status -in 'done', 'failed') { " $([char]0x00B7) $(Format-RdtDuration ([int]$sec))" } else { '' }
+        $note = if ($items.Count -and $r.Status -eq 'running') { "$finished of $($items.Count) done" }
+        elseif ($items.Count -and $r.Status -eq 'done') { "$($items.Count) apps$dur" }
+        elseif ($null -ne $pct -and $r.Status -eq 'running') {
+            if ($r.Group) { "$($r.Group) $([char]0x00B7) $pct%" } else { "$pct%" }
+        } else { "$([string]$r.Group)$dur" }
+        [pscustomobject]@{ Name = $r.Name; Status = $r.Status; Note = $note; Sub = $false; Percent = $pct }
+        if (-not $items.Count -or $r.Status -notin 'running', 'done', 'failed') { continue }
+        $now = $items.Count - 1
+        for ($i = 0; $i -lt $items.Count; $i++) { if ($items[$i].Status -in 'running', 'pending') { $now = $i; break } }
+        $first = [Math]::Max(0, [Math]::Min($now - 1, $items.Count - $Visible))
+        $end = [Math]::Min($items.Count, $first + $Visible)
+        $indices = [Collections.Generic.List[int]]::new()
+        for ($i = 0; $i -lt $items.Count; $i++) {
+            if ($items[$i].Status -eq 'failed' -and ($i -lt $first -or $i -ge $end)) { $indices.Add($i) }
+        }
+        for ($i = $first; $i -lt $end; $i++) { $indices.Add($i) }
+        foreach ($i in $indices) {
+            $status = [string]$items[$i].Status
+            [pscustomobject]@{ Name = "$($i + 1). $($items[$i].Name)"; Status = $status; Sub = $true; Percent = $null
+                Note = switch ($status) { 'done' { 'Installed' } 'running' { 'Installing' } 'failed' { 'Failed' } default { 'Waiting' } } }
+        }
+        if ($IncludeMore -and $indices.Count -lt $items.Count) {
+            $more = $items.Count - $indices.Count
+            [pscustomobject]@{ Name = "and $more more"; Status = 'skipped'; Sub = $true; Note = ''; Percent = $null }
+        }
+    }
+}

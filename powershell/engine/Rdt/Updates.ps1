@@ -243,9 +243,16 @@ function Invoke-RdtWindowsUpdate {
         & $log "$why, restarting and continuing afterwards"
         $v['SMSTSRebootRequested'] = 'true'; $v['SMSTSRetryRequested'] = 'true'
         0 }
+    $downloadProgress = @{}
+    $downloadTotal = @{ Count = 1 }
     $progress = {
         param($update, [int]$percent)
         $id = [string]$update.Identity.UpdateID
+        $downloadProgress[$id] = [Math]::Max(0, [Math]::Min(100, $percent))
+        $sum = 0
+        foreach ($val in $downloadProgress.Values) { $sum += [int]$val }
+        $overall = [Math]::Min(99, [int][Math]::Floor($sum / [Math]::Max(1, $downloadTotal.Count)))
+        Write-RdtProgress -Context $Context -StepPercent $overall
         $message = "Windows Update $id download $percent%"
         Send-RdtMonitorEvent -Context $Context -MessageId 41017 -Message $message -StepName 'Windows Update'
     }
@@ -271,6 +278,8 @@ function Invoke-RdtWindowsUpdate {
             })
             if (-not $eligible.Count) { $v['WindowsUpdateRound'] = ''; return 0 }
             & $log "installing $($eligible.Count) update(s)"
+            $downloadTotal.Count = $eligible.Count
+            $downloadProgress.Clear()
             $r = & $Api.Install $eligible $progress
             if ($r.ContainsKey('Updates')) {
                 foreach ($result in $r.Updates) {

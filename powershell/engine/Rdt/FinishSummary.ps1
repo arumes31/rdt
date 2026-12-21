@@ -198,8 +198,8 @@ function Add-RdtCleanupStep {
 }
 
 function Wait-RdtProgressClosed {
-    <# The finish page must not open behind the topmost progress screen: waits (10 seconds at most) until it has closed. #>
-    for ($i = 0; $i -lt 20; $i++) {
+    <# The finish page must not open behind the topmost progress screen: waits (15 seconds at most) until it has closed. #>
+    for ($i = 0; $i -lt 30; $i++) {
         $open = @(Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" -ErrorAction SilentlyContinue |
             Where-Object { $_.CommandLine -like '*Show-RdtProgress.ps1*' })
         if (-not $open.Count) { return }
