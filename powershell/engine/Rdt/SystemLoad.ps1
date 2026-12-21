@@ -110,7 +110,9 @@ function Get-RdtCpuDetailLabel {
         if ([double]$mhz -gt 0) {
             $detail = [string]::Format([Globalization.CultureInfo]::InvariantCulture, '{0:0.0} GHz', ([double]$mhz / 1000.0))
         }
-    } catch { }
+    } catch {
+        Write-Verbose "CPU clock speed unavailable: $($_.Exception.Message)"
+    }
     $script:RdtCpuDetailCache = $detail
     return $detail
 }
