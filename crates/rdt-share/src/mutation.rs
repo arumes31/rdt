@@ -189,7 +189,21 @@ fn write_staged(file: &mut File, path: &Path, data: &[u8], permissions: Option<&
     #[cfg(unix)]
     let current = match fs::metadata(path) {
         Ok(meta) => Some(meta.permissions()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            if permissions.is_none()
+                && (path.extension().is_some_and(|s| s.eq_ignore_ascii_case("xml")) || path.ends_with("DriverPack.txt"))
+            {
+                // Probe the destination's umask and default ACL on an empty file. Never change the process umask.
+                use std::os::unix::fs::PermissionsExt;
+                let probe = tempfile::Builder::new()
+                    .prefix(ATOMIC_PREFIX)
+                    .permissions(fs::Permissions::from_mode(0o666))
+                    .tempfile_in(path.parent().unwrap_or(Path::new(".")))?;
+                Some(probe.as_file().metadata()?.permissions())
+            } else {
+                None
+            }
+        }
         Err(e) => return Err(e),
     };
     #[cfg(unix)]
@@ -345,7 +359,20 @@ fn recover_control(root: &Path) -> io::Result<()> {
         Err(error) => return Err(error),
     };
     if let Some(bytes) = bytes {
-        let changes: Vec<Change> = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        let mut changes: Vec<Change> = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        if changes.iter().any(|change| change.replace && change.sha256.is_none()) {
+            for (index, change) in changes.iter_mut().enumerate() {
+                if change.replace && change.sha256.is_none() {
+                    validate_control(root, change)?;
+                    let staged = change.staged_path(root, &journal, index)?;
+                    if !staged.try_exists()? {
+                        return Err(io::Error::other(format!("cannot verify legacy replacement at {}. Verify the destination and finish recovery with the previous journal-aware version before upgrading",root.join(&change.path).display())));
+                    }
+                    change.sha256 = Some(fingerprint(&fs::read(staged)?));
+                }
+            }
+            write_atomic(&ready, &serde_json::to_vec(&changes).map_err(io::Error::other)?)?;
+        }
         sync_dir(&journal)?;
         let mut dirs = BTreeSet::new();
         for (index, change) in changes.iter().enumerate() {
@@ -356,17 +383,10 @@ fn recover_control(root: &Path) -> io::Result<()> {
                 let staged = change.staged_path(root, &journal, index)?;
                 let pending = staged.try_exists()?;
                 let candidate = if pending { &staged } else { &path };
-                if let Some(expected) = &change.sha256 {
-                    if fingerprint(&fs::read(candidate)?) != *expected {
-                        return Err(io::Error::other(format!(
-                            "control replacement mismatch at {}",
-                            candidate.display()
-                        )));
-                    }
-                } else if !pending {
+                if Some(fingerprint(&fs::read(candidate)?)) != change.sha256 {
                     return Err(io::Error::other(format!(
-                        "cannot verify legacy replacement at {}",
-                        path.display()
+                        "control replacement mismatch at {}",
+                        candidate.display()
                     )));
                 }
                 if pending {
@@ -566,6 +586,14 @@ mod tests {
     fn private_control_files_remain_private() {
         use std::os::unix::fs::PermissionsExt;
         let root = tempfile::tempdir().unwrap();
+        let body = root.path().join("Control/X/TS.xml");
+        write_control(root.path(), &[(&body, Some(b"new"))]).unwrap();
+        let probe = root.path().join("Control/X/probe");
+        fs::write(&probe, b"").unwrap();
+        assert_eq!(
+            fs::metadata(&body).unwrap().permissions().mode(),
+            fs::metadata(probe).unwrap().permissions().mode()
+        );
         let path = root.path().join("Control/Bootstrap.ini");
         write_atomic(&path, b"seed").unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();

@@ -184,14 +184,6 @@ fn write_text(text: &str, writer: &mut Writer<Vec<u8>>) {
 
 /// Parse a control document. The root element is not validated here.
 pub fn parse(input: &str) -> Result<Element, String> {
-    roxmltree::Document::parse_with_options(
-        input,
-        roxmltree::ParsingOptions {
-            allow_dtd: true,
-            ..Default::default()
-        },
-    )
-    .map_err(|e| e.to_string())?;
     let mut reader = Reader::from_str(input);
     let mut before = String::new();
     reader.config_mut().trim_text(false);
@@ -238,6 +230,9 @@ pub fn parse(input: &str) -> Result<Element, String> {
                     return Err(format!("unknown XML entity &{name};"));
                 }
             }
+            Event::DocType(ref dtd) if dtd.as_ref().contains("<!ENTITY") => {
+                return Err("XML entity declarations are unsupported".into());
+            }
             Event::Comment(_) | Event::PI(_) | Event::DocType(_) => {
                 let raw = &input[offset..reader.buffer_position() as usize];
                 if let Some(parent) = stack.last_mut() {
@@ -254,6 +249,14 @@ pub fn parse(input: &str) -> Result<Element, String> {
         }
     }
 
+    roxmltree::Document::parse_with_options(
+        input,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| e.to_string())?;
     let mut doc = root.ok_or_else(|| "empty document".to_string())?;
     doc.before = before;
     Ok(doc)
@@ -391,6 +394,7 @@ mod tests {
         assert!(parse("").is_err());
         assert!(parse("<a/><b/>").is_err());
         assert!(parse("<a>&unknown;</a>").is_err());
+        assert!(parse("<!DOCTYPE a [<!ENTITY x 'test'>]><a>&x;</a>").is_err());
         let custom = "<?site test?><!DOCTYPE a><a> before <b/> after <!--keep--></a><?end done?>";
         assert!(parse(custom).unwrap().write().contains(custom));
     }

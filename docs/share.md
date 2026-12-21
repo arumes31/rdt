@@ -4,6 +4,8 @@
 
 The web API and MCP coordinate changes through a filesystem lock at `.rdt-state/write.lock` in the deployment share. Processes using the same share wait for the current writer. Keep the lock file in place. The operating system releases the lock when its process exits.
 
+Before upgrading, stop writers and let the previous journal-aware version finish any pending control transaction. If an old journal has already lost a stage and has no fingerprint, verify the destination against a backup and complete recovery with that previous version. The current version refuses to guess which bytes were published.
+
 Control-file edits stage and flush each replacement beside its destination before publication. Initial control files inherit the template's Unix file mode or Windows read-only attribute. Task sequence edits publish the body and answer file before the catalog. At startup and before a write, a writable RDT instance discards unprepared transactions and finishes any transaction that reached publication. Recovery checks each journaled replacement against its SHA-256 digest, even when the staged file has already moved. Replacing an existing control file on Unix preserves its mode. If recovery fails, the error identifies the affected file or filesystem operation. Correct the underlying filesystem problem, then restart RDT or retry the write. Keep the journal at `.rdt-state/control` until recovery completes. RDT versions older than this lock and journal do not take part in them. Before an older RDT writes to the share, finish recovery with a current writable RDT (start it or retry a write) and stop every current writer.
 
 `RDT_READ_ONLY=1` prevents MCP from launching write-producing `rdt_build` commands. `rdt settings resolve <file.ini>` remains available.

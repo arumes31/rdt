@@ -621,13 +621,13 @@ GoodKey=1
     Assert-Contains $biosPlan.Script 'CONVERT MBR NOERR' 'BIOS plan converts to MBR'
     Assert-Contains $biosPlan.Script 'CREATE PARTITION PRIMARY Size=499' 'explicit MB size'
     Assert-Contains $biosPlan.Script 'CREATE PARTITION PRIMARY Size=98504' 'percent size uses remaining space'
-    Assert-Contains $biosPlan.Script 'CREATE PARTITION PRIMARY' '100 percent fills the remainder'
+    Assert-True ($biosPlan.Lines -contains 'CREATE PARTITION PRIMARY') '100 percent fills the remainder'
     Assert-Contains $biosPlan.Script 'FORMAT QUICK FS=NTFS LABEL="System Reserved"' 'system partition formatted'
     Assert-Contains $biosPlan.Script 'ACTIVE' 'bootable MBR partition marked active'
     Assert-Contains $biosPlan.Script 'SET ID = 27' 'MBR recovery partition id'
     Assert-Equal 'E:' $biosPlan.BootDrive 'boot partition gets the last free letter (legacy behaviour)'
     Assert-Equal 'C:' $biosPlan.AssignedVariables['OSDisk'] 'OSDPartitions1VolumeLetterVariable exported'
-    Assert-Equal 995 $biosPlan.RemainingMB 'remainder is left to the final partition'
+    Assert-Equal 0 $biosPlan.RemainingMB 'the final partition consumes all 995 MB left on disk'
 
     # Stock Client.xml UEFI partition table: EFI + MSR + OS + Recovery.
     $uefiVars = @{

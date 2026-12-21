@@ -22,6 +22,24 @@ try {
     Assert-Contains $invalid 'Unreadable deployment state' 'truncated state blocks resume'
     & $module { Remove-RdtStateSecrets }
 
+    Push-Location $root
+    try {
+        Save-RdtPhaseState -Path 'relative.json' -TaskSequence 'a.xml' -Variables @{ Stage = 'test' }
+        Assert-True (Test-Path -LiteralPath (Join-Path $root 'relative.json')) 'relative checkpoint follows the PowerShell location'
+        Assert-Equal 'a.xml' (Read-RdtPhaseState 'relative.json').TaskSequence 'relative resume finds the same checkpoint'
+        if ($IsWindows) {
+            $locked = [IO.File]::Open((Join-Path $root 'resume.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+            try {
+                $output = & pwsh -NoProfile -File (Join-Path $PSScriptRoot '../Start-Rdt.ps1') -StatePath 'relative.json'
+                Assert-Contains ($output -join ' ') 'already resuming' 'a concurrent launcher never reads the checkpoint'
+            } finally { $locked.Dispose() }
+        }
+    } finally { Pop-Location }
+
+    $layout = @{ OSDPartitionStyle = 'MBR'; OSDPartitions = '3'; OSDPartitions0Type = 'Extended'; OSDPartitions0Size = '5000'; OSDPartitions0SizeUnits = 'MB'; OSDPartitions1Type = 'Logical'; OSDPartitions2Size = '2000'; OSDPartitions2SizeUnits = 'MB' }
+    $plan = Get-RdtPartitionPlan -Variables $layout -DiskSizeMB 20000 -AvailableDrives @('C:', 'D:', 'E:')
+    Assert-True ($plan.Lines -contains 'CREATE PARTITION PRIMARY Size=2000') 'a logical remainder leaves room outside the extended partition'
+
     $rules = Read-RdtIni (Join-Path $PSScriptRoot '../../../crates/rdt-core/tests/data/AuditSettings.ini')
     $resolved = Resolve-RdtSettings -Ini $rules -Variables @{ AuditEnv = 'lab' }
     Assert-Equal 'REFRESH|edit|draw|lab-%UnknownAudit% ; literal' "$($resolved['DeploymentType'])|$($resolved['Applications001'])|$($resolved['Applications2'])|$($resolved['Name'])" 'settings match the Rust preview'
@@ -52,6 +70,17 @@ try {
         } $choice
         Assert-Equal ([int]($choice -eq 'PREPARE')) $enabled "$choice limits the complete guided capture tail"
     }
+    $captureMode = & $module {
+        param($dir)
+        [xml]$doc = '<sequence><step name="Prepare to capture"/><step/><step/><step/><step/><step name="Capture image" disable="true"/></sequence>'
+        Set-RdtCaptureMode $doc @{}
+        $last = $doc.SelectSingleNode('/sequence/step[last()]')
+        $last.RemoveAttribute('disable')
+        $last.InnerXml = '<defaultVarList><variable name="BackupShare">%Folder%</variable></defaultVarList>'
+        Set-RdtCaptureMode $doc @{ Folder = $dir }
+        'ok'
+    } $root
+    Assert-Equal 'ok' $captureMode 'capture preflight respects disabled steps and destination defaults'
     $number = & $module {
         [xml]$doc = '<sequence><step/><group disable="True"><step/></group><step disable="true"/><step/></sequence>'
         Get-RdtStepPosition $doc.SelectSingleNode('/sequence/step[last()]')

@@ -109,16 +109,31 @@ function Start-RdtProgressUI {
     }
 }
 
+$resumeLock = $null
 try {
-    Start-RdtProgressUI
     # A deployment already in flight (e.g. a refresh rebooted into WinPE)
     # continues from its handoff state instead of starting over.
     if (-not $StatePath -and -not $Simulate -and -not $TaskSequenceId -and -not $TaskSequencePath) {
         $StatePath = Find-RdtHandoffState
     }
+    if ($StatePath -and -not $Simulate) {
+        # The boot task and first logon can race. Hold one handle through final cleanup, outside the state directory.
+        $StatePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StatePath)
+        $lockPath = Join-Path (Split-Path -Parent $StatePath) 'resume.lock'
+        if ($StatePath -match '\\RDT\\state\\handoff\.json$') {
+            $lockPath = Join-Path (Split-Path -Parent (Split-Path -Parent $StatePath)) 'resume.lock'
+        }
+        try { $resumeLock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None') }
+        catch [IO.IOException] {
+            if (($_.Exception.HResult -band 0xffff) -ne 32) { throw }
+            Write-Host 'RDT: another launcher is already resuming this deployment.'
+            exit 0
+        }
+    }
+    Start-RdtProgressUI
     # Only the Windows that is running is cleaned up: a handoff on another volume belongs to another installation.
     $cleanUp = $StatePath -and -not $Simulate -and (Get-RdtCurrentPhase) -eq 'FullOS' -and
-        [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($StatePath)).TrimEnd('\') -eq $env:SystemDrive
+        [IO.Path]::GetPathRoot($StatePath).TrimEnd('\') -eq $env:SystemDrive
     # A finished sequence then ends on its cleanup step instead of "complete" (Add-RdtCleanupStep).
     if ($cleanUp) { $env:RDT_CLEANUP = '1' }
     if ($StatePath) {
@@ -154,4 +169,6 @@ try {
     [Console]::Error.WriteLine($_.ScriptStackTrace)
     Wait-RdtFailure -Log $LogPath
     exit 1
+} finally {
+    if ($resumeLock) { $resumeLock.Dispose() }
 }

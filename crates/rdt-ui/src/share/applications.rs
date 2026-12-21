@@ -10,6 +10,7 @@ impl Share {
                 .resolve(&format!("{APPLICATIONS}/{short_name}"))
                 .map(|p| p.is_dir())
                 .unwrap_or(false);
+        let platforms: Vec<_> = element.children_named("SupportedPlatform").map(Element::text).collect();
         ApplicationDto {
             guid: element.attr("guid").unwrap_or_default().to_string(),
             name: element.child_text("Name"),
@@ -24,7 +25,11 @@ impl Share {
             uninstall_key: element.child_text("UninstallKey"),
             comments: element.child_text("Comments"),
             reboot: parse_bool(&element.child_text("Reboot")),
-            platforms: element.children_named("SupportedPlatform").map(Element::text).collect(),
+            platforms: if platforms.is_empty() {
+                crate::model::default_platforms()
+            } else {
+                platforms
+            },
             dependencies: element.children_named("Dependency").map(Element::text).collect(),
             folder_exists,
         }

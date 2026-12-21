@@ -296,7 +296,7 @@ function Invoke-RdtNativeStep {
                         Copy-Item -LiteralPath $plan.AnswerFile -Destination $plan.Unattend -Force -ErrorAction Stop
                         $copy = Join-Path $plan.Destination 'RDT\state\Sysprep.xml'
                         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $copy))
-                        Copy-Item -LiteralPath $plan.AnswerFile -Destination $copy -Force -ErrorAction Stop
+                        Copy-RdtPrivateAnswerFile $plan.AnswerFile $copy
                         $Context.Variables['RdtAnswerHash'] = (Get-FileHash -LiteralPath $plan.AnswerFile).Hash
                     } catch {
                         Write-RdtLog -Message "apply image: copying the answer file failed: $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
@@ -423,6 +423,7 @@ function Save-RdtState {
     param([string]$Path, [string]$TaskSequence, $Completed, $Variables)
 
     if (-not $Path) { return }
+    $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     $map = ConvertTo-RdtStateVariables -Variables $Variables -Dir (Split-Path -Parent $Path)
     $state = [ordered]@{}
     # A resume saves its steps into the handoff file: keep what only the handoff carries (Phase, DeployRoot,
@@ -788,6 +789,7 @@ function Invoke-RdtTaskSequence {
     $resumed = $false
     if (-not $Phase) { $Phase = Get-RdtCurrentPhase }
 
+    if ($StatePath) { $StatePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StatePath) }
     $state = $ResumeState
     if (-not $state -and $StatePath -and -not $Simulate) {
         $state = Read-RdtCheckpoint $StatePath

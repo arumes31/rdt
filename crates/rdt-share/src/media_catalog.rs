@@ -490,6 +490,36 @@ fn unavailable_reference(
     applications: &BTreeSet<String>,
     has_image: impl Fn(&str) -> bool,
 ) -> Option<String> {
+    // A step inherits global inputs unless it supplies its own. Only the effective image source is required.
+    let mut images = BTreeMap::new();
+    for node in active_variables(doc) {
+        let scope = node.ancestors().find(|n| named(*n, "step")).map(|n| n.range().start);
+        let key = node
+            .attribute("name")
+            .filter(|s| !s.is_empty())
+            .or_else(|| node.attribute("property"))
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let priority = match key.as_str() {
+            "osguid" | "operatingsystemguid" => 0,
+            "imagefile" => 1,
+            "imagepath" => 2,
+            _ => continue,
+        };
+        images.entry(scope).or_insert([None; 3])[priority] = Some(node.text().unwrap_or("").trim());
+    }
+    let globals = images.get(&None).copied().unwrap_or_default();
+    for values in images.values() {
+        for (i, key) in ["OSGUID", "ImageFile", "ImagePath"].iter().enumerate() {
+            let Some(image) = values[i].or(globals[i]).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            if i > 0 && !image.contains('%') && !has_image(image) {
+                return Some(format!("{key} {image}"));
+            }
+            break;
+        }
+    }
     active_variables(doc).find_map(|node| {
         let value = node.text().unwrap_or("").trim();
         ["property", "name"]
@@ -498,9 +528,6 @@ fn unavailable_reference(
             .find_map(|name| {
                 let key = name.to_ascii_lowercase();
                 let available = match key.trim_end_matches(|c: char| c.is_ascii_digit()) {
-                    "imagefile" | "imagepath" if !value.is_empty() && !value.contains('%') && !has_image(value) => {
-                        return Some(format!("{name} {value}"))
-                    }
                     "osguid" | "operatingsystemguid" => systems,
                     "applicationguid" | "applications" | "mandatoryapplications" | "applicationprofile" => applications,
                     _ => return None,
@@ -750,7 +777,9 @@ fn required_lists_and_profile_references_are_checked() {
 #[test]
 fn filtered_image_and_profile_content_is_reported() {
     let doc=Document::parse(r#"<sequence><variable property="ImagePath">Operating Systems/test.wim</variable><variable name="DriverSelectionProfile">Printers</variable><variable name="PackageSelectionProfile">absent</variable></sequence>"#).unwrap();
-    let known = BTreeSet::new();
+    let fallback=Document::parse(r#"<sequence><variable name="OSGUID">{a}</variable><step><variable name="ImageFile">ignored.wim</variable></step></sequence>"#).unwrap();
+    let known = BTreeSet::from([guid_key("a")]);
+    assert!(unavailable_reference(&fallback, &known, &known, |_| false).is_none());
     assert!(unavailable_reference(&doc, &known, &known, |_| false)
         .unwrap()
         .contains("test.wim"));

@@ -78,6 +78,19 @@ impl VariableStore {
         if items.iter().any(|i| i.eq_ignore_ascii_case(item)) {
             return false;
         }
+        for i in 1..=999 {
+            let slot = format!("{key}{i:03}");
+            if self.get(&slot).is_none_or(str::is_empty) && self.get(&format!("{key}{i}")).is_none_or(str::is_empty) {
+                if i == 1 {
+                    break;
+                }
+                self.set(&slot, item);
+                return true;
+            }
+            if i == 999 {
+                return false;
+            }
+        }
         items.push(item.to_string());
         self.set(key, items.join(","));
         true
@@ -99,6 +112,15 @@ impl VariableStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbered_append() {
+        let mut store = VariableStore::new();
+        store.set("Apps1", "A");
+        assert!(store.add_list_item("Apps", "B"));
+        assert!(!store.add_list_item("Apps", "b"));
+        assert_eq!(store.list_items("Apps"), ["A", "B"]);
+    }
 
     #[test]
     fn case_insensitive_access() {

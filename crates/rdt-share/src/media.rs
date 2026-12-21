@@ -183,7 +183,6 @@ fn publish_media(share: &Path, media: &Path, profile: &Profile) -> io::Result<Me
         }
     }
     let mut warnings = Vec::new();
-    filter_catalogs(share, &deploy, &mut plan, &directories, profile, &mut warnings)?;
 
     let mut deploy_stats = CopyStats::default();
     let mut boot_images = 0;
@@ -207,6 +206,7 @@ fn publish_media(share: &Path, media: &Path, profile: &Profile) -> io::Result<Me
         }
         deploy_stats.merge(stats);
     }
+    filter_catalogs(share, &deploy, &mut plan, &directories, profile, &mut warnings)?;
     plan.bytes(deploy.join("Scripts").join("Media.tag"), b"");
     let autorun = Path::new("Content").join("autorun.inf");
     ensure_plain(media, &autorun)?;

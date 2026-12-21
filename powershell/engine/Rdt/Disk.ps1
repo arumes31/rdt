@@ -185,22 +185,28 @@ function Get-RdtPartitionPlan {
     $remaining = $DiskSizeMB - 2 # alignment and partition table
     $bootLetter = ''
     $windowsLetter = ''
-    $restTaken = $false
-    $extended = $false
+    $logicalFree = $null
 
     for ($i = 0; $i -lt $count; $i++) {
         $prefix = "OSDPartitions$i"
         $type = Get-RdtVariable $Variables "${prefix}Type" 'Primary'
         $size = Get-RdtVariable $Variables "${prefix}Size" '100'
         $units = Get-RdtVariable $Variables "${prefix}SizeUnits" '%'
-        if ($extended -and $type -ine 'Logical') { throw "Partition $i does not fit after the extended partition." }
-        if ($restTaken) { throw "Partition $i does not fit the disk: an earlier partition takes the rest of it." }
-        $sizeMB = ConvertTo-RdtPartitionSizeMB -Size $size -Units $units -RemainingMB $remaining
-        # The logical partitions after an extended remainder partition live inside it.
-        if ($type -ieq 'Extended') {
-            $extended = $true
-            $remaining = ($sizeMB ?? $remaining) - 1
-        } elseif ($null -ne $sizeMB) { $remaining -= $sizeMB } else { $restTaken = $true }
+        # Logical drives consume their container, not the free space outside it.
+        if ($type -ieq 'Logical') {
+            if ($null -eq $logicalFree) { throw "Logical partition $i requires an extended partition." }
+            $logicalFree -= 1 # extended boot record
+            $sizeMB = ConvertTo-RdtPartitionSizeMB -Size $size -Units $units -RemainingMB $logicalFree
+            $logicalFree -= ($sizeMB ?? $logicalFree)
+        } else {
+            if ($remaining -lt 1) { throw "Partition $i does not fit the disk: an earlier partition takes the rest of it." }
+            $sizeMB = ConvertTo-RdtPartitionSizeMB -Size $size -Units $units -RemainingMB $remaining
+            if ($type -ieq 'Extended') {
+                if ($null -ne $logicalFree -or $style -ne 'MBR') { throw 'Only one extended partition is allowed on an MBR disk.' }
+                $logicalFree = $sizeMB ?? $remaining
+            }
+            $remaining -= ($sizeMB ?? $remaining)
+        }
 
         $translated = switch ($type.ToUpperInvariant()) {
             'RECOVERY' { 'PRIMARY' }

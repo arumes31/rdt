@@ -144,6 +144,18 @@ function Get-RdtApplyImagePlan {
     }
 }
 
+function Copy-RdtPrivateAnswerFile {
+    param([string]$Source, [string]$Destination)
+    $stage = "$Destination.$([guid]::NewGuid()).tmp"
+    try {
+        [IO.File]::Open($stage, 'CreateNew', 'Write', 'None').Dispose()
+        & icacls.exe $stage /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' *> $null
+        if ($LASTEXITCODE) { throw 'Cannot restrict access to the staged answer file.' }
+        [IO.File]::WriteAllBytes($stage, [IO.File]::ReadAllBytes($Source))
+        [IO.File]::Move($stage, $Destination, $true)
+    } finally { [IO.File]::Delete($stage) }
+}
+
 function Set-RdtCaptureMode {
     # Recognize the guided six-step tail, including sequences saved by older editors.
     param([xml]$Sequence, $Variables)
@@ -154,7 +166,8 @@ function Set-RdtCaptureMode {
     if ($mode -notin 'YES', 'PREPARE', 'SYSPREP', 'NO') { throw "Unknown DoCapture choice '$mode'" }
     if ($mode -eq 'YES') {
         # Reject an unusable capture destination before partitioning or generalizing Windows.
-        $preview = New-RdtVariableTable -Initial $Variables
+        $preview = Get-RdtPreflightStepInputs $Variables $steps[-1] -Replaceable 'Backup*', 'Capture*', 'ComputerName'
+        if (-not $preview) { return }
         $preview['OSDisk'] = 'C:'
         $null = Get-RdtCaptureImagePlan -Variables $preview
         return

@@ -45,7 +45,7 @@ function Find-RdtHandoffState {
 function Read-RdtCheckpoint {
     param([string]$Path)
     try {
-        $state = [IO.File]::ReadAllText($Path) | ConvertFrom-Json -ErrorAction Stop
+        $state = [IO.File]::ReadAllText($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)) | ConvertFrom-Json -ErrorAction Stop
         if (-not $state.TaskSequence -or $state.Completed -isnot [array] -or $state.Variables -isnot [pscustomobject]) {
             throw 'Missing sequence, completed steps or variables'
         }
@@ -56,7 +56,7 @@ function Read-RdtCheckpoint {
 
 function Write-RdtCheckpoint {
     param([string]$Path, $State)
-    $full = [IO.Path]::GetFullPath($Path)
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($full))
     $temp = "$full.$([guid]::NewGuid()).tmp"
     $bytes = [Text.Encoding]::UTF8.GetBytes(($State | ConvertTo-Json -Depth 6))
@@ -123,6 +123,7 @@ function Save-RdtPhaseState {
     )
 
     # WinPE cannot unwrap the full OS's DPAPI blob: keep the key plain while WinPE writes or reads it.
+    $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     $map = ConvertTo-RdtStateVariables -Variables $Variables -Dir (Split-Path -Parent $Path) `
         -PlainKey:($Phase -eq 'WinPE' -or $NextPhase -eq 'WinPE')
     $state = [ordered]@{
@@ -151,6 +152,7 @@ function Read-RdtPhaseState {
         [switch]$ReadOnly
     )
 
+    $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     $state = Read-RdtCheckpoint $Path
     if (-not $state) { return $null }
     ConvertFrom-RdtStateVariables -State $state -Dir (Split-Path -Parent $Path) -ReadOnly:$ReadOnly

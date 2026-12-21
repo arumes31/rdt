@@ -372,7 +372,7 @@ impl Engine {
         }
     }
 
-    fn substitute(&self, value: &str, trace: &mut Vec<TraceEvent>) -> String {
+    pub fn substitute(&self, value: &str, trace: &mut Vec<TraceEvent>) -> String {
         self.expand(value, &mut Vec::new(), 0, trace)
     }
 

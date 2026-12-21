@@ -219,6 +219,7 @@ fn unpacks_each_vendor_format_with_its_tool() {
     assert!(guard < lenovo.find("cp -a").unwrap());
     for v in [Vendor::Lenovo, Vendor::Dell, Vendor::Hp] {
         let s = script(v, "https://x/a.exe");
+        assert!(s.contains("-mindepth 1 -maxdepth 1 -exec cp -a -t /out/"));
         assert!(s.find("ls -A \"$src\" | grep -q .").unwrap() < s.find("cp -a").unwrap());
     }
     let dl = download(Path::new("w"), HP_CATALOG_URL, "HPClientDriverPackCatalog.cab");

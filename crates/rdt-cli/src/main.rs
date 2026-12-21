@@ -285,7 +285,8 @@ fn resolve(path: &str) -> ExitCode {
                 .any(|part| k.contains(part))
                     || k.ends_with("pin"))
         })
-        .map(|(_, v)| v.as_str())
+        .flat_map(|(_, v)| [v.clone(), engine.substitute(v, &mut Vec::new())])
+        .filter(|value| !value.is_empty())
         .collect();
     secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
     let redact = |line: String| secrets.iter().fold(line, |s, secret| s.replace(secret, "[redacted]"));

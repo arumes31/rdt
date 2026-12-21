@@ -278,7 +278,13 @@ function Get-RdtWizardChoices {
                 $label = if ($os.Name) { "$($os.Name)  -  $($_.SelectSingleNode('Name').InnerText) ($id)" } else { "$id  $($_.SelectSingleNode('Name').InnerText)" }
                 try {
                     $sequence = Import-RdtTaskSequence -Path (Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $id)
-                    $capture = [bool]$sequence.SelectSingleNode("//step[not(@disable='true') and (contains(action,'ZTIBackup.wsf') or @type='BDD_CaptureImage')]")
+                    $capture = $false
+                    foreach ($step in $sequence.SelectNodes("//step$script:RdtEnabledStep")) {
+                        if ((Get-RdtNativeHandler $step.GetAttribute('type') ([string]$step.SelectSingleNode('action')?.InnerText)) -eq 'capture') {
+                            $capture = $true
+                            break
+                        }
+                    }
                     $status = Get-RdtTaskSequenceTargetStatus -Variables $Variables -TaskSequencePath (Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $id) -DeployRoot $DeployRoot -ImageCache $imageCache -Wizard
                     if (-not $status.ArchitectureMismatch) { [pscustomobject]@{ Value = $id; Label = $label; Capture = $capture; DisabledReason = $status.Reasons -join ' '; Languages = $os.Languages } }
                 } catch { [pscustomobject]@{ Value = $id; Label = $label; DisabledReason = $_.Exception.Message; Languages = $os.Languages } }

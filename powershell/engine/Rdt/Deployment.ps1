@@ -615,6 +615,9 @@ function Complete-RdtPhase {
                 Move-Item -LiteralPath $handoffPaths.StateFile -Destination "$($handoffPaths.StateDir)\handoff.failed.json" -Force -ErrorAction SilentlyContinue
             }
         }
+        if (-not $Simulate -and (Get-RdtVariable $vars 'RdtAnswerHash')) {
+            Remove-Item -LiteralPath (Join-Path $TargetRoot 'RDT\state\Sysprep.xml') -Force -ErrorAction SilentlyContinue
+        }
         # Finished or failed: shred the key (a failed deployment restarts from scratch, it cannot resume with secrets).
         if (-not $Simulate) { Remove-RdtStateSecrets -Dirs @((Get-RdtHandoffPaths -TargetRoot $TargetRoot).StateDir) }
         return $null
@@ -822,6 +825,7 @@ function Resume-RdtDeployment {
         [switch]$Simulate
     )
 
+    $StatePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StatePath)
     $state = Read-RdtPhaseState -Path $StatePath -ReadOnly:$Simulate
     if (-not $state) { throw "no readable handoff state at $StatePath" }
     if (-not $state.TaskSequence) { throw "handoff state at $StatePath has no TaskSequence" }
