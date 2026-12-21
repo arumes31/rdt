@@ -52,11 +52,14 @@ impl Share {
     /// Validate `input` and insert it (guid `None`) or replace the record `guid`.
     fn save_machine(&self, guid: Option<&str>, input: &MachineDto) -> Result<MachineDto> {
         let mut record = normalize_machine(input)?;
-        let app_guids: Vec<String> = self.applications()?.iter().map(|a| guid_key(&a.guid)).collect();
-        for app in &record.applications {
-            if !app_guids.contains(&guid_key(app)) {
-                return Err(Error::Invalid(format!("application {app} does not exist")));
-            }
+        let apps = self.applications()?;
+        for app in &mut record.applications {
+            *app = apps
+                .iter()
+                .find(|a| guid_key(&a.guid) == guid_key(app))
+                .ok_or_else(|| Error::Invalid(format!("application {app} does not exist")))?
+                .guid
+                .clone();
         }
         let mut doc = self.load_doc(MACHINES, "machines")?;
         let key = guid.map(guid_key);
@@ -93,7 +96,13 @@ impl Share {
                         if e.name == "machine" && guid_key(e.attr("guid").unwrap_or_default()) == guid_key(g))
                     })
                     .expect("record checked above");
-                *slot = Node::Element(element);
+                if let Node::Element(old) = slot {
+                    old.children.retain(|n| {
+                        !matches!(n,Node::Element(e) if matches!(e.name.as_str(),
+                        "Description"|"SerialNumber"|"UUID"|"AssetTag"|"MACAddress"|"variables"|"applications"))
+                    });
+                    old.children.extend(element.children);
+                }
             }
             None => doc.children.push(Node::Element(element)),
         }
@@ -122,6 +131,11 @@ fn normalize_mac(value: &str) -> Result<String> {
         return Err(Error::Invalid(format!("'{}' is not a MAC address", value.trim())));
     }
     let hex = hex.to_ascii_uppercase();
+    if matches!(hex.as_str(), "000000000000" | "FFFFFFFFFFFF") {
+        return Err(Error::Invalid(
+            "zero and broadcast MAC addresses cannot identify a machine".into(),
+        ));
+    }
     Ok(hex
         .as_bytes()
         .chunks(2)
@@ -172,13 +186,9 @@ fn normalize_machine(input: &MachineDto) -> Result<MachineDto> {
         variables,
         applications,
     };
-    if record.serial_number.is_empty()
-        && record.uuid.is_empty()
-        && record.asset_tag.is_empty()
-        && record.mac_addresses.is_empty()
-    {
+    if record.serial_number.is_empty() && record.uuid.is_empty() && record.mac_addresses.is_empty() {
         return Err(Error::Invalid(
-            "a machine needs a serial number, UUID, asset tag or MAC address".into(),
+            "a machine needs a serial number, UUID or usable MAC address".into(),
         ));
     }
     Ok(record)

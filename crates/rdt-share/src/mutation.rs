@@ -136,7 +136,7 @@ pub(crate) fn ensure_plain(root: &Path, relative: &Path) -> io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn is_link(metadata: &Metadata) -> bool {
+pub fn is_link(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -180,22 +180,20 @@ pub fn write_atomic(path: &Path, data: &[u8]) -> io::Result<()> {
 fn atomic_temp(dir: &Path) -> io::Result<tempfile::NamedTempFile> {
     let mut builder = tempfile::Builder::new();
     builder.prefix(ATOMIC_PREFIX);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(fs::Permissions::from_mode(0o666));
-    }
     builder.tempfile_in(dir)
 }
 
 fn write_staged(file: &mut File, path: &Path, data: &[u8], permissions: Option<&fs::Permissions>) -> io::Result<()> {
-    #[cfg(unix)]
-    if let Some(permissions) = permissions {
-        file.set_permissions(permissions.clone())?;
-    }
     reserve(file, data.len() as u64, path)?;
     file.write_all(data)?;
-    #[cfg(not(unix))]
+    #[cfg(unix)]
+    let current = match fs::metadata(path) {
+        Ok(meta) => Some(meta.permissions()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    #[cfg(unix)]
+    let permissions = current.as_ref().or(permissions);
     if let Some(permissions) = permissions {
         file.set_permissions(permissions.clone())?;
     }
@@ -208,6 +206,12 @@ struct Change {
     replace: bool,
     #[serde(default)]
     staged: Option<PathBuf>,
+    #[serde(default)]
+    sha256: Option<Vec<u8>>,
+}
+
+fn fingerprint(data: &[u8]) -> Vec<u8> {
+    ring::digest::digest(&ring::digest::SHA256, data).as_ref().to_vec()
 }
 
 impl Change {
@@ -260,6 +264,7 @@ pub(crate) fn write_control_with_permissions(
             path: relative.to_path_buf(),
             replace: data.is_some(),
             staged: None,
+            sha256: data.map(|(bytes, _)| fingerprint(bytes)),
         };
         validate_control(root, &change)?;
         changes.push(change);
@@ -349,7 +354,22 @@ fn recover_control(root: &Path) -> io::Result<()> {
             let parent = path.parent().expect("validated control path").to_path_buf();
             if change.replace {
                 let staged = change.staged_path(root, &journal, index)?;
-                if staged.try_exists()? {
+                let pending = staged.try_exists()?;
+                let candidate = if pending { &staged } else { &path };
+                if let Some(expected) = &change.sha256 {
+                    if fingerprint(&fs::read(candidate)?) != *expected {
+                        return Err(io::Error::other(format!(
+                            "control replacement mismatch at {}",
+                            candidate.display()
+                        )));
+                    }
+                } else if !pending {
+                    return Err(io::Error::other(format!(
+                        "cannot verify legacy replacement at {}",
+                        path.display()
+                    )));
+                }
+                if pending {
                     fs::create_dir_all(path.parent().expect("validated control path"))?;
                     #[cfg(windows)]
                     crate::share::make_writable(&path)?;
@@ -366,11 +386,6 @@ fn recover_control(root: &Path) -> io::Result<()> {
                         temp.persist(&path)?;
                         fs::remove_file(staged)?;
                     }
-                } else if !path.is_file() {
-                    return Err(io::Error::other(format!(
-                        "missing staged control file {}",
-                        path.display()
-                    )));
                 }
                 dirs.insert(parent);
             } else {
@@ -488,11 +503,13 @@ mod tests {
                 path: body,
                 replace: true,
                 staged: None,
+                sha256: Some(fingerprint(b"already published body")),
             },
             Change {
                 path: index.clone(),
                 replace: true,
                 staged: None,
+                sha256: None,
             },
         ];
         write_atomic(&journal.join("1"), b"recovered catalog").unwrap();
@@ -544,6 +561,21 @@ mod tests {
         assert_eq!(fs::read(&ini).unwrap(), b"again");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn private_control_files_remain_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("Control/Bootstrap.ini");
+        write_atomic(&path, b"seed").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        write_atomic(&path, b"direct").unwrap();
+        assert_eq!(mode(), 0o600);
+        write_control(root.path(), &[(&path, Some(b"journal"))]).unwrap();
+        assert_eq!(mode(), 0o600);
+    }
+
     #[test]
     fn recovery_only_publishes_prepared_destination_local_staging() {
         let dir = tempfile::tempdir().unwrap();
@@ -558,8 +590,14 @@ mod tests {
             path: body.clone(),
             replace: true,
             staged: Some(staged),
+            sha256: Some(fingerprint(b"replacement")),
         }];
         let bytes = serde_json::to_vec(&changes).unwrap();
+        write_atomic(&journal.join("ready.json"), &bytes).unwrap();
+        assert!(ShareLock::acquire(root).is_err());
+        assert!(journal.join("ready.json").is_file());
+        assert_eq!(fs::read(root.join(&body)).unwrap(), b"published");
+        fs::remove_file(journal.join("ready.json")).unwrap();
         for (marker, expected) in [
             ("preparing.json", b"published".as_slice()),
             ("ready.json", b"replacement".as_slice()),

@@ -11,14 +11,14 @@ async function viewSequences() {
   setPage(
     'Task Sequences',
     `${sequences.length} sequence(s) in Control\\TaskSequences.xml`,
-    `<a class="btn btn-primary" href="#/task-sequences/new">New task sequence</a>`,
+    `<a class="btn btn-primary" href="#/new-task-sequence">New task sequence</a>`,
   );
 
   if (!sequences.length) {
     view.innerHTML = emptyState(
       'No task sequences yet',
       'Create a task sequence from an operating system, drivers, updates and applications. The result is a standard TS XML file.',
-      '#/task-sequences/new',
+      '#/new-task-sequence',
       'New task sequence',
     );
     return;
@@ -69,6 +69,34 @@ function checkbox(name, value, checked, label, detail = '') {
     <span>${escapeHtml(label)}${detail ? `<small>${escapeHtml(detail)}</small>` : ''}</span></label>`;
 }
 
+const catalogKey = id => id.replace(/[{}]/g, '').toUpperCase();
+
+function applicationChoices(apps, saved) {
+  const byId = new Map(apps.map(app => [catalogKey(app.guid), app]));
+  const choices = saved.map(id => {
+    const app = byId.get(catalogKey(id));
+    byId.delete(catalogKey(id));
+    return app ? checkbox('applications', id, true, app.name, app.version || app.shortName)
+      : checkbox('applications', id, true, 'Unavailable · ' + id, 'Uncheck to remove this assignment');
+  });
+  for (const app of byId.values()) choices.push(checkbox('applications', app.guid, false, app.name, app.version || app.shortName));
+  return choices.join('') || '<p class="muted">No applications are registered yet.</p>';
+}
+
+function missingOption(value, choices) {
+  return value && !choices.some(id => catalogKey(id) === catalogKey(value))
+    ? `<option selected disabled data-missing>Unavailable · ${escapeHtml(value)}</option>` : '';
+}
+
+function unresolvedSelection(form, apps) {
+  const ids = new Set(apps.map(app => catalogKey(app.guid)));
+  if ($('option[data-missing]:checked', form) || $$('input[name="applications"]:checked', form).some(el => !ids.has(catalogKey(el.value)))) {
+    toast('Resolve unavailable selections before saving.', 'error');
+    return true;
+  }
+  return false;
+}
+
 async function viewSequenceForm(id) {
   const route = location.hash;
   const [data, systems, applications] = await Promise.all([
@@ -100,7 +128,6 @@ async function viewSequenceForm(id) {
     onlineUpdates: true,
     capture: false,
   };
-  const selectedApps = new Set(request.applications.map((guid) => guid.toUpperCase()));
   const profiles = data.selectionProfiles || [];
 
   setPage(
@@ -112,7 +139,7 @@ async function viewSequenceForm(id) {
   const osOptions = systems.length
     ? systems
         .map(
-          (system) => `<option value="${escapeHtml(system.guid)}" ${system.guid.toUpperCase() === String(request.osGuid).toUpperCase() ? 'selected' : ''}>
+          (system) => `<option value="${escapeHtml(system.guid)}" ${catalogKey(system.guid) === catalogKey(request.osGuid) ? 'selected' : ''}>
             ${escapeHtml(system.name)} · ${escapeHtml(system.platform)} · ${escapeHtml(system.imageIndex || '1')}${system.exists ? '' : ' (missing)'}
           </option>`,
         )
@@ -127,14 +154,7 @@ async function viewSequenceForm(id) {
     )
     .join('');
 
-  const appChecks = applications.length
-    ? applications
-        .map((app) =>
-          checkbox('applications', app.guid, selectedApps.has(app.guid.toUpperCase()), app.name, `${app.version ? app.version + ' · ' : ''}${app.shortName || app.guid}`),
-        )
-        .join('')
-    : '<p class="muted">No applications are registered yet. <a href="#/applications">Add one</a>.</p>';
-
+  const appChecks = applicationChoices(applications, request.applications);
   view.innerHTML = `
     ${systems.length ? '' : banner('warn', 'Register an operating system before creating a task sequence.')}
     <div class="panel">
@@ -153,7 +173,7 @@ async function viewSequenceForm(id) {
               <input id="ts-description" name="description" type="text" maxlength="300" value="${escapeHtml(request.description)}">
             </div>
             <div class="field span-2"><label for="ts-os">Operating system</label>
-              <select id="ts-os" name="osGuid" required>${osOptions}</select>
+              <select id="ts-os" name="osGuid" required>${osOptions}${missingOption(request.osGuid, systems.map(os => os.guid))}</select>
               <span class="hint">The image is resolved from Control\\OperatingSystems.xml at deployment time.</span>
             </div>
           </div>
@@ -167,7 +187,7 @@ async function viewSequenceForm(id) {
               </select>
             </div>
             <div class="field"><label for="ts-driver">Driver selection profile</label>
-              <select id="ts-driver" name="driverProfile">${profileOptions}</select>
+              <select id="ts-driver" name="driverProfile">${profileOptions}${missingOption(request.driverProfile, profiles)}</select>
               <span class="hint">The driver pack of the PC's vendor and model is always installed. A selection profile adds the registered drivers that match the PC's devices; All Drivers offers every registered driver.</span>
             </div>
           </fieldset>
@@ -200,6 +220,7 @@ async function viewSequenceForm(id) {
   $('#sequence-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
+    if (unresolvedSelection(form, applications)) return;
     const payload = {
       name: form.name.value.trim(),
       id: form.id ? form.id.value.trim() : '',

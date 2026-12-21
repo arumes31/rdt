@@ -50,6 +50,16 @@ try {
     console.log('Cancelled live ISO extraction and verified staging cleanup.');
   }
   const os = await post('/api/operating-systems', { name: 'Lab', imageFile: 'test.wim', platform: 'x64', imageIndex: '1' });
+  await writeFile(join(share, 'alternate.wim'), 'placeholder');
+  await post('/api/operating-systems', { name: 'Alternate', imageFile: 'alternate.wim', platform: 'x86', imageIndex: '1' });
+  const a = await post('/api/applications', {name: 'Alpha', commandLine: 'setup.exe'});
+  const b = await post('/api/applications', {name: 'Beta', commandLine: 'setup.exe'});
+  const order = [b.guid, a.guid];
+  await post('/api/task-sequences', {id: 'new', name: 'Existing', osGuid: os.guid, applications: order});
+  const headers = {Authorization: 'Bearer ' + token};
+  for (const resource of ['operating-systems/' + os.guid, 'applications/' + a.guid]) {
+    assert.equal((await fetch(url + '/api/' + resource, {method: 'DELETE', headers})).status, 409);
+  }
   await post('/api/task-sequences', { id: 'TEST', name: 'Test', osGuid: os.guid, minimumTpmVersion: '2.0' });
   await post('/events', { uniqueID: 'a', computerName: 'PC2', messageID: '41016', severity: '2' }, reporter);
   await fetch(url + '/MDTMonitorEvent/PostEvent?uniqueID=a&computerName=PC1&messageID=41014&severity=3');
@@ -59,6 +69,27 @@ try {
   page.on('pageerror', e => errors.push(e.message));
   page.setDefaultTimeout(7500);
   await page.addInitScript(key => localStorage.setItem('rdt-token', key), token);
+  await page.goto(url + '/#/task-sequences/new');
+  assert.equal(await page.inputValue('#ts-id'), 'new');
+  await page.fill('#ts-description', 'Only this changes');
+  const edited = page.waitForResponse(r => r.url().endsWith('/api/task-sequences/new') && r.request().method() === 'PUT');
+  await page.click('#sequence-form [type="submit"]');
+  assert.equal((await edited).status(), 200);
+  const {request} = await (await fetch(url + '/api/task-sequences/new', {headers})).json();
+  assert.equal(request.description, 'Only this changes');
+  assert.equal(request.osGuid, os.guid);
+  assert.deepEqual(request.applications, order);
+  await page.goto(url + '/#/applications');
+  const opener = page.locator('[data-action="app-new"]');
+  await opener.click();
+  const close = page.locator('.modal-close');
+  await close.focus();
+  await page.keyboard.press('Shift+Tab');
+  assert.ok(await page.evaluate(() => document.activeElement.closest('#modal') !== null));
+  await page.keyboard.press('Tab');
+  assert.ok(await close.evaluate(el => document.activeElement === el));
+  await page.keyboard.press('Escape');
+  assert.ok(await opener.evaluate(el => document.activeElement === el));
   await page.goto(url + '/#/task-sequences/TEST');
   assert.equal(await page.inputValue('#ts-tpm'), '2.0');
   // An empty condition the dialog does not edit stays, with its comment.
@@ -96,7 +127,7 @@ try {
   assert.equal(await page.evaluate(() => deploymentStatus({status:'Running',lastSeen:1}, 800)[0]), 'Contact overdue');
   assert.equal(await page.evaluate(() => stepDuration(3700)), '01:01:40');
   assert.deepEqual(errors, []);
-  console.log('TPM, nested conditions, monitoring and authentication passed.');
+  console.log('Selection order, delete guards, modal focus, TPM, nested conditions, monitoring and authentication passed.');
 } finally {
   await browser?.close();
   if (server?.pid && server.exitCode === null) {

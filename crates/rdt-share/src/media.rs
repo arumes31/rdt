@@ -14,6 +14,14 @@ const MEDIA_BOOTSTRAP: &str = "[Settings]\r\nPriority=Default\r\n\r\n[Default]\r
 const MEDIA_OWNED: [&str; 3] = ["CustomSettings.ini", "Bootstrap.ini", "Settings.xml"];
 /// An OS import extracts into a folder with this prefix and renames it once complete: media never copies it.
 pub const IMPORT_PREFIX: &str = ".rdt-import-";
+pub(crate) const SUPPORT: [&str; 5] = ["Scripts", "Tools", "DriverPacks", "Engine", "Boot"];
+
+pub(crate) fn staging(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [IMPORT_PREFIX, crate::mutation::ATOMIC_PREFIX, ".rdt-pack-"]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
 
 #[derive(Debug, Clone)]
 pub struct MediaUpdate {
@@ -158,6 +166,9 @@ fn publish_media(share: &Path, media: &Path, profile: &Profile) -> io::Result<Me
         let entry = entry?;
         let name = entry.file_name();
         let text = name.to_string_lossy();
+        if staging(&text) {
+            continue;
+        }
         let metadata = fs::symlink_metadata(entry.path())?;
         if is_link(&metadata) {
             continue;
@@ -176,7 +187,7 @@ fn publish_media(share: &Path, media: &Path, profile: &Profile) -> io::Result<Me
 
     let mut deploy_stats = CopyStats::default();
     let mut boot_images = 0;
-    for folder in ["Scripts", "Tools", "DriverPacks", "Engine", "Boot"] {
+    for folder in SUPPORT {
         let source = share.join(folder);
         ensure_plain(share, Path::new(folder))?;
         if !source.is_dir() && matches!(folder, "DriverPacks" | "Engine" | "Boot") {

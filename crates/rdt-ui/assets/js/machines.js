@@ -36,7 +36,7 @@ async function viewMachines() {
   if (!machines.length) {
     view.innerHTML = emptyState(
       'No machines yet',
-      'Pre-stage a PC by serial number, UUID, asset tag or MAC address. When it deploys, its record supplies the computer name, task sequence, applications and other settings.',
+      'Pre-stage a PC by serial number, UUID or MAC address. When it deploys, its record supplies the computer name, task sequence, applications and other settings.',
       '#/machines',
       'New machine',
     );
@@ -79,7 +79,6 @@ function machineForm(machine) {
   const value = machine || { guid: '', description: '', serialNumber: '', uuid: '', assetTag: '', macAddresses: [], variables: [], applications: [] };
   const known = new Set(['tasksequenceid', ...machineFields.map(([name]) => name.toLowerCase())]);
   const extra = value.variables.filter((v) => !known.has(v.name.toLowerCase()));
-  const selectedApps = new Set(value.applications.map((guid) => guid.toUpperCase()));
   const currentTs = machineVar(value, 'TaskSequenceID');
   const tsOptions = [`<option value="">Ask in the wizard</option>`]
     .concat(
@@ -88,11 +87,7 @@ function machineForm(machine) {
       ),
     )
     .join('');
-  const appChecks = state.apps.length
-    ? state.apps
-        .map((app) => checkbox('applications', app.guid, selectedApps.has(app.guid.toUpperCase()), app.name, app.version || app.shortName || ''))
-        .join('')
-    : '<p class="muted">No applications are registered yet.</p>';
+  const appChecks = applicationChoices(state.apps, value.applications);
 
   openModal(
     isNew ? 'New machine' : `Edit ${machineVar(value, 'OSDComputerName') || value.description || 'machine'}`,
@@ -109,7 +104,7 @@ function machineForm(machine) {
       </fieldset>
       <fieldset><legend>Deployment</legend>
         <div class="form-grid">
-          <div class="field span-2"><label for="m-ts">Task sequence</label><select id="m-ts" name="TaskSequenceID">${tsOptions}</select></div>
+          <div class="field span-2"><label for="m-ts">Task sequence</label><select id="m-ts" name="TaskSequenceID">${tsOptions}${missingOption(currentTs, state.sequences.map(ts => ts.id))}</select></div>
           ${machineFields
             .map(([name, label, placeholder]) => `<div class="field"><label for="m-${name}">${label}</label><input type="text" id="m-${name}" name="${name}" value="${escapeHtml(machineVar(value, name))}" placeholder="${escapeHtml(placeholder)}"></div>`)
             .join('')}
@@ -142,6 +137,7 @@ function machineForm(machine) {
   $('#machine-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
+    if (unresolvedSelection(form, state.apps)) return;
     const variables = ['TaskSequenceID', ...machineFields.map(([name]) => name)]
       .map((name) => ({ name, value: form.elements[name].value.trim() }))
       .filter((v) => v.value);
@@ -159,6 +155,8 @@ function machineForm(machine) {
       applications: $$('input[name="applications"]:checked', form).map((input) => input.value),
     };
     try {
+      if (!payload.serialNumber && !payload.uuid && !payload.macAddresses.length) return toast('Provide a serial number, UUID or MAC address.', 'error');
+      if (payload.macAddresses.some(mac => /^(0{12}|f{12})$/i.test(mac.replace(/[.:-]/g, '')))) return toast('Provide a usable MAC address.', 'error');
       if (isNew) await api('/api/machines', { method: 'POST', body: payload });
       else await api(`/api/machines/${enc(value.guid)}`, { method: 'PUT', body: payload });
       toast('Machine saved');

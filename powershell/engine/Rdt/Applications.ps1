@@ -54,17 +54,22 @@ function Get-RdtApplicationQueue {
         @(Get-RdtMandatoryApplicationIds $Variables) + @(Get-RdtVariable $Variables 'ApplicationProfile') + @(Get-RdtListVariable $Variables 'Applications')
     }
     $byGuid = @{}
-    foreach ($node in $Catalog.SelectNodes('//application')) { $byGuid[[string]$node.guid] = $node }
+    foreach ($node in $Catalog.SelectNodes('//application')) { $byGuid[$node.GetAttribute('guid').Trim('{}')] = $node }
+    $arch = ConvertTo-RdtArchitecture (Get-RdtVariable $Variables 'ImageProcessor' (Get-RdtVariable $Variables 'Architecture'))
+    if (-not $arch) { $arch = ConvertTo-RdtArchitecture ([string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture) }
     $queue = [System.Collections.Generic.List[string]]::new()
     $skipped = [System.Collections.Generic.List[string]]::new()
     $cycles = [System.Collections.Generic.List[string]]::new()
     $visit = $null
     $visit = {
         param([string]$Guid, [string[]]$Path)
+        $node = $byGuid[$Guid.Trim('{}')]
+        if (-not $node) { $skipped.Add("$Guid (not in Applications.xml)"); return }
+        $Guid = $node.GetAttribute('guid')
         if ($queue -contains $Guid) { return }
         if ($Path -contains $Guid) { $cycles.Add("$Guid (cyclic dependency)"); return }
-        $node = $byGuid[$Guid]
-        if (-not $node) { $skipped.Add("$Guid (not in Applications.xml)"); return }
+        $platforms = @($node.SelectNodes('SupportedPlatform') | ForEach-Object { ConvertTo-RdtArchitecture $_.InnerText })
+        if ($arch -and $platforms.Count -and $arch -notin $platforms) { $skipped.Add("$Guid (unsupported platform $arch)"); return }
         if ($node.GetAttribute('enable') -eq 'False') { $skipped.Add("$Guid (disabled)"); return }
         foreach ($dep in $node.SelectNodes('Dependency')) {
             $id = $dep.InnerText.Trim()
@@ -85,12 +90,12 @@ function Get-RdtMandatoryApplicationIds {
 }
 
 function Get-RdtRequiredApplicationQueue {
-    param([string[]]$Required, [xml]$Catalog)
+    param([string[]]$Required, [xml]$Catalog, $Variables = @{})
     if (!$Required) { return }
     $byGuid = @{}
     foreach ($node in $Catalog.SelectNodes('//application')) { $byGuid[[string]$node.guid] = $node }
     foreach ($id in $required) {
-        $plan = Get-RdtApplicationQueue -Variables @{ ApplicationGUID = $id } -Catalog $catalog
+        $plan = Get-RdtApplicationQueue -Variables @{ ApplicationGUID = $id; Architecture = Get-RdtVariable $Variables 'ImageProcessor' (Get-RdtVariable $Variables 'Architecture') } -Catalog $catalog
         $problems = @($plan.Skipped) + @($plan.Cycles) + @(foreach ($member in $plan.Queue) {
             $node = $byGuid[$member]
             if ([string]::IsNullOrWhiteSpace($node.SelectSingleNode('CommandLine')?.InnerText) -and -not $node.SelectNodes('Dependency').Count) {
@@ -112,6 +117,8 @@ function Get-RdtApplicationPreflight {
         $selection = Get-RdtPreflightStepInputs $Variables $step -Replaceable 'MandatoryApplications*', 'Applications*', 'ApplicationGUID', 'ApplicationProfile'
         if ($null -eq $selection) { continue }
         # A previous step can provide these references at runtime. Check again at installation.
+        $explicit = Get-RdtVariable $selection 'ApplicationGUID'
+        if ($explicit -and $explicit -notmatch '%[^%]+%') { $required += $explicit }
         $required += @(Get-RdtMandatoryApplicationIds $selection | Where-Object { $_ -notmatch '%[^%]+%' })
         $selection
     }
@@ -134,7 +141,7 @@ function Get-RdtApplicationPreflight {
     $byGuid = @{}
     foreach ($node in $catalog.SelectNodes('//application')) { $byGuid[[string]$node.guid] = $node }
     $queue = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($member in (Get-RdtRequiredApplicationQueue -Required $required -Catalog $catalog)) { [void]$queue.Add($member) }
+    foreach ($member in (Get-RdtRequiredApplicationQueue -Required $required -Catalog $catalog -Variables $Variables)) { [void]$queue.Add($member) }
     foreach ($selection in $selections) {
         foreach ($member in (Get-RdtApplicationQueue -Variables $selection -Catalog $catalog).Queue) { [void]$queue.Add($member) }
     }
@@ -177,7 +184,11 @@ function Invoke-RdtInstallApplication {
     }
     $catalog = [xml](Get-Content -LiteralPath $appsPath -Raw)
     $plan = Get-RdtApplicationQueue -Variables $Context.Variables -Catalog $catalog
-    try { $required = @(Get-RdtRequiredApplicationQueue -Required $mandatory -Catalog $catalog) }
+    if ($explicit) { $mandatory += $explicit }
+    try {
+        if ($plan.Cycles) { throw ($plan.Cycles -join ', ') }
+        $required = @(Get-RdtRequiredApplicationQueue -Required $mandatory -Catalog $catalog -Variables $Context.Variables)
+    }
     catch {
         Write-RdtLog -Message "install application: $_" -Level ERROR -Path $Context.LogPath
         return 1
@@ -215,7 +226,7 @@ function Invoke-RdtInstallApplication {
             $item.Status = 'running'
             Write-RdtProgress -Context $Context -Items $items
         }
-        $code = Install-RdtApplication -Guid $guid -Context $Context
+        $code = Install-RdtApplication -Guid $guid -Context $Context -App $nodeOf[$guid]
         if ($item) {
             $item.Status = if ($code -in 0, 3010) { 'done' } else { 'failed' }
             Write-RdtProgress -Context $Context -Items $items
@@ -289,24 +300,64 @@ function Complete-RdtOptionalApplications {
 
 function Invoke-RdtInstallerProcess {
     <# Runs one installer; past TimeoutSeconds (0: no limit) it ends the installer with every process it started. #>
-    param([System.Diagnostics.ProcessStartInfo]$StartInfo, [int]$TimeoutSeconds = 0)
+    param([System.Diagnostics.ProcessStartInfo]$StartInfo, [int]$TimeoutSeconds = 0, [string]$LogPath)
 
     $process = [System.Diagnostics.Process]::Start($StartInfo)
     try {
-        $stdout = $process.StandardOutput.ReadToEndAsync()
-        $stderr = $process.StandardError.ReadToEndAsync()
-        $timedOut = $TimeoutSeconds -gt 0 -and -not $process.WaitForExit($TimeoutSeconds * 1000)
-        if ($timedOut) {
-            # Typically a prompt nobody can answer: no technician, or hidden behind the progress screen.
-            try { $process.Kill($true) } catch { Write-Warning "could not stop the installer: $_" }
-            $null = $process.WaitForExit(10000)
-        } else { $process.WaitForExit() }
-        # A process the installer left running can keep the output pipes open: never wait for them past the limit.
-        $read = { param($task) if (-not $timedOut -or $task.Wait(5000)) { $task.GetAwaiter().GetResult() } else { '' } }
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        $timedOut = $false
+        $streams = foreach ($reader in $process.StandardOutput, $process.StandardError) {
+            $buffer = [char[]]::new(8192)
+            @{ Reader = $reader; Buffer = $buffer; Read = $reader.ReadAsync($buffer, 0, $buffer.Length); Tail = ''; Pending = '' }
+        }
+        while ($streams[0].Read -or $streams[1].Read -or -not $process.HasExited) {
+            if ($TimeoutSeconds -gt 0 -and $timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                $timedOut = $true
+                if (-not $process.HasExited) {
+                    try { $process.Kill($true) } catch { Write-Warning "could not stop the installer: $_" }
+                    $null = $process.WaitForExit(10000)
+                }
+                break
+            }
+            $idle = $true
+            foreach ($s in $streams) {
+                if (-not $s.Read -or -not $s.Read.IsCompleted) { continue }
+                $idle = $false
+                $count = $s.Read.GetAwaiter().GetResult()
+                $s.Read = $null
+                if ($count) {
+                    $chunk = [string]::new($s.Buffer, 0, $count)
+                    $s.Read = $s.Reader.ReadAsync($s.Buffer, 0, $s.Buffer.Length)
+                    $s.Tail += $chunk
+                    if ($s.Tail.Length -gt 8192) { $s.Tail = $s.Tail.Substring($s.Tail.Length - 8192) }
+                } else { $chunk = "`n" }
+                if (-not $LogPath) { continue }
+                $first = $true
+                foreach ($part in $chunk.Split("`n")) {
+                    if ($first) { $first = $false }
+                    elseif ($null -ne $s.Pending) {
+                        if ($s.Pending) { Write-RdtLog -Message "[install application] $($s.Pending.TrimEnd())" -Path $LogPath }
+                        $s.Pending = ''
+                    } else { $s.Pending = '' }
+                    if ($null -ne $s.Pending) {
+                        $s.Pending += $part
+                        if ($s.Pending.Length -gt 65536) {
+                            Write-RdtLog -Message '[install application] omitted line longer than 64 KiB' -Path $LogPath
+                            $s.Pending = $null
+                        }
+                    }
+                }
+            }
+            if ($idle) {
+                $pending = foreach ($stream in $streams) { if ($stream.Read) { $stream.Read } }
+                if ($pending) { $null = [Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]$pending, 100) }
+                else { $null = $process.WaitForExit(100) }
+            }
+        }
         [pscustomobject]@{
             ExitCode = if ($process.HasExited) { $process.ExitCode }
-            StandardOutput = & $read $stdout
-            StandardError = & $read $stderr
+            StandardOutput = $streams[0].Tail
+            StandardError = $streams[1].Tail
             TimedOut = $timedOut
         }
     } finally { $process.Dispose() }
@@ -317,28 +368,31 @@ function Install-RdtApplication {
         Installs one application from Control/Applications.xml metadata:
         runs the command line and checks success codes.
     #>
-    param([string]$Guid, [hashtable]$Context)
+    param([string]$Guid, [hashtable]$Context, [Xml.XmlElement]$App)
 
     $appGuid = $Guid
     $shareRoot = Get-RdtVariable $Context.Variables 'DEPLOYROOT'
-    $appsPath = Join-Path $shareRoot 'Control\Applications.xml'
-    if (-not (Test-Path -LiteralPath $appsPath)) {
-        Write-RdtLog -Message "install application: $appsPath not found" -Level ERROR -Path $Context.LogPath
-        return 1
-    }
+    if (-not $App) {
+        $appsPath = Join-Path $shareRoot 'Control\Applications.xml'
+        if (-not (Test-Path -LiteralPath $appsPath)) {
+            Write-RdtLog -Message "install application: $appsPath not found" -Level ERROR -Path $Context.LogPath
+            return 1
+        }
 
-    [xml]$apps = Get-Content -LiteralPath $appsPath
-    $app = $apps.SelectNodes('//application') | Where-Object { $_.guid -eq $appGuid }
-    if (-not $app) {
-        Write-RdtLog -Message "install application: GUID $appGuid not found in $appsPath" -Level ERROR -Path $Context.LogPath
-        return 1
-    }
+        [xml]$apps = Get-Content -LiteralPath $appsPath
+        $app = $apps.SelectNodes('//application') | Where-Object { $_.guid -eq $appGuid }
+        if (-not $app) {
+            Write-RdtLog -Message "install application: GUID $appGuid not found in $appsPath" -Level ERROR -Path $Context.LogPath
+            return 1
+        }
 
+    }
     $cmdLine = $app.SelectSingleNode('CommandLine')?.InnerText
     $workDir = $app.SelectSingleNode('WorkingDirectory')?.InnerText
     if (-not $cmdLine) {
         # A bundle (customer profile) only lists its applications.
         Write-RdtLog -Message "install application: no CommandLine for $appGuid" -Level $(if ($app.SelectNodes('Dependency').Count) { 'INFO' } else { 'WARN' }) -Path $Context.LogPath
+        if (-not $app.SelectNodes('Dependency').Count) { return 1 }
         return 0
     }
 
@@ -349,8 +403,9 @@ function Install-RdtApplication {
     }
     if ($sourceDir) {
         $fullSource = Join-Path $shareRoot $sourceDir
-        if ($cmdLine.StartsWith('.\')) {
-            $cmdLine = Join-Path $fullSource $cmdLine.Substring(2)
+        # Quoted: cmd.exe /c splits an unquoted program path at the first space of the share path.
+        if ($cmdLine -match '^\.\\(\S+)(.*)$') {
+            $cmdLine = "`"$(Join-Path $fullSource $Matches[1])`"$($Matches[2])"
         }
     }
     # Like <Source>, a .\ working directory is share-relative (.\Applications\<name>), not source-relative.
@@ -397,20 +452,15 @@ function Install-RdtApplication {
             $psi.WorkingDirectory = $workDir
         }
 
-        $result = Invoke-RdtInstallerProcess -StartInfo $psi -TimeoutSeconds ($minutes * 60)
+        $result = Invoke-RdtInstallerProcess -StartInfo $psi -TimeoutSeconds ($minutes * 60) -LogPath $Context.LogPath
         $exitCode = $result.ExitCode
 
-        foreach ($line in @($result.StandardOutput, $result.StandardError)) {
-            if ($line) {
-                Write-RdtLog -Message "[install application] $line" -Path $Context.LogPath
-            }
-        }
         if ($result.TimedOut) {
             Write-RdtLog -Message "install application: $($app.SelectSingleNode('Name')?.InnerText) did not finish within $minutes min, probably waiting for an answer in a window: stopped it and every process it started (ApplicationTimeoutMinutes sets the limit, 0 turns it off)" -Level ERROR -Path $Context.LogPath
             return 1
         }
 
-        $successCodes = @(0, 3010)
+        $successCodes = @(0, 3010, 1641)
         $rawCodes = $app.SelectSingleNode('SuccessCodes')?.InnerText
         if ($rawCodes) {
             $successCodes = @($rawCodes -split '\s+' | Where-Object { $_ } | ForEach-Object { [int]$_ })

@@ -56,7 +56,7 @@ function Set-RdtConsoleWindow {
         $hwnd = [RdtConsole]::GetConsoleWindow()
         if ($hwnd -ne [IntPtr]::Zero) { [void][RdtConsole]::ShowWindow($hwnd, $Command) }
     } catch {
-        Write-RdtLog -Level WARN -Path $script:LogPath -Message "cannot change console visibility: $($_.Exception.Message)"
+        Write-RdtLog -Level WARN -Path $LogPath -Message "cannot change console visibility: $($_.Exception.Message)"
     }
 }
 
@@ -134,7 +134,10 @@ try {
     }
     if ($result.RebootRequired) {
         # WinPE restarts when winpeshl's app exits; the full OS must be told to.
-        if (-not $Simulate -and (Get-RdtCurrentPhase) -eq 'FullOS') { & shutdown.exe /r /t 10 /c 'RDT deployment restart' }
+        if (-not $Simulate -and (Get-RdtCurrentPhase) -eq 'FullOS') {
+            & shutdown.exe /r /t 10 /c 'RDT deployment restart'
+            if ($LASTEXITCODE) { throw "Restart failed (shutdown exit $LASTEXITCODE)" }
+        }
         exit 3010
     }
     if ([int]$result.ExitCode -ne 0) { Wait-RdtFailure -Log $result.LogPath }

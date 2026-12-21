@@ -34,7 +34,12 @@ Review it and use **Save XML**. Custom conditions may move the sequence into XML
 `GET /api/os-import` lists ISO sources. Post `{"iso":"setup.iso","folder":"Lab","jobId":"<uuid>"}`
 to the same route to copy the image. While copying, **Cancel import** sends
 `DELETE /api/os-import/{jobId}`. The worker stops 7-Zip and discards the temporary directory.
-A completed folder can be opened again to register additional editions.
+Use **Reopen an existing image folder** to register additional editions. New imports require a fresh folder.
+The API accepts `reuse: true` with an empty ISO name for explicit reuse.
+
+Before deleting an OS or application, remove its task sequence and machine references. To change
+architectures in the guided editor, keep both stock templates and the unchanged original answer file.
+Create a separate sequence if you need to keep a customized answer file.
 - `GET /api/operating-systems` - List all OS images
 - `POST /api/operating-systems` - Add new OS
 - `DELETE /api/operating-systems/{guid}` - Remove OS

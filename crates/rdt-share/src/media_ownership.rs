@@ -207,7 +207,10 @@ fn managed(deploy: &Path, path: &Path) -> bool {
     let Some(child) = parts.next() else {
         return false;
     };
-    CONTENT_DIRS.iter().any(|name| folder.eq_ignore_ascii_case(name))
+    CONTENT_DIRS
+        .iter()
+        .chain(crate::media::SUPPORT.iter())
+        .any(|name| folder.eq_ignore_ascii_case(name))
         || (folder.eq_ignore_ascii_case("Control") && (parts.next().is_some() || is_catalog(&child.to_string_lossy())))
 }
 

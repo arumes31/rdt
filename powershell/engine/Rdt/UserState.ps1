@@ -91,7 +91,10 @@ function Get-RdtUserStatePlan {
 
     $arguments = [System.Collections.Generic.List[string]]::new()
     if ($statePath) { [void]$arguments.Add($statePath) }
-    foreach ($switchArg in ($baseArgs -split '\s+' | Where-Object { $_ })) { [void]$arguments.Add($switchArg) }
+    foreach ($arg in [regex]::Matches($baseArgs, '(?:[^\s"]+|"[^"]*")+|"')) {
+        if ($arg.Value -eq '"') { throw 'Unclosed quote in USMT options' }
+        $arguments.Add($arg.Value.Replace('"', ''))
+    }
     foreach ($mig in $migFiles) {
         $migPath = if ($usmtPath) { Join-Path $usmtPath $mig } else { $mig }
         [void]$arguments.Add("/i:$migPath")
@@ -106,10 +109,9 @@ function Get-RdtUserStatePlan {
     }
     if ((Get-RdtVariable $Variables 'ForceEncryption') -ieq 'YES') {
         $key = Get-RdtVariable $Variables 'UserDataKey'
-        if ($key) {
-            [void]$arguments.Add('/encrypt')
-            [void]$arguments.Add("/key:$key")
-        }
+        if ([string]::IsNullOrWhiteSpace($key)) { throw 'ForceEncryption requires UserDataKey' }
+        $arguments.Add($(if ($isRestore) { '/decrypt' } else { '/encrypt' }))
+        $arguments.Add("/key:$key")
     }
 
     [pscustomobject]@{
@@ -162,8 +164,9 @@ function Invoke-RdtUserState {
 
     if (-not $plan.StatePath -or -not (Test-Path -LiteralPath $plan.StatePath)) {
         if ($Mode -eq 'Restore') {
-            Write-RdtLog -Message "user state: no state store at '$($plan.StatePath)'; nothing to restore" -Path $Context.LogPath
-            return 0
+            if (-not $plan.StatePath) { return 0 }
+            Write-RdtLog -Message "user state: expected store unavailable at '$($plan.StatePath)'" -Path $Context.LogPath -Level ERROR
+            return 1
         }
         # Capture: ZTI pre-creates the destination so a bad path fails fast.
         try { New-Item -ItemType Directory -Path $plan.StatePath -Force -ErrorAction Stop | Out-Null }

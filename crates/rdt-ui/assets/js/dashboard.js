@@ -10,7 +10,7 @@ async function viewDashboard() {
   setPage(
     'Dashboard',
     'Deployment share overview',
-    `<a class="btn btn-primary" href="#/task-sequences/new">New task sequence</a>
+    `<a class="btn btn-primary" href="#/new-task-sequence">New task sequence</a>
      <a class="btn" href="#/settings">Edit rules</a>`,
   );
 

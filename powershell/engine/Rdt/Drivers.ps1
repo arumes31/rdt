@@ -313,7 +313,7 @@ function Get-RdtDriverPlan {
 
     $pack = Get-RdtDriverPackKey $Variables
     $packDir = if ($pack) { Join-Path $root "DriverPacks\$($pack.Make)\$($pack.Key)" } else { '' }
-    $hasPack = $packDir -and (Test-Path -LiteralPath $packDir)
+    $hasPack = $packDir -and (Test-Path -LiteralPath (Join-Path $packDir 'DriverPack.txt') -PathType Leaf)
     if ($hasPack) { $sources.Add($packDir) }
 
     [pscustomobject]@{

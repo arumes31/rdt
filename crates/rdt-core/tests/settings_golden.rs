@@ -90,7 +90,7 @@ Applications1=AppOne
 Applications2=AppTwo
 ";
     let env = resolve(text, &[]);
-    assert_eq!(env.get("Applications"), Some("AppOne,AppTwo"));
+    assert_eq!(env.list_items("Applications"), ["AppOne", "AppTwo"]);
 }
 
 #[test]

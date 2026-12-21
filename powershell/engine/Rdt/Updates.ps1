@@ -5,8 +5,7 @@ function Invoke-RdtInstallUpdatesOffline {
         ZTIPatches replacement: adds the .msu/.cab files of the Packages.xml
         packages that PackageSelectionProfile selects to the Windows the apply
         step wrote (OSDisk; ImageMountPoint for a mounted image) with DISM.
-        A failing dism.exe fails the step. Before the OS is applied (a
-        Preinstall step) there is nothing to service and the step is skipped.
+        A selected package needs an offline target and a successful DISM result.
     #>
     param([hashtable]$Context)
 
@@ -32,26 +31,25 @@ function Invoke-RdtInstallUpdatesOffline {
     $osDisk = if ((Get-RdtVariable $v 'OSVersion') -eq 'WinPE') { Get-RdtVariable $v 'OSDisk' }
     $target = ([string]$(if ($osDisk) { $osDisk } else { Get-RdtVariable $v 'ImageMountPoint' })).TrimEnd('\')
     if (-not $target -or -not (Test-Path -LiteralPath "$target\Windows\System32")) {
-        Write-RdtLog -Message "install offline updates: no applied OS on '$target' yet, skipped" -Level WARN -Path $Context.LogPath
-        $Context.StepSkipped = $true
-        return 0
+        Write-RdtLog -Message "install offline updates: no applied OS on '$target'" -Level ERROR -Path $Context.LogPath
+        return 1
     }
-    $commands = @(foreach ($package in $packageList) {
-        $source = [string]$package.SelectSingleNode('Source')?.InnerText
-        if ($source.StartsWith('.\')) { $source = $source.Substring(2) }
-        $full = Join-Path $shareRoot $source
-        if (-not $source -or -not (Test-Path -LiteralPath $full -PathType Container)) {
-            Write-RdtLog -Message "install offline updates: folder of package '$($package.SelectSingleNode('Name')?.InnerText)' not found ($full)" -Level WARN -Path $Context.LogPath
-            continue
-        }
-        foreach ($file in @(Get-ChildItem -LiteralPath $full -Recurse -File | Where-Object Extension -in '.msu', '.cab' | Sort-Object FullName)) {
-            [pscustomobject]@{
-                Program = 'dism.exe'
-                Arguments = @("/Image:$target\", '/Add-Package', "/PackagePath:$($file.FullName)", "/ScratchDir:$target\Windows\Temp")
-                Description = "adding $($file.Name)"
+    try {
+        $commands = @(foreach ($package in $packageList) {
+            $source = [string]$package.SelectSingleNode('Source')?.InnerText
+            if (-not $source) { throw 'Package has no source folder' }
+            $full = [IO.Path]::GetFullPath((Join-Path $shareRoot $source))
+            if (-not (Test-Path -LiteralPath $full -PathType Container)) { throw "Missing package folder $full" }
+            $files = @(Get-ChildItem -LiteralPath $full -Recurse -File -ErrorAction Stop | Where-Object Extension -in '.msu', '.cab' | Sort-Object FullName)
+            if (-not $files.Count) { throw "No CAB or MSU in $full" }
+            foreach ($file in $files) {
+                New-RdtCommand 'dism.exe' @("/Image:$target\", '/Add-Package', "/PackagePath:$($file.FullName)", "/ScratchDir:$target\Windows\Temp") "adding $($file.Name)"
             }
-        }
-    })
+        })
+    } catch {
+        Write-RdtLog -Message "install offline updates: $_" -Level ERROR -Path $Context.LogPath
+        return 1
+    }
     Write-RdtLog -Message "install offline updates: servicing $target with $($commands.Count) file(s) of $($packageList.Count) package(s)" -Path $Context.LogPath
     # 3010 (restart needed) must not skip the files after it: the step reports it once all are added.
     $result = 0

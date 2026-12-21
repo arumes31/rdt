@@ -201,7 +201,7 @@ cargo run --release --locked --bin rdt -- serve ./share
 
 Set a separate `RDT_EVENT_TOKEN` and `RDT_LEGACY_EVENTS=0` for [authenticated progress reports](docs/04-WEB-UI.md#monitoring-and-catalog-refresh) and the [finish screen](docs/guide.md#finish-screen).
 Read the [security policy](SECURITY.md) before sharing access.
-
+Before rebuilding an ISO, rerun `rdt boot stage` to record the boot image and configuration together. See [share and media recovery](docs/share.md).
 ## Documentation
 
 - [Prepare shares, boot media and driver packs](docs/guide.md)

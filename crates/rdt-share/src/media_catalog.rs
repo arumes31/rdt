@@ -81,6 +81,11 @@ pub(crate) fn filter_catalogs(
     let mut systems = BTreeSet::new();
     let mut sequences = BTreeSet::new();
     let sequence_groups = SequenceGroups::load(share)?;
+    let profiles = control_xml(share, "SelectionProfiles.xml")?
+        .map(|xml| Profile::parse_all(&xml).map_err(io::Error::other))
+        .transpose()?
+        .unwrap_or_default();
+    let mut excluded = Vec::new();
     for (catalog, groups, entry) in CATALOGS {
         let mut available = BTreeSet::new();
         if let Some(xml) = control_xml(share, catalog)? {
@@ -114,12 +119,16 @@ pub(crate) fn filter_catalogs(
                             ensure_plain(source, Path::new("TS.xml"))?;
                             if let Some(xml) = source_xml(&body)? {
                                 let sequence = parse(&xml, &body.display().to_string())?;
-                                if let Some(reference) = unavailable_reference(&sequence, &systems, &applications) {
+                                let missing = unavailable_reference(&sequence, &systems, &applications, |image| {
+                                    safe_relative(image).is_some_and(|path| plan.includes(&deploy.join(path), true))
+                                });
+                                if let Some(reference) = missing {
                                     warnings.push(format!(
                                         "task sequence '{id}' omitted because {reference} is unavailable"
                                     ));
                                     false
                                 } else {
+                                    check_profiles(id, &sequence, &profiles, &excluded, warnings);
                                     plan.tree(source, &deploy.join("Control").join(id), |_| true, |_| true)?;
                                     true
                                 }
@@ -138,6 +147,12 @@ pub(crate) fn filter_catalogs(
                 };
                 if keep {
                     selected.push(*record);
+                } else if matches!(entry, "driver" | "package")
+                    && !record
+                        .attribute("enable")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("false"))
+                {
+                    excluded.push((entry, field(*record, "Source").to_owned()));
                 }
             }
             if entry == "application" {
@@ -418,35 +433,85 @@ impl SequenceGroups {
     }
 }
 
-fn unavailable_reference(
-    doc: &Document<'_>,
-    systems: &BTreeSet<String>,
-    applications: &BTreeSet<String>,
-) -> Option<String> {
-    doc.descendants()
-        .filter(|node| named(*node, "variable"))
-        .filter(|node| {
-            !node.ancestors().any(|ancestor| {
+fn active_variables<'a>(doc: &'a Document<'_>) -> impl Iterator<Item = Node<'a, 'a>> {
+    doc.descendants().filter(|node| {
+        named(*node, "variable")
+            && !node.ancestors().any(|ancestor| {
                 ancestor
                     .attribute("disable")
                     .is_some_and(|value| value.eq_ignore_ascii_case("true"))
             })
-        })
-        .find_map(|node| {
-            let name = node.attribute("name").unwrap_or_default();
-            let value = node.text().unwrap_or("").trim();
-            if value.is_empty() || value.contains('%') {
-                return None;
-            }
-            let available = if name.eq_ignore_ascii_case("OSGUID") {
-                systems
-            } else if name.eq_ignore_ascii_case("ApplicationGUID") {
-                applications
-            } else {
-                return None;
-            };
-            (!available.contains(&guid_key(value))).then(|| format!("{name} {value}"))
-        })
+    })
+}
+
+fn check_profiles(
+    id: &str,
+    doc: &Document<'_>,
+    profiles: &[Profile],
+    excluded: &[(&str, String)],
+    warnings: &mut Vec<String>,
+) {
+    for node in active_variables(doc) {
+        let value = node.text().unwrap_or("").trim();
+        if value.is_empty() || value.contains('%') || value.eq_ignore_ascii_case("Nothing") {
+            continue;
+        }
+        let Some(kind) = ["driver", "package"].into_iter().find(|kind| {
+            ["name", "property"].iter().any(|attr| {
+                node.attribute(*attr)
+                    .is_some_and(|key| key.eq_ignore_ascii_case(&format!("{kind}SelectionProfile")))
+            })
+        }) else {
+            continue;
+        };
+        let all = ["Everything", "All Drivers and Packages", &format!("All {kind}s")]
+            .iter()
+            .any(|s| value.eq_ignore_ascii_case(s));
+        let profile = profiles.iter().find(|p| p.name.eq_ignore_ascii_case(value));
+        if !all && profile.is_none() {
+            warnings.push(format!(
+                "task sequence '{id}' references unknown {kind} profile '{value}'"
+            ));
+        } else if let Some((_, source)) = excluded.iter().find(|(k, path)| {
+            *k == kind
+                && (all
+                    || profile.is_some_and(|p| p.is_included(path.trim_start_matches(".\\").trim_start_matches("./"))))
+        }) {
+            warnings.push(format!(
+                "task sequence '{id}' profile '{value}' needs excluded {kind} content including '{source}'"
+            ));
+        }
+    }
+}
+
+fn unavailable_reference(
+    doc: &Document<'_>,
+    systems: &BTreeSet<String>,
+    applications: &BTreeSet<String>,
+    has_image: impl Fn(&str) -> bool,
+) -> Option<String> {
+    active_variables(doc).find_map(|node| {
+        let value = node.text().unwrap_or("").trim();
+        ["property", "name"]
+            .into_iter()
+            .filter_map(|attr| node.attribute(attr))
+            .find_map(|name| {
+                let key = name.to_ascii_lowercase();
+                let available = match key.trim_end_matches(|c: char| c.is_ascii_digit()) {
+                    "imagefile" | "imagepath" if !value.is_empty() && !value.contains('%') && !has_image(value) => {
+                        return Some(format!("{name} {value}"))
+                    }
+                    "osguid" | "operatingsystemguid" => systems,
+                    "applicationguid" | "applications" | "mandatoryapplications" | "applicationprofile" => applications,
+                    _ => return None,
+                };
+                value
+                    .split([',', ';'])
+                    .map(str::trim)
+                    .find(|id| !id.is_empty() && !id.contains('%') && !available.contains(&guid_key(id)))
+                    .map(|id| format!("{name} {id}"))
+            })
+    })
 }
 
 fn included(plan: &CopyPlan, deploy: &Path, path: &str, file: bool, profile: &Profile) -> bool {
@@ -662,4 +727,42 @@ mod tests {
         let found = groups.selected_at("s", "ID", &only, &mut BTreeSet::new(), &mut BTreeSet::new());
         assert!(found.unwrap().0);
     }
+}
+
+#[test]
+fn required_lists_and_profile_references_are_checked() {
+    for key in [
+        "MandatoryApplications001",
+        "Applications1",
+        "ApplicationProfile",
+        "ApplicationGUID",
+        "OSGUID",
+    ] {
+        let xml = format!(r#"<sequence><variable property="{key}">{{a}};{{missing}}</variable></sequence>"#);
+        let known = BTreeSet::from([guid_key("a")]);
+        assert_eq!(
+            unavailable_reference(&Document::parse(&xml).unwrap(), &known, &known, |_| true),
+            Some(format!("{key} {{missing}}"))
+        );
+    }
+}
+
+#[test]
+fn filtered_image_and_profile_content_is_reported() {
+    let doc=Document::parse(r#"<sequence><variable property="ImagePath">Operating Systems/test.wim</variable><variable name="DriverSelectionProfile">Printers</variable><variable name="PackageSelectionProfile">absent</variable></sequence>"#).unwrap();
+    let known = BTreeSet::new();
+    assert!(unavailable_reference(&doc, &known, &known, |_| false)
+        .unwrap()
+        .contains("test.wim"));
+    let profiles = Profile::parse_all(include_str!("../../rdt-core/tests/data/SelectionProfiles.xml")).unwrap();
+    let mut warnings = Vec::new();
+    check_profiles(
+        "test",
+        &doc,
+        &profiles,
+        &[("driver", r".\Out-of-Box Drivers\Print\Example".into())],
+        &mut warnings,
+    );
+    assert_eq!(warnings.len(), 2);
+    assert!(warnings[0].contains("Example") && warnings[1].contains("absent"));
 }

@@ -218,6 +218,7 @@ function Resolve-RdtSettings {
         [string[]]$Priority,
         $Variables = @{},
         [switch]$IncludeEnvironment,
+        [switch]$Simulate,
         [string]$ScriptRoot = ''
     )
 
@@ -251,7 +252,7 @@ function Resolve-RdtSettings {
             if (-not $Ini.Sections.Contains($sectionName)) { continue }
             # Cycle guard: a Subsection chain that revisits a section already on
             # the current path is skipped instead of looping forever.
-            Invoke-RdtSection -Ini $Ini -Name $sectionName -Vars $vars -Path @() -ScriptRoot $ScriptRoot
+            Invoke-RdtSection -Ini $Ini -Name $sectionName -Vars $vars -Path @() -ScriptRoot $ScriptRoot -Simulate:$Simulate
         }
     }
 
@@ -274,6 +275,7 @@ function Invoke-RdtSection {
         [Parameter(Mandatory)][string]$Name,
         [Parameter(Mandatory)]$Vars,
         [string[]]$Path = @(),
+        [switch]$Simulate,
         [string]$ScriptRoot = ''
     )
 
@@ -284,7 +286,8 @@ function Invoke-RdtSection {
     $nextPath = @($Path + $Name)
 
     $userExit = $null
-    if ($section.Contains('UserExit')) {
+    if ($section.Contains('UserExit') -and $Simulate) { Write-Warning "Simulation omitted UserExit in [$Name]" }
+    elseif ($section.Contains('UserExit')) {
         $userExit = Expand-RdtVariables -Text ([string]$section['UserExit']) -Variables $Vars
         # legacy resolves UserExit relative to the share's Scripts folder.
         if ($userExit -and -not [System.IO.Path]::IsPathRooted($userExit) -and $ScriptRoot) {
@@ -307,7 +310,7 @@ function Invoke-RdtSection {
     if ($section.Contains('Subsection')) {
         $sub = Expand-RdtVariables -Text ([string]$section['Subsection']) -Variables $Vars
         if ($sub -and $Ini.Sections.Contains($sub)) {
-            Invoke-RdtSection -Ini $Ini -Name $sub -Vars $Vars -Path $nextPath -ScriptRoot $ScriptRoot
+            Invoke-RdtSection -Ini $Ini -Name $sub -Vars $Vars -Path $nextPath -ScriptRoot $ScriptRoot -Simulate:$Simulate
         }
     }
 
@@ -433,7 +436,6 @@ function Set-RdtIniValue {
     if ($null -eq $Text) { return $null }
     $itemTrimmed = $Item.Trim()
     $myValue = $Value.Trim()
-    $itemExists = (Get-RdtIniValue -Text $Text -Section $Section -Item $Item) -ne ''
     $lines = [System.Collections.Generic.List[string]]::new()
     foreach ($line in ($Text -split "\r?\n")) { $lines.Add($line) }
     if ($lines.Count -gt 0 -and $lines[$lines.Count - 1] -eq '' -and $Text.EndsWith("`n")) {
@@ -443,42 +445,20 @@ function Set-RdtIniValue {
     $out = [System.Collections.Generic.List[string]]::new()
     $inSection = $false
     $sectionExists = $false
-    $wrote = $false
     foreach ($line in $lines) {
-        if (-not $wrote) {
-            if ($line -ieq "[$Section]") {
-                $sectionExists = $true
-                $inSection = $true
-            }
-            elseif ($line.StartsWith('[')) {
-                $inSection = $false
-            }
-        }
-        if ($inSection) {
-            if ($itemTrimmed -eq '') {
-                # wipe the section body (including the header line)
-            }
-            elseif (-not $itemExists) {
-                $out.Add($line)
-                if ($myValue -ne '') { $out.Add("$itemTrimmed=$myValue") }
-                $wrote = $true
-                $inSection = $false
-            }
-            else {
-                $matched = $false
-                $eq = $line.IndexOf('=')
-                if ($eq -gt 0 -and $line.Substring(0, $eq).Trim() -ieq $itemTrimmed) {
-                    if ($myValue -ne '') { $out.Add("$itemTrimmed=$myValue") }
-                    $wrote = $true
-                    $inSection = $false
-                    $matched = $true
+        if ($line.Trim().StartsWith('[')) {
+            $inSection = $line.Trim() -ieq "[$Section]"
+            if ($inSection) {
+                if ($itemTrimmed) {
+                    $out.Add($line)
+                    if ($myValue -and -not $sectionExists) { $out.Add("$itemTrimmed=$myValue") }
                 }
-                if (-not $matched) { $out.Add($line) }
+                $sectionExists = $true
+                continue
             }
         }
-        else {
-            $out.Add($line)
-        }
+        if ($inSection -and (-not $itemTrimmed -or ($line -split '=', 2)[0].Trim() -ieq $itemTrimmed)) { continue }
+        $out.Add($line)
     }
     if (-not $sectionExists -and $itemTrimmed -ne '') {
         $out.Add('')

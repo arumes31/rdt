@@ -167,6 +167,34 @@ async fn task_sequence_create_and_xml() {
     );
     assert!(created["xml"].as_str().unwrap().contains("<sequence"));
 
+    let path = format!("/api/task-sequences/{id}");
+    let answer = dir.path().join("Control").join(&id).join("Unattend.xml");
+    let mut x86 = os_input.clone();
+    x86["name"] = "Windows x86".into();
+    x86["platform"] = "x86".into();
+    x86["imageIndex"] = "2".into();
+    let res = request(&mut app, json_request("POST", "/api/operating-systems", &x86)).await;
+    assert_eq!(res.status(), 200);
+    let mut change = ts_input.clone();
+    change["osGuid"] = json_body::<serde_json::Value>(res).await["guid"].clone();
+    std::fs::write(dir.path().join("Templates/Unattend_x86.xml"), "<x86/>").unwrap();
+    assert_eq!(
+        request(&mut app, json_request("PUT", &path, &change)).await.status(),
+        200
+    );
+    assert_eq!(std::fs::read_to_string(&answer).unwrap(), "<x86/>");
+    std::fs::write(&answer, "<custom/>").unwrap();
+    assert_eq!(
+        request(&mut app, json_request("PUT", &path, &ts_input)).await.status(),
+        409
+    );
+    assert_eq!(std::fs::read_to_string(&answer).unwrap(), "<custom/>");
+    std::fs::write(&answer, "<x86/>").unwrap();
+    assert_eq!(
+        request(&mut app, json_request("PUT", &path, &ts_input)).await.status(),
+        200
+    );
+
     // Get task sequence
     let res = request(&mut app, empty_request("GET", &format!("/api/task-sequences/{id}"))).await;
     assert_eq!(res.status(), 200);
@@ -178,7 +206,6 @@ async fn task_sequence_create_and_xml() {
         .as_str()
         .unwrap()
         .replacen("<sequence ", "<sequence extension=\"keep\" ", 1);
-    let path = format!("/api/task-sequences/{id}");
     let res = request(
         &mut app,
         json_request("PUT", &format!("{path}/xml"), &serde_json::json!({"xml": custom})),
@@ -212,6 +239,16 @@ async fn task_sequence_create_and_xml() {
     )
     .await;
     assert_eq!(res.status(), 200);
+
+    let body = dir.path().join("Control").join(&id).join("TS.xml");
+    for broken in ["<sequence>", "<sequence/><sequence/>", "<sequence>&unknown;</sequence>"] {
+        std::fs::write(&body, broken).unwrap();
+        let res = request(&mut app, empty_request("GET", "/api/state")).await;
+        let state: serde_json::Value = json_body(res).await;
+        assert_eq!(state["ok"], false, "{state}");
+        assert_eq!(state["counts"]["taskSequences"], 1);
+    }
+    std::fs::write(&body, xml_input["xml"].as_str().unwrap()).unwrap();
 
     // Delete task sequence
     std::fs::write(dir.path().join("Control").join(&id).join("Unattend.xml"), "<unattend/>").unwrap();
@@ -307,7 +344,7 @@ async fn machine_records_crud_and_validation() {
         "serialNumber": "  PF1ABC  ",
         "macAddresses": ["aa-bb-cc-dd-ee-ff"],
         "variables": [{"name": "OSDComputerName", "value": "PC01"}, {"name": "", "value": ""}],
-        "applications": [app_guid]
+        "applications": [app_guid.trim_matches(['{','}'])]
     });
     let res = request(&mut app, json_request("POST", "/api/machines", &input)).await;
     assert_eq!(res.status(), 200);
@@ -322,6 +359,17 @@ async fn machine_records_crud_and_validation() {
         "{xml}"
     );
 
+    assert_eq!(created["applications"][0], app_guid);
+    let machines = dir.path().join("Control/Machines.xml");
+    std::fs::write(
+        &machines,
+        xml.replace("<machine ", "<machine extra=\"keep\" ")
+            .replace("</machine>", "<custom>data</custom></machine>"),
+    )
+    .unwrap();
+    let delete = empty_request("DELETE", &format!("/api/applications/{app_guid}"));
+    assert_eq!(request(&mut app, delete).await.status(), 409);
+
     // Get and list
     let res = request(&mut app, empty_request("GET", &format!("/api/machines/{guid}"))).await;
     assert_eq!(res.status(), 200);
@@ -331,6 +379,9 @@ async fn machine_records_crud_and_validation() {
     // Validation
     for bad in [
         serde_json::json!({"description": "no identifier"}),
+        serde_json::json!({"assetTag":"unused"}),
+        serde_json::json!({"macAddresses":["000000000000"]}),
+        serde_json::json!({"macAddresses":["FF:FF:FF:FF:FF:FF"]}),
         serde_json::json!({"macAddresses": ["not-a-mac"]}),
         serde_json::json!({"uuid": "X", "applications": ["{00000000-0000-0000-0000-000000000000}"]}),
         serde_json::json!({"uuid": "X", "variables": [{"name": "bad name", "value": "1"}]}),
@@ -353,6 +404,8 @@ async fn machine_records_crud_and_validation() {
     assert_eq!(res.status(), 200);
     let updated: serde_json::Value = json_body(res).await;
     assert_eq!(updated["uuid"], "U2");
+    let saved = std::fs::read_to_string(machines).unwrap();
+    assert!(saved.contains("extra=\"keep\"") && saved.contains("<custom>data</custom>"));
     assert_eq!(updated["guid"], guid);
     let res = request(
         &mut app,
@@ -765,4 +818,63 @@ async fn request_extensions_cannot_replace_the_configured_share_or_token() {
     assert_eq!(response.status(), 200);
     let body: serde_json::Value = json_body(response).await;
     assert_eq!(body["readOnly"], true);
+}
+
+#[tokio::test]
+async fn broken_catalog_stays_intact() {
+    let dir = temp_share();
+    let mut app = app(dir.path());
+    let control = dir.path().join("Control");
+    std::fs::create_dir_all(&control).unwrap();
+    let path = control.join("Applications.xml");
+    for broken in [
+        "<applications/><applications/>",
+        "<applications>&unknown;</applications>",
+        "<machines/>",
+    ] {
+        std::fs::write(&path, broken).unwrap();
+        for req in [
+            empty_request("GET", "/api/state"),
+            json_request("POST", "/api/applications", &serde_json::json!({"name":"Example"})),
+        ] {
+            assert_eq!(request(&mut app, req).await.status(), 400, "{broken}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+        }
+    }
+}
+
+#[tokio::test]
+async fn application_names_platforms_and_dependency_cycles() {
+    use serde_json::json;
+    let dir = temp_share();
+    let mut app = app(dir.path());
+    let path = "/api/applications";
+    let mut entries = Vec::new();
+    for name in ["AUX".to_string(), "x".repeat(120), "x".repeat(120)] {
+        let res = request(&mut app, json_request("POST", path, &json!({"name":name}))).await;
+        assert_eq!(res.status(), 200);
+        let entry: serde_json::Value = json_body(res).await;
+        let short = entry["shortName"].as_str().unwrap();
+        assert_ne!(short, "AUX");
+        assert!(short.len() <= 80);
+        entries.push(entry);
+    }
+    assert_ne!(entries[1]["shortName"], entries[2]["shortName"]);
+    assert_eq!(
+        request(
+            &mut app,
+            json_request("POST", path, &json!({"name":"None","platforms":[]}))
+        )
+        .await
+        .status(),
+        400
+    );
+    for (from, to, expected) in [(0, 1, 200), (1, 2, 200), (2, 0, 400)] {
+        let url = format!("{path}/{}", entries[from]["guid"].as_str().unwrap());
+        let edit = json!({"name":"Edited","dependencies":[entries[to]["guid"]]});
+        assert_eq!(
+            request(&mut app, json_request("PUT", &url, &edit)).await.status(),
+            expected
+        );
+    }
 }

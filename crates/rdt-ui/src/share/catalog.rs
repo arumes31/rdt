@@ -101,6 +101,7 @@ impl Share {
     }
 
     pub fn delete_operating_system(&self, guid: &str) -> Result<()> {
+        self.ensure_unreferenced(guid, false)?;
         let mut doc = self.load_doc("OperatingSystems.xml", "operatingSystems")?;
         let before = doc.children.len();
         doc.children.retain(|node| {

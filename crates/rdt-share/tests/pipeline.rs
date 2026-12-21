@@ -191,6 +191,34 @@ fn update_media_builds_content_tree() {
 }
 
 #[test]
+fn refresh_removes_only_published_support_files() {
+    let share = sample_share();
+    let media = TempDir::new("support");
+    for path in [
+        "Control/.rdt-atomic-test",
+        "Engine/.rdt-import-old/mod.ps1",
+        "DriverPacks/.rdt-pack-old/a.inf",
+    ] {
+        share.write(path, b"incomplete");
+    }
+    media::update_media(share.path(), media.path(), &media_profile()).unwrap();
+    for path in [
+        "Control/.rdt-atomic-test",
+        "Engine/.rdt-import-old/mod.ps1",
+        "DriverPacks/.rdt-pack-old/a.inf",
+    ] {
+        assert!(!media.exists(&format!("Content/Deploy/{path}")));
+    }
+    media.write("Content/Deploy/Engine/local.ps1", b"custom");
+    fs::remove_file(share.path().join("Engine/Rdt.psm1")).unwrap();
+    fs::remove_file(share.path().join("DriverPacks/Lenovo/21CB/Audio/a.inf")).unwrap();
+    media::update_media(share.path(), media.path(), &media_profile()).unwrap();
+    assert!(!media.exists("Content/Deploy/DriverPacks/Lenovo/21CB/Audio/a.inf"));
+    assert!(!media.exists("Content/Deploy/Engine/Rdt.psm1"));
+    assert!(media.exists("Content/Deploy/Engine/local.ps1"));
+}
+
+#[test]
 fn media_catalogs_sequence_references_and_stale_payload_follow_the_profile() {
     let share = sample_share();
     let media = TempDir::new("scope");

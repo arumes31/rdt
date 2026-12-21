@@ -252,6 +252,10 @@ fn truthy(value: &str) -> bool {
 /// files as UTF-16, so a strict UTF-8 read would silently skip them.
 pub fn read_text(path: &std::path::Path) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("cannot read: {e}"))?;
+    decode_text(bytes)
+}
+
+pub fn decode_text(bytes: Vec<u8>) -> Result<String, String> {
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         let units: Vec<u16> = rest
             .as_chunks::<2>()
@@ -259,7 +263,10 @@ pub fn read_text(path: &std::path::Path) -> Result<String, String> {
             .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
-        return Ok(String::from_utf16_lossy(&units));
+        if rest.len() % 2 != 0 {
+            return Err("truncated UTF-16".into());
+        }
+        return String::from_utf16(&units).map_err(|e| e.to_string());
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
         let units: Vec<u16> = rest
@@ -268,7 +275,10 @@ pub fn read_text(path: &std::path::Path) -> Result<String, String> {
             .iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
-        return Ok(String::from_utf16_lossy(&units));
+        if rest.len() % 2 != 0 {
+            return Err("truncated UTF-16".into());
+        }
+        return String::from_utf16(&units).map_err(|e| e.to_string());
     }
     String::from_utf8(bytes).map_err(|e| format!("not valid UTF-8: {e}"))
 }

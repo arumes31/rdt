@@ -14,12 +14,15 @@ pub struct Element {
     pub name: String,
     pub attrs: Vec<(String, String)>,
     pub children: Vec<Node>,
+    before: String,
+    after: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Node {
     Element(Element),
     Text(String),
+    Markup(String),
 }
 
 impl Element {
@@ -28,6 +31,8 @@ impl Element {
             name: name.to_string(),
             attrs: Vec::new(),
             children: Vec::new(),
+            before: String::new(),
+            after: String::new(),
         }
     }
 
@@ -90,7 +95,7 @@ impl Element {
     }
 
     pub fn set_text(&mut self, value: &str) {
-        self.children.retain(|n| matches!(n, Node::Element(_)));
+        self.children.retain(|n| !matches!(n, Node::Text(_)));
         if !value.is_empty() {
             self.children.push(Node::Text(value.to_string()));
         }
@@ -132,7 +137,9 @@ impl Element {
                 None,
             )))
             .expect("writing to a Vec cannot fail");
-        write_element(self, 0, &mut writer);
+        writer.get_mut().extend_from_slice(self.before.as_bytes());
+        write_element(self, &mut writer);
+        writer.get_mut().extend_from_slice(self.after.as_bytes());
         let bytes = writer.into_inner();
         let mut out = String::from_utf8(bytes).expect("XML is UTF-8");
         out.push('\n');
@@ -140,7 +147,7 @@ impl Element {
     }
 }
 
-fn write_element(element: &Element, depth: usize, writer: &mut Writer<Vec<u8>>) {
+fn write_element(element: &Element, writer: &mut Writer<Vec<u8>>) {
     let mut start = BytesStart::new(element.name.as_str());
     for (name, value) in &element.attrs {
         start.push_attribute((name.as_str(), escape_attr(value).as_str()));
@@ -153,36 +160,15 @@ fn write_element(element: &Element, depth: usize, writer: &mut Writer<Vec<u8>>) 
         return;
     }
 
-    // Leaf elements stay on one line; element containers get indented children.
-    if let [Node::Text(text)] = element.children.as_slice() {
-        writer
-            .write_event(Event::Start(start))
-            .expect("writing to a Vec cannot fail");
-        write_text(text, writer);
-        writer
-            .write_event(Event::End(quick_xml::events::BytesEnd::new(element.name.as_str())))
-            .expect("writing to a Vec cannot fail");
-        return;
-    }
-
     writer
         .write_event(Event::Start(start))
         .expect("writing to a Vec cannot fail");
     for node in &element.children {
         match node {
-            Node::Element(child) => {
-                writer.get_mut().push(b'\n');
-                for _ in 0..depth + 1 {
-                    writer.get_mut().extend_from_slice(b"  ");
-                }
-                write_element(child, depth + 1, writer);
-            }
+            Node::Element(child) => write_element(child, writer),
             Node::Text(text) => write_text(text, writer),
+            Node::Markup(text) => writer.get_mut().extend_from_slice(text.as_bytes()),
         }
-    }
-    writer.get_mut().push(b'\n');
-    for _ in 0..depth {
-        writer.get_mut().extend_from_slice(b"  ");
     }
     writer
         .write_event(Event::End(quick_xml::events::BytesEnd::new(element.name.as_str())))
@@ -198,7 +184,16 @@ fn write_text(text: &str, writer: &mut Writer<Vec<u8>>) {
 
 /// Parse a control document. The root element is not validated here.
 pub fn parse(input: &str) -> Result<Element, String> {
+    roxmltree::Document::parse_with_options(
+        input,
+        roxmltree::ParsingOptions {
+            allow_dtd: true,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| e.to_string())?;
     let mut reader = Reader::from_str(input);
+    let mut before = String::new();
     reader.config_mut().trim_text(false);
 
     let mut stack: Vec<Element> = Vec::new();
@@ -206,6 +201,7 @@ pub fn parse(input: &str) -> Result<Element, String> {
     let mut root: Option<Element> = None;
 
     loop {
+        let offset = reader.buffer_position() as usize;
         match reader
             .read_event()
             .map_err(|e| format!("invalid XML at byte {}: {e}", reader.buffer_position()))?
@@ -215,6 +211,7 @@ pub fn parse(input: &str) -> Result<Element, String> {
                 stack.push(element_start(&start)?);
             }
             Event::Empty(start) => {
+                attach_text(&mut stack, &mut text);
                 let element = element_start(&start)?;
                 attach(&mut stack, &mut root, element);
             }
@@ -238,9 +235,18 @@ pub fn parse(input: &str) -> Result<Element, String> {
                 } else if let Some(decoded) = decode_reference(name) {
                     text.push(decoded);
                 } else {
-                    text.push('&');
-                    text.push_str(name);
-                    text.push(';');
+                    return Err(format!("unknown XML entity &{name};"));
+                }
+            }
+            Event::Comment(_) | Event::PI(_) | Event::DocType(_) => {
+                let raw = &input[offset..reader.buffer_position() as usize];
+                if let Some(parent) = stack.last_mut() {
+                    append_text(parent, &mut text);
+                    parent.children.push(Node::Markup(raw.to_string()));
+                } else if let Some(root) = &mut root {
+                    root.after.push_str(raw);
+                } else {
+                    before.push_str(raw);
                 }
             }
             Event::Eof => break,
@@ -248,7 +254,9 @@ pub fn parse(input: &str) -> Result<Element, String> {
         }
     }
 
-    root.ok_or_else(|| "empty document".to_string())
+    let mut doc = root.ok_or_else(|| "empty document".to_string())?;
+    doc.before = before;
+    Ok(doc)
 }
 
 fn element_start(start: &BytesStart<'_>) -> Result<Element, String> {
@@ -284,15 +292,15 @@ fn attach(stack: &mut [Element], root: &mut Option<Element>, element: Element) {
 fn attach_text(stack: &mut [Element], text: &mut String) {
     if let Some(parent) = stack.last_mut() {
         append_text(parent, text);
+    } else {
+        text.clear();
     }
 }
 
 fn append_text(element: &mut Element, text: &mut String) {
-    let trimmed = text.trim();
-    if !trimmed.is_empty() {
-        element.children.push(Node::Text(trimmed.to_string()));
+    if !text.is_empty() {
+        element.children.push(Node::Text(std::mem::take(text)));
     }
-    text.clear();
 }
 
 fn escape_text(value: &str) -> String {
@@ -381,5 +389,9 @@ mod tests {
     fn rejects_broken_xml() {
         assert!(parse("<a><b></a>").is_err());
         assert!(parse("").is_err());
+        assert!(parse("<a/><b/>").is_err());
+        assert!(parse("<a>&unknown;</a>").is_err());
+        let custom = "<?site test?><!DOCTYPE a><a> before <b/> after <!--keep--></a><?end done?>";
+        assert!(parse(custom).unwrap().write().contains(custom));
     }
 }

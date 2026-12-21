@@ -51,9 +51,11 @@ pub(super) fn boot_wim(
         None => read_scratch_space(share, platform),
     };
     let drivers: Vec<PathBuf> = drivers.iter().map(PathBuf::from).collect();
-    let work = work
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join(format!("rdt-boot-{}", platform.as_str())));
+    let scratch_dir = match scratch_dir(work) {
+        Ok(d) => d,
+        Err(code) => return code,
+    };
+    let work = scratch_dir.path().to_path_buf();
     let plan = plan_litertouch_wim(&adk, &work, Path::new(out), &drivers, Some(scratch));
     let engine_dir = engine.map(PathBuf::from).or_else(|| {
         let dir = share.join("Engine");
@@ -188,9 +190,11 @@ pub(super) fn boot_base(out: &str, platform: &str, work: Option<&str>, scratch: 
         eprintln!("rdt: Windows ADK not found; install the Deployment Tools or set RDT_ADK_ROOT");
         return ExitCode::FAILURE;
     };
-    let work = work
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join(format!("rdt-base-{}", platform.as_str())));
+    let scratch_dir = match scratch_dir(work) {
+        Ok(d) => d,
+        Err(code) => return code,
+    };
+    let work = scratch_dir.path().to_path_buf();
     let plan = plan_litertouch_wim(&adk, &work, Path::new(out), &[], Some(scratch));
     match execute_plan(&plan, None, &ProcessRunner) {
         Ok(()) => {
@@ -244,16 +248,8 @@ pub(super) fn boot_iso(
         .and_then(|xml| rdt_share::settings::parse_settings(&xml).ok());
     let uefi = settings.as_ref().map(|s| s.boot(platform).support_uefi).unwrap_or(true);
 
-    let bcd = if uefi {
-        content.join("EFI/Microsoft/Boot/bcd")
-    } else {
-        content.join("Boot/bcd")
-    };
-    if !bcd.is_file() {
-        eprintln!(
-            "rdt: {} missing; stage boot files first with `rdt boot stage`",
-            bcd.display()
-        );
+    if let Err(e) = rdt_share::boot::verify_boot_stage(&content, uefi) {
+        eprintln!("rdt: {e}. Run rdt boot stage first");
         return ExitCode::FAILURE;
     }
 

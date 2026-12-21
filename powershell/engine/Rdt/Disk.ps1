@@ -11,6 +11,7 @@ function ConvertTo-RdtPartitionSizeMB {
     if (-not (ConvertTo-RdtInvariantDouble -Text $Size -Value ([ref]$value))) {
         throw "partition size is not numeric: '$Size'"
     }
+    if ($RemainingMB -lt 1) { throw "Partition does not fit the disk." }
     if ($Units -in @('%', 'PERCENT') -and $value -gt 100) { throw "partition size cannot exceed 100 percent (got '$Size')" }
     if ($value -le 0) { throw "partition size must be positive (got '$Size')" }
 
@@ -23,9 +24,7 @@ function ConvertTo-RdtPartitionSizeMB {
         default { throw "unknown partition size units: '$Units'" }
     }
 
-    if ($mb -le 0 -or $mb -gt $RemainingMB -or ($RemainingMB - $mb) -lt 2) {
-        return $null
-    }
+    if ($mb -gt $RemainingMB -or ($mb -lt $RemainingMB -and $RemainingMB - $mb -lt 2)) { throw "Partition size $Size $Units does not fit the disk." }
     $floored = [int64][math]::Floor($mb)
     if ($floored -lt 1) { throw "partition size rounds down to 0 MB (got '$Size' $Units)" }
     return $floored
@@ -183,22 +182,25 @@ function Get-RdtPartitionPlan {
     [void]$lines.Add($(if ($corrected) { 'CONVERT GPT' } else { "CONVERT $style NOERR" }))
 
     $assigned = New-RdtOrderedMap
-    $remaining = $DiskSizeMB - $(if ($corrected) { 2 } else { 0 })
+    $remaining = $DiskSizeMB - 2 # alignment and partition table
     $bootLetter = ''
     $windowsLetter = ''
+    $restTaken = $false
+    $extended = $false
 
     for ($i = 0; $i -lt $count; $i++) {
         $prefix = "OSDPartitions$i"
         $type = Get-RdtVariable $Variables "${prefix}Type" 'Primary'
         $size = Get-RdtVariable $Variables "${prefix}Size" '100'
         $units = Get-RdtVariable $Variables "${prefix}SizeUnits" '%'
+        if ($extended -and $type -ine 'Logical') { throw "Partition $i does not fit after the extended partition." }
+        if ($restTaken) { throw "Partition $i does not fit the disk: an earlier partition takes the rest of it." }
         $sizeMB = ConvertTo-RdtPartitionSizeMB -Size $size -Units $units -RemainingMB $remaining
-        # A size that does not fit becomes a remainder partition, which leaves no space for the partitions after it.
-        if ($null -eq $sizeMB -and $i -lt $count - 1 -and
-            ($units -notin @('%', 'PERCENT') -or [double]::Parse($size, [cultureinfo]::InvariantCulture) -ne 100)) {
-            throw "Partition $i does not fit the disk."
-        }
-        if ($null -ne $sizeMB) { $remaining -= $sizeMB }
+        # The logical partitions after an extended remainder partition live inside it.
+        if ($type -ieq 'Extended') {
+            $extended = $true
+            $remaining = ($sizeMB ?? $remaining) - 1
+        } elseif ($null -ne $sizeMB) { $remaining -= $sizeMB } else { $restTaken = $true }
 
         $translated = switch ($type.ToUpperInvariant()) {
             'RECOVERY' { 'PRIMARY' }
@@ -342,7 +344,9 @@ function Invoke-RdtPartitionDisk {
         }
         # A data disk 0 cannot be told from the step default OSDDiskIndex=0, which selects the OS disk: never erase a disk twice.
         $partitioned = @((Get-RdtVariable $variables 'RdtPartitionedDisks') -split ' ' | Where-Object { $_ })
-        if (-not $Context.Simulate -and [string]$target.Index -in $partitioned) {
+        $identity = if (-not $Context.Simulate) { [string]$target.PSObject.Properties['Identity']?.Value }
+        $identities = @((Get-RdtVariable $variables 'RdtPartitionedIdentities') -split "`n" | Where-Object { $_ })
+        if (-not $Context.Simulate -and ([string]$target.Index -in $partitioned -or ($identity -and $identity -in $identities))) {
             throw "Disk $($target.Index) was already partitioned by an earlier step. A data disk must have a non-zero OSDDiskIndex."
         }
     } catch {
@@ -384,6 +388,7 @@ function Invoke-RdtPartitionDisk {
     }
 
     # OSDTargetDiskIndex stays the technician's or rules' OS disk choice; only the step that creates Windows records its disk.
+    if ($identity) { $variables['RdtPartitionedIdentities'] = @($identities + $identity) -join "`n" }
     if (-not $Context.Simulate) { $variables['RdtPartitionedDisks'] = @($partitioned + [string]$target.Index) -join ' ' }
     if (-not $Context.Simulate -and $plan.AssignedVariables.Contains('OSDisk')) {
         $variables['RdtOSDiskIndex'] = [string]$target.Index

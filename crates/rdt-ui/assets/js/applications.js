@@ -224,6 +224,7 @@ function appForm(app) {
       platforms: $$('input[name="platform"]:checked', form).map((input) => input.value),
       dependencies: isNew ? [] : app.dependencies || [],
     };
+    if (!payload.platforms.length) return toast('Select at least one platform.', 'error');
     try {
       if (isNew) await api('/api/applications', { method: 'POST', body: payload });
       else await api(`/api/applications/${enc(app.guid)}`, { method: 'PUT', body: payload });

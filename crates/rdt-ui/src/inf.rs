@@ -89,12 +89,21 @@ pub fn folder_hardware_ids(dir: &Path) -> Vec<String> {
     let mut ids = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(dir) = stack.pop() {
+        if !std::fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir() && !rdt_share::mutation::is_link(&m)) {
+            continue;
+        }
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_dir() {
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if rdt_share::mutation::is_link(&meta) {
+                continue;
+            }
+            if meta.is_dir() {
                 stack.push(path);
-            } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("inf")) {
+            } else if meta.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("inf")) {
                 for id in hardware_ids(&read_inf(&path)) {
                     if seen.insert(id.to_ascii_uppercase()) {
                         ids.push(id);

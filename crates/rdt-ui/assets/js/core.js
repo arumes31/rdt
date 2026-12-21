@@ -42,13 +42,16 @@ const badges = {
   error: 'Error',
 };
 
+let pageLoad = new AbortController();
 async function api(path, options = {}) {
+  const page = pageLoad.signal;
   const headers = { Accept: 'application/json', ...(options.headers || {}) };
   if (options.body !== undefined) headers['Content-Type'] = 'application/json';
   if (state.token) headers.Authorization = `Bearer ${state.token}`;
 
   const response = await fetch(path, {
-    signal: options.signal,
+    signal: options.method && options.method !== 'GET' ? options.signal :
+      options.signal ? AbortSignal.any([page, options.signal]) : page,
     method: options.method || 'GET',
     headers,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
@@ -106,22 +109,37 @@ function emptyState(title, text, href, label) {
   </div></div>`;
 }
 
+let modalInvoker;
+modalRoot.addEventListener('keydown', (event) => {
+  if (event.key !== 'Tab') return;
+  const controls = $$('button, input, select, textarea, a[href], [tabindex]', modalRoot)
+    .filter(el => el.tabIndex >= 0 && !el.disabled && el.getClientRects().length);
+  const first = controls[0], last = controls.at(-1);
+  if (document.activeElement === (event.shiftKey ? first : last)) {
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+  }
+});
+
 function openModal(title, html, wide = false) {
+  if (modalRoot.hidden) modalInvoker = document.activeElement;
   modalRoot.innerHTML = `<div class="modal-card ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
     <div class="modal-head"><h2>${escapeHtml(title)}</h2>
-      <button type="button" class="modal-close" data-action="close-modal" aria-label="Close dialog">&times;</button>
+      <button type="button" class="modal-close" data-action="close-modal" aria-label="Close dialog" title="Close dialog">&times;</button>
     </div>
     <div class="modal-body">${html}</div>
   </div>`;
   modalRoot.hidden = false;
   const first = modalRoot.querySelector('.modal-body input, .modal-body select, .modal-body textarea, .modal-body button');
-  if (first) first.focus();
+  (first || modalRoot.querySelector('.modal-close')).focus();
 }
 
 function closeModal() {
   $('#os-import-form')?.dispatchEvent(new Event('dismiss'));
   modalRoot.hidden = true;
   modalRoot.innerHTML = '';
+  modalInvoker?.focus();
+  modalInvoker = null;
 }
 
 function promptToken() {
@@ -148,11 +166,6 @@ function promptToken() {
   });
 }
 
-function go(hash) {
-  if (location.hash === hash) render();
-  else location.hash = hash;
-}
-
 function updateRail(data) {
   const parts = String(data.share || '').split(/[\\/]/).filter(Boolean);
   const name = $('#share-name');
@@ -168,19 +181,23 @@ function currentRoute() {
 }
 
 async function render() {
+  pageLoad.abort();
+  const current = pageLoad = new AbortController();
   closeModal();
   window.scrollTo(0, 0);
   const route = currentRoute();
-  const section = route.name === 'task-sequences' ? 'task-sequences' : route.name;
+  const section = route.name === 'new-task-sequence' ? 'task-sequences' : route.name;
   setNavigation(section);
   try {
     switch (route.name) {
       case 'dashboard':
         await viewDashboard();
         break;
+      case 'new-task-sequence':
+        await viewSequenceForm(null);
+        break;
       case 'task-sequences':
-        if (route.rest[0] === 'new') await viewSequenceForm(null);
-        else if (route.rest[0]) await viewSequenceForm(route.rest[0]);
+        if (route.rest[0]) await viewSequenceForm(route.rest[0]);
         else await viewSequences();
         break;
       case 'applications':
@@ -209,6 +226,7 @@ async function render() {
         view.innerHTML = `<div class="panel"><div class="empty"><h3>Unknown page</h3><p>Use the navigation on the left.</p><a class="btn" href="#/dashboard">Dashboard</a></div></div>`;
     }
   } catch (error) {
+    if (current.signal.aborted) return;
     view.innerHTML = `${banner('error', error.message)}<button class="btn" data-action="retry">Retry</button>`;
   }
 }

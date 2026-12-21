@@ -578,14 +578,6 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
     if apply_count != 1 {
         return None;
     }
-    if os_guid.is_empty() {
-        os_guid = ts
-            .global_vars
-            .iter()
-            .find(|v| v.name.eq_ignore_ascii_case("OSGUID"))
-            .map(|v| v.value.clone())?;
-    }
-
     let request = TaskSequenceRequest {
         minimum_tpm_version: ts
             .global_vars

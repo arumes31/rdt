@@ -90,7 +90,7 @@ pub struct ApplicationInput {
     pub comments: String,
     #[serde(default)]
     pub reboot: bool,
-    #[serde(default)]
+    #[serde(default = "default_platforms")]
     pub platforms: Vec<String>,
     /// Left out, an update keeps the dependencies the application has.
     #[serde(default)]
@@ -293,4 +293,8 @@ pub struct MachineVariable {
     pub name: String,
     #[serde(default)]
     pub value: String,
+}
+
+pub(crate) fn default_platforms() -> Vec<String> {
+    vec!["x86".into(), "x64".into()]
 }

@@ -19,3 +19,16 @@ try {
     } $appShare
     Assert-Equal '1|300|True' $stalled 'an installer past ApplicationTimeoutMinutes fails its application with a log line naming the limit'
 } finally { Remove-Item -LiteralPath $appShare -Recurse -Force }
+
+# A .\ command runs from the application folder, quoted for a share path with spaces.
+$spacedShare = Join-Path (New-TempDir) 'Deployment Share'
+try {
+    Write-TestFile (Join-Path $spacedShare 'Control\Applications.xml') '<applications><application guid="{d}"><Source>.\Applications\App</Source><CommandLine>.\setup.cmd /S</CommandLine></application></applications>'
+    $dotArgs = & $appModule {
+        param($root)
+        function Invoke-RdtInstallerProcess { param($StartInfo, $TimeoutSeconds) $script:appStart = $StartInfo; [pscustomobject]@{ ExitCode = 0; StandardOutput = ''; StandardError = ''; TimedOut = $false } }
+        $null = Install-RdtApplication -Guid '{d}' -Context @{ Variables = @{ DEPLOYROOT = $root }; LogPath = (Join-Path $root 'app.log'); Simulate = $false }
+        $script:appStart.Arguments
+    } $spacedShare
+    Assert-Equal "/d /c `"`"$(Join-Path $spacedShare 'Applications\App\setup.cmd')`" /S`"" $dotArgs 'a .\ command line expands to the quoted installer in the application folder'
+} finally { Remove-Item -LiteralPath (Split-Path -Parent $spacedShare) -Recurse -Force }

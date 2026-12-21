@@ -260,7 +260,7 @@ function Invoke-RdtNativeStep {
         'gather' { return Invoke-RdtGatherStep -Context $Context }
         'apply' {
             $hookRoot = Get-RdtVariable $Context.Variables 'SCRIPTROOT'
-            if (-not (Invoke-RdtHook -Name Apply -Phase Before -Variables $Context.Variables -ScriptRoot $hookRoot)) {
+            if (-not $Context.Simulate -and -not (Invoke-RdtHook -Name Apply -Phase Before -Variables $Context.Variables -ScriptRoot $hookRoot)) {
                 Write-RdtLog -Message 'apply image: skipped by hook' -Level WARN -Path $Context.LogPath
                 return 0
             }
@@ -294,6 +294,10 @@ function Invoke-RdtNativeStep {
                     try {
                         [void](New-Item -ItemType Directory -Path (Split-Path -Parent $plan.Unattend) -Force)
                         Copy-Item -LiteralPath $plan.AnswerFile -Destination $plan.Unattend -Force -ErrorAction Stop
+                        $copy = Join-Path $plan.Destination 'RDT\state\Sysprep.xml'
+                        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $copy))
+                        Copy-Item -LiteralPath $plan.AnswerFile -Destination $copy -Force -ErrorAction Stop
+                        $Context.Variables['RdtAnswerHash'] = (Get-FileHash -LiteralPath $plan.AnswerFile).Hash
                     } catch {
                         Write-RdtLog -Message "apply image: copying the answer file failed: $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
                         $exit = 1
@@ -321,7 +325,7 @@ function Invoke-RdtNativeStep {
                 $Context.Variables['AutopilotProfileDone'] = ''; $Context.Variables['ProvisioningPackageDone'] = ''
                 $null = Invoke-RdtAutopilotProvision -Context $Context
             }
-            [void](Invoke-RdtHook -Name Apply -Phase After -Variables $Context.Variables -ScriptRoot $hookRoot)
+            if (-not $Context.Simulate) { [void](Invoke-RdtHook -Name Apply -Phase After -Variables $Context.Variables -ScriptRoot $hookRoot) }
             return $exit
         }
         'capture' {
@@ -423,20 +427,15 @@ function Save-RdtState {
     $state = [ordered]@{}
     # A resume saves its steps into the handoff file: keep what only the handoff carries (Phase, DeployRoot,
     # EngineRoot), or a retry after a failure in this phase cannot read it.
-    if (Test-Path -LiteralPath $Path -PathType Leaf) {
-        try { foreach ($p in (Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json).PSObject.Properties) { $state[$p.Name] = $p.Value } } catch { $state.Clear() }
-    }
+    $previous = Read-RdtCheckpoint $Path
+    if ($previous) { foreach ($p in $previous.PSObject.Properties) { $state[$p.Name] = $p.Value } }
     $state['TaskSequence'] = $TaskSequence
     $state['Completed'] = @($Completed)
     $state['Variables'] = $map
     $state['PhaseNumber'] = Get-RdtPhaseNumber $Variables
     $state['NextPhaseNumber'] = if (Test-RdtYes $Variables 'RdtRebootPending') { (Get-RdtPhaseNumber $Variables) + 1 } else { $null }
     $state['Updated'] = (Get-Date).ToString('o')
-    $dir = Split-Path -Parent $Path
-    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    }
-    $state | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $Path -Encoding utf8
+    Write-RdtCheckpoint $Path $state
 }
 
 function Write-RdtProgress {
@@ -581,6 +580,7 @@ function Invoke-RdtStep {
         }
     }
 
+    Register-RdtSecrets $variables
     $type = $Step.GetAttribute('type')
     # Use document order so resumed monitoring includes earlier phases.
     $Context.StepNumber = Get-RdtStepPosition -Step $Step
@@ -602,6 +602,8 @@ function Invoke-RdtStep {
         'SetVariableAction' {
             $varName = if ($variables.ContainsKey('VariableName')) { $variables['VariableName'] } else { '' }
             $varValue = if ($variables.ContainsKey('VariableValue')) { $variables['VariableValue'] } else { '' }
+            [void]$variables.Remove('VariableName')
+            [void]$variables.Remove('VariableValue')
             if (-not $varName) {
                 $exitCode = 1
                 $message = 'SetVariable step has no VariableName'
@@ -672,8 +674,11 @@ function Invoke-RdtStep {
     }
 
     if ($ok -and $exitCode -eq 3010) {
+        # Done before the reboot request, whose state save then also keeps what the progress write changed.
         [void]$Context.Completed.Add($Key)
+        Write-RdtProgress -Context $Context -Key $Key -Status $(if ($Context.StepSkipped) { 'skipped' } else { 'done' })
         Request-RdtPhaseReboot -Context $Context -StepName $name
+        return
     }
 
     if (-not $ok) {
@@ -770,6 +775,7 @@ function Invoke-RdtTaskSequence {
         $Overrides = @{},
         [switch]$Simulate,
         [switch]$SimulateReboots,
+        [switch]$MarkRestart,
         $ResumeState
     )
 
@@ -782,26 +788,16 @@ function Invoke-RdtTaskSequence {
     $resumed = $false
     if (-not $Phase) { $Phase = Get-RdtCurrentPhase }
 
-    if ($ResumeState -or ($StatePath -and -not $Simulate -and (Test-Path -LiteralPath $StatePath))) {
-        try {
-            $state = $ResumeState
-            if (-not $state) {
-                $state = Get-Content -LiteralPath $StatePath -Raw | ConvertFrom-Json
-                ConvertFrom-RdtStateVariables -State $state -Dir (Split-Path -Parent $StatePath)
-            }
-            if ($state.TaskSequence -eq $Path) {
-                foreach ($key in @($state.Completed)) {
-                    if ($key) { [void]$completed.Add([string]$key) }
-                }
-                foreach ($prop in $state.Variables.PSObject.Properties) {
-                    $vars[$prop.Name] = [string]$prop.Value
-                }
-                $resumed = $true
-                Write-RdtLog -Message "resumed state: $($completed.Count) step(s) complete" -Path $LogPath
-            }
-        } catch {
-            Write-RdtLog -Message "ignoring unreadable state ${StatePath}: $_" -Level WARN -Path $LogPath
-        }
+    $state = $ResumeState
+    if (-not $state -and $StatePath -and -not $Simulate) {
+        $state = Read-RdtCheckpoint $StatePath
+        if ($state) { ConvertFrom-RdtStateVariables -State $state -Dir (Split-Path -Parent $StatePath) }
+    }
+    if ($state -and $state.TaskSequence -eq $Path) {
+        foreach ($key in $state.Completed) { if ($key) { [void]$completed.Add([string]$key) } }
+        foreach ($prop in $state.Variables.PSObject.Properties) { $vars[$prop.Name] = [string]$prop.Value }
+        $resumed = $true
+        Write-RdtLog -Message "resumed state: $($completed.Count) step(s) complete" -Path $LogPath
     }
     if ($resumed -and $state.PSObject.Properties['RdtSecretsLost']) {
         throw "the saved passwords of this deployment can no longer be read (they are removed when a deployment stops); delete $StatePath and start the deployment again"
@@ -835,13 +831,16 @@ function Invoke-RdtTaskSequence {
             $varName = $variable.GetAttribute('name')
             if (-not $varName) { $varName = $variable.GetAttribute('property') }
             # The disk the technician confirmed in the wizard wins over the sequence default (the wizard writes the identity key, even empty).
-            if ($varName -eq 'OSDTargetDiskIndex' -and $vars.ContainsKey('OSDTargetDiskIdentity')) { continue }
+            if ($varName -eq 'TaskSequenceID' -and $vars['TaskSequenceID']) { continue }
+            if ($varName -in 'OSDTargetDiskIndex', 'OSDTargetDiskIdentity' -and $vars.ContainsKey('OSDTargetDiskIdentity')) { continue }
             if ($varName) {
                 $vars[$varName] = Expand-RdtVariables -Text $variable.InnerText -Variables $vars
             }
         }
     }
 
+    Register-RdtSecrets $vars
+    Set-RdtCaptureMode $doc $vars
     Write-RdtLog -Message "task sequence: $Path" -Path $LogPath
 
     $context = @{
@@ -853,10 +852,11 @@ function Invoke-RdtTaskSequence {
         Simulate       = [bool]$Simulate
         Stop           = $false
         RebootRequired = $false
+        MarkRestart    = [bool]$MarkRestart
         ExitCode       = 0
         Phase          = $Phase
         StepNumber     = 0
-        TotalSteps     = @($doc.SelectNodes('//step')).Count
+        TotalSteps     = @($doc.SelectNodes("//step$script:RdtEnabledStep")).Count
     }
 
     $rootChildren = @(Get-RdtChildElements $doc.DocumentElement |
@@ -867,7 +867,12 @@ function Invoke-RdtTaskSequence {
         } else {
             $vars['RdtValidatedTpmVersion'] = ''
             Get-RdtApplicationPreflight -Variables $vars -Sequence $doc -Context $context
-            if (-not $Simulate) {
+            if ($Simulate) {
+                Write-RdtLog -Message 'Simulation omits live disk, firmware and servicing checks' -Path $LogPath
+                foreach ($issue in @(Get-RdtTargetRequirements -Variables $vars -TaskSequencePath $Path -DeployRoot (Get-RdtVariable $vars 'DeployRoot'))) {
+                    Write-RdtLog -Level WARN -Message "Simulation: $issue" -Path $LogPath
+                }
+            } else {
                 $problems = @(Get-RdtTargetRequirements -Variables $vars -TaskSequencePath $Path -DeployRoot (Get-RdtVariable $vars 'DeployRoot'))
                 if ($problems.Count) { throw ($problems -join '; ') }
                 $vars['RdtValidatedTpmVersion'] = Get-RdtVariable $vars 'MinimumTpmVersion'
@@ -914,9 +919,11 @@ function Invoke-RdtTaskSequence {
     }
 }
 
+$script:RdtEnabledStep = "[not(ancestor-or-self::*[translate(@disable,'TRUE','true')='true'])]"
+
 function Get-RdtStepPosition {
     param([System.Xml.XmlElement]$Step)
-    return 1 + $Step.SelectNodes('preceding::step').Count
+    return 1 + $Step.SelectNodes("preceding::step$script:RdtEnabledStep").Count
 }
 
 function Get-RdtCurrentPhase {
