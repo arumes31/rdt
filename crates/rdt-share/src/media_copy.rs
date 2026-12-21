@@ -1,5 +1,6 @@
 //! Plan, reserve space for, and publish the files of an offline media update.
 
+#[cfg(test)]
 use crate::media::IMPORT_PREFIX;
 use crate::mutation::{ensure_plain, is_link, reserve, write_atomic, ATOMIC_PREFIX};
 use crate::progress;
@@ -102,12 +103,12 @@ impl CopyPlan {
         }
         for entry in fs::read_dir(src.join(relative))? {
             let entry = entry?;
+            if crate::media::staging(&entry.file_name().to_string_lossy()) {
+                continue;
+            }
             let path = relative.join(entry.file_name());
             let metadata = fs::symlink_metadata(entry.path())?;
-            // An unfinished OS import is not content, and its publishing rename would remove it under this copy.
-            if is_link(&metadata)
-                || (metadata.is_dir() && entry.file_name().to_string_lossy().starts_with(IMPORT_PREFIX))
-            {
+            if is_link(&metadata) {
                 continue;
             }
             if metadata.is_dir() {

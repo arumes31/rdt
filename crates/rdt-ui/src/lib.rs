@@ -340,30 +340,37 @@ async fn security_headers(request: Request, next: Next) -> Response {
     response
 }
 
-async fn get_state(State(state): State<AppState>) -> Json<StateDto> {
-    let share = &state.share;
-    let counts = Counts {
-        task_sequences: share.task_sequences().map(|v| v.len()).unwrap_or(0),
-        applications: share.applications().map(|v| v.len()).unwrap_or(0),
-        drivers: share.drivers().map(|v| v.len()).unwrap_or(0),
-        packages: share.packages().map(|v| v.len()).unwrap_or(0),
-        operating_systems: share.operating_systems().map(|v| v.len()).unwrap_or(0),
-    };
-    let checks = share.checks();
-    let ok = !checks.iter().any(|check| check.level == "error");
-    let mut profiles = share.selection_profiles().unwrap_or_default();
-    if !profiles.iter().any(|p| p.eq_ignore_ascii_case("All Drivers")) {
-        profiles.push("All Drivers".into());
-    }
-    Json(StateDto {
-        share: share.display_root(),
-        ok,
-        read_only: state.read_only,
-        version: env!("CARGO_PKG_VERSION").to_string(),
-        counts,
-        checks,
-        selection_profiles: profiles,
+async fn get_state(State(state): State<AppState>) -> Result<Json<StateDto>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let share = &state.share;
+        let systems = share.operating_systems()?;
+        let apps = share.applications()?;
+        let sequences = share.checked_sequences(&systems, &apps)?;
+        let counts = Counts {
+            task_sequences: sequences.len(),
+            applications: apps.len(),
+            drivers: share.drivers()?.len(),
+            packages: share.packages()?.len(),
+            operating_systems: systems.len(),
+        };
+        let checks = share.checks(&systems, &sequences);
+        let ok = !checks.iter().any(|check| check.level == "error");
+        let mut profiles = share.selection_profiles()?;
+        if !profiles.iter().any(|p| p.eq_ignore_ascii_case("All Drivers")) {
+            profiles.push("All Drivers".into());
+        }
+        Ok(Json(StateDto {
+            share: share.display_root(),
+            ok,
+            read_only: state.read_only,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            counts,
+            checks,
+            selection_profiles: profiles,
+        }))
     })
+    .await
+    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
 }
 
 // ----- task sequences ---------------------------------------------------
@@ -560,19 +567,9 @@ async fn winget_add(
                 .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("'{id}' is not in the winget catalog")))?,
         );
     }
-    let mut added = Vec::new();
-    let mut skipped = Vec::new();
-    for package in packages {
-        let exists = state.share.applications()?.iter().any(|app| {
-            app.comments
-                .strip_prefix(WINGET_MARKER)
-                .is_some_and(|known| known.eq_ignore_ascii_case(&package.id))
-        });
-        if exists {
-            skipped.push(package.id);
-            continue;
-        }
-        added.push(state.share.add_application(&ApplicationInput {
+    let inputs: Vec<_> = packages
+        .into_iter()
+        .map(|package| ApplicationInput {
             command_line: winget::command_line(&package.id),
             comments: format!("{WINGET_MARKER}{}", package.id),
             name: package.name,
@@ -583,10 +580,11 @@ async fn winget_add(
             working_directory: String::new(),
             uninstall_key: String::new(),
             reboot: false,
-            platforms: Vec::new(),
+            platforms: model::default_platforms(),
             dependencies: None,
-        })?);
-    }
+        })
+        .collect();
+    let (added, skipped) = state.share.import_applications(&inputs)?;
     Ok(Json(WingetAddResult { added, skipped }))
 }
 
@@ -606,6 +604,9 @@ async fn create_operating_system(
 
 #[derive(Deserialize)]
 struct OsImportInput {
+    #[serde(default)]
+    reuse: bool,
+    #[serde(default)]
     iso: String,
     folder: String,
     #[serde(default, rename = "jobId")]
@@ -636,18 +637,28 @@ async fn os_import(
     state.check_writable()?;
     let dir = osimport::iso_dir(state.share.root());
     // Only a file the listing shows: no path from the request reaches the file system.
-    let iso = osimport::list_isos(&dir)
-        .into_iter()
-        .find(|i| i.name == input.iso)
-        .ok_or_else(|| {
-            ApiError::new(
-                StatusCode::NOT_FOUND,
-                format!("no ISO '{}' in {}", input.iso, dir.display()),
-            )
-        })?;
+    let iso_path = if input.reuse {
+        if !input.iso.is_empty() {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "choose either an ISO or reuse, not both",
+            ));
+        }
+        None
+    } else {
+        let iso = osimport::list_isos(&dir)
+            .into_iter()
+            .find(|i| i.name == input.iso)
+            .ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::NOT_FOUND,
+                    format!("no ISO '{}' in {}", input.iso, dir.display()),
+                )
+            })?;
+        Some(dir.join(iso.name))
+    };
     let folder = share::validate_component(&input.folder)?;
     let dest = state.share.root().join(osimport::OS_FOLDER).join(&folder);
-    let iso_path = dir.join(&iso.name);
     let id = input
         .job_id
         .as_deref()
@@ -659,10 +670,13 @@ async fn os_import(
         .imports
         .start(id)
         .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Import ID already used"))?;
-    let (file, images) = tokio::task::spawn_blocking(move || job.extract(&iso_path, &dest))
-        .await
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
+    let (file, images) = tokio::task::spawn_blocking(move || match iso_path {
+        Some(iso) => job.extract(&iso, &dest),
+        None => job.reopen(&dest),
+    })
+    .await
+    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
     let name = file.file_name().unwrap_or_default().to_string_lossy();
     Ok(Json(json!({
         "imageFile": format!("{}\\{folder}\\{name}", osimport::OS_FOLDER),

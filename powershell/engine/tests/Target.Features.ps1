@@ -164,6 +164,12 @@ $nativeOverflow = try {
     Get-RdtPartitionPlan -Variables @{ OSDPartitionStyle = 'GPT'; OSDPartitions = '2'; OSDPartitions0Size = '19998.5'; OSDPartitions0SizeUnits = 'MB' } -DiskSizeMB 20000.75 -AvailableDrives @('C:', 'D:')
 } catch { $_.Exception.Message }
 Assert-Contains $nativeOverflow 'does not fit' 'a fixed partition that does not fit never becomes a second remainder partition'
+$afterRest = try {
+    Get-RdtPartitionPlan -Variables @{ OSDPartitionStyle = 'GPT'; OSDPartitions = '2'; OSDPartitions1Type = 'Recovery'; OSDPartitions1Size = '500'; OSDPartitions1SizeUnits = 'MB' } -DiskSizeMB 100000 -AvailableDrives @('C:', 'D:')
+} catch { $_.Exception.Message }
+Assert-Contains $afterRest 'takes the rest' 'a partition after a 100% partition is rejected: the disk has no space left for it'
+$logical = Get-RdtPartitionPlan -Variables @{ OSDPartitionStyle = 'MBR'; OSDPartitions = '2'; OSDPartitions0Type = 'Extended'; OSDPartitions1Type = 'Logical' } -DiskSizeMB 100000 -AvailableDrives @('C:', 'D:')
+Assert-True ($logical.Lines -contains 'CREATE PARTITION LOGICAL') 'a logical partition still fits inside an extended partition that takes the rest of the disk'
 $zeroSize = try { ConvertTo-RdtPartitionSizeMB '0.5' 'MB' 2000 } catch { $_.Exception.Message }
 Assert-Contains $zeroSize 'rounds down to 0 MB' 'a fixed size below 1 MB is rejected instead of emitting Size=0'
 foreach ($cleanCase in @(@{ Folder = $true; Error = 'could not delete Q:\Windows' }, @{ Folder = $false; Error = 'file is locked' })) {

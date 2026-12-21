@@ -32,7 +32,7 @@ $script:RdtSecretPrefix = 'rdt:aes256:'
 function Test-RdtSecretName {
     <# Variables stored encrypted: ZTIUtility's sensitive list plus any *Password*, *Pin and product key; not mode flags (SkipAdminPassword, ...CreateRecoveryPassword). #>
     param([string]$Name)
-    $Name -match '(?i)password|secret|token$|pin$|productkey$' -and $Name -notmatch '(?i)^skip|create'
+    $Name -match '(?i)password|secret|token$|pin$|productkey$|^UserDataKey$' -and $Name -notmatch '(?i)^skip|^OSDBitLockerCreateRecoveryPassword$'
 }
 
 function Register-RdtSecrets {
@@ -53,7 +53,8 @@ function Hide-RdtSecrets {
     <# A log line with registered secret values, Password=/Pin= pairs and command-line password switches (-p x, -pw x, --password x, /p:x) masked. #>
     param([string]$Text)
     if (-not $Text) { return $Text }
-    foreach ($secret in $script:RdtSecretValues) { $Text = $Text.Replace($secret, '********') }
+    # Longest first: a secret that contains a shorter one must not be left partly visible.
+    foreach ($secret in @($script:RdtSecretValues | Sort-Object Length -Descending)) { $Text = $Text.Replace($secret, '********') }
     # A switch needs its separator: -path, -passive or /p alone stay as they are.
     $Text -replace ('(?i)(\b\w*(?:password|pwd)\s*[=:]\s*|\b\w*pin\s*=\s*|(?<![\w-])--?(?:p|pw|pwd|pass|passwd|password)(?:\s+|[=:]\s*)|' +
         '(?<![\w/])/(?:p|pw|pwd|pass)[=:]\s*)(?!\*{8})("[^"]*"|''[^'']*''|\S+)'), '$1********'

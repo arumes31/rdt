@@ -48,6 +48,8 @@ function Request-RdtPhaseReboot {
     $Context.Stop = $true
     $vars['RdtRebootPending'] = 'YES'
     if (-not $Context.Simulate) {
+        # A retry may open this checkpoint before the launcher has installed the handoff.
+        if ($Context.MarkRestart) { Set-RdtRestartPending }
         Save-RdtState -Path $Context.StatePath -TaskSequence $Context.TaskSequence -Completed $Context.Completed -Variables $vars
     }
 }

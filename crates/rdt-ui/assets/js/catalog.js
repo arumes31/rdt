@@ -56,20 +56,17 @@ async function osImportForm() {
   const folderOf = (name) => name.replace(/\.iso$/i, '').replace(/[<>:"/\\|?*]/g, '-').slice(0, 60);
   openModal(
     'Import operating system from ISO',
-    sources.isos.length
-      ? `<form id="os-import-form">
+    `<form id="os-import-form">
       <div class="form-grid">
-        <div class="field span-2"><label for="os-iso">ISO file</label><select id="os-iso" name="iso">${sources.isos.map((iso) => `<option value="${escapeHtml(iso.name)}">${escapeHtml(iso.name)} (${gb(iso.size)})</option>`).join('')}</select><span class="hint">ISO files in ${escapeHtml(sources.dir)} on the server (RDT_ISO_DIR).</span></div>
-        <div class="field span-2"><label for="os-folder">Folder</label><input id="os-folder" name="folder" required value="${escapeHtml(folderOf(sources.isos[0].name))}"><span class="hint">New folder under Operating Systems\\ in the share.</span></div>
+        <div class="field span-2"><label for="os-iso">ISO file</label><select id="os-iso" name="iso">${sources.isos.map((iso) => `<option value="${escapeHtml(iso.name)}">${escapeHtml(iso.name)} (${gb(iso.size)})</option>`).join('')}<option value="">Reopen an existing image folder</option></select><span class="hint">ISO files in ${escapeHtml(sources.dir)} on the server (RDT_ISO_DIR).</span></div>
+        <div class="field span-2"><label for="os-folder">Folder</label><input id="os-folder" name="folder" required value="${escapeHtml(folderOf(sources.isos[0]?.name || ''))}"><span class="hint">Folder under Operating Systems\\ in the share.</span></div>
       </div>
       <div id="os-import-result"></div>
       <div class="modal-foot" style="padding-left:0;padding-right:0;background:none;border:0">
         <button class="btn" type="button" data-action="close-modal">Cancel</button>
         <button class="btn btn-primary" type="submit" id="os-import-go">Import</button>
       </div>
-    </form>`
-      : `<p>No ISO files in <span class="mono">${escapeHtml(sources.dir)}</span> on the server.</p>
-         <p class="hint">Copy a Windows setup ISO there, or start the server with RDT_ISO_DIR set to your ISO folder.</p>`,
+    </form>`,
     true,
   );
   const form = $('#os-import-form');
@@ -77,19 +74,20 @@ async function osImportForm() {
   form.iso.addEventListener('change', () => { form.folder.value = folderOf(form.iso.value); });
   let imported = null;
   let activeJob = null;
-  let postSettled = false;
   form.addEventListener('dismiss', async () => {
     const id = activeJob;
-    // DELETE can arrive before POST registers the job: retry 404 until POST settles, then a 404 means the job is gone.
-    for (let delay = 50; id && activeJob === id; delay = Math.min(delay * 2, 1000)) {
+    if (!id) return;
+    for (let attempt = 0; attempt < 3 && activeJob === id; attempt++) {
       try {
-        await api('/api/os-import/' + id, { method: 'DELETE' });
+        await api('/api/os-import/' + id, { method: 'DELETE', signal: AbortSignal.timeout(3000) });
+        activeJob = null;
         return;
       } catch (error) {
-        if (error.status !== 404 || postSettled) { if (error.status !== 404) toast(error.message, 'error'); return; }
-        await new Promise(resolve => setTimeout(resolve, delay));
+        // The server also reserves cancelled IDs when DELETE arrives before POST.
+        if (error.status === 404) { activeJob = null; return; }
       }
     }
+    if (activeJob === id) toast('Import status unknown. Check the destination before retrying.', 'error');
   }, { once: true });
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
@@ -102,11 +100,11 @@ async function osImportForm() {
         activeJob = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
         form.iso.disabled = form.folder.disabled = true;
         form.querySelector('[data-action="close-modal"]').textContent = 'Cancel import';
-        imported = await api('/api/os-import', { method: 'POST', body: { jobId: activeJob, iso: form.iso.value, folder: form.folder.value.trim() } });
+        imported = await api('/api/os-import', { method: 'POST', body: { jobId: activeJob, iso: form.iso.value, reuse: !form.iso.value, folder: form.folder.value.trim() } });
         activeJob = null;
         if (!form.isConnected) return;
         form.querySelector('[data-action="close-modal"]').textContent = 'Close';
-        $('#os-import-result').innerHTML = `<fieldset><legend>Editions to register</legend>${imported.images
+        $('#os-import-result').innerHTML = `<fieldset><legend>Editions to register</legend><p class="mono">${escapeHtml(imported.imageFile)}</p>${imported.images
           .map((image) => {
             const usable = image.platform !== 'arm64';
             const label = [image.name, image.platform, image.version && `(${image.version})`].filter(Boolean).join(' ');
@@ -149,7 +147,6 @@ async function osImportForm() {
       // Only a 4xx proves no import started. After a lost answer (network, proxy timeout) the copy may still run:
       // keep its ID so closing the dialog cancels it, and block a second import into the same folder.
       if (!imported && activeJob && !(error.status >= 400 && error.status < 500)) {
-        postSettled = true;
         locked = true;
         go.textContent = 'Outcome unknown: close the dialog to cancel the import';
         return;

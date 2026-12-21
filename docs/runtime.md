@@ -103,5 +103,5 @@ Simulation follows reboot boundaries in memory, carries the task sequence
 variables and completed steps forward, and applies the same phase gating after
 the transition to WinPE or FullOS. It writes the simulation log and progress and
 leaves the target image and boot artifacts untouched. The result includes a
-list of simulated reboots. Direct callers of `Invoke-RdtTaskSequence` can
+list of simulated reboots. Simulation skips deployment hooks and user exits. Verify their results on a disposable target before rollout. Direct callers of `Invoke-RdtTaskSequence` can
 request the same behavior with `-Simulate -SimulateReboots`.

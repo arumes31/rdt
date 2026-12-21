@@ -38,8 +38,25 @@ impl VariableStore {
         self.map.contains_key(&key.to_lowercase())
     }
 
-    /// Comma-separated list value, split and trimmed (legacy `ListItem` semantics).
+    /// Numbered slots take precedence over a direct comma-separated list.
     pub fn list_items(&self, key: &str) -> Vec<String> {
+        let mut slots = Vec::new();
+        for i in 1..=999 {
+            let Some(v) = self
+                .get(&format!("{key}{i:03}"))
+                .filter(|v| !v.is_empty())
+                .or_else(|| self.get(&format!("{key}{i}")))
+                .filter(|v| !v.is_empty())
+            else {
+                break;
+            };
+            if !slots.iter().any(|item| item == v) {
+                slots.push(v.to_string());
+            }
+        }
+        if !slots.is_empty() {
+            return slots;
+        }
         match self.get(key) {
             Some(v) if !v.trim().is_empty() => v
                 .split(',')
@@ -60,6 +77,19 @@ impl VariableStore {
         let mut items = self.list_items(key);
         if items.iter().any(|i| i.eq_ignore_ascii_case(item)) {
             return false;
+        }
+        for i in 1..=999 {
+            let slot = format!("{key}{i:03}");
+            if self.get(&slot).is_none_or(str::is_empty) && self.get(&format!("{key}{i}")).is_none_or(str::is_empty) {
+                if i == 1 {
+                    break;
+                }
+                self.set(&slot, item);
+                return true;
+            }
+            if i == 999 {
+                return false;
+            }
         }
         items.push(item.to_string());
         self.set(key, items.join(","));
@@ -82,6 +112,15 @@ impl VariableStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbered_append() {
+        let mut store = VariableStore::new();
+        store.set("Apps1", "A");
+        assert!(store.add_list_item("Apps", "B"));
+        assert!(!store.add_list_item("Apps", "b"));
+        assert_eq!(store.list_items("Apps"), ["A", "B"]);
+    }
 
     #[test]
     fn case_insensitive_access() {

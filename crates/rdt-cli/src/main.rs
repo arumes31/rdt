@@ -52,6 +52,16 @@ use rdt_share::boot::{
 use rdt_share::settings::Platform;
 use rdt_share::{mutation::ShareLock, progress};
 
+fn scratch_dir(work: Option<&str>) -> Result<tempfile::TempDir, ExitCode> {
+    let dir = work.map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    std::fs::create_dir_all(&dir)
+        .and_then(|_| tempfile::Builder::new().prefix("rdt-work-").tempdir_in(&dir))
+        .map_err(|e| {
+            eprintln!("rdt: {}: {e}", dir.display());
+            ExitCode::FAILURE
+        })
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Switches carry no value, so they are taken out before positional parsing.
@@ -64,6 +74,15 @@ fn main() -> ExitCode {
         .filter(|a| !matches!(*a, "--no-prompt" | "--ipxe" | "--no-run"))
         .collect();
     let templates = flag(&refs, "--templates");
+    if args.iter().enumerate().any(|(i, a)| {
+        a == "--profile"
+            && args
+                .get(i + 1)
+                .is_none_or(|v| v.trim().is_empty() || v.starts_with("--"))
+    }) {
+        eprintln!("rdt: --profile requires a name");
+        return ExitCode::FAILURE;
+    }
     let profile = flag(&refs, "--profile").unwrap_or_else(|| "Everything".to_string());
     let engine = flag(&refs, "--engine");
     let powershell = flag(&refs, "--powershell");
@@ -245,16 +264,48 @@ fn resolve(path: &str) -> ExitCode {
         rdt_core::settings::ini::Ini::parse(&text),
         rdt_core::settings::engine::builtin_properties(),
     );
+    // Resolve against the same environment as Gather without dumping inherited values.
+    for (key, value) in std::env::vars_os() {
+        if let (Some(key), Some(value)) = (key.to_str(), value.to_str()) {
+            engine.env_mut().set(key, value);
+        }
+    }
+    let inherited = engine.env().clone();
     let result = engine.resolve();
+    let mut secrets: Vec<_> = result
+        .env
+        .iter()
+        .filter(|(k, v)| {
+            !v.is_empty()
+                && ([
+                    "password",
+                    "secret",
+                    "token",
+                    "productkey",
+                    "userdatakey",
+                    "api_key",
+                    "private_key",
+                ]
+                .iter()
+                .any(|part| k.contains(part))
+                    || k.ends_with("pin"))
+        })
+        .flat_map(|(_, v)| [v.clone(), engine.substitute(v, &mut Vec::new())])
+        .filter(|value| !value.is_empty())
+        .collect();
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    let redact = |line: String| secrets.iter().fold(line, |s, secret| s.replace(secret, "[redacted]"));
 
     for event in &result.trace {
-        println!("{event}");
+        println!("{}", redact(event.to_string()));
     }
     let mut vars: Vec<(&String, &String)> = result.env.iter().collect();
     vars.sort();
     println!("; --- resolved variables ---");
     for (key, value) in vars {
-        println!("{key}={value}");
+        if inherited.get(key) != Some(value.as_str()) {
+            println!("{}", redact(format!("{key}={value}")));
+        }
     }
     ExitCode::SUCCESS
 }

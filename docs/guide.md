@@ -140,7 +140,7 @@ The newest pack for the requested OS and a release up to `--release` wins
 `--work <dir>` sets the download folder. During deployment the engine
 (`Get-RdtDriverPackKey`) builds the same `DriverPacks\<Make>\<Key>` path from
 the hardware, upper-cased, and adds the folder with `dism /Add-Driver /Recurse`.
-`DriverPack.txt` in the folder records which pack was unpacked.
+`DriverPack.txt` in the folder records which pack was unpacked. The wizard and engine require this file to recognize a completed model pack. Reinstall incomplete packs before deployment.
 
 **Keeping packs current.** `rdt drivers sync <share> [--os win11] [--release 24H2]`
 reads each vendor catalog once and brings every model folder, plus the
@@ -201,8 +201,9 @@ no Node build step, no CDN.
 `Operating Systems\<folder>`, reads the editions from the image and registers the ones you tick. This works for
 every Windows setup ISO, client and server; an ISO without that file is refused. Split images (`install.swm`)
 and ARM64 editions are not supported. The server needs 7-Zip to read ISO files: `7z` on the `PATH`, the default
-Windows install folder, or `RDT_7Z`. The container image includes it. An import into a folder that already holds an image
-copies nothing and lists that image's editions, so an import whose dialog was closed can be finished later.
+Windows install folder, or `RDT_7Z`. The container image includes it. Choose a new folder for each new ISO.
+To register more editions, choose **Reopen an existing image folder** in the ISO list, enter its folder name
+and verify the displayed image path before registration.
 
 ### Keep the Windows images current
 

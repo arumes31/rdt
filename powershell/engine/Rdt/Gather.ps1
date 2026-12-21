@@ -141,7 +141,8 @@ function Invoke-RdtGatherStep {
         }
     }
     # The environment can change across a reboot; never keep a stale OSVersion.
-    if ($data['OSVersion']) { $Context.Variables['OSVersion'] = [string]$data['OSVersion'] }
+    if ($Context.Simulate -and $Context.Phase -eq 'WinPE') { $Context.Variables['OSVersion'] = 'WinPE' }
+    elseif ($data['OSVersion']) { $Context.Variables['OSVersion'] = [string]$data['OSVersion'] }
     Write-RdtLog -Message "gather: $($data.Count) variable(s), $updated new" -Path $Context.LogPath
     return 0
 }

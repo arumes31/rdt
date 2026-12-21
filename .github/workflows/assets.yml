@@ -21,6 +21,7 @@ jobs:
           node-version: 24
       - run: rustup toolchain install 1.99.1 --profile minimal && cargo +1.99.1 build --locked --bin rdt
       - run: npm ci --prefix scripts && node scripts/node_modules/playwright/cli.js install chromium --only-shell --with-deps
+      - run: node scripts/test-technician.mjs ./target/debug/rdt
       - run: node scripts/art.mjs && node scripts/demo.mjs
       - run: python3 scripts/check-docs.py
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

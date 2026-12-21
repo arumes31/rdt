@@ -131,10 +131,10 @@ impl Share {
 
     fn load_doc(&self, file: &str, root: &str) -> Result<Element> {
         let path = self.control_path(file);
-        if !path.exists() {
-            return Ok(Element::new(root));
-        }
-        let text = read_text(&path)?;
+        let text = match read_text(&path) {
+            Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(Element::new(root)),
+            result => result?,
+        };
         let doc = crate::xml::parse(&text).map_err(|e| Error::Xml(format!("Control/{file}: {e}")))?;
         if doc.name != root {
             return Err(Error::Xml(format!(
@@ -168,10 +168,10 @@ impl Share {
 
     pub fn settings(&self, file: SettingFile) -> Result<String> {
         let path = self.control_path(file.name());
-        if !path.exists() {
-            return Ok(String::new());
+        match read_text(&path) {
+            Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+            result => result,
         }
-        read_text(&path)
     }
 
     pub fn save_settings(&self, file: SettingFile, content: &str) -> Result<()> {
@@ -185,7 +185,7 @@ impl Share {
 
     // ----- dashboard health ---------------------------------------------
 
-    pub fn checks(&self) -> Vec<CheckDto> {
+    pub(crate) fn checks(&self, os: &[OperatingSystemDto], ts: &[TaskSequenceDto]) -> Vec<CheckDto> {
         let mut checks = Vec::new();
         if !self.root.join("Control").is_dir() {
             checks.push(CheckDto {
@@ -205,56 +205,50 @@ impl Share {
                 message: "CustomSettings.ini is missing; default rules will be used".into(),
             });
         }
-        match self.operating_systems() {
-            Ok(os) if os.is_empty() => checks.push(CheckDto {
+        if os.is_empty() {
+            checks.push(CheckDto {
                 level: "warn",
                 message: "No operating systems are registered yet".into(),
-            }),
-            Ok(os) => {
-                let missing = os.iter().filter(|o| !o.exists).count();
-                if missing > 0 {
-                    checks.push(CheckDto {
-                        level: "warn",
-                        message: format!("{missing} operating system image(s) are missing from the share"),
-                    });
-                }
+            });
+        } else {
+            let missing = os.iter().filter(|o| !o.exists).count();
+            if missing > 0 {
+                checks.push(CheckDto {
+                    level: "warn",
+                    message: format!("{missing} operating system image(s) are missing from the share"),
+                });
             }
-            Err(e) => checks.push(CheckDto {
-                level: "warn",
-                message: format!("OperatingSystems.xml: {e}"),
-            }),
         }
-        match self.task_sequences() {
-            Ok(ts) if ts.is_empty() => checks.push(CheckDto {
+        if ts.is_empty() {
+            checks.push(CheckDto {
                 level: "warn",
-                message: "No task sequences yet; create one to start deploying".into(),
-            }),
-            Ok(ts) => {
-                let broken = ts.iter().filter(|t| !t.exists).count();
-                if broken > 0 {
-                    checks.push(CheckDto {
-                        level: "warn",
-                        message: format!("{broken} task sequence(s) reference a missing TS.xml"),
-                    });
-                }
-                // Built before the wizard steps: the deployment succeeds and installs none of the chosen applications.
-                let old = ts
-                    .iter()
-                    .filter(|t| t.editable && !t.steps.iter().any(|s| s.detail == ts::WIZARD_APPLICATIONS))
-                    .count();
-                if old > 0 {
-                    checks.push(CheckDto {
+                message: "No task sequences yet. Create one to start deploying".into(),
+            });
+        } else {
+            for sequence in ts.iter().filter(|t| !t.parseable) {
+                let issue = if sequence.exists {
+                    "invalid XML"
+                } else {
+                    "missing TS.xml"
+                };
+                checks.push(CheckDto {
+                    level: "error",
+                    message: format!("{}: {issue}", sequence.path),
+                });
+            }
+            // Built before the wizard steps: the deployment succeeds and installs none of the chosen applications.
+            let old = ts
+                .iter()
+                .filter(|t| t.editable && !t.steps.iter().any(|s| s.detail == ts::WIZARD_APPLICATIONS))
+                .count();
+            if old > 0 {
+                checks.push(CheckDto {
                         level: "warn",
                         message: format!(
                             "{old} task sequence(s) do not install the applications chosen in the deployment wizard; open and save them once"
                         ),
                     });
-                }
             }
-            Err(e) => checks.push(CheckDto {
-                level: "warn",
-                message: format!("TaskSequences.xml: {e}"),
-            }),
         }
         if checks.is_empty() {
             checks.push(CheckDto {
@@ -291,7 +285,7 @@ impl SettingFile {
 
 /// Read a share file that Deployment Workbench may have saved as UTF-16; RDT writes it back as UTF-8.
 fn read_text(path: &Path) -> Result<String> {
-    let text = rdt_share::settings::read_text(path)
+    let text = rdt_share::settings::decode_text(fs::read(path)?)
         .map_err(|e| Error::Io(io::Error::other(format!("{}: {e}", path.display()))))?;
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
     // A kept `encoding="utf-16"` declaration would make the UTF-8 copy unreadable for .NET.
@@ -366,21 +360,18 @@ fn push_child(parent: &mut Element, name: &str, value: &str) {
     parent.children.push(Node::Element(element));
 }
 
-fn push_platforms(parent: &mut Element, platforms: &[String]) {
-    let values: Vec<String> = if platforms.is_empty() {
-        vec!["x86".into(), "x64".into()]
-    } else {
-        platforms
+fn push_platforms(parent: &mut Element, platforms: &[String]) -> Result<()> {
+    if platforms.is_empty()
+        || platforms
             .iter()
-            .map(|p| p.trim().to_string())
-            .filter(|p| !p.is_empty())
-            .collect()
-    };
-    parent.set_child_list("SupportedPlatform", &values);
-}
-
-fn set_platforms(parent: &mut Element, platforms: &[String]) {
-    push_platforms(parent, platforms);
+            .any(|p| !matches!(p.to_ascii_lowercase().as_str(), "x64" | "x86"))
+    {
+        return Err(Error::Invalid(
+            "select at least one supported platform (x86 or x64)".into(),
+        ));
+    }
+    parent.set_child_list("SupportedPlatform", platforms);
+    Ok(())
 }
 
 pub use rdt_share::mutation::write_atomic;

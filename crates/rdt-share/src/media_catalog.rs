@@ -81,6 +81,11 @@ pub(crate) fn filter_catalogs(
     let mut systems = BTreeSet::new();
     let mut sequences = BTreeSet::new();
     let sequence_groups = SequenceGroups::load(share)?;
+    let profiles = control_xml(share, "SelectionProfiles.xml")?
+        .map(|xml| Profile::parse_all(&xml).map_err(io::Error::other))
+        .transpose()?
+        .unwrap_or_default();
+    let mut excluded = Vec::new();
     for (catalog, groups, entry) in CATALOGS {
         let mut available = BTreeSet::new();
         if let Some(xml) = control_xml(share, catalog)? {
@@ -114,12 +119,16 @@ pub(crate) fn filter_catalogs(
                             ensure_plain(source, Path::new("TS.xml"))?;
                             if let Some(xml) = source_xml(&body)? {
                                 let sequence = parse(&xml, &body.display().to_string())?;
-                                if let Some(reference) = unavailable_reference(&sequence, &systems, &applications) {
+                                let missing = unavailable_reference(&sequence, &systems, &applications, |image| {
+                                    safe_relative(image).is_some_and(|path| plan.includes(&deploy.join(path), true))
+                                });
+                                if let Some(reference) = missing {
                                     warnings.push(format!(
                                         "task sequence '{id}' omitted because {reference} is unavailable"
                                     ));
                                     false
                                 } else {
+                                    check_profiles(id, &sequence, &profiles, &excluded, warnings);
                                     plan.tree(source, &deploy.join("Control").join(id), |_| true, |_| true)?;
                                     true
                                 }
@@ -138,6 +147,12 @@ pub(crate) fn filter_catalogs(
                 };
                 if keep {
                     selected.push(*record);
+                } else if matches!(entry, "driver" | "package")
+                    && !record
+                        .attribute("enable")
+                        .is_some_and(|v| v.eq_ignore_ascii_case("false"))
+                {
+                    excluded.push((entry, field(*record, "Source").to_owned()));
                 }
             }
             if entry == "application" {
@@ -418,35 +433,209 @@ impl SequenceGroups {
     }
 }
 
-fn unavailable_reference(
-    doc: &Document<'_>,
-    systems: &BTreeSet<String>,
-    applications: &BTreeSet<String>,
-) -> Option<String> {
-    doc.descendants()
-        .filter(|node| named(*node, "variable"))
-        .filter(|node| {
-            !node.ancestors().any(|ancestor| {
+fn active_variables<'a>(doc: &'a Document<'_>) -> impl Iterator<Item = Node<'a, 'a>> {
+    doc.descendants().filter(|node| {
+        named(*node, "variable")
+            && !node.ancestors().any(|ancestor| {
                 ancestor
                     .attribute("disable")
                     .is_some_and(|value| value.eq_ignore_ascii_case("true"))
             })
-        })
-        .find_map(|node| {
-            let name = node.attribute("name").unwrap_or_default();
-            let value = node.text().unwrap_or("").trim();
-            if value.is_empty() || value.contains('%') {
-                return None;
-            }
-            let available = if name.eq_ignore_ascii_case("OSGUID") {
-                systems
-            } else if name.eq_ignore_ascii_case("ApplicationGUID") {
-                applications
-            } else {
-                return None;
+    })
+}
+
+fn check_profiles(
+    id: &str,
+    doc: &Document<'_>,
+    profiles: &[Profile],
+    excluded: &[(&str, String)],
+    warnings: &mut Vec<String>,
+) {
+    for node in active_variables(doc) {
+        let value = node.text().unwrap_or("").trim();
+        if value.is_empty() || value.contains('%') || value.eq_ignore_ascii_case("Nothing") {
+            continue;
+        }
+        let Some(kind) = ["driver", "package"].into_iter().find(|kind| {
+            ["name", "property"].iter().any(|attr| {
+                node.attribute(*attr)
+                    .is_some_and(|key| key.eq_ignore_ascii_case(&format!("{kind}SelectionProfile")))
+            })
+        }) else {
+            continue;
+        };
+        let all = ["Everything", "All Drivers and Packages", &format!("All {kind}s")]
+            .iter()
+            .any(|s| value.eq_ignore_ascii_case(s));
+        let profile = profiles.iter().find(|p| p.name.eq_ignore_ascii_case(value));
+        if !all && profile.is_none() {
+            warnings.push(format!(
+                "task sequence '{id}' references unknown {kind} profile '{value}'"
+            ));
+        } else if let Some((_, source)) = excluded.iter().find(|(k, path)| {
+            *k == kind
+                && (all
+                    || profile.is_some_and(|p| p.is_included(path.trim_start_matches(".\\").trim_start_matches("./"))))
+        }) {
+            warnings.push(format!(
+                "task sequence '{id}' profile '{value}' needs excluded {kind} content including '{source}'"
+            ));
+        }
+    }
+}
+
+fn is_apply_step(step: Node<'_, '_>, has_local_image: bool) -> bool {
+    let kind = step.attribute("type").unwrap_or_default();
+    if kind.eq_ignore_ascii_case("BDD_InstallOS")
+        || kind.eq_ignore_ascii_case("SMS_TaskSequence_ApplyOperatingSystemAction")
+    {
+        return true;
+    }
+    let action = step
+        .children()
+        .find(|n| named(*n, "action"))
+        .and_then(|n| n.text())
+        .unwrap_or_default();
+    if action.to_ascii_lowercase().contains("ltiapply.wsf") {
+        return true;
+    }
+    has_local_image && kind.is_empty() && action.trim().is_empty()
+}
+
+fn unavailable_reference(
+    doc: &Document<'_>,
+    systems: &BTreeSet<String>,
+    applications: &BTreeSet<String>,
+    has_image: impl Fn(&str) -> bool,
+) -> Option<String> {
+    // Steps inherit globals and preceding step assignments in document order.
+    let mut globals = [None; 3];
+    let mut step_images: BTreeMap<usize, [Option<&str>; 3]> = BTreeMap::new();
+    let mut scopes: BTreeMap<Option<usize>, BTreeMap<String, (&str, &str)>> = BTreeMap::new();
+    for node in active_variables(doc) {
+        let scope = node.ancestors().find(|n| named(*n, "step")).map(|n| n.range().start);
+        let value = node.text().unwrap_or("").trim();
+        let name = node
+            .attribute("name")
+            .filter(|s| !s.is_empty())
+            .or_else(|| node.attribute("property"))
+            .unwrap_or("");
+        let key = name.to_ascii_lowercase();
+        if let Some(priority) = match key.as_str() {
+            "osguid" | "operatingsystemguid" => Some(0),
+            "imagefile" => Some(1),
+            "imagepath" => Some(2),
+            _ => None,
+        } {
+            let entry = match scope {
+                Some(id) => step_images.entry(id).or_insert([None; 3]),
+                None => &mut globals,
             };
-            (!available.contains(&guid_key(value))).then(|| format!("{name} {value}"))
-        })
+            entry[priority] = Some(value);
+        }
+        if !name.is_empty() {
+            scopes.entry(scope).or_default().insert(key, (name, value));
+        }
+    }
+
+    let check_image = |state: [Option<&str>; 3]| -> Option<String> {
+        for (i, key) in ["OSGUID", "ImageFile", "ImagePath"].iter().enumerate() {
+            let Some(image) = state[i].filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            if i > 0 && !image.contains('%') && !has_image(image) {
+                return Some(format!("{key} {image}"));
+            }
+            break;
+        }
+        None
+    };
+
+    let mut image_state = globals;
+    let mut saw_apply = false;
+    for step in doc.descendants().filter(|n| {
+        named(*n, "step")
+            && !n
+                .ancestors()
+                .any(|a| a.attribute("disable").is_some_and(|v| v.eq_ignore_ascii_case("true")))
+    }) {
+        let id = step.range().start;
+        if let Some(values) = step_images.get(&id) {
+            for (slot, value) in image_state.iter_mut().zip(values.iter()) {
+                if let Some(v) = value.filter(|s| !s.is_empty()) {
+                    *slot = Some(v);
+                }
+            }
+        }
+        if is_apply_step(step, step_images.contains_key(&id)) {
+            saw_apply = true;
+            if let Some(missing) = check_image(image_state) {
+                return Some(missing);
+            }
+        }
+    }
+    if !saw_apply {
+        if let Some(missing) = check_image(globals) {
+            return Some(missing);
+        }
+    }
+
+    let check_ids = |name: &str, value: &str, available: &BTreeSet<String>| -> Option<String> {
+        value
+            .split([',', ';'])
+            .map(str::trim)
+            .find(|id| !id.is_empty() && !id.contains('%') && !available.contains(&guid_key(id)))
+            .map(|id| format!("{name} {id}"))
+    };
+
+    let global_vars = scopes.get(&None).cloned().unwrap_or_default();
+    let mut running = global_vars.clone();
+    for (scope, vars) in &scopes {
+        if scope.is_some() {
+            for (k, v) in vars {
+                if !v.1.is_empty() {
+                    running.insert(k.clone(), *v);
+                }
+            }
+        }
+        let active = if scope.is_some() { &running } else { &global_vars };
+        for (key, (name, value)) in vars {
+            let available = match key.as_str() {
+                "osguid" | "operatingsystemguid" => systems,
+                "applicationguid" | "applicationprofile" | "mandatoryapplications" => applications,
+                _ => continue,
+            };
+            if let Some(missing) = check_ids(name, value, available) {
+                return Some(missing);
+            }
+        }
+        for prefix in ["applications", "mandatoryapplications"] {
+            let mut has_numbered = false;
+            for index in 1..=999 {
+                let padded = format!("{prefix}{index:03}");
+                let plain = format!("{prefix}{index}");
+                let Some((name, value)) = active
+                    .get(&padded)
+                    .filter(|(_, v)| !v.is_empty())
+                    .or_else(|| active.get(&plain).filter(|(_, v)| !v.is_empty()))
+                else {
+                    break;
+                };
+                has_numbered = true;
+                if let Some(missing) = check_ids(name, value, applications) {
+                    return Some(missing);
+                }
+            }
+            if prefix == "applications" && !has_numbered {
+                if let Some((name, value)) = active.get(prefix).filter(|(_, v)| !v.is_empty()) {
+                    if let Some(missing) = check_ids(name, value, applications) {
+                        return Some(missing);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn included(plan: &CopyPlan, deploy: &Path, path: &str, file: bool, profile: &Profile) -> bool {
@@ -662,4 +851,74 @@ mod tests {
         let found = groups.selected_at("s", "ID", &only, &mut BTreeSet::new(), &mut BTreeSet::new());
         assert!(found.unwrap().0);
     }
+}
+
+#[test]
+fn required_lists_and_profile_references_are_checked() {
+    for key in [
+        "MandatoryApplications001",
+        "Applications1",
+        "ApplicationProfile",
+        "ApplicationGUID",
+        "OSGUID",
+    ] {
+        let xml = format!(r#"<sequence><variable property="{key}">{{a}};{{missing}}</variable></sequence>"#);
+        let known = BTreeSet::from([guid_key("a")]);
+        assert_eq!(
+            unavailable_reference(&Document::parse(&xml).unwrap(), &known, &known, |_| true),
+            Some(format!("{key} {{missing}}"))
+        );
+    }
+}
+
+#[test]
+fn filtered_image_and_profile_content_is_reported() {
+    let doc=Document::parse(r#"<sequence><variable property="ImagePath">Operating Systems/test.wim</variable><variable name="DriverSelectionProfile">Printers</variable><variable name="PackageSelectionProfile">absent</variable></sequence>"#).unwrap();
+    let fallback=Document::parse(r#"<sequence><variable name="OSGUID">{a}</variable><step><variable name="ImageFile">ignored.wim</variable></step></sequence>"#).unwrap();
+    let known = BTreeSet::from([guid_key("a")]);
+    assert!(unavailable_reference(&fallback, &known, &known, |_| false).is_none());
+    assert!(unavailable_reference(&doc, &known, &known, |_| false)
+        .unwrap()
+        .contains("test.wim"));
+    let profiles = Profile::parse_all(include_str!("../../rdt-core/tests/data/SelectionProfiles.xml")).unwrap();
+    let mut warnings = Vec::new();
+    check_profiles(
+        "test",
+        &doc,
+        &profiles,
+        &[("driver", r".\Out-of-Box Drivers\Print\Example".into())],
+        &mut warnings,
+    );
+    assert_eq!(warnings.len(), 2);
+    assert!(warnings[0].contains("Example") && warnings[1].contains("absent"));
+
+    // Global ImageFile is ignored when an apply step picks an available OSGUID (#3).
+    let override_global = Document::parse(
+        r#"<sequence><variable name="ImageFile">missing.wim</variable><step type="BDD_InstallOS"><variable name="OSGUID">{a}</variable></step></sequence>"#,
+    )
+    .unwrap();
+    assert!(unavailable_reference(&override_global, &known, &known, |_| false).is_none());
+
+    // Preceding step's ImageFile persists into a later apply step with ImagePath (#4).
+    let carried = Document::parse(
+        r#"<sequence><step type="BDD_InstallOS"><variable name="ImageFile">good.wim</variable></step><step type="BDD_InstallOS"><variable name="ImagePath">unused.wim</variable></step></sequence>"#,
+    )
+    .unwrap();
+    assert!(unavailable_reference(&carried, &known, &known, |p| p == "good.wim").is_none());
+
+    // Action-only LTIApply.wsf step with no type or local image vars still checks carried ImageFile.
+    let action_only = Document::parse(
+        r#"<sequence><step type="SMS_TaskSequence_SetVariableAction"><variable name="ImageFile">missing.wim</variable></step><step><action>cscript.exe "%SCRIPTROOT%\LTIApply.wsf"</action></step></sequence>"#,
+    )
+    .unwrap();
+    assert!(unavailable_reference(&action_only, &known, &known, |_| false)
+        .unwrap()
+        .contains("missing.wim"));
+
+    // Numbered lists use padded precedence and stop at the first gap (#5).
+    let numbered = Document::parse(
+        r#"<sequence><variable name="Applications001">{a}</variable><variable name="Applications1">{missing}</variable><variable name="Applications003">{missing2}</variable></sequence>"#,
+    )
+    .unwrap();
+    assert!(unavailable_reference(&numbered, &known, &known, |_| true).is_none());
 }

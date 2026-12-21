@@ -71,6 +71,14 @@ function Get-RdtXmlNamespaceManager {
     return ,$ns
 }
 
+function ConvertTo-RdtXPathLiteral {
+    param([string]$Value)
+    if (-not $Value.Contains("'")) { return "'$Value'" }
+    $parts = foreach ($part in $Value.Split("'")) { "'$part'" }
+    $separator = ', "''", '
+    return "concat($($parts -join $separator))"
+}
+
 function ConvertTo-RdtXPath {
     <#
         Build the mapping XPath. the mapping file omits the unattend
@@ -78,9 +86,9 @@ function ConvertTo-RdtXPath {
     #>
     param([Parameter(Mandatory)][string]$Path, [string]$Key)
 
-    if ($Key) { $Path = "$Path[Key=`"$Key`"]/Value" }
     $Path = $Path -replace '\[Key=', '[unattend:Key='
     $Path = $Path -replace '\]/Value$', ']/unattend:Value'
+    if ($Key) { return "$Path[unattend:Key=$(ConvertTo-RdtXPathLiteral $Key)]/unattend:Value" }
     return $Path
 }
 
@@ -110,7 +118,7 @@ function Merge-RdtXmlNode {
         $attrs = @($child.Attributes | Where-Object { $_.Name -notmatch '^xmlns(:|$)' })
         if ($attrs.Count -gt 0) {
             $predicates = foreach ($attribute in $attrs) {
-                "@$($attribute.Name)='$($attribute.Value)'"
+                "@$($attribute.Name)=$(ConvertTo-RdtXPathLiteral $attribute.Value)"
             }
             $path = "$path[$($predicates -join ' and ')]"
         }
@@ -483,7 +491,7 @@ function Get-RdtDomainJoinPlan {
         Action = 'None'
         SkipReason = ''
         Message = ''
-        TimeSyncCommand = ''
+        TimeSyncServer = ''
         RequiresSuspend = $false
     }
 
@@ -535,7 +543,7 @@ function Get-RdtDomainJoinPlan {
                 $trimmed = $deployRoot.Substring(2)
                 $slash = $trimmed.IndexOf('\')
                 $server = if ($slash -gt 0) { '\\' + $trimmed.Substring(0, $slash) } elseif ($trimmed) { '\\' + $trimmed } else { '' }
-                if ($server) { $base.TimeSyncCommand = "net time $server /set /y" }
+                if ($server) { $base.TimeSyncServer = $server }
             }
         }
     }
@@ -607,10 +615,10 @@ function Invoke-RdtDomainJoin {
             }
             if (-not (Get-RdtVariable $variables 'DomainJoinTimeSync')) {
                 $variables['DomainJoinTimeSync'] = 'OnlySyncOnce'
-                if ($plan.TimeSyncCommand) {
-                    Write-RdtLog -Message "domainjoin: $($plan.TimeSyncCommand)" -Path $Context.LogPath
+                if ($plan.TimeSyncServer) {
+                    Write-RdtLog -Message "domainjoin: $($plan.TimeSyncServer)" -Path $Context.LogPath
                     try {
-                        $output = & cmd.exe /d /c $plan.TimeSyncCommand 2>&1
+                        $output = & net.exe time $plan.TimeSyncServer /set /y 2>&1
                         foreach ($line in @($output)) {
                             if ("$line") { Write-RdtLog -Message "[domainjoin] $line" -Path $Context.LogPath }
                         }

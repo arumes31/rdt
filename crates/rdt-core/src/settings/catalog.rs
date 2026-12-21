@@ -23,28 +23,7 @@ pub fn load() -> Vec<PropertyDef> {
         "WUMU_ExcludeID",
         "WUMU_ExcludeKB",
     ];
-    let replace = [
-        "DeployDrive",
-        "DeployRoot",
-        "DeploymentMethod",
-        "DeploymentType",
-        "DestinationDisk",
-        "DestinationOSInstallType",
-        "DestinationOSVariable",
-        "DestinationPartition",
-        "Phase",
-        "ResourceDrive",
-        "ResourceRoot",
-    ];
-    append
-        .into_iter()
-        .map(PropertyDef::list)
-        .chain(
-            replace
-                .into_iter()
-                .map(|key| PropertyDef::string(key).with_overwrite(true)),
-        )
-        .collect()
+    append.into_iter().map(PropertyDef::list).collect()
 }
 
 #[cfg(test)]
@@ -53,11 +32,13 @@ mod tests {
     use crate::settings::{engine::Engine, ini::Ini};
 
     #[test]
-    fn priorities_merge_lists_update_roots_and_preserve_scalars() {
-        let rules = "[Settings]\nPriority=A,B\n[A]\nUserID=alice\nDeployRoot=old\nApplications1=edit\n[B]\nUserID=bob\nDeployRoot=new\nApplications1=draw";
-        let result = Engine::new(Ini::parse(rules), load()).resolve();
-        assert_eq!(result.env.get("UserID"), Some("alice"));
-        assert_eq!(result.env.get("DeployRoot"), Some("new"));
+    fn deployment_rules_match_engine() {
+        let rules = include_str!("../../tests/data/AuditSettings.ini");
+        let mut engine = Engine::new(Ini::parse(rules), load());
+        engine.env_mut().set("AuditEnv", "lab");
+        let result = engine.resolve();
+        assert_eq!(result.env.get("DeploymentType"), Some("REFRESH"));
+        assert_eq!(result.env.get("Name"), Some("lab-%UnknownAudit% ; literal"));
         assert_eq!(result.env.list_items("Applications"), ["edit", "draw"]);
     }
 }

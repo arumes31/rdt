@@ -286,12 +286,56 @@ pub fn plan_iso(
 /// root and the boot image to `sources\boot.wim`, the RAM-disk image both
 /// stock BCD stores already point at.
 pub fn stage_media_boot(adk: &Adk, boot_wim: &Path, content_dir: &Path) -> io::Result<CopyStats> {
+    let marker = stage_marker(content_dir);
+    if marker.try_exists()? {
+        fs::remove_file(&marker)?;
+    }
     let mut stats = copy_tree(&adk.media_dir(), content_dir)?;
     let sources = content_dir.join("sources");
     fs::create_dir_all(&sources)?;
     stats.bytes += crate::share::copy_file(boot_wim, sources.join("boot.wim"))?;
     stats.files += 1;
+    crate::mutation::write_atomic(&marker, &stage_digest(content_dir)?)?;
     Ok(stats)
+}
+
+fn stage_marker(content: &Path) -> PathBuf {
+    content.parent().unwrap_or(content).join(".rdt-state/boot.sha256")
+}
+
+fn stage_digest(content: &Path) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buffer = vec![0; 1024 * 1024];
+    for name in ["Boot/BCD", "EFI/Microsoft/Boot/BCD", "sources/boot.wim"] {
+        let path = content.join(name);
+        if name.starts_with("EFI") && !path.try_exists()? {
+            continue;
+        }
+        let mut file = fs::File::open(&path)?;
+        let len = file.metadata()?.len();
+        if len == 0 {
+            return Err(io::Error::other(format!("empty {}", path.display())));
+        }
+        hash.update(&len.to_le_bytes());
+        loop {
+            let count = file.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            hash.update(&buffer[..count]);
+        }
+    }
+    Ok(hash.finish().as_ref().to_vec())
+}
+
+pub fn verify_boot_stage(content: &Path, uefi: bool) -> io::Result<()> {
+    if (uefi && !content.join("EFI/Microsoft/Boot/BCD").is_file())
+        || fs::read(stage_marker(content))? != stage_digest(content)?
+    {
+        return Err(io::Error::other("boot files missing or changed since staging"));
+    }
+    Ok(())
 }
 
 /// Content copied into the mounted image between mount and unmount.
@@ -874,6 +918,11 @@ mod tests {
         assert!(content.join("EFI").join("Boot").join("bootx64.efi").is_file());
         assert!(content.join("bootmgr").is_file());
         assert_eq!(fs::read(content.join("sources").join("boot.wim")).unwrap(), b"wim");
+        verify_boot_stage(&content, false).unwrap();
+        fs::write(content.join("sources/boot.wim"), b"old").unwrap();
+        assert!(verify_boot_stage(&content, false).is_err());
+        assert!(stage_media_boot(&adk, &dir.join("missing.wim"), &content).is_err());
+        assert!(!stage_marker(&content).exists());
         let _ = fs::remove_dir_all(&dir);
     }
 }

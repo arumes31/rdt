@@ -620,14 +620,14 @@ GoodKey=1
     Assert-Equal 'SELECT DISK 0' $biosPlan.Lines[0] 'partition plan selects OSDDiskIndex'
     Assert-Contains $biosPlan.Script 'CONVERT MBR NOERR' 'BIOS plan converts to MBR'
     Assert-Contains $biosPlan.Script 'CREATE PARTITION PRIMARY Size=499' 'explicit MB size'
-    Assert-Contains $biosPlan.Script 'CREATE PARTITION PRIMARY Size=98505' 'percent size uses remaining space'
-    Assert-Contains $biosPlan.Script 'CREATE PARTITION PRIMARY' '100 percent fills the remainder'
+    Assert-Contains $biosPlan.Script 'CREATE PARTITION PRIMARY Size=98504' 'percent size uses remaining space'
+    Assert-True ($biosPlan.Lines -contains 'CREATE PARTITION PRIMARY') '100 percent fills the remainder'
     Assert-Contains $biosPlan.Script 'FORMAT QUICK FS=NTFS LABEL="System Reserved"' 'system partition formatted'
     Assert-Contains $biosPlan.Script 'ACTIVE' 'bootable MBR partition marked active'
     Assert-Contains $biosPlan.Script 'SET ID = 27' 'MBR recovery partition id'
     Assert-Equal 'E:' $biosPlan.BootDrive 'boot partition gets the last free letter (legacy behaviour)'
     Assert-Equal 'C:' $biosPlan.AssignedVariables['OSDisk'] 'OSDPartitions1VolumeLetterVariable exported'
-    Assert-Equal 996 $biosPlan.RemainingMB 'remainder is left to the final partition'
+    Assert-Equal 0 $biosPlan.RemainingMB 'the final partition consumes all 995 MB left on disk'
 
     # Stock Client.xml UEFI partition table: EFI + MSR + OS + Recovery.
     $uefiVars = @{
@@ -1136,6 +1136,7 @@ HookGatherBefore=gather-hook.ps1
 [Settings]
 Priority=Default
 [Default]
+SkipWizard=YES
 TaskSequenceID=HookDeploy
 HookPostApplyAfter=post-apply.ps1
 '@
@@ -1160,6 +1161,8 @@ Set-Content -LiteralPath '$postApplyMarker' -Value 'ran'
     $hookDeploy = Start-RdtDeployment -Share $hookShare -SkipGather -Simulate `
         -LogPath (Join-Path $temp 'hook.log')
     Assert-Equal 0 $hookDeploy.ExitCode 'hook deployment exits 0'
+    Assert-True (-not $hookDeploy.Variables['HOOKSEEDED'] -and -not (Test-Path $postApplyMarker)) 'simulation runs neither hook'
+    $hookDeploy = Start-RdtDeployment -Share $hookShare -SkipGather -Phase WinPE -TargetRoot $hookShare -LogPath (Join-Path $hookShare 'live\hook.log')
     Assert-Equal 'from-hook' $hookDeploy.Variables['HOOKSEEDED'] 'Gather hook seeds variables before deployment'
     Assert-True (Test-Path -LiteralPath $postApplyMarker) 'PostApply hook runs after completion'
 
@@ -1267,7 +1270,8 @@ Set-Content -LiteralPath '$postApplyMarker' -Value 'ran'
     $oldWin = $env:WINDIR
     try {
         $env:WINDIR = $fakeWin
-        foreach ($case in @(@('<u><AutoLogon><Enabled>true</Enabled></AutoLogon></u>', 0, 'enabled autologon defers'),
+        foreach ($case in @(@('<u><AutoLogon><Enabled>true</Enabled></AutoLogon><FirstLogonCommands><CommandLine>LTIBootstrap.vbs</CommandLine></FirstLogonCommands></u>', 0, 'enabled autologon defers'),
+                @('<u><AutoLogon><Enabled>true</Enabled></AutoLogon></u>', 1, 'no first-logon trigger runs now'),
                 @('<u><AutoLogon><Enabled>false</Enabled></AutoLogon></u>', 1, 'disabled autologon runs now'), @('<u/>', 1, 'no autologon runs now'))) {
             Set-Content -LiteralPath (Join-Path $fakeWin 'Panther\Unattend.xml') -Value $case[0]
             & (Get-Process -Id $PID).Path -NoProfile -Command $checkLine
@@ -1588,13 +1592,13 @@ Set-Content -LiteralPath '$postApplyMarker' -Value 'ran'
     }
     Assert-Equal 'Join' $joinPlan.Action 'unjoined machine attempts join'
     Assert-Equal 1 $joinPlan.Attempts 'non-numeric DomainJoinAttempts starts at 1'
-    Assert-Equal 'net time \\deploy /set /y' $joinPlan.TimeSyncCommand 'AUTO derives time sync server from deploy root'
+    Assert-Equal '\\deploy' $joinPlan.TimeSyncServer 'AUTO derives time sync server from deploy root'
 
     $joinIncrement = Get-RdtDomainJoinPlan -Variables @{
         JoinDomain = 'contoso.com'; DomainJoinAttempts = '2'; DomainJoinTimeSync = 'Hourly'
     }
     Assert-Equal 3 $joinIncrement.Attempts 'numeric attempts increment'
-    Assert-Equal '' $joinIncrement.TimeSyncCommand 'existing DomainJoinTimeSync suppresses net time'
+    Assert-Equal '' $joinIncrement.TimeSyncServer 'existing DomainJoinTimeSync suppresses net time'
 
     $joinWorkgroup = Get-RdtDomainJoinPlan -Variables @{ JoinWorkgroup = 'WORKGROUP'; JoinDomain = 'contoso.com' }
     Assert-Equal 'None' $joinWorkgroup.Action 'JoinWorkgroup skips domain join'
@@ -2046,6 +2050,7 @@ exit $Code
     New-Item -ItemType Directory -Path $bootRoot -Force | Out-Null
     $boundaryTs = Join-Path $temp 'boundary.xml'
     Write-TestFile $boundaryTs '<sequence version="3.00" name="B"><step type="SMS_TaskSequence_RebootAction" name="Restart"><action>x</action></step></sequence>'
+    Write-TestFile (Join-Path $bootRoot 'Windows\System32\config\SYSTEM') 'fixture'
     $fake = [pscustomobject]@{ RebootRequired = $true; ExitCode = 0; Variables = @{ OSDisk = $bootRoot }; Completed = @('0') }
     $hand = Complete-RdtPhase -Result $fake -Phase 'WinPE' -TaskSequence $boundaryTs -DeployRoot $temp
     Assert-Equal 'FullOS' $hand.NextPhase 'WinPE reboot hands off to the full OS on OSDisk'
@@ -2260,6 +2265,7 @@ exit $Code
     Assert-Equal 'de-DE' ($tfields | Where-Object Name -EQ 'KeyboardLocale').Choices[0].Value 'the German keyboard is the default layout'
     Assert-True (-not ($tfields.Name -contains 'DriverPack')) 'without packs in the share there is no driver pack to choose'
     New-Item -ItemType Directory -Force -Path (Join-Path $temp 'DriverPacks\Lenovo\21HD') | Out-Null
+    Write-TestFile (Join-Path $temp 'DriverPacks\Lenovo\21HD\DriverPack.txt') 'complete'
     $packPanes = @(Get-RdtWizardPanes -Variables $tvars -TaskSequences $tsChoices -Applications $gapps -Profiles $tprofiles)
     Assert-Equal 'Lenovo\21HD' (@($packPanes | ForEach-Object Fields | Where-Object Name -EQ 'DriverPack').Choices.Value -join ',').TrimStart(',') 'a model without a pack can take another pack of the share'
     $pageModel = @(& $mod { param($v, $p) Get-RdtWizardFormModel -Variables $v -Panes $p } $tvars $packPanes)
@@ -2319,6 +2325,7 @@ exit $Code
     Assert-Equal 'Lenovo\21ML' (& $key @{ Make = 'LENOVO'; Model = '21MLS00100'; DriverPack = '..\Windows' }) 'a chosen pack cannot leave the DriverPacks folder'
     $drvShare = Join-Path $temp 'drv-share'
     $packDir = Join-Path $drvShare 'DriverPacks\Lenovo\21CB'
+    Write-TestFile (Join-Path $packDir 'DriverPack.txt') 'complete'
     New-Item -ItemType Directory -Force -Path $packDir, (Join-Path $drvShare 'Out\Nic'), (Join-Path $temp 'drv-os\Windows\System32') | Out-Null
     Write-TestFile (Join-Path $drvShare 'Control\Drivers.xml') '<drivers><driver guid="{N}"><Source>.\Out\Nic</Source></driver><driver guid="{X}" enable="False"><Source>.\Out\Nic</Source></driver></drivers>'
     $vars = @{ DEPLOYROOT = $drvShare; Make = 'LENOVO'; Model = '21CBCTO1WW'; OSVersion = 'WinPE'; DriverInjectionMode = 'ALL'; OSDisk = (Join-Path $temp 'drv-os') }
@@ -2434,11 +2441,11 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     Assert-Equal '3010|2' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: a restart request does not skip the remaining files'
     $upd.OSVersion = 'Win11'
     $run = & $patches $upd 0
-    Assert-Equal '0|0' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: never DISM /Image the running Windows'
+    Assert-Equal '1|0' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: never DISM /Image the running Windows'
     $upd.OSVersion = 'WinPE'
     $upd.OSDisk = Join-Path $temp 'upd-none'
     $run = & $patches $upd 0
-    Assert-Equal '0|0' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: before the OS is applied the step is skipped'
+    Assert-Equal '1|0' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: a missing target fails before servicing'
 
     Write-Host "`n-- Application queue (ZTIApplications) --"
     $catalog = [xml]@'

@@ -35,6 +35,47 @@ try {
     Remove-Item -LiteralPath $deployDir -Recurse -Force
 }
 
+# Full OS phase: RDT\Resume is planted before the steps run, so an unplanned restart continues the deployment,
+# and removed when it finishes or stops. Stubbed schtasks; never touches the host's tasks or C:\RDT.
+$resumeRoot = New-TempDir
+try {
+    $resumeCases = & $deployModule {
+        param($root)
+        $tasks = [Collections.Generic.List[string]]::new()
+        function schtasks.exe {
+            if ($args[0] -eq '/Create') { $tasks.Add("/Create $(([xml](Get-Content -LiteralPath $args[2] -Raw)).Task.Actions.Exec.Arguments)") }
+            else { $tasks.Add($args -join ' ') }
+            $global:LASTEXITCODE = 0
+        }
+        $stateDir = Join-Path $root 'RDT\state'
+        $statePath = Join-Path $stateDir 'handoff.json'
+        $plant = {
+            Write-TestFile (Join-Path $stateDir 'TS.xml') '<sequence version="3.00" name="R"><step type="SMS_TaskSequence_SetVariableAction" name="A"><defaultVarList><variable name="VariableName">A</variable><variable name="VariableValue">1</variable></defaultVarList><action>legacy</action></step><step type="SMS_TaskSequence_SetVariableAction" name="B"><defaultVarList><variable name="VariableName">B</variable><variable name="VariableValue">1</variable></defaultVarList><action>legacy</action></step></sequence>'
+            @{ Phase = 'WinPE'; NextPhase = 'FullOS'; TaskSequence = (Join-Path $stateDir 'TS.xml'); DeployRoot = $root; Completed = @('1'); Variables = @{} } |
+                ConvertTo-Json | Set-Content -LiteralPath $statePath -Encoding utf8
+            $tasks.Clear()
+        }
+        $run = { try { $r = Resume-RdtDeployment -StatePath $statePath -Phase FullOS -LogPath (Join-Path $root 'logs\rdt.log'); "exit $($r.ExitCode) B=$($r.Variables['B'])" } catch { "threw $($_.Exception.Message)" } }
+        $oldDrive = $env:SystemDrive
+        try {
+            $env:SystemDrive = $root
+            & $plant
+            $finished = "$(& $run)|$($tasks -join ';')"
+            & $plant
+            function Invoke-RdtTaskSequence { throw 'stopped' }
+            $stopped = "$(& $run)|$($tasks -join ';')"
+            & $plant
+            function Test-RdtRestartPending { $true }
+            $pending = "$(& $run)|$($tasks -join ';')"
+        } finally { $env:SystemDrive = $oldDrive }
+        $finished, $stopped, $pending
+    } $resumeRoot
+    $created = "/Create -NoLogo -NoProfile -ExecutionPolicy Bypass -File `"$resumeRoot\RDT\Engine\Start-Rdt.ps1`" -Share `"$resumeRoot`" -StatePath `"$resumeRoot\RDT\state\handoff.json`" -Phase FullOS"
+    Assert-Equal "exit 0 B=1|$created;/Delete /TN RDT\Resume /F" $resumeCases[0] 'full OS phase: the resume task runs this engine on this state, the interrupted step runs, the finish removes the task'
+    Assert-Equal "threw stopped|$created;/Delete /TN RDT\Resume /F" $resumeCases[1] 'full OS phase: a stopped deployment removes its resume task'
+    Assert-Equal "threw stopped|$created" $resumeCases[2] 'full OS phase: a stop before a requested restart keeps the task that restart resumes with'
+} finally { Remove-Item -LiteralPath $resumeRoot -Recurse -Force }
+
 # WinPE clock: set from an HTTPS EventService's Date header when it is more than two minutes off, in the target's zone.
 $clock = & (Get-Module Rdt) {
     param($dir)

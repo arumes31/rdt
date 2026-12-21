@@ -100,8 +100,8 @@ exit 42
             $result = Invoke-RdtInstallerProcess -StartInfo $psi
             [pscustomobject]@{
                 ExitCode = $result.ExitCode
-                Stdout = $result.StandardOutput.Length -eq 8MB + 10 -and $result.StandardOutput.EndsWith('STDOUT-END')
-                Stderr = $result.StandardError.Length -eq 8MB + 10 -and $result.StandardError.EndsWith('STDERR-END')
+                Stdout = $result.StandardOutput.Length -le 8192 -and $result.StandardOutput.EndsWith('STDOUT-END')
+                Stderr = $result.StandardError.Length -le 8192 -and $result.StandardError.EndsWith('STDERR-END')
             }
         } $installer
     }

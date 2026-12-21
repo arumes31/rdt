@@ -144,6 +144,38 @@ function Get-RdtApplyImagePlan {
     }
 }
 
+function Copy-RdtPrivateAnswerFile {
+    param([string]$Source, [string]$Destination)
+    $stage = "$Destination.$([guid]::NewGuid()).tmp"
+    try {
+        [IO.File]::Open($stage, 'CreateNew', 'Write', 'None').Dispose()
+        & icacls.exe $stage /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' *> $null
+        if ($LASTEXITCODE) { throw 'Cannot restrict access to the staged answer file.' }
+        [IO.File]::WriteAllBytes($stage, [IO.File]::ReadAllBytes($Source))
+        [IO.File]::Move($stage, $Destination, $true)
+    } finally { [IO.File]::Delete($stage) }
+}
+
+function Set-RdtCaptureMode {
+    # Recognize the guided six-step tail, including sequences saved by older editors.
+    param([xml]$Sequence, $Variables)
+    $steps = $Sequence.SelectNodes('/sequence/step')
+    if ($steps.Count -lt 6 -or $steps[-6].GetAttribute('name') -ne 'Prepare to capture' -or
+        $steps[-1].GetAttribute('name') -ne 'Capture image') { return }
+    $mode = Get-RdtVariable $Variables 'DoCapture' 'YES'
+    if ($mode -notin 'YES', 'PREPARE', 'SYSPREP', 'NO') { throw "Unknown DoCapture choice '$mode'" }
+    if ($mode -eq 'YES') {
+        # Reject an unusable capture destination before partitioning or generalizing Windows.
+        $preview = Get-RdtPreflightStepInputs $Variables $steps[-1] -Replaceable 'Backup*', 'Capture*', 'ComputerName'
+        if (-not $preview) { return }
+        $preview['OSDisk'] = 'C:'
+        $null = Get-RdtCaptureImagePlan -Variables $preview
+        return
+    }
+    foreach ($index in -5..-1) { $steps[$index].SetAttribute('disable', 'true') }
+    if ($mode -eq 'NO') { $steps[-6].SetAttribute('disable', 'true') }
+}
+
 function Get-RdtCaptureImagePlan {
     param($Variables)
 
@@ -159,17 +191,19 @@ function Get-RdtCaptureImagePlan {
     if (-not $file) { $file = Get-RdtVariable $Variables 'CaptureFile' }
     if (-not $file) {
         $computer = Get-RdtVariable $Variables 'COMPUTERNAME' ([Environment]::MachineName)
-        $file = Join-Path ([System.IO.Path]::GetTempPath()) "$computer.wim"
-    } elseif (-not [System.IO.Path]::IsPathRooted($file)) {
+        $file = "$computer.wim"
+    }
+    if (-not [System.IO.Path]::IsPathRooted($file)) {
         $store = Get-RdtVariable $Variables 'BackupShare'
         if (-not $store) { $store = Get-RdtVariable $Variables 'CaptureShare' }
-        if (-not $store) { $store = [System.IO.Path]::GetTempPath() }
+        if (-not $store) { throw 'Capture needs BackupShare or an absolute BackupFile.' }
         # ZTIBackup: BackupShare\BackupDir\BackupFile (the wizard asks for the folder).
         $dir = Get-RdtVariable $Variables 'BackupDir'
         if ($dir) { $store = Join-Path $store $dir }
         $file = Join-Path $store $file
     }
 
+    if (-not [IO.Path]::IsPathFullyQualified($file) -or $file -match '^X:') { throw 'Capture needs a durable destination outside WinPE.' }
     $name = Get-RdtVariable $Variables 'ImageName'
     if (-not $name) {
         $computer = Get-RdtVariable $Variables 'COMPUTERNAME' ([Environment]::MachineName)
@@ -341,7 +375,7 @@ function Invoke-RdtBootPE {
 }
 
 function Invoke-RdtPostApplyCleanup {
-    <# LTIApply.wsf /post: drop the Drivers folder, keep the OS source. Never fails. #>
+    <# LTIApply.wsf /post: keep the OS source. Drivers are injected directly. Never fails. #>
     param([Parameter(Mandatory)][hashtable]$Context)
 
     $vars = $Context.Variables
@@ -349,11 +383,9 @@ function Invoke-RdtPostApplyCleanup {
     $windir = if ($env:windir) { $env:windir } else { "$sysDrive\Windows" }
     $localRoot = Get-RdtVariable $vars 'LocalRootPath' (Join-Path $sysDrive 'MININT')
     $source = Join-Path $localRoot 'source'
-    Write-RdtLog -Message "post-apply cleanup: $sysDrive\Drivers, $source -> $windir\Source" -Path $Context.LogPath
+    Write-RdtLog -Message "post-apply cleanup: $source -> $windir\Source" -Path $Context.LogPath
     if ($Context.Simulate) { return 0 }
     try {
-        $drivers = Join-Path $sysDrive 'Drivers'
-        if (Test-Path -LiteralPath $drivers) { Remove-Item -LiteralPath $drivers -Recurse -Force }
         if (Test-Path -LiteralPath $source) {
             Move-Item -LiteralPath $source -Destination (Join-Path $windir 'Source') -Force
             $setup = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Setup'
@@ -428,6 +460,13 @@ function Invoke-RdtSysprep {
         return 0
     }
 
+    if ($vars['RdtAnswerHash'] -and (Get-FileHash -LiteralPath $plan.AnswerFile -ErrorAction Stop).Hash -ne $vars['RdtAnswerHash']) {
+        throw 'Sysprep answer file changed since image apply'
+    }
+    if ($plan.AnswerFile -notmatch '\.xml$' -or -not (Test-Path -LiteralPath $plan.AnswerFile -PathType Leaf)) {
+        throw "Sysprep answer file is missing: $($plan.AnswerFile)"
+    }
+    Copy-Item -LiteralPath $plan.AnswerFile -Destination $plan.Unattend -Force -ErrorAction Stop
     $winlogon = 'HKLM:\Software\Microsoft\Windows NT\CurrentVersion\Winlogon'
     Set-ItemProperty $winlogon -Name AutoAdminLogon -Value '0' -ErrorAction SilentlyContinue
     Set-ItemProperty $winlogon -Name DefaultUserName -Value '' -ErrorAction SilentlyContinue
@@ -444,9 +483,6 @@ function Invoke-RdtSysprep {
                 }
             }
         }
-    }
-    if ($plan.AnswerFile -match '\.xml' -and (Test-Path -LiteralPath $plan.AnswerFile)) {
-        Copy-Item -LiteralPath $plan.AnswerFile -Destination $plan.Unattend -Force
     }
     Remove-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -Name LiteTouch -ErrorAction SilentlyContinue
     if ($plan.Action -eq 'Prepare') { return 0 }

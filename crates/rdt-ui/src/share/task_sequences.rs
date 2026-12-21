@@ -7,7 +7,7 @@ impl Share {
     /// to `Control\<id>\Unattend.xml`, when creating a task
     /// sequence; ZTIConfigure fills it in at deploy time. Skipped when the
     /// share has no template or the task sequence already has an answer file.
-    fn answer_template(&self, dest: &Path, os_guid: &str) -> Result<Option<String>> {
+    fn answer_template(&self, os_guid: &str) -> Result<Option<String>> {
         let platform = self
             .operating_systems()?
             .into_iter()
@@ -16,10 +16,53 @@ impl Share {
             .filter(|p| p == "x86")
             .unwrap_or_else(|| "x64".to_string());
         let template = self.root.join("Templates").join(format!("Unattend_{platform}.xml"));
-        if template.try_exists()? && !dest.try_exists()? {
+        if template.try_exists()? {
             return Ok(Some(modern_oobe(&read_text(&template)?)));
         }
         Ok(None)
+    }
+
+    pub(super) fn ensure_unreferenced(&self, guid: &str, application: bool) -> Result<()> {
+        let key = guid_key(guid);
+        let mut users = Vec::new();
+        for entry in self.load_doc(TS_INDEX, "taskSequences")?.children_named("ts") {
+            let id = entry.child_text("ID");
+            let xml = match read_text(&self.ts_body_path(&id)?) {
+                Ok(xml) => xml,
+                Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            let doc = roxmltree::Document::parse_with_options(
+                &xml,
+                roxmltree::ParsingOptions {
+                    allow_dtd: true,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| Error::Xml(format!("{id}: {e}")))?;
+            if doc.descendants().filter(|n| n.is_element()).any(|n| {
+                n.text()
+                    .is_some_and(|s| s.split([',', ';']).any(|s| guid_key(s.trim()) == key))
+            }) {
+                users.push(format!("task sequence {id}"));
+            }
+        }
+        if application {
+            for machine in self.machines()? {
+                if machine.applications.iter().any(|id| guid_key(id) == key)
+                    || machine
+                        .variables
+                        .iter()
+                        .any(|v| v.value.split([',', ';']).any(|id| guid_key(id.trim()) == key))
+                {
+                    users.push(format!("machine {}", machine.guid));
+                }
+            }
+        }
+        if !users.is_empty() {
+            return Err(Error::Conflict(format!("{guid} is used by {}", users.join(", "))));
+        }
+        Ok(())
     }
 
     fn ts_body_path(&self, id: &str) -> Result<PathBuf> {
@@ -96,14 +139,24 @@ impl Share {
         let Ok(path) = self.ts_body_path(&id) else {
             return (dto, Ok(String::new()), None);
         };
-        if !path.is_file() {
-            return (dto, Ok(String::new()), None);
-        }
-        dto.exists = true;
+
         let xml = match read_text(&path) {
             Ok(xml) => xml,
+            Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => return (dto, Ok(String::new()), None),
             Err(e) => return (dto, Err(e), None),
         };
+        dto.exists = true;
+        if roxmltree::Document::parse_with_options(
+            &xml,
+            roxmltree::ParsingOptions {
+                allow_dtd: true,
+                ..Default::default()
+            },
+        )
+        .is_err()
+        {
+            return (dto, Ok(xml), None);
+        }
         let Ok(ts) = rdt_core::ts::parse(&xml) else {
             return (dto, Ok(xml), None);
         };
@@ -133,6 +186,26 @@ impl Share {
             .children_named("ts")
             .map(|entry| self.ts_summary(entry, &apps, &os))
             .collect())
+    }
+
+    pub(crate) fn checked_sequences(
+        &self,
+        systems: &[OperatingSystemDto],
+        applications: &[ApplicationDto],
+    ) -> Result<Vec<TaskSequenceDto>> {
+        let doc = self.load_doc(TS_INDEX, "taskSequences")?;
+        let apps = applications
+            .iter()
+            .map(|a| (guid_key(&a.guid), a.name.clone()))
+            .collect();
+        let os = systems.iter().map(|o| (guid_key(&o.guid), o.name.clone())).collect();
+        doc.children_named("ts")
+            .map(|entry| {
+                let (dto, body, _) = self.ts_read(entry, &apps, &os);
+                body.map_err(|e| Error::Xml(format!("{} unreadable: {e}", dto.path)))?;
+                Ok(dto)
+            })
+            .collect()
     }
 
     pub fn task_sequence(&self, id: &str) -> Result<TaskSequenceDetail> {
@@ -168,7 +241,11 @@ impl Share {
         request.id = id.clone();
         let xml = rdt_core::ts::write(&ts::build(&request, &apps));
         let answer = body.with_file_name("Unattend.xml");
-        let template = self.answer_template(&answer, &request.os_guid)?;
+        let template = if answer.try_exists()? {
+            None
+        } else {
+            self.answer_template(&request.os_guid)?
+        };
         doc.children.push(Node::Element(new_ts_entry(&id, &request)));
         let index = self.control_path(TS_INDEX);
         let catalog = doc.write();
@@ -208,10 +285,30 @@ impl Share {
             .ok_or_else(|| Error::NotFound(format!("task sequence {id} not found")))?;
         entry.set_child_text("Name", &normalized.name);
         entry.set_child_text("Comments", normalized.description.trim());
-        self.write_control(&[
-            (&body, Some(xml.as_bytes())),
-            (&self.control_path(TS_INDEX), Some(doc.write().as_bytes())),
-        ])?;
+        let answer = body.with_file_name("Unattend.xml");
+        let index = self.control_path(TS_INDEX);
+        let catalog = doc.write();
+        let mut changes = vec![(body.as_path(), Some(xml.as_bytes()))];
+        let fresh;
+        if guid_key(&existing.summary.os_guid) != guid_key(&normalized.os_guid) {
+            let systems = self.operating_systems()?;
+            let platform = |id: &str| {
+                systems
+                    .iter()
+                    .find(|o| guid_key(&o.guid) == guid_key(id))
+                    .map(|o| o.platform.to_ascii_lowercase())
+            };
+            if platform(&existing.summary.os_guid) != platform(&normalized.os_guid) {
+                let old = self.answer_template(&existing.summary.os_guid)?;
+                fresh = self.answer_template(&normalized.os_guid)?;
+                if old.is_none() || fresh.is_none() || !answer.try_exists()? || Some(read_text(&answer)?) != old {
+                    return Err(Error::Conflict("Platform change requires an unchanged stock Unattend.xml and both templates. Create a separate sequence for a custom answer file.".into()));
+                }
+                changes.push((answer.as_path(), fresh.as_deref().map(str::as_bytes)));
+            }
+        }
+        changes.push((&index, Some(catalog.as_bytes())));
+        self.write_control(&changes)?;
         self.task_sequence(&normalized.id)
     }
 

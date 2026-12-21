@@ -10,6 +10,7 @@ impl Share {
                 .resolve(&format!("{APPLICATIONS}/{short_name}"))
                 .map(|p| p.is_dir())
                 .unwrap_or(false);
+        let platforms: Vec<_> = element.children_named("SupportedPlatform").map(Element::text).collect();
         ApplicationDto {
             guid: element.attr("guid").unwrap_or_default().to_string(),
             name: element.child_text("Name"),
@@ -24,7 +25,11 @@ impl Share {
             uninstall_key: element.child_text("UninstallKey"),
             comments: element.child_text("Comments"),
             reboot: parse_bool(&element.child_text("Reboot")),
-            platforms: element.children_named("SupportedPlatform").map(Element::text).collect(),
+            platforms: if platforms.is_empty() {
+                crate::model::default_platforms()
+            } else {
+                platforms
+            },
             dependencies: element.children_named("Dependency").map(Element::text).collect(),
             folder_exists,
         }
@@ -39,10 +44,40 @@ impl Share {
     }
 
     pub fn add_application(&self, input: &ApplicationInput) -> Result<ApplicationDto> {
-        let name = require_text(&input.name, "application name")?;
         let mut doc = self.load_doc("Applications.xml", "applications")?;
+        let dto = self.append_application(&mut doc, input)?;
+        self.save_doc("Applications.xml", &doc)?;
+        Ok(dto)
+    }
+
+    pub(crate) fn import_applications(
+        &self,
+        inputs: &[ApplicationInput],
+    ) -> Result<(Vec<ApplicationDto>, Vec<String>)> {
+        let mut doc = self.load_doc("Applications.xml", "applications")?;
+        let mut known: std::collections::HashSet<_> = doc
+            .children_named("application")
+            .map(|a| a.child_text("Comments").to_ascii_lowercase())
+            .collect();
+        let mut added = Vec::new();
+        let mut skipped = Vec::new();
+        for input in inputs {
+            if known.insert(input.comments.to_ascii_lowercase()) {
+                added.push(self.append_application(&mut doc, input)?);
+            } else {
+                skipped.push(input.comments.trim_start_matches(crate::WINGET_MARKER).to_string());
+            }
+        }
+        if !added.is_empty() {
+            self.save_doc("Applications.xml", &doc)?;
+        }
+        Ok((added, skipped))
+    }
+
+    fn append_application(&self, doc: &mut Element, input: &ApplicationInput) -> Result<ApplicationDto> {
+        let name = require_text(&input.name, "application name")?;
         let short = if input.short_name.trim().is_empty() {
-            unique_short_name(&doc, &name)
+            unique_short_name(doc, &name)
         } else {
             let short = validate_component(&input.short_name)?;
             if doc
@@ -56,12 +91,7 @@ impl Share {
             short
         };
 
-        let dependencies = checked_dependencies(&doc, input.dependencies.as_deref().unwrap_or_default(), "")?;
-        // A profile has no payload of its own, so it gets no folder.
-        if dependencies.is_empty() || !input.command_line.trim().is_empty() {
-            fs::create_dir_all(self.root.join(APPLICATIONS).join(&short))?;
-        }
-
+        let dependencies = checked_dependencies(doc, input.dependencies.as_deref().unwrap_or_default(), "")?;
         let guid = new_guid();
         let mut element = Element::new("application");
         element.set_attr("guid", &guid);
@@ -87,14 +117,16 @@ impl Share {
         );
         push_child(&mut element, "CommandLine", input.command_line.trim());
         push_child(&mut element, "WorkingDirectory", input.working_directory.trim());
-        push_platforms(&mut element, &input.platforms);
+        push_platforms(&mut element, &input.platforms)?;
         push_child(&mut element, "UninstallKey", input.uninstall_key.trim());
         push_child(&mut element, "Reboot", bool_text(input.reboot));
         element.set_child_list("Dependency", &dependencies);
 
+        if dependencies.is_empty() || !input.command_line.trim().is_empty() {
+            fs::create_dir_all(self.root.join(APPLICATIONS).join(&short))?;
+        }
         let dto = self.application_dto(&element);
         doc.children.push(Node::Element(element));
-        self.save_doc("Applications.xml", &doc)?;
         Ok(dto)
     }
 
@@ -146,9 +178,13 @@ impl Share {
         element.set_child_text("WorkingDirectory", input.working_directory.trim());
         element.set_child_text("UninstallKey", input.uninstall_key.trim());
         element.set_child_text("Reboot", bool_text(input.reboot));
-        set_platforms(element, &input.platforms);
+        push_platforms(element, &input.platforms)?;
         if let Some(dependencies) = &dependencies {
             element.set_child_list("Dependency", dependencies);
+        }
+        let has_dependencies = element.children_named("Dependency").next().is_some();
+        if !has_dependencies || !input.command_line.trim().is_empty() {
+            fs::create_dir_all(self.root.join(APPLICATIONS).join(&short))?;
         }
 
         let dto = self.application_dto(element);
@@ -157,6 +193,7 @@ impl Share {
     }
 
     pub fn delete_application(&self, guid: &str) -> Result<()> {
+        self.ensure_unreferenced(guid, true)?;
         let mut doc = self.load_doc("Applications.xml", "applications")?;
         let before = doc.children.len();
         doc.children.retain(|node| {
@@ -197,6 +234,23 @@ fn checked_dependencies(doc: &Element, wanted: &[String], own_guid: &str) -> Res
             out.push(guid.to_string());
         }
     }
+    let mut pending = out.clone();
+    let mut seen = std::collections::HashSet::new();
+    while let Some(id) = pending.pop() {
+        let key = guid_key(&id);
+        if key == guid_key(own_guid) {
+            return Err(Error::Invalid(format!("cyclic dependency through {id}")));
+        }
+        if !seen.insert(key.clone()) {
+            continue;
+        }
+        if let Some(app) = doc
+            .children_named("application")
+            .find(|e| guid_key(e.attr("guid").unwrap_or_default()) == key)
+        {
+            pending.extend(app.children_named("Dependency").map(Element::text));
+        }
+    }
     Ok(out)
 }
 
@@ -212,17 +266,20 @@ fn unique_short_name(doc: &Element, name: &str) -> String {
             }
         })
         .collect();
-    let mut base = base.trim_matches([' ', '.']).to_string();
-    if base.is_empty() {
-        base = "Application".to_string();
-    }
+    let trimmed = base[..base.floor_char_boundary(80.min(base.len()))].trim_matches([' ', '.']);
+    let base = validate_component(trimmed).unwrap_or_else(|_| "Application".to_string());
     let mut candidate = base.clone();
     let mut suffix = 2;
     while doc
         .children_named("application")
         .any(|a| a.child_text("ShortName").eq_ignore_ascii_case(&candidate))
     {
-        candidate = format!("{base}-{suffix}");
+        let tail = format!("-{suffix}");
+        let end = base.floor_char_boundary((80 - tail.len()).min(base.len()));
+        candidate = format!("{}{tail}", &base[..end]);
+        if validate_component(&candidate).is_err() {
+            candidate = format!("Application{tail}");
+        }
         suffix += 1;
     }
     candidate

@@ -278,7 +278,11 @@ function Show-RdtWizardForm {
     # Deploy asks first when it erases a disk: a second click, on the red button, confirms. Any other step takes the question back.
     $disarm = { $notice.Hide(); $state.Armed = $null; $next.Width = 130; & $setButton -Button $next -Kind Primary
         $next.Text = if ($state.Page -eq $pages.Count - 1) { 'Deploy' } else { 'Next' } }.GetNewClosure()
+    $captureIds = @($model | ForEach-Object Fields | Where-Object Name -EQ 'TaskSequenceID' | ForEach-Object Choices | Where-Object { $_.PSObject.Properties['Capture']?.Value } | ForEach-Object Value)
     $go = { param([int]$to)
+        if ('DoCapture' -in $pages[$to].Fields.Name -and $read['TaskSequenceID']) {
+            $contents[$to].Enabled = (& $read['TaskSequenceID']) -in $captureIds
+        }
         $contents[$state.Page].Visible = $false
         $state.Page = $to; $state.Visited = [Math]::Max($state.Visited, $to)
         if ($shown[$to]) { & $shown[$to] }
@@ -292,6 +296,9 @@ function Show-RdtWizardForm {
     $back.Add_Click({ if ($state.Armed) { & $disarm } elseif ($state.Page -gt 0) { & $go ($state.Page - 1) } }.GetNewClosure())
     $deploy = {
         $answers = @{}; foreach ($k in $read.Keys) { $answers[$k] = & $read[$k] }
+        if ($answers['TaskSequenceID'] -and $answers['TaskSequenceID'] -notin $captureIds) {
+            foreach ($key in 'DoCapture','BackupShare','BackupDir','BackupFile') { $answers.Remove($key) }
+        }
         if ($answers['OSDTargetDiskIndex']) {
             $disk = ($model | ForEach-Object Fields | Where-Object Name -EQ 'OSDTargetDiskIndex').Choices |
                 Where-Object Value -EQ $answers['OSDTargetDiskIndex'] | Select-Object -First 1

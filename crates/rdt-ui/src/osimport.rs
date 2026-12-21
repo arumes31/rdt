@@ -64,19 +64,26 @@ impl Imports {
 }
 
 impl Import {
+    pub fn reopen(self, dest: &Path) -> Result<(PathBuf, Vec<WimImage>), String> {
+        self.reserve(dest)?;
+        if dest.join(IMPORTING).try_exists().map_err(|e| e.to_string())? {
+            return Err("this folder contains an unfinished legacy import".into());
+        }
+        let file = image_in(dest)?;
+        let images = wim_images(&file)?;
+        self.commit(|| Ok(()))?;
+        Ok((file, images))
+    }
+
     pub fn extract(self, iso: &Path, dest: &Path) -> Result<(PathBuf, Vec<WimImage>), String> {
         self.reserve(dest)?;
         let parent = dest.parent().ok_or("missing parent")?;
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        if dest.exists() {
-            let busy = |e: String| format!("the folder '{}' already exists: {e}", dest.display());
-            if dest.join(IMPORTING).try_exists().map_err(|e| e.to_string())? {
-                return Err(busy("an import into it is still running".to_string()));
-            }
-            let file = image_in(dest).map_err(busy)?;
-            let images = wim_images(&file).map_err(busy)?;
-            self.commit(|| Ok(()))?;
-            return Ok((file, images));
+        if dest.try_exists().map_err(|e| e.to_string())? {
+            return Err(format!(
+                "the folder '{}' already exists. Choose a new folder or reopen the existing image.",
+                dest.display()
+            ));
         }
         let stage = tempfile::Builder::new()
             .prefix(rdt_share::media::IMPORT_PREFIX)
@@ -206,10 +213,7 @@ fn image_in(dir: &Path) -> Result<PathBuf, String> {
 }
 
 /// Copy `sources\install.wim|esd` out of `iso` into the folder `dest` and
-/// list its editions. A folder that already holds an image is read instead of
-/// copied again, so an import whose answer never arrived (closed dialog,
-/// proxy timeout) can be repeated. Only a folder this call made is removed
-/// when it fails.
+/// list its editions. Existing folders are never reused implicitly.
 pub fn import(iso: &Path, dest: &Path) -> Result<(PathBuf, Vec<WimImage>), String> {
     Imports::default().start(Uuid::new_v4()).unwrap().extract(iso, dest)
 }
@@ -408,7 +412,15 @@ mod tests {
             ),
         )
         .unwrap();
-        let images = wim_images(&path).unwrap();
+        assert!(import(&dir.path().join("different.iso"), dir.path())
+            .unwrap_err()
+            .contains("already exists"));
+        let (actual, images) = Imports::default()
+            .start(Uuid::new_v4())
+            .unwrap()
+            .reopen(dir.path())
+            .unwrap();
+        assert_eq!(actual, path);
         assert_eq!(images.len(), 2);
         assert_eq!(
             (
@@ -463,9 +475,8 @@ mod tests {
         fs::create_dir(&busy).unwrap();
         fs::write(busy.join("install.wim"), b"half").unwrap();
         fs::write(busy.join(IMPORTING), b"").unwrap();
-        assert!(import(&dir.path().join("a.iso"), &busy)
-            .unwrap_err()
-            .contains("still running"));
+        let job = Imports::default().start(Uuid::new_v4()).unwrap();
+        assert!(job.reopen(&busy).unwrap_err().contains("unfinished"));
         assert!(busy.join("install.wim").exists());
     }
 }

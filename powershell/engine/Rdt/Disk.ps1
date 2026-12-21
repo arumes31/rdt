@@ -5,12 +5,13 @@ function ConvertTo-RdtPartitionSizeMB {
         legacy SizeUnits semantics: MB, GB/TB (decimal), %/PERCENT of remaining
         space. Returns $null when the partition should consume the remainder.
     #>
-    param([string]$Size, [string]$Units, [double]$RemainingMB)
+    param([string]$Size, [string]$Units, [double]$RemainingMB, [switch]$SyntaxOnly)
 
     $value = 0.0
     if (-not (ConvertTo-RdtInvariantDouble -Text $Size -Value ([ref]$value))) {
         throw "partition size is not numeric: '$Size'"
     }
+    if (-not $SyntaxOnly -and $RemainingMB -lt 1) { throw "Partition does not fit the disk." }
     if ($Units -in @('%', 'PERCENT') -and $value -gt 100) { throw "partition size cannot exceed 100 percent (got '$Size')" }
     if ($value -le 0) { throw "partition size must be positive (got '$Size')" }
 
@@ -18,16 +19,15 @@ function ConvertTo-RdtPartitionSizeMB {
         'TB' { $value * 1000 * 1000 }
         'GB' { $value * 1000 }
         'MB' { $value }
-        '%' { if ($value -ge 100) { return $null }; [math]::Floor($RemainingMB * $value / 100) }
-        'PERCENT' { if ($value -ge 100) { return $null }; [math]::Floor($RemainingMB * $value / 100) }
+        '%' { if ($value -ge 100 -or $SyntaxOnly) { return $null }; [math]::Floor($RemainingMB * $value / 100) }
+        'PERCENT' { if ($value -ge 100 -or $SyntaxOnly) { return $null }; [math]::Floor($RemainingMB * $value / 100) }
         default { throw "unknown partition size units: '$Units'" }
     }
 
-    if ($mb -le 0 -or $mb -gt $RemainingMB -or ($RemainingMB - $mb) -lt 2) {
-        return $null
-    }
     $floored = [int64][math]::Floor($mb)
     if ($floored -lt 1) { throw "partition size rounds down to 0 MB (got '$Size' $Units)" }
+    if ($SyntaxOnly) { return $null }
+    if ($mb -gt $RemainingMB -or ($mb -lt $RemainingMB -and $RemainingMB - $mb -lt 2)) { throw "Partition size $Size $Units does not fit the disk." }
     return $floored
 }
 
@@ -69,14 +69,18 @@ function ConvertTo-RdtUefiPartitionLayout {
         $volumeVariable = Get-RdtVariable $Variables "${prefix}VolumeLetterVariable"
         $size = Get-RdtVariable $Variables "${prefix}Size" '100'
         $units = Get-RdtVariable $Variables "${prefix}SizeUnits" '%'
-        # Reject malformed sizes even when the corresponding partition is replaced.
-        $sizeMB = ConvertTo-RdtPartitionSizeMB -Size $size -Units $units -RemainingMB $remaining
+        # Reject malformed sizes even when the corresponding partition is replaced, without capacity-checking discarded entries.
         if ($type -in @('Extended', 'EFI', 'MSR')) {
+            $null = ConvertTo-RdtPartitionSizeMB -Size $size -Units $units -RemainingMB $remaining -SyntaxOnly
             if ($volumeVariable) { throw "Cannot convert partition $i ($type) with an exported drive variable to GPT." }
             continue
         }
         if ($i -ne $os[0] -and -not $volumeVariable -and (Get-RdtVariable $Variables "${prefix}Bootable") -eq 'TRUE' -and
-            (Get-RdtVariable $Variables "${prefix}VolumeName") -in @('System Reserved', 'System')) { continue }
+            (Get-RdtVariable $Variables "${prefix}VolumeName") -in @('System Reserved', 'System')) {
+            $null = ConvertTo-RdtPartitionSizeMB -Size $size -Units $units -RemainingMB $remaining -SyntaxOnly
+            continue
+        }
+        $sizeMB = ConvertTo-RdtPartitionSizeMB -Size $size -Units $units -RemainingMB $remaining
         if ($type -notin @('Primary', 'Logical', 'Recovery', 'Hidden')) { throw "Cannot convert partition $i ($type) to GPT." }
         if ($remaining -le 0 -or ($null -eq $sizeMB -and ($units -notin @('%', 'PERCENT') -or [double]::Parse($size, [cultureinfo]::InvariantCulture) -ne 100))) {
             throw "Partition $i does not fit the corrected GPT layout."
@@ -183,22 +187,31 @@ function Get-RdtPartitionPlan {
     [void]$lines.Add($(if ($corrected) { 'CONVERT GPT' } else { "CONVERT $style NOERR" }))
 
     $assigned = New-RdtOrderedMap
-    $remaining = $DiskSizeMB - $(if ($corrected) { 2 } else { 0 })
+    $remaining = $DiskSizeMB - 2 # alignment and partition table
     $bootLetter = ''
     $windowsLetter = ''
+    $logicalFree = $null
 
     for ($i = 0; $i -lt $count; $i++) {
         $prefix = "OSDPartitions$i"
         $type = Get-RdtVariable $Variables "${prefix}Type" 'Primary'
         $size = Get-RdtVariable $Variables "${prefix}Size" '100'
         $units = Get-RdtVariable $Variables "${prefix}SizeUnits" '%'
-        $sizeMB = ConvertTo-RdtPartitionSizeMB -Size $size -Units $units -RemainingMB $remaining
-        # A size that does not fit becomes a remainder partition, which leaves no space for the partitions after it.
-        if ($null -eq $sizeMB -and $i -lt $count - 1 -and
-            ($units -notin @('%', 'PERCENT') -or [double]::Parse($size, [cultureinfo]::InvariantCulture) -ne 100)) {
-            throw "Partition $i does not fit the disk."
+        # Logical drives consume their container, not the free space outside it.
+        if ($type -ieq 'Logical') {
+            if ($null -eq $logicalFree) { throw "Logical partition $i requires an extended partition." }
+            $logicalFree -= 1 # extended boot record
+            $sizeMB = ConvertTo-RdtPartitionSizeMB -Size $size -Units $units -RemainingMB $logicalFree
+            $logicalFree -= ($sizeMB ?? $logicalFree)
+        } else {
+            if ($remaining -lt 1) { throw "Partition $i does not fit the disk: an earlier partition takes the rest of it." }
+            $sizeMB = ConvertTo-RdtPartitionSizeMB -Size $size -Units $units -RemainingMB $remaining
+            if ($type -ieq 'Extended') {
+                if ($null -ne $logicalFree -or $style -ne 'MBR') { throw 'Only one extended partition is allowed on an MBR disk.' }
+                $logicalFree = $sizeMB ?? $remaining
+            }
+            $remaining -= ($sizeMB ?? $remaining)
         }
-        if ($null -ne $sizeMB) { $remaining -= $sizeMB }
 
         $translated = switch ($type.ToUpperInvariant()) {
             'RECOVERY' { 'PRIMARY' }
@@ -342,7 +355,9 @@ function Invoke-RdtPartitionDisk {
         }
         # A data disk 0 cannot be told from the step default OSDDiskIndex=0, which selects the OS disk: never erase a disk twice.
         $partitioned = @((Get-RdtVariable $variables 'RdtPartitionedDisks') -split ' ' | Where-Object { $_ })
-        if (-not $Context.Simulate -and [string]$target.Index -in $partitioned) {
+        $identity = if (-not $Context.Simulate) { [string]$target.PSObject.Properties['Identity']?.Value }
+        $identities = @((Get-RdtVariable $variables 'RdtPartitionedIdentities') -split "`n" | Where-Object { $_ })
+        if (-not $Context.Simulate -and ([string]$target.Index -in $partitioned -or ($identity -and $identity -in $identities))) {
             throw "Disk $($target.Index) was already partitioned by an earlier step. A data disk must have a non-zero OSDDiskIndex."
         }
     } catch {
@@ -384,6 +399,7 @@ function Invoke-RdtPartitionDisk {
     }
 
     # OSDTargetDiskIndex stays the technician's or rules' OS disk choice; only the step that creates Windows records its disk.
+    if ($identity) { $variables['RdtPartitionedIdentities'] = @($identities + $identity) -join "`n" }
     if (-not $Context.Simulate) { $variables['RdtPartitionedDisks'] = @($partitioned + [string]$target.Index) -join ' ' }
     if (-not $Context.Simulate -and $plan.AssignedVariables.Contains('OSDisk')) {
         $variables['RdtOSDiskIndex'] = [string]$target.Index

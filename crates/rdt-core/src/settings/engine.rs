@@ -13,11 +13,9 @@
 //!   2. a known *list* property (or env list var) → each item is a section,
 //!   3. else a non-empty env var of that name → its value is the section,
 //!   4. else the rule itself is the section name.
-//! * Ordinary keys are scalars. List properties read
-//!   `Key1..Key100` (zero-padded `Key001..Key100` fallback) and accumulate;
-//!   scalars are set first-wins unless the property is `overwrite`.
+//! * Each numbered slot and scalar uses the first nonempty value by priority.
 //! * Values pass through `%VAR%` substitution (case-insensitive, nested,
-//!   recursion-guarded); unknown vars expand to empty.
+//!   recursion-guarded); unknown references stay literal.
 
 use std::collections::BTreeMap;
 
@@ -94,16 +92,6 @@ pub enum TraceEvent {
         section: String,
         key: String,
     },
-    ListAdded {
-        section: String,
-        key: String,
-        value: String,
-    },
-    ListDuplicateSkipped {
-        section: String,
-        key: String,
-        value: String,
-    },
     SubstitutionCycle {
         token: String,
     },
@@ -127,10 +115,6 @@ impl std::fmt::Display for TraceEvent {
             TraceEvent::KeySet { section, key, value } => write!(f, "SET: [{section}] {key} = {value}"),
             TraceEvent::KeyOverwritten { section, key, value } => write!(f, "OVERWRITE: [{section}] {key} = {value}"),
             TraceEvent::KeySkippedAlreadySet { section, key } => write!(f, "KEEP: [{section}] {key} already set"),
-            TraceEvent::ListAdded { section, key, value } => write!(f, "LIST+: [{section}] {key} += {value}"),
-            TraceEvent::ListDuplicateSkipped { section, key, value } => {
-                write!(f, "LIST=: [{section}] {key} already contains {value}")
-            }
             TraceEvent::SubstitutionCycle { token } => write!(f, "WARN: variable substitution cycle at %{token}%"),
         }
     }
@@ -199,7 +183,7 @@ impl Engine {
             };
         };
 
-        for rule in p.split(',') {
+        for rule in p.split([',', ';']) {
             let rule = rule.trim().to_uppercase();
             if rule.is_empty() {
                 continue;
@@ -210,13 +194,8 @@ impl Engine {
             }
 
             // List-property indirection.
-            let is_list_prop = self
-                .properties
-                .get(&rule.to_lowercase())
-                .map(|d| d.list)
-                .unwrap_or(false);
             let env_list = self.env.list_items(&rule);
-            if is_list_prop || !env_list.is_empty() {
+            if !env_list.is_empty() {
                 for item in env_list {
                     self.process_section(&ini, &item, &mut Vec::new(), &mut trace);
                 }
@@ -233,7 +212,8 @@ impl Engine {
             }
 
             // Literal section name.
-            self.process_section(&ini, &rule, &mut Vec::new(), &mut trace);
+            let section = self.substitute(&rule, &mut trace);
+            self.process_section(&ini, &section, &mut Vec::new(), &mut trace);
         }
 
         Resolution {
@@ -341,37 +321,18 @@ impl Engine {
                 // Skip structural keys handled above.
                 if matches!(
                     key.to_uppercase().as_str(),
-                    "SQLSERVER" | "WEBSERVICE" | "SUBSECTION" | "SQLDEFAULT"
+                    "PRIORITY"
+                        | "PROPERTIES"
+                        | "INCLUDE"
+                        | "USEREXIT"
+                        | "USEREXITSECTION"
+                        | "SQLSERVER"
+                        | "WEBSERVICE"
+                        | "SUBSECTION"
+                        | "SQLDEFAULT"
                 ) {
                     continue;
                 }
-                // List property? e.g. OSDApplications12 -> base OSDApplications
-                if let Some((base, _idx)) = split_list_key(&key) {
-                    let base_upper = base.to_uppercase();
-                    let is_list = self
-                        .properties
-                        .get(&base.to_lowercase())
-                        .map(|d| d.list)
-                        .unwrap_or(false);
-                    if is_list {
-                        let value = self.substitute(&value, trace);
-                        if self.env.add_list_item(&base_upper, &value) {
-                            trace.push(TraceEvent::ListAdded {
-                                section: name.to_string(),
-                                key: base_upper,
-                                value,
-                            });
-                        } else {
-                            trace.push(TraceEvent::ListDuplicateSkipped {
-                                section: name.to_string(),
-                                key: base_upper,
-                                value,
-                            });
-                        }
-                        continue;
-                    }
-                }
-
                 let key_upper = key.to_uppercase();
                 let overwrite = self
                     .properties
@@ -384,6 +345,9 @@ impl Engine {
                 }
                 if current.is_empty() || overwrite {
                     let value = self.substitute(&value, trace);
+                    if value.trim().is_empty() {
+                        continue;
+                    }
                     self.env.set(&key_upper, &value);
                     if current.is_empty() {
                         trace.push(TraceEvent::KeySet {
@@ -408,7 +372,7 @@ impl Engine {
         }
     }
 
-    fn substitute(&self, value: &str, trace: &mut Vec<TraceEvent>) -> String {
+    pub fn substitute(&self, value: &str, trace: &mut Vec<TraceEvent>) -> String {
         self.expand(value, &mut Vec::new(), 0, trace)
     }
 
@@ -431,9 +395,13 @@ impl Engine {
                         i += rel + 2;
                         continue;
                     }
-                    let replacement = self.env.get(&name).unwrap_or("").to_string();
+                    let Some(replacement) = self.env.get(&name) else {
+                        out.push_str(&value[i..i + rel + 2]);
+                        i += rel + 2;
+                        continue;
+                    };
                     seen.push(name);
-                    let expanded = self.expand(&replacement, seen, depth + 1, trace);
+                    let expanded = self.expand(replacement, seen, depth + 1, trace);
                     seen.pop();
                     out.push_str(&expanded);
                     i += rel + 2;
@@ -448,20 +416,6 @@ impl Engine {
     }
 }
 
-/// Split a list key like `OSDApplications12` into (`OSDApplications`, 12).
-fn split_list_key(key: &str) -> Option<(&str, u32)> {
-    let bytes = key.as_bytes();
-    let mut split = bytes.len();
-    while split > 0 && bytes[split - 1].is_ascii_digit() {
-        split -= 1;
-    }
-    if split == bytes.len() || split == 0 {
-        return None;
-    }
-    let idx: u32 = key[split..].parse().ok()?;
-    Some((&key[..split], idx))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -469,14 +423,6 @@ mod tests {
 
     fn eng(text: &str) -> Engine {
         Engine::new(Ini::parse(text), builtin_properties())
-    }
-
-    #[test]
-    fn split_list_key_basics() {
-        assert_eq!(split_list_key("OSDApplications12"), Some(("OSDApplications", 12)));
-        assert_eq!(split_list_key("Apps1"), Some(("Apps", 1)));
-        assert_eq!(split_list_key("OSDComputerName"), None);
-        assert_eq!(split_list_key("123"), None);
     }
 
     #[test]
@@ -489,9 +435,9 @@ mod tests {
     }
 
     #[test]
-    fn unknown_variable_expands_to_empty() {
+    fn unknown_variable_is_preserved() {
         let e = eng("[Default]\nX=1\n");
-        assert_eq!(e.substitute("a%Nope%b", &mut vec![]), "ab");
+        assert_eq!(e.substitute("a%Nope%b", &mut vec![]), "a%Nope%b");
     }
 
     #[test]

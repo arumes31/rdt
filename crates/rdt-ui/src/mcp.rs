@@ -69,21 +69,48 @@ pub fn serve_stdio(share: &FsPath) -> Result<(), String> {
         .enable_all()
         .build()
         .map_err(|e| format!("cannot start async runtime: {e}"))?;
-    let stdout = std::io::stdout();
+    let mut imports = tokio::task::JoinSet::new();
     for line in std::io::stdin().lock().lines() {
         let line = line.map_err(|e| e.to_string())?;
         if line.trim().is_empty() {
             continue;
         }
         let reply = match serde_json::from_str::<Value>(&line) {
+            Ok(msg)
+                if msg["params"]["name"] == "rdt_api"
+                    && msg["params"]["arguments"]["method"]
+                        .as_str()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("POST"))
+                    && msg["params"]["arguments"]["path"]
+                        .as_str()
+                        .is_some_and(|s| s.split('?').next() == Some("/api/os-import")) =>
+            {
+                let app = app.clone();
+                while let Some(done) = imports.try_join_next() {
+                    done.map_err(|e| e.to_string())??;
+                }
+                imports.spawn_on(
+                    async move { write_reply(handle_with_policy(&app, msg, Some(read_only)).await) },
+                    runtime.handle(),
+                );
+                continue;
+            }
             Ok(msg) => runtime.block_on(handle_with_policy(&app, msg, Some(read_only))),
             Err(e) => Some(json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":e.to_string()}})),
         };
-        if let Some(reply) = reply {
-            let mut out = stdout.lock();
-            writeln!(out, "{reply}").map_err(|e| e.to_string())?;
-            out.flush().map_err(|e| e.to_string())?;
-        }
+        write_reply(reply)?;
+    }
+    while let Some(done) = runtime.block_on(imports.join_next()) {
+        done.map_err(|e| e.to_string())??;
+    }
+    Ok(())
+}
+
+fn write_reply(reply: Option<Value>) -> Result<(), String> {
+    if let Some(reply) = reply {
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "{reply}").map_err(|e| e.to_string())?;
+        out.flush().map_err(|e| e.to_string())?;
     }
     Ok(())
 }

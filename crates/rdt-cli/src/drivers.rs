@@ -9,13 +9,11 @@ pub(super) fn drivers_sync(share: &str, os: &str, release: &str, work: Option<&s
         Ok(write) => write,
         Err(status) => return status,
     };
-    let work = work
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("rdt-drivers"));
-    if let Err(e) = std::fs::create_dir_all(&work) {
-        eprintln!("rdt: {}: {e}", work.display());
-        return ExitCode::FAILURE;
-    }
+    let scratch_dir = match scratch_dir(work) {
+        Ok(d) => d,
+        Err(code) => return code,
+    };
+    let work = scratch_dir.path().to_path_buf();
     let report = rdt_share::drivers::sync(share, &work, os, release, &[], &ProcessRunner);
     if report.is_empty() {
         println!("no models: add packs with rdt drivers lenovo|dell|hp, or list them in DriverPacks\\Models.txt");
@@ -70,13 +68,11 @@ pub(super) fn drivers_fetch(
         Ok(write) => write,
         Err(status) => return status,
     };
-    let work = work
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::temp_dir().join("rdt-drivers"));
-    if let Err(e) = std::fs::create_dir_all(&work) {
-        eprintln!("rdt: {}: {e}", work.display());
-        return ExitCode::FAILURE;
-    }
+    let scratch_dir = match scratch_dir(work) {
+        Ok(d) => d,
+        Err(code) => return code,
+    };
+    let work = scratch_dir.path().to_path_buf();
     match rdt_share::drivers::fetch(
         vendor,
         share,

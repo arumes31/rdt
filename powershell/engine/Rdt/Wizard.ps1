@@ -70,7 +70,7 @@ function Get-RdtWizardPanes {
         if (-not (Test-RdtYes $v 'SkipTimeZone')) { $fields += & $field 'TimeZoneName' 'Time zone' }
         & $add 'SelectLanguageUI' 'Locale and time' $fields
     }
-    $mandatory = @(Get-RdtListVariable $v 'MandatoryApplications')
+    $mandatory = @(Get-RdtMandatoryApplicationIds $v)
     if ($type -ne 'REPLACE' -and -not (Test-RdtYes $v 'SkipApplications') -and ($Applications.Count -or $Profiles.Count -or $mandatory.Count)) {
         # A customer profile is an application bundle; single applications come on top of it.
         $none = [pscustomobject]@{ Value = ''; Label = '(no profile)' }
@@ -96,7 +96,7 @@ function Get-RdtWizardPanes {
         $pack = Get-RdtDriverPackKey $v
         # Without a pack only the drivers the task sequence selects are matched, which can be none.
         $found = if (-not $pack) { 'model not detected, drivers of the task sequence by device ID' }
-        elseif (Test-Path -LiteralPath (Join-Path ([string](Get-RdtVariable $v 'DEPLOYROOT')) "DriverPacks\$($pack.Make)\$($pack.Key)")) { "$($pack.Make) $($pack.Key), driver pack found" }
+        elseif (Test-Path -LiteralPath (Join-Path ([string](Get-RdtVariable $v 'DEPLOYROOT')) "DriverPacks\$($pack.Make)\$($pack.Key)\DriverPack.txt")) { "$($pack.Make) $($pack.Key), driver pack found" }
         else { "$($pack.Make) $($pack.Key), no driver pack in the share, drivers of the task sequence by device ID" }
         # The model has no pack of its own: a pack of a similar model in the share can stand in.
         $packs = @(if ($found -notlike '*driver pack found') { Get-RdtWizardDriverPacks ([string](Get-RdtVariable $v 'DEPLOYROOT')) })
@@ -108,9 +108,13 @@ function Get-RdtWizardPanes {
     if ($type -ne 'REPLACE' -and -not (Test-RdtYes $v 'SkipAdminPassword')) {
         & $add 'AdministratorPassword' 'Administrator password' @(& $field 'AdminPassword' 'Local Administrator password' -Secret)
     }
-    if ($type -notin 'REFRESH', 'REPLACE' -and -not (Test-RdtYes $v 'SkipCapture') -and -not (Get-RdtVariable $v 'JoinDomain')) {
+    $captureSequences = @($TaskSequences | Where-Object { $_.PSObject.Properties['Capture']?.Value })
+    if (Test-RdtYes $v 'SkipTaskSequence') { $captureSequences = @($captureSequences | Where-Object Value -EQ $v['TaskSequenceID']) }
+    if ($captureSequences.Count -and $type -notin 'REFRESH', 'REPLACE' -and -not (Test-RdtYes $v 'SkipCapture') -and -not (Get-RdtVariable $v 'JoinDomain')) {
         & $add 'CaptureImage' 'Capture image' @(
-            & $field 'DoCapture' 'Capture an image afterwards (YES, PREPARE, SYSPREP or NO)'
+            & $field 'DoCapture' 'Capture an image afterwards' -Choices @(foreach ($mode in 'NO','PREPARE','SYSPREP','YES') {
+                [pscustomobject]@{ Label = $mode; Value = $mode }
+            })
             & $field 'BackupShare' 'Capture to share'
             & $field 'BackupDir' 'Folder on that share'
             & $field 'BackupFile' 'Image file name')
@@ -156,6 +160,7 @@ function Invoke-RdtWizard {
     }
     $panes = Get-RdtWizardPanes -Variables $Variables -TaskSequences $TaskSequences -Applications $Applications -Profiles $Profiles -DiskTargets $DiskTargets
     foreach ($pane in $panes) {
+        if ($pane.Id -eq 'CaptureImage' -and -not ($TaskSequences | Where-Object { $_.Value -eq $Variables['TaskSequenceID'] -and $_.PSObject.Properties['Capture']?.Value })) { continue }
         & $Writer "`n== $($pane.Title) =="
         foreach ($f in $pane.Fields) {
             $current = Get-RdtVariable $Variables $f.Name
@@ -251,6 +256,7 @@ function Get-RdtWizardDriverPacks {
     if (-not (Test-Path -LiteralPath $root -PathType Container)) { return }
     foreach ($make in Get-ChildItem -LiteralPath $root -Directory | Sort-Object Name) {
         foreach ($pack in Get-ChildItem -LiteralPath $make.FullName -Directory | Sort-Object Name) {
+            if ($pack.Name.StartsWith('.') -or -not (Test-Path -LiteralPath (Join-Path $pack.FullName 'DriverPack.txt') -PathType Leaf)) { continue }
             [pscustomobject]@{ Value = "$($make.Name)\$($pack.Name)"; Label = "$($make.Name) $($pack.Name)" }
         }
     }
@@ -271,8 +277,16 @@ function Get-RdtWizardChoices {
                 $os = Get-RdtTaskSequenceOs -DeployRoot $DeployRoot -Id $id
                 $label = if ($os.Name) { "$($os.Name)  -  $($_.SelectSingleNode('Name').InnerText) ($id)" } else { "$id  $($_.SelectSingleNode('Name').InnerText)" }
                 try {
+                    $sequence = Import-RdtTaskSequence -Path (Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $id)
+                    $capture = $false
+                    foreach ($step in $sequence.SelectNodes("//step$script:RdtEnabledStep")) {
+                        if ((Get-RdtNativeHandler $step.GetAttribute('type') ([string]$step.SelectSingleNode('action')?.InnerText)) -eq 'capture') {
+                            $capture = $true
+                            break
+                        }
+                    }
                     $status = Get-RdtTaskSequenceTargetStatus -Variables $Variables -TaskSequencePath (Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $id) -DeployRoot $DeployRoot -ImageCache $imageCache -Wizard
-                    if (-not $status.ArchitectureMismatch) { [pscustomobject]@{ Value = $id; Label = $label; DisabledReason = $status.Reasons -join ' '; Languages = $os.Languages } }
+                    if (-not $status.ArchitectureMismatch) { [pscustomobject]@{ Value = $id; Label = $label; Capture = $capture; DisabledReason = $status.Reasons -join ' '; Languages = $os.Languages } }
                 } catch { [pscustomobject]@{ Value = $id; Label = $label; DisabledReason = $_.Exception.Message; Languages = $os.Languages } }
             })
     }

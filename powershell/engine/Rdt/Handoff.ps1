@@ -21,18 +21,51 @@ function Test-RdtRestartPending {
 }
 
 function Find-RdtHandoffState {
-    <# A pending handoff on any local volume (LiteTouch looks for MININT the same way). #>
     param([string[]]$Roots)
 
+    $phase = Get-RdtCurrentPhase
     if (-not $Roots) {
-        $Roots = @(Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue |
-            Where-Object { $_.Root -notmatch '^X:' } | ForEach-Object Root)
+        $Roots = if ($phase -eq 'FullOS') { "$env:SystemDrive\" }
+        else { [IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Fixed' -and $_.Name -notmatch '^X:' } | ForEach-Object Name }
     }
+    $candidate = ''
     foreach ($root in $Roots) {
         $file = (Get-RdtHandoffPaths -TargetRoot $root).StateFile
-        if (Test-Path -LiteralPath $file -PathType Leaf) { return $file }
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf -ErrorAction Ignore)) { continue }
+        if (-not (Test-Path -LiteralPath (Join-Path $root 'Windows\System32\config\SYSTEM') -PathType Leaf)) { continue }
+        $state = Read-RdtCheckpoint $file
+        if ($state.NextPhase -notin 'WinPE', 'FullOS' -or -not $state.DeployRoot) { throw "Invalid handoff at $file" }
+        if ($phase -eq 'FullOS' -and $state.NextPhase -ne 'FullOS') { throw "Handoff at $file requires WinPE." }
+        if ($candidate) { throw "Multiple Windows handoffs ($candidate, $file). Choose one with -StatePath." }
+        $candidate = $file
     }
-    return ''
+    return $candidate
+}
+
+function Read-RdtCheckpoint {
+    param([string]$Path)
+    try {
+        $state = [IO.File]::ReadAllText($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)) | ConvertFrom-Json -ErrorAction Stop
+        if (-not $state.TaskSequence -or $state.Completed -isnot [array] -or $state.Variables -isnot [pscustomobject]) {
+            throw 'Missing sequence, completed steps or variables'
+        }
+        $state
+    } catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return $null }
+    catch { throw "Unreadable deployment state at $Path. Restore a valid checkpoint or move it aside for a fresh start." }
+}
+
+function Write-RdtCheckpoint {
+    param([string]$Path, $State)
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($full))
+    $temp = "$full.$([guid]::NewGuid()).tmp"
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($State | ConvertTo-Json -Depth 6))
+    try {
+        $stream = [IO.File]::Open($temp, 'CreateNew', 'Write', 'None')
+        try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) }
+        finally { $stream.Dispose() }
+        [IO.File]::Move($temp, $full, $true)
+    } finally { [IO.File]::Delete($temp) }
 }
 
 function Test-RdtHandoffWaitsForWindows {
@@ -90,6 +123,7 @@ function Save-RdtPhaseState {
     )
 
     # WinPE cannot unwrap the full OS's DPAPI blob: keep the key plain while WinPE writes or reads it.
+    $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     $map = ConvertTo-RdtStateVariables -Variables $Variables -Dir (Split-Path -Parent $Path) `
         -PlainKey:($Phase -eq 'WinPE' -or $NextPhase -eq 'WinPE')
     $state = [ordered]@{
@@ -104,17 +138,13 @@ function Save-RdtPhaseState {
         Variables    = $map
         Updated      = (Get-Date).ToString('o')
     }
-    $dir = Split-Path -Parent $Path
-    if ($dir -and -not (Test-Path -LiteralPath $dir)) {
-        New-Item -ItemType Directory -Path $dir -Force | Out-Null
-    }
-    $state | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $Path -Encoding utf8
+    Write-RdtCheckpoint $Path $state
 }
 
 function Read-RdtPhaseState {
     <#
         .SYNOPSIS
-            Loads a handoff snapshot; returns $null when missing or unreadable.
+            Loads a handoff snapshot; returns $null only when missing.
     #>
     [OutputType([pscustomobject])]
     param(
@@ -122,12 +152,9 @@ function Read-RdtPhaseState {
         [switch]$ReadOnly
     )
 
-    if (-not (Test-Path -LiteralPath $Path)) { return $null }
-    try {
-        $state = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
-    } catch {
-        return $null
-    }
+    $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    $state = Read-RdtCheckpoint $Path
+    if (-not $state) { return $null }
     ConvertFrom-RdtStateVariables -State $state -Dir (Split-Path -Parent $Path) -ReadOnly:$ReadOnly
     $state
 }
@@ -160,7 +187,7 @@ rem With an enabled autologon in the answer file, run after logon (LTIBootstrap.
 rem: as SYSTEM before logon the progress screen cannot be seen. A disabled or missing
 rem autologon runs here, or the deployment would wait for a sign-in that never comes.
 if /i "%~1"=="logon" goto run
-"%RDT_PWSH%" -NoLogo -NoProfile -Command "try { `$u = [xml](Get-Content -Raw `$env:WINDIR\Panther\Unattend.xml); if (@(`$u.GetElementsByTagName('AutoLogon') | Where-Object { `$_.Enabled -eq 'true' }).Count) { exit 0 } } catch { }; exit 1"
+"%RDT_PWSH%" -NoLogo -NoProfile -Command "try { `$u = [xml](Get-Content -Raw `$env:WINDIR\Panther\Unattend.xml -ErrorAction Stop); if (@(`$u.GetElementsByTagName('AutoLogon') | Where-Object { `$_.Enabled -eq 'true' }).Count -and @(`$u.GetElementsByTagName('FirstLogonCommands') | Where-Object { `$_.InnerText -match 'LTIBootstrap\.vbs' }).Count) { exit 0 } } catch { }; exit 1"
 if not errorlevel 1 exit /b 0
 :run
 "%RDT_PWSH%" -NoLogo -NoProfile -ExecutionPolicy Bypass -File "%RDT_ENGINE%\Start-Rdt.ps1" -Share "%RDT_SHARE%" -StatePath "%RDT_STATE%" -Phase "$Phase"
@@ -229,6 +256,27 @@ function New-RdtResumeTaskXml {
   </Actions>
 </Task>
 "@
+}
+
+function Register-RdtResumeTask {
+    <#
+        RDT\Resume for the full OS phase running now, so a restart nobody planned (power loss, a crash)
+        continues the deployment at the step it interrupted (not yet in the completed list). The XML is
+        written here with this boot's paths, never WinPE's %SystemDrive% copy. Complete-RdtPhase removes
+        the task when the deployment finishes or fails. Best effort: without it the deployment still runs.
+    #>
+    param([Parameter(Mandatory)][string]$TargetRoot, [Parameter(Mandatory)][string]$StatePath, [string]$DeployRoot, [string]$LogPath)
+
+    $paths = Get-RdtHandoffPaths -TargetRoot $TargetRoot
+    try {
+        $xml = New-RdtResumeTaskXml -EngineRoot "$($paths.TargetRoot)\RDT\Engine" -ShareRoot $DeployRoot `
+            -StateFile $StatePath -Phase FullOS -Launcher (Get-Process -Id $PID).Path
+        Set-Content -LiteralPath $paths.ResumeTaskFile -Value $xml -Encoding unicode -ErrorAction Stop
+        & schtasks.exe /Create /XML $paths.ResumeTaskFile /TN 'RDT\Resume' /F *> $null
+        if ($LASTEXITCODE -ne 0) { throw "schtasks exit $LASTEXITCODE" }
+    } catch {
+        Write-RdtLog -Message "resume task not registered, a restart will not continue the deployment: $($_.Exception.Message)" -Level WARN -Path $LogPath
+    }
 }
 
 function Add-RdtUnattendResume {

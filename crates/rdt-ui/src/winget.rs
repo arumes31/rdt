@@ -100,6 +100,7 @@ pub fn install(share_root: &Path, msix: &[u8], source_url: &str) -> Result<Catal
         };
         let json = serde_json::to_string(&info).map_err(|e| e.to_string())?;
         record_info(&tmp, &json).map_err(|e| format!("winget metadata: {e}"))?;
+        let _publish = INDEX_LOCK.write().unwrap_or_else(|e| e.into_inner());
         fs::rename(&tmp, dir.join(INDEX)).map_err(|e| e.to_string())?;
         Ok(info)
     })();
@@ -119,7 +120,10 @@ fn record_info(path: &Path, json: &str) -> rusqlite::Result<()> {
     db.close().map_err(|(_, e)| e)
 }
 
+static INDEX_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 pub fn info(share_root: &Path) -> Option<CatalogInfo> {
+    let _reader = INDEX_LOCK.read().unwrap_or_else(|e| e.into_inner());
     let db = index(share_root).ok()?;
     if db.table_exists(None, "rdt_catalog_info").ok()? {
         let json: String = db
@@ -179,6 +183,7 @@ pub fn search(share_root: &Path, query: &str, limit: usize) -> Result<Vec<Packag
         })
         .collect();
     let pattern = format!("%{escaped}%");
+    let _reader = INDEX_LOCK.read().unwrap_or_else(|e| e.into_inner());
     let conn = index(share_root)?;
     // The catalog indexes publisher first. Collect matching row IDs once instead
     // of rescanning every publisher for each package.
@@ -197,6 +202,7 @@ pub fn search(share_root: &Path, query: &str, limit: usize) -> Result<Vec<Packag
 
 /// Exact, case-insensitive id lookup.
 pub fn find(share_root: &Path, id: &str) -> Result<Option<Package>, String> {
+    let _reader = INDEX_LOCK.read().unwrap_or_else(|e| e.into_inner());
     let conn = index(share_root)?;
     let mut stmt = conn
         .prepare(&format!("{SELECT} WHERE p.id = ?1 COLLATE NOCASE LIMIT 1"))
