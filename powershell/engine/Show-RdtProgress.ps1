@@ -332,7 +332,7 @@ $right.Add_Paint({
         try {
             foreach ($r in $rows) {
                 $h = if ($r.Sub) { $sh } else { $rh }
-                if ($y + $h -ge $top - $rh -and $y -lt $s.Height) {
+                if ($y -ge $top -and $y -lt $s.Height) {
                     $style = Get-RdtProgressStatusStyle -Status $r.Status
                     $color = & $c $style.Color
                     if ($r.Sub) {

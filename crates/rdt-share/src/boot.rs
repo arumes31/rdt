@@ -511,8 +511,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends wimtools \
 /// Docker's `-v` source: an absolute path (Docker takes a relative one as a
 /// volume name) with forward slashes, which Docker Desktop takes on Windows too.
 pub(crate) fn docker_volume(host: &Path, guest: &str) -> String {
-    let host = std::path::absolute(host).unwrap_or_else(|_| host.to_path_buf());
-    let text = host.display().to_string();
+    let raw = host.display().to_string();
+    let text = if raw.starts_with(r"\\?\") {
+        raw
+    } else {
+        std::path::absolute(host)
+            .unwrap_or_else(|_| host.to_path_buf())
+            .display()
+            .to_string()
+    };
     let stripped = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{rest}")
     } else {
