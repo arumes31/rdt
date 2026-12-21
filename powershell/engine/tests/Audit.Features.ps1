@@ -156,4 +156,63 @@ try {
     [xml]$orphanPreSeq = '<sequence><step type="BDD_InstallUpdatesOffline" name="Pre"><action>ZTIPatches.wsf</action></step><step type="BDD_InstallOS" name="Apply"><action>LTIApply.wsf</action></step></sequence>'
     $orphRc = & $module { param($c, $s) Invoke-RdtInstallUpdatesOffline -Context $c -Step $s } @{ Variables = @{ DEPLOYROOT = $updShare; OSDisk = (Join-Path $root 'no-os'); OSVersion = 'WinPE' }; LogPath = ''; Simulate = $false } $orphanPreSeq.SelectSingleNode('//step[@name="Pre"]')
     Assert-Equal 1 $orphRc 'Preinstall offline updates without a post-apply patch step fail instead of dropping work'
+
+    # Step 6 audit regressions.
+    $gwIni = ConvertFrom-RdtIniText "[Settings]`nPriority=DefaultGateway`n[10.0.0.1]`nSite=HQ"
+    $gwRes = Resolve-RdtSettings -Ini $gwIni -Variables @{ DefaultGateway = '10.0.0.1' }
+    Assert-Equal 'HQ' $gwRes['Site'] 'DefaultGateway priority section resolves'
+
+    [xml]$unkExpr = '<expression type="SMS_TaskSequence_UnknownCondition" variable="A" operator="equals" value="1"/>'
+    Assert-True (-not (Test-RdtExpression -Expression $unkExpr.DocumentElement -Variables @{ A = '1' })) 'unknown condition expression fails closed'
+    [xml]$noOpExpr = '<expression variable="A" value="1"/>'
+    Assert-True (-not (Test-RdtExpression -Expression $noOpExpr.DocumentElement -Variables @{ A = '1' })) 'missing operator fails closed'
+    Assert-Equal 0 (& $module { Compare-RdtConditionValues 'Hello' 'hello' 'REG_SZ' }) 'REG_SZ comparison is case-insensitive'
+
+    $psPlan = Get-RdtPowerShellStepPlan -Variables @{ ScriptName = 'x.ps1'; Parameters = '-Name:"A B"' } -ScriptPath 'C:\x.ps1'
+    Assert-True ($psPlan.ArgumentList -contains '-ExecutionPolicy' -and $psPlan.ArgumentList -contains 'Bypass') 'PowerShell step adds -ExecutionPolicy Bypass'
+    Assert-True ($psPlan.ArgumentList -contains '-Name:A B') 'parameter splitter preserves -Key:"Value With Spaces"'
+
+    $badFs = try { Get-RdtPartitionPlan -Variables @{ OSDPartitions = '1'; OSDPartitions0FileSystem = 'NTFS;CLEAN' } -DiskSizeMB 10000 -AvailableDrives @('C:') } catch { $_.Exception.Message }
+    Assert-Contains $badFs 'invalid partition filesystem' 'DiskPart planner rejects injected filesystem'
+    $badLabel = try { Get-RdtPartitionPlan -Variables @{ OSDPartitions = '1'; OSDPartitions0VolumeName = 'OS" & REM' } -DiskSizeMB 10000 -AvailableDrives @('C:') } catch { $_.Exception.Message }
+    Assert-Contains $badLabel 'invalid partition volume label' 'DiskPart planner rejects quotes in label'
+
+    $crossDrive = & $module { Get-RdtCleanDrivePlan -Folders @('C:\StateStore', 'C:\MININT') -StateStorePath 'D:\StateStore\USMT' }
+    Assert-Equal 'C:\StateStore' ($crossDrive -join ' ') 'CleanDrive only protects StateStore on the same drive'
+
+    $biosApply = Get-RdtApplyImagePlan -Variables @{ ImageFile = 'install.wim'; OSDisk = 'D:'; BootPartitionDrive = 'E:'; IsUEFI = 'FALSE' }
+    Assert-Equal 'E:' $biosApply.Commands[1].Arguments[1] 'BIOS bootsect targets the active boot partition'
+
+    $autoUs = Get-RdtUserStatePlan -Variables @{ UserDataLocation = 'AUTO'; OSDisk = 'D:'; USMTMigFiles = 'C:\custom\mig.xml' } -Mode Capture
+    Assert-Equal 'D:\MININT\SMSOSD\StateStore' $autoUs.StatePath 'UserDataLocation=AUTO resolves a local store'
+    Assert-True ($autoUs.Arguments -contains '/i:C:\custom\mig.xml') 'rooted USMTMigFiles keep their path'
+
+    $drvRoot = Join-Path $root 'drv'
+    New-Item -ItemType Directory -Path (Join-Path $drvRoot 'Drivers\Nic') -Force | Out-Null
+    Write-TestFile (Join-Path $drvRoot 'Control\Drivers.xml') '<drivers><driver guid="{d1}"><Name>Nic</Name><Source>.\Drivers\Nic</Source><Platform>amd64</Platform></driver></drivers>'
+    $drvPlan = & $module { param($v) Get-RdtDriverPlan -Variables $v -HardwareIds @() } @{ DEPLOYROOT = $drvRoot; Architecture = 'x64'; DriverInjectionMode = 'ALL' }
+    Assert-Equal 1 $drvPlan.Sources.Count 'driver platform matching normalizes amd64 and x64'
+
+    $subDom = Get-RdtDomainJoinPlan -Variables @{ JoinDomain = 'contoso' } -ComputerSystem ([pscustomobject]@{ DomainRole = 1; Domain = 'notcontoso.com' })
+    Assert-Equal 'Join' $subDom.Action 'domain check rejects arbitrary substring match'
+
+    [xml]$unkBios = '<BIOS><DRIVER><LOOKUP NAME="Bad"><DATA NAME="UnknownField" VALUETYPE="string" VALUE="X"/></LOOKUP></DRIVER></BIOS>'
+    Assert-True (-not (& $module { param($x) Test-RdtBiosBlocked -Xml $x -Manufacturer 'L' -Model 'X1' -ReleaseDate '20250101000000.000000+000' } $unkBios)) 'unknown BIOS check field fails closed'
+
+    $selRoot = Join-Path $root 'sel'
+    Write-TestFile (Join-Path $selRoot 'Control\SelectionProfiles.xml') '<SelectionProfiles><selectionProfile><Name>Root</Name><Definition><![CDATA[<SelectionProfile><Include path="\"/></SelectionProfile>]]></Definition></selectionProfile></SelectionProfiles>'
+    [xml]$drvSel = '<drivers><driver guid="{1}"><Source>.\Out-of-Box Drivers\Net</Source></driver></drivers>'
+    $selHit = @(& $module { param($r, $items) Select-RdtProfileItems -Root $r -ProfileName Root -Kind Drivers -Items $items } $selRoot @($drvSel.SelectNodes('//driver')))
+    Assert-Equal 1 $selHit.Count 'root selection profile rule includes items'
+
+    $setup = New-RdtSetupCompleteContent -EngineRoot '%SystemDrive%\RDT\Engine' -ShareRoot '\\srv\Deploy\' -StateFile '%SystemDrive%\RDT\state\handoff.json' -Phase FullOS
+    Assert-Contains $setup 'set "RDT_SHARE=\\srv\Deploy"' 'SetupComplete trims trailing slash on ShareRoot'
+    $badSetup = try { New-RdtSetupCompleteContent -EngineRoot 'C:\E' -ShareRoot '\\srv\D" & calc' -StateFile 'C:\s' -Phase FullOS } catch { $_.Exception.Message }
+    Assert-Contains $badSetup 'must not contain quotes' 'SetupComplete rejects quotes in paths'
+
+    $wizVars = @{}
+    $bdeWizProblems = & $module { param($v) Set-RdtWizardAnswers -Variables $v -Panes @([pscustomobject]@{ Fields = @([pscustomobject]@{ Name = 'BdeInstall'; Multi = $false; Choices = $null }) }) -Answers @{ BdeInstall = 'TPM' } } $wizVars
+    Assert-True (-not $bdeWizProblems -and $wizVars['BdeInstallSuppress'] -eq 'NO') 'wizard enables BdeInstallSuppress=NO when BitLocker is chosen'
+    $capDomProblems = & $module { Set-RdtWizardAnswers -Variables @{ JoinDomain = 'corp.local' } -Panes @() -Answers @{ DoCapture = 'YES' } }
+    Assert-Contains ($capDomProblems -join ' ') 'Cannot join a domain and capture' 'wizard rejects JoinDomain with DoCapture'
 } finally { Remove-Item -LiteralPath $root -Force -Recurse }

@@ -140,7 +140,9 @@ try {
         $result = Resume-RdtDeployment -StatePath $StatePath -Phase $Phase `
             -LogPath $LogPath -Simulate:$Simulate
     } else {
-        $result = Start-RdtDeployment @PSBoundParameters
+        $startParams = @{} + $PSBoundParameters
+        [void]$startParams.Remove('StatePath')
+        $result = Start-RdtDeployment @startParams
     }
     Write-Host ("RDT: exit {0}, reboot required: {1}" -f $result.ExitCode, $result.RebootRequired)
     if ($Simulate) { Write-Host "RDT: simulated $($result.Reboots.Count) reboot(s), ending in phase $($result.PhaseNumber) ($($result.Phase))" }

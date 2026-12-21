@@ -517,8 +517,10 @@ function Get-RdtDomainJoinPlan {
             if ($ComputerSystem.PSObject.Properties['Domain']) { $domain = [string]$ComputerSystem.Domain }
         }
         if ($null -ne $role -and @(0, 2) -notcontains [int]$role) {
-            if (@(1, 3, 4, 5) -contains [int]$role) {
-                $isMember = $domain -and $domain.IndexOf($joinDomain, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+            if (@(1, 3, 4, 5) -contains [int]$role -and $domain) {
+                $isMember = ($domain -ieq $joinDomain) -or
+                    ($domain.EndsWith(".$joinDomain", [StringComparison]::OrdinalIgnoreCase)) -or
+                    (-not $joinDomain.Contains('.') -and $domain.Split('.')[0] -ieq $joinDomain)
             }
         }
     }
@@ -633,7 +635,7 @@ function Invoke-RdtDomainJoin {
             $domain = [string](Get-RdtVariable $variables 'DomainAdminDomain')
             $admin = [string](Get-RdtVariable $variables 'DomainAdmin')
             $ou = [string](Get-RdtVariable $variables 'MachineObjectOU')
-            $user = "$domain\$admin"
+            $user = if ($admin -match '[@\\]' -or -not $domain) { $admin } else { "$domain\$admin" }
             try {
                 if ($null -eq $computer) {
                     $computer = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
@@ -641,10 +643,10 @@ function Invoke-RdtDomainJoin {
                 $rc = 0
                 $result = Invoke-CimMethod -InputObject $computer -MethodName JoinDomainOrWorkgroup -Arguments @{
                     Name = $joinDomain; Password = $password; UserName = $user
-                    AccountOU = $ou; FJoinOptions = 3
+                    AccountOU = $(if ($ou) { $ou } else { '' }); FJoinOptions = 3
                 } -ErrorAction Stop
                 $rc = [int]$result.ReturnValue
-                if ($rc -ne 0) {
+                if ($rc -ne 0 -and $ou) {
                     $result = Invoke-CimMethod -InputObject $computer -MethodName JoinDomainOrWorkgroup -Arguments @{
                         Name = $joinDomain; Password = $password; UserName = $user
                         AccountOU = ''; FJoinOptions = 1
@@ -812,7 +814,9 @@ function Invoke-RdtNicConfig {
     for ($i = 0; $i -lt $count; $i++) {
         $g = { param($n) Get-RdtVariable $vars "OSDAdapter$i$n" }
         $mac = & $g 'MacAddress'
-        $nic = if ($mac) { $adapters | Where-Object MACAddress -eq $mac | Select-Object -First 1 } else { $adapters[$i] }
+        $normMac = if ($mac) { ConvertTo-RdtMacAddress $mac } else { '' }
+        $nic = if ($normMac) { $adapters | Where-Object { (ConvertTo-RdtMacAddress $_.MACAddress) -eq $normMac } | Select-Object -First 1 }
+            elseif ($i -lt $adapters.Count) { $adapters[$i] } else { $null }
         if (-not $nic) { Write-RdtLog -Message "nic config: adapter $i ($mac) not found" -Level WARN -Path $Context.LogPath; continue }
         $call = { param($m, $a) $r = Invoke-CimMethod -InputObject $nic -MethodName $m -Arguments $a
             Write-RdtLog -Message "nic config: adapter $i $m -> $($r.ReturnValue)" -Path $Context.LogPath }

@@ -195,6 +195,9 @@ function Get-RdtPartitionPlan {
     for ($i = 0; $i -lt $count; $i++) {
         $prefix = "OSDPartitions$i"
         $type = Get-RdtVariable $Variables "${prefix}Type" 'Primary'
+        if ($type -notin @('Primary', 'Extended', 'Logical', 'EFI', 'MSR', 'Recovery', 'Hidden')) {
+            throw "invalid partition type '$type' for partition $i"
+        }
         $size = Get-RdtVariable $Variables "${prefix}Size" '100'
         $units = Get-RdtVariable $Variables "${prefix}SizeUnits" '%'
         # Logical drives consume their container, not the free space outside it.
@@ -255,7 +258,11 @@ function Get-RdtPartitionPlan {
 
             $fileSystem = Get-RdtVariable $Variables "${prefix}FileSystem" $(if ($type -ieq 'EFI') { 'FAT32' } else { 'NTFS' })
             if ($fileSystem -ine 'NONE') {
+                if ($fileSystem -notin @('NTFS', 'FAT32', 'FAT', 'exFAT', 'ReFS')) {
+                    throw "invalid partition filesystem '$fileSystem' for partition $i"
+                }
                 $label = Get-RdtVariable $Variables "${prefix}VolumeName" 'NewDisk'
+                if ($label -match '["\r\n]') { throw "invalid partition volume label '$label' for partition $i" }
                 $maxLabel = if ($fileSystem -ieq 'FAT32') { 11 } else { 32 }
                 if ($label.Length -gt $maxLabel) { $label = $label.Substring(0, $maxLabel) }
                 $quick = if ((Get-RdtVariable $Variables "${prefix}QuickFormat" 'True') -ieq 'FALSE') { '' } else { 'QUICK ' }
@@ -579,7 +586,11 @@ function Invoke-RdtBitLocker {
         'Fail' { Write-RdtLog -Message "bitlocker: $($plan.Reason)" -Level ERROR -Path $Context.LogPath; return $plan.Code }
         'PreProvision' {
             $cmd = New-RdtCommand (Join-Path $env:SystemRoot 'system32\manage-bde.exe') @('-on', $plan.Drive, '-used') 'pre-provision BitLocker'
-            [void](Invoke-RdtCommandPlan -Commands @($cmd) -Context $Context -StepName 'BitLocker')
+            $exit = Invoke-RdtCommandPlan -Commands @($cmd) -Context $Context -StepName 'BitLocker'
+            if ($exit -ne 0) {
+                Write-RdtLog -Message "bitlocker: pre-provisioning exited $exit" -Level ERROR -Path $Context.LogPath
+                return $exit
+            }
             $vars['IsBDEPreProvisioned'] = 'True'
             return 0
         }
@@ -601,7 +612,11 @@ function Invoke-RdtBitLocker {
             $fve = 'HKLM:\Software\Policies\Microsoft\FVE'
             New-Item -Path $fve -Force | Out-Null
             Set-ItemProperty $fve -Name UseAdvancedStartup -Value 1 -Type DWord
-            Set-ItemProperty $fve -Name EnableBDEWithNoTPM -Value 1 -Type DWord
+            Set-ItemProperty $fve -Name UseTPM -Value 2 -Type DWord
+            Set-ItemProperty $fve -Name UseTPMPIN -Value 2 -Type DWord
+            Set-ItemProperty $fve -Name UseTPMKey -Value 2 -Type DWord
+            Set-ItemProperty $fve -Name UseTPMKeyPIN -Value 2 -Type DWord
+            if ($plan.Mode -eq 'KEY') { Set-ItemProperty $fve -Name EnableBDEWithNoTPM -Value 1 -Type DWord }
         }
         if ($plan.Mode -ne 'KEY') {
             $tpm = Get-Tpm -ErrorAction Stop
@@ -622,9 +637,11 @@ function Invoke-RdtBitLocker {
             if ($plan.RecoveryPassword) { $kp['RecoveryPassword'] = $plan.RecoveryPassword }
             $volume = Add-BitLockerKeyProtector @kp
             $protector = @($volume.KeyProtector | Where-Object KeyProtectorType -eq 'RecoveryPassword')[-1]
-            # legacy writes the recovery password in plain text to the key drive.
-            $file = Join-Path $plan.KeyDrive "$(Get-RdtVariable $vars 'OSDComputerName' $env:COMPUTERNAME)-$($protector.KeyProtectorId).txt"
-            Set-Content -LiteralPath $file -Value $protector.RecoveryPassword
+            Backup-BitLockerKeyProtector -MountPoint $plan.Drive -KeyProtectorId $protector.KeyProtectorId -ErrorAction Stop | Out-Null
+            if ($plan.KeyDrive -and $plan.KeyDrive.TrimEnd('\') -ine $plan.Drive.TrimEnd('\')) {
+                $file = Join-Path $plan.KeyDrive "$(Get-RdtVariable $vars 'OSDComputerName' $env:COMPUTERNAME)-$($protector.KeyProtectorId).txt"
+                Set-Content -LiteralPath $file -Value $protector.RecoveryPassword -ErrorAction Stop
+            }
         }
         if ($plan.Wait) {
             while ((Get-BitLockerVolume -MountPoint $plan.Drive).VolumeStatus -eq 'EncryptionInProgress') { Start-Sleep -Seconds 5 }
@@ -664,13 +681,16 @@ function Invoke-RdtVhdCreate {
     if (-not $name -or $name -eq 'RANDOM') { $name = "\VHD\$(Get-RdtVariable $vars 'TaskSequenceID')$([IO.Path]::GetFileNameWithoutExtension([IO.Path]::GetRandomFileName())).VHD" }
     elseif ($name -notmatch '\\') { $name = "\VHD\$name" }
     $file = $drive + ($name -replace '^[A-Za-z]:', '')
+    if ($file -match '["\r\n]') { throw "invalid VHD file path '$file'" }
     $type = if ((Get-RdtVariable $vars 'VHDCreateType') -eq 'FIXED') { 'FIXED' } else { 'EXPANDABLE' }
-    $free = if ($Context.Simulate) { 100000 } else { [math]::Floor((Get-PSDrive $drive.Substring(0, 1)).Free / 1MB) }
+    $free = if ($Context.Simulate) { 100000 } else { [math]::Floor([IO.DriveInfo]::new("$drive\").AvailableFreeSpace / 1MB) }
     $size = [math]::Floor($free * 0.8)
     $pct = Get-RdtVariable $vars 'VHDCreateSizePercent'; $max = Get-RdtVariable $vars 'VHDCreateSizeMax'
     if ($pct -match '^\d+$' -and [int]$pct -le 95) { $size = [math]::Floor($free * [int]$pct / 100) }
     elseif ($max -match '^\d+$' -and [int]$max -le $free * 0.95) { $size = [int]$max }
+    if ($size -le 0) { Write-RdtLog -Message 'VHD create: computed size is 0 MB' -Level ERROR -Path $Context.LogPath; return 10301 }
     $src = Get-RdtVariable $vars 'VHDCreateSource'
+    if ($src -match '["\r\n]') { throw "invalid VHD source path '$src'" }
     $create = "CREATE VDISK FILE=`"$file`" TYPE=$type MAXIMUM=$size"
     if ($src) { $create += " SOURCE=`"$src`"" }
     $lines = @($create)
@@ -679,6 +699,7 @@ function Invoke-RdtVhdCreate {
     if ($diff) {
         if ($diff -eq 'RANDOM') { $diff = "$([IO.Path]::GetFileNameWithoutExtension([IO.Path]::GetRandomFileName())).AVHD"; $vars['VHDCreateDiffVHD'] = $diff }
         $attach = Join-Path (Split-Path -Parent $file) (Split-Path -Leaf $diff)
+        if ($attach -match '["\r\n]') { throw "invalid differencing VHD path '$attach'" }
         $lines += "CREATE VDISK FILE=`"$attach`" PARENT=`"$file`""
     }
     $lines += "SELECT VDISK FILE=`"$attach`"", 'ATTACH VDISK', 'EXIT'
@@ -688,9 +709,12 @@ function Invoke-RdtVhdCreate {
     New-Item -ItemType Directory -Path (Split-Path -Parent $file) -Force | Out-Null
     $before = @(Get-CimInstance Win32_DiskDrive | ForEach-Object PNPDeviceID)
     $script = New-TemporaryFile
-    Set-Content -LiteralPath $script -Value $lines
-    & diskpart.exe /s $script.FullName *> $null
-    Remove-Item -LiteralPath $script -Force
+    try {
+        Set-Content -LiteralPath $script -Value $lines -Encoding ascii
+        & diskpart.exe /s $script.FullName *> $null
+    } finally {
+        Remove-Item -LiteralPath $script -Force -ErrorAction SilentlyContinue
+    }
     if (-not (Test-Path -LiteralPath $attach)) { return $(if ($diff) { 10303 } else { 10302 }) }
     $new = @(Get-CimInstance Win32_DiskDrive | Where-Object { $_.PNPDeviceID -notin $before })
     if ($new.Count -ne 1) { return 10310 }
@@ -710,11 +734,14 @@ function Get-RdtCleanDrivePlan {
 
     $keep = 'minint', 'recycler', 'system volume information', 'deploy', 'drivers',
         '_smstasksequence', 'smstslog', 'sysprep', 'rdt'
+    $storeDrive = if ($StateStorePath.Length -gt 1 -and $StateStorePath[1] -eq ':') { $StateStorePath.Substring(0, 2) } else { '' }
     $store = if ($StateStorePath.Length -gt 3 -and $StateStorePath[1] -eq ':') { $StateStorePath.Substring(2).TrimEnd('\') + '\' } else { '' }
     @($Folders | Where-Object {
             $name = Split-Path -Leaf $_
+            $folderDrive = if ($_.Length -gt 1 -and $_[1] -eq ':') { $_.Substring(0, 2) } else { '' }
+            $sameDrive = -not $storeDrive -or -not $folderDrive -or ($storeDrive -ieq $folderDrive)
             $rel = $_.Substring([Math]::Min(2, $_.Length)).TrimEnd('\') + '\'
-            $name.ToLowerInvariant() -notin $keep -and -not ($store -and $store.StartsWith($rel, [StringComparison]::OrdinalIgnoreCase))
+            $name.ToLowerInvariant() -notin $keep -and -not ($sameDrive -and $store -and $store.StartsWith($rel, [StringComparison]::OrdinalIgnoreCase))
         })
 }
 
@@ -740,10 +767,11 @@ function Clear-RdtTargetDrive {
     $folders = @(Get-ChildItem -LiteralPath "$drive\" -Directory -Force | ForEach-Object FullName)
     foreach ($folder in (Get-RdtCleanDrivePlan -Folders $folders -StateStorePath (Get-RdtVariable $Context.Variables 'OSDStateStorePath'))) {
         Write-RdtLog -Message "clean drive: deleting $folder" -Path $Context.LogPath
-        & cmd.exe /c rd /s /q "$folder" *> $null
+        Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
         if (Test-Path -LiteralPath $folder) {
             & takeown.exe /F $folder /R /A /D Y *> $null
-            & cmd.exe /c rd /s /q "$folder" *> $null
+            & icacls.exe $folder /grant '*S-1-5-32-544:F' /T /C /Q *> $null
+            Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
             # Applying over a partly cleaned volume mixes the old and new Windows.
             if (Test-Path -LiteralPath $folder) { throw "CleanDrive could not delete $folder." }
         }

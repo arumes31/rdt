@@ -1,0 +1,131 @@
+# Logging, step checkpoint saving and progress screen publishing. Part of the Rdt module: dot-sourced by Rdt.psm1.
+
+function Write-RdtLog {
+    param(
+        [Parameter(Mandatory)][string]$Message,
+        [ValidateSet('INFO', 'WARN', 'ERROR', 'DEBUG')][string]$Level = 'INFO',
+        [string]$Path
+    )
+
+    $line = '{0} [{1}] {2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Level, (Hide-RdtSecrets $Message)
+    if ($Path) {
+        try {
+            $dir = Split-Path -Parent $Path
+            if ($dir -and -not (Test-Path -LiteralPath $dir)) {
+                New-Item -ItemType Directory -Path $dir -Force | Out-Null
+            }
+            Add-Content -LiteralPath $Path -Value $line -Encoding utf8
+        } catch {
+            Write-Warning "cannot write log ${Path}: $_"
+        }
+    }
+    Write-Host $line
+}
+
+function Save-RdtState {
+    param([string]$Path, [string]$TaskSequence, $Completed, $Variables)
+
+    if (-not $Path) { return }
+    $Path = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    $map = ConvertTo-RdtStateVariables -Variables $Variables -Dir (Split-Path -Parent $Path)
+    $state = [ordered]@{}
+    # A resume saves its steps into the handoff file: keep what only the handoff carries (Phase, DeployRoot,
+    # EngineRoot), or a retry after a failure in this phase cannot read it.
+    $previous = Read-RdtCheckpoint $Path
+    if ($previous) { foreach ($p in $previous.PSObject.Properties) { $state[$p.Name] = $p.Value } }
+    $state['TaskSequence'] = $TaskSequence
+    $state['Completed'] = @($Completed)
+    $state['Variables'] = $map
+    $state['PhaseNumber'] = Get-RdtPhaseNumber $Variables
+    $state['NextPhaseNumber'] = if (Test-RdtYes $Variables 'RdtRebootPending') { (Get-RdtPhaseNumber $Variables) + 1 } else { $null }
+    $state['Updated'] = (Get-Date).ToString('o')
+    Write-RdtCheckpoint $Path $state
+}
+
+function Write-RdtProgress {
+    <# Publish step progress for the client progress screen (Show-RdtProgress.ps1).
+       Best effort: a progress write never fails a deployment. #>
+    param([Parameter(Mandatory)][hashtable]$Context, [string]$Key, [string]$Status, [string]$State = 'running', [string]$Message, [object[]]$Items)
+    try {
+        # Each phase's starter sets RDT_PROGRESS; a resumed context may still carry WinPE's path.
+        $Context.ProgressPath = if ($env:RDT_PROGRESS) { $env:RDT_PROGRESS }
+            elseif ($Context.LogPath) { Join-Path (Split-Path -Parent $Context.LogPath) 'RDTProgress.json' } else { '' }
+        # Skipped steps also count as completed: the saved variables keep them apart for the screen after a restart.
+        $skipped = @(([string]$Context.Variables['RDTSkippedSteps']).Split(' ', [StringSplitOptions]::RemoveEmptyEntries))
+        if (-not $Context.ContainsKey('ProgressSteps')) {
+            $steps = [System.Collections.Generic.List[object]]::new()
+            $walk = {
+                param($Parent, [string]$Path, [string]$Group)
+                $i = 0
+                foreach ($n in @(Get-RdtChildElements $Parent | Where-Object { $_.LocalName -in @('group', 'step') })) {
+                    $i++
+                    $k = if ($Path) { "$Path/$i" } else { [string]$i }
+                    if ($n.GetAttribute('disable') -eq 'true') { continue }  # never runs: not shown
+                    if ($n.LocalName -eq 'group') { & $walk $n $k $n.GetAttribute('name') }
+                    else { $steps.Add([ordered]@{ Key = $k; Name = $n.GetAttribute('name'); Group = $Group
+                            Kind = Get-RdtNativeHandler -Type $n.GetAttribute('type') -Action ([string]$n.SelectSingleNode('action')?.InnerText)
+                            Status = if ($k -in $skipped) { 'skipped' }
+                            elseif ($Context.Completed.Contains($k)) { 'done' } else { 'pending' } }) }
+                }
+            }
+            $doc = if ($Context.ContainsKey('SequenceDoc') -and $Context.SequenceDoc) { $Context.SequenceDoc }
+                else { Import-RdtTaskSequence -Path $Context.TaskSequence }
+            & $walk $doc.DocumentElement '' ''
+            $Context.ProgressSteps = $steps
+            $Context.ProgressName = $doc.DocumentElement.GetAttribute('name')
+        }
+        # Only steps: a skipped group is evaluated again in the next phase (State Restore runs after WinPE).
+        if ($Status -eq 'skipped' -and $Key -notin $skipped -and ($Context.ProgressSteps | Where-Object { $_.Key -eq $Key })) {
+            $Context.Variables['RDTSkippedSteps'] = @($skipped + $Key) -join ' '
+        } elseif ($Status -ne 'skipped' -and $Key -in $skipped) {
+            # Skipped in an earlier phase, runs now: it must not show as skipped after the next restart.
+            $Context.Variables['RDTSkippedSteps'] = @($skipped | Where-Object { $_ -ne $Key }) -join ' '
+        }
+        Update-RdtFinishRecord -Context $Context -Key $Key -Status $Status -Items $Items
+        $current = -1
+        # Updates turned off (WindowsUpdate=NO): their steps install nothing, so they are skipped from the start, not counted as work ahead.
+        $updatesOff = (Get-RdtVariable $Context.Variables 'WindowsUpdate') -ieq 'NO'
+        for ($i = 0; $i -lt $Context.ProgressSteps.Count; $i++) {
+            $s = $Context.ProgressSteps[$i]
+            # A group key marks every step beneath it (skipped group).
+            if ($Key -and ($s.Key -eq $Key -or $s.Key.StartsWith("$Key/"))) { $s.Status = $Status; $current = $i }
+            if ($updatesOff -and $s.Kind -eq 'windowsupdate' -and $s.Status -in 'pending', 'running') { $s.Status = 'skipped' }
+        }
+        if ($current -ge 0) { $Context.ProgressCurrent = $current }
+        # Substeps (the applications) belong to the running step.
+        if ($PSBoundParameters.ContainsKey('Items') -and $Context.ContainsKey('ProgressCurrent')) { $Context.ProgressSteps[$Context.ProgressCurrent].Items = @($Items) }
+        $v = $Context.Variables
+        # Time spent deploying, summed over every boot: the clocks of WinPE and Windows can disagree.
+        if (-not $Context.ContainsKey('ProgressClock')) {
+            $Context.ProgressClock = [Diagnostics.Stopwatch]::StartNew()
+            $Context.ProgressBase = [double](Get-RdtVariable $v 'RdtActiveSeconds' '0')
+        }
+        $active = [int]($Context.ProgressBase + $Context.ProgressClock.Elapsed.TotalSeconds)
+        $v['RdtActiveSeconds'] = [string]$active
+        # The finish summary reads the steps above; only the file needs a path.
+        if (-not $Context.ProgressPath) { return }
+        $data = [ordered]@{
+            TaskSequence = if ($v['TaskSequenceName']) { $v['TaskSequenceName'] } else { $Context.ProgressName }
+            ComputerName = Get-RdtVariable $v 'OSDComputerName' $env:COMPUTERNAME
+            Phase        = $Context.Phase
+            PhaseNumber  = Get-RdtPhaseNumber $v
+            ApplicationSeconds = Get-RdtVariable $v 'RdtEstimatedApplicationSeconds'
+            ActiveSeconds = $active
+            State        = $State
+            Message      = Hide-RdtSecrets $Message
+            LogPath      = $Context.LogPath
+            Current      = if ($Context.ContainsKey('ProgressCurrent')) { $Context.ProgressCurrent } else { -1 }
+            Close        = (Get-RdtVariable $v 'ProgressUI') -eq 'NO'
+            Steps        = @($Context.ProgressSteps)
+        }
+        $tmp = "$($Context.ProgressPath).tmp"
+        $data | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $tmp -Encoding utf8
+        # The progress screen may be reading the file this instant: retry the replace briefly.
+        for ($try = 1; ; $try++) {
+            try { Move-Item -LiteralPath $tmp -Destination $Context.ProgressPath -Force -ErrorAction Stop; break }
+            catch { if ($try -ge 10) { throw }; Start-Sleep -Milliseconds 100 }
+        }
+    } catch {
+        Write-RdtLog -Message "progress: $($_.Exception.Message)" -Level WARN -Path $Context.LogPath
+    }
+}

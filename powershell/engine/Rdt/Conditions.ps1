@@ -52,25 +52,27 @@ function Get-RdtRegistryValue {
     param([string]$KeyPath, [string]$Name)
 
     if (-not $IsWindows -or -not $KeyPath -or -not $Name) { return $null }
-    $mapping = @{
-        'HKEY_LOCAL_MACHINE'  = 'HKLM:'
-        'HKLM'                = 'HKLM:'
-        'HKEY_CURRENT_USER'   = 'HKCU:'
-        'HKCU'                = 'HKCU:'
-        'HKEY_USERS'          = 'HKU:'
-        'HKU'                 = 'HKU:'
-        'HKEY_CLASSES_ROOT'   = 'HKCR:'
-        'HKCR'                = 'HKCR:'
-        'HKEY_CURRENT_CONFIG' = 'HKCC:'
-        'HKCC'                = 'HKCC:'
+    $hives = @{
+        'HKEY_LOCAL_MACHINE'  = [Microsoft.Win32.Registry]::LocalMachine
+        'HKLM'                = [Microsoft.Win32.Registry]::LocalMachine
+        'HKEY_CURRENT_USER'   = [Microsoft.Win32.Registry]::CurrentUser
+        'HKCU'                = [Microsoft.Win32.Registry]::CurrentUser
+        'HKEY_USERS'          = [Microsoft.Win32.Registry]::Users
+        'HKU'                 = [Microsoft.Win32.Registry]::Users
+        'HKEY_CLASSES_ROOT'   = [Microsoft.Win32.Registry]::ClassesRoot
+        'HKCR'                = [Microsoft.Win32.Registry]::ClassesRoot
+        'HKEY_CURRENT_CONFIG' = [Microsoft.Win32.Registry]::CurrentConfig
+        'HKCC'                = [Microsoft.Win32.Registry]::CurrentConfig
     }
     $parts = $KeyPath -split '\\', 2
-    $root = $mapping[$parts[0].ToUpperInvariant()]
-    if (-not $root) { return $null }
-    $path = if ($parts.Count -gt 1) { Join-Path $root $parts[1] } else { $root }
+    $hive = $hives[$parts[0].ToUpperInvariant()]
+    if (-not $hive) { return $null }
+    $subKey = if ($parts.Count -gt 1) { $parts[1] } else { '' }
     try {
-        $item = Get-ItemProperty -LiteralPath $path -Name $Name -ErrorAction Stop
-        return $item.$Name
+        $key = $hive.OpenSubKey($subKey)
+        if ($null -eq $key) { return $null }
+        try { return $key.GetValue($Name, $null) }
+        finally { $key.Dispose() }
     } catch {
         return $null
     }
@@ -86,6 +88,9 @@ function Compare-RdtConditionValues {
             return $l.CompareTo($r)
         }
     }
+    if ($Type -in @('REG_SZ', 'REG_EXPAND_SZ')) {
+        return [string]::Compare($Left, $Right, [System.StringComparison]::OrdinalIgnoreCase)
+    }
     return Compare-RdtValues $Left $Right
 }
 
@@ -98,7 +103,8 @@ function Test-RdtExpression {
     if ($type -ieq 'SMS_TaskSequence_RegistryConditionExpression') {
         $keyPath = $fields['keypath']
         $valueName = $fields['value']
-        $operator = $fields['operator']
+        $operator = [string]$fields['operator']
+        if (-not $operator) { return $false }
         $expected = if ($fields.ContainsKey('data')) { $fields['data'] } else { '' }
         $expected = Expand-RdtVariables -Text $expected -Variables $Variables
         $actual = Get-RdtRegistryValue -KeyPath $keyPath -Name $valueName
@@ -119,11 +125,16 @@ function Test-RdtExpression {
         }
     }
 
+    if ($type -and $type -ine 'SMS_TaskSequence_VariableConditionExpression') {
+        return $false
+    }
+
     $name = $Expression.GetAttribute('variable')
-    $operator = $Expression.GetAttribute('operator')
+    $operator = [string]$Expression.GetAttribute('operator')
     $expected = $Expression.GetAttribute('value')
     if (-not $name) { $name = $fields['variable'] }
-    if (-not $operator) { $operator = $fields['operator'] }
+    if (-not $operator) { $operator = [string]$fields['operator'] }
+    if (-not $operator) { return $false }
     if (-not $expected -and $fields.ContainsKey('value')) { $expected = $fields['value'] }
 
     $actual = ''

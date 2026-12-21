@@ -137,7 +137,7 @@ function Get-RdtPrecedingVariableWrites {
     param($Node)
     $names = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
     # A disabled step, or one in a disabled group, never runs and changes nothing.
-    foreach ($step in $Node.SelectNodes("preceding::step[not(ancestor-or-self::*[@disable='true'])]")) {
+    foreach ($step in $Node.SelectNodes("preceding::step[not(ancestor-or-self::*[translate(@disable,'TRUE','true')='true'])]")) {
         $setter = $step.GetAttribute('type') -match 'SetVariableAction'
         $target = '*'
         foreach ($variable in $step.SelectNodes('defaultVarList/variable')) {
@@ -173,7 +173,7 @@ function Get-RdtPreflightStepInputs {
         }
     }
     foreach ($node in $Step.SelectNodes('ancestor-or-self::*[self::group or self::step]')) {
-        if ($node.GetAttribute('disable') -eq 'true') { return }
+        if ($node.GetAttribute('disable') -ieq 'true') { return }
         $condition = $node.SelectSingleNode('condition')
         if (-not $condition) { continue }
         # An earlier step can change a condition before the runner evaluates it, so the run time check decides.

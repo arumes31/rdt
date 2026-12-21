@@ -328,32 +328,37 @@ $right.Add_Paint({
         # Keep the running row in view.
         $at = 0; $y = 0; foreach ($r in $rows) { if ($r.Status -eq 'running' -and -not $r.Sub) { $at = $y }; $y += $(if ($r.Sub) { $sh } else { $rh }) }
         $y = $top - [Math]::Max(0, [Math]::Min($at - ($s.Height - $top) / 3, $y - ($s.Height - $top - $rh)))
-        foreach ($r in $rows) {
-            $h = if ($r.Sub) { $sh } else { $rh }
-            if ($y + $h -ge $top - $rh -and $y -lt $s.Height) {
-                $style = Get-RdtProgressStatusStyle -Status $r.Status
-                $color = & $c $style.Color
-                if ($r.Sub) {
-                    $sx = $x + 64 * $k
-                    $g.DrawLine((& $pen ([System.Drawing.Color]::FromArgb(80, $muted)) 2), $sx - 30 * $k, $y + $h / 2, $sx - 8 * $k, $y + $h / 2)
-                    & $text $g $style.Glyph (& $font 17 'Bold') $color $sx ($y + 8 * $k)
-                    & $text $g $r.Name (& $font 20 $(if ($r.Status -eq 'running') { 'Bold' } else { 'Regular' })) $(if ($r.Status -eq 'pending') { $muted } else { $fg }) ($sx + 34 * $k) ($y + 6 * $k)
-                    $tw = [System.Windows.Forms.TextRenderer]::MeasureText($r.Note, (& $font 18)).Width
-                    & $text $g $r.Note (& $font 18) $color ($x + $w - $tw - 24 * $k) ($y + 8 * $k)
-                } else {
-                    if ($r.Status -eq 'running') {
-                        $g.FillRectangle((& $brush ([System.Drawing.Color]::FromArgb(36, $accent))), $x, $y + 2, $w, $h - 4)
-                        $g.DrawRectangle((& $pen $accent ([Math]::Max(1, 2 * $k))), $x, $y + 2, $w, $h - 4)
-                    }
-                    & $text $g $style.Glyph (& $font 24 'Bold') $color ($x + 28 * $k) ($y + 13 * $k)
-                    & $text $g $r.Name (& $font 27 $(if ($r.Status -eq 'pending') { 'Regular' } else { 'Bold' })) $(if ($r.Status -in 'pending', 'skipped') { $muted } else { $fg }) ($x + 74 * $k) ($y + 11 * $k)
-                    if ($r.Note) {
-                        $tw = [System.Windows.Forms.TextRenderer]::MeasureText($r.Note, (& $font 21)).Width
-                        & $text $g $r.Note (& $font 21) $(if ($r.Status -eq 'running') { $accent } else { $muted }) ($x + $w - $tw - 24 * $k) ($y + 17 * $k)
+        $g.SetClip([System.Drawing.Rectangle]::new(0, $top, $s.Width, [Math]::Max(0, $s.Height - $top)))
+        try {
+            foreach ($r in $rows) {
+                $h = if ($r.Sub) { $sh } else { $rh }
+                if ($y + $h -ge $top - $rh -and $y -lt $s.Height) {
+                    $style = Get-RdtProgressStatusStyle -Status $r.Status
+                    $color = & $c $style.Color
+                    if ($r.Sub) {
+                        $sx = $x + 64 * $k
+                        $g.DrawLine((& $pen ([System.Drawing.Color]::FromArgb(80, $muted)) 2), $sx - 30 * $k, $y + $h / 2, $sx - 8 * $k, $y + $h / 2)
+                        & $text $g $style.Glyph (& $font 17 'Bold') $color $sx ($y + 8 * $k)
+                        & $text $g $r.Name (& $font 20 $(if ($r.Status -eq 'running') { 'Bold' } else { 'Regular' })) $(if ($r.Status -eq 'pending') { $muted } else { $fg }) ($sx + 34 * $k) ($y + 6 * $k)
+                        $tw = [System.Windows.Forms.TextRenderer]::MeasureText($r.Note, (& $font 18)).Width
+                        & $text $g $r.Note (& $font 18) $color ($x + $w - $tw - 24 * $k) ($y + 8 * $k)
+                    } else {
+                        if ($r.Status -eq 'running') {
+                            $g.FillRectangle((& $brush ([System.Drawing.Color]::FromArgb(36, $accent))), $x, $y + 2, $w, $h - 4)
+                            $g.DrawRectangle((& $pen $accent ([Math]::Max(1, 2 * $k))), $x, $y + 2, $w, $h - 4)
+                        }
+                        & $text $g $style.Glyph (& $font 24 'Bold') $color ($x + 28 * $k) ($y + 13 * $k)
+                        & $text $g $r.Name (& $font 27 $(if ($r.Status -eq 'pending') { 'Regular' } else { 'Bold' })) $(if ($r.Status -in 'pending', 'skipped') { $muted } else { $fg }) ($x + 74 * $k) ($y + 11 * $k)
+                        if ($r.Note) {
+                            $tw = [System.Windows.Forms.TextRenderer]::MeasureText($r.Note, (& $font 21)).Width
+                            & $text $g $r.Note (& $font 21) $(if ($r.Status -eq 'running') { $accent } else { $muted }) ($x + $w - $tw - 24 * $k) ($y + 17 * $k)
+                        }
                     }
                 }
+                $y += $h
             }
-            $y += $h
+        } finally {
+            $g.ResetClip()
         }
     })
 foreach ($box in $left, $right) {

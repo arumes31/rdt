@@ -67,7 +67,7 @@ function Set-RdtUiCombo {
     $arrow.Add_Click({ [void]$Box.Focus(); $Box.DroppedDown = -not $Box.DroppedDown }.GetNewClosure())
     $Box.Controls.Add($arrow)
     # The flat style still draws a light system frame: a region one pixel in from each edge clips it off.
-    $clip = { if ($Box.Width -gt 2 -and $Box.Height -gt 2) { $Box.Region = [Drawing.Region]::new([Drawing.Rectangle]::new(1, 1, $Box.Width - 2, $Box.Height - 2)) } }.GetNewClosure()
+    $clip = { if ($Box.Width -gt 2 -and $Box.Height -gt 2) { $old = $Box.Region; $Box.Region = [Drawing.Region]::new([Drawing.Rectangle]::new(1, 1, $Box.Width - 2, $Box.Height - 2)); if ($old) { $old.Dispose() } } }.GetNewClosure()
     $Box.Add_SizeChanged($clip); & $clip
 }
 
@@ -93,7 +93,8 @@ function New-RdtUiTitleBar {
     $bar = [Windows.Forms.Panel]@{ Dock = 'Top'; Height = 40; BackColor = Get-RdtUiColor Back }
     $close = [Windows.Forms.Button]@{ Dock = 'Right'; Width = 46; Text = [string][char]0xE711; Font = [Drawing.Font]::new('Segoe MDL2 Assets', 10); TabStop = $false }
     Set-RdtUiButton -Button $close; $close.BackColor = $bar.BackColor; $close.FlatAppearance.MouseOverBackColor = Get-RdtUiColor Danger
-    [Windows.Forms.ToolTip]::new().SetToolTip($close, 'Cancel the deployment')
+    $tip = [Windows.Forms.ToolTip]::new()
+    $tip.SetToolTip($close, 'Cancel the deployment')
     $close.Add_Click({ if ($CancelButton) { $CancelButton.PerformClick() } else { $Form.Close() } }.GetNewClosure())
     $ink = Get-RdtUiColor Ink; $line = Get-RdtUiColor Line
     $titleFont = [Drawing.Font]::new((Get-RdtUiFontFamily), 10)
@@ -109,7 +110,7 @@ function New-RdtUiTitleBar {
     $bar.Add_MouseDown({ param($s, $e) if ($e.Button -eq 'Left' -and $Form.WindowState -eq 'Normal') { $drag.From = $e.Location } }.GetNewClosure())
     $bar.Add_MouseMove({ param($s, $e) if ($drag.From) { $Form.Location = [Drawing.Point]::new($Form.Left + $e.X - $drag.From.X, $Form.Top + $e.Y - $drag.From.Y) } }.GetNewClosure())
     $bar.Add_MouseUp({ $drag.From = $null }.GetNewClosure())
-    $Form.Add_FormClosed({ $titleFont.Dispose() }.GetNewClosure())
+    $Form.Add_FormClosed({ $titleFont.Dispose(); $tip.Dispose() }.GetNewClosure())
     $bar.Controls.Add($close)
     $bar
 }

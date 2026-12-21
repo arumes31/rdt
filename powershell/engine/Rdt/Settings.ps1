@@ -245,7 +245,6 @@ function Resolve-RdtSettings {
         # (Role001...) names one section per item, a variable's value (Make=LENOVO)
         # names its section, anything else is a literal section name.
         # shortcut: a declared but empty list property (Properties=X(*)) falls through to [X]; Rust skips it.
-        if ($rule -ieq 'DefaultGateway') { continue }
         $names = @(Get-RdtListVariable $vars $rule)
         if (-not $names) { $names = @(Get-RdtVariable $vars $rule (Expand-RdtVariables -Text $rule -Variables $vars)) }
         foreach ($sectionName in $names) {
@@ -390,34 +389,6 @@ function Set-RdtListVariable {
     # The reader falls back to Name1, Name2, ...: an old unpadded entry must not extend the new list.
     if ($Variables.ContainsKey("$Name$($index + 1)")) { $Variables["$Name$($index + 1)"] = '' }
     if ($Variables.ContainsKey($Name)) { $Variables[$Name] = '' }
-}
-
-function Get-RdtIniValue {
-    <#
-        ZTIUtility.ReadIni: trimmed, case-insensitive lookup of item in a
-        section. Returns empty when the file text is null or missing.
-    #>
-    param(
-        [AllowNull()][AllowEmptyString()][string]$Text,
-        [Parameter(Mandatory)][string]$Section,
-        [Parameter(Mandatory)][AllowEmptyString()][string]$Item
-    )
-
-    if ($null -eq $Text) { return '' }
-    $inSection = $false
-    foreach ($raw in ($Text -split "\r?\n")) {
-        $line = $raw.Trim()
-        if (-not $inSection) {
-            if ($line -ieq "[$Section]") { $inSection = $true }
-            continue
-        }
-        if ($line.StartsWith('[')) { break }
-        $eq = $line.IndexOf('=')
-        if ($eq -gt 0 -and $line.Substring(0, $eq).Trim() -ieq $Item) {
-            return $line.Substring($eq + 1).Trim()
-        }
-    }
-    return ''
 }
 
 function Set-RdtIniValue {

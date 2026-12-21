@@ -31,7 +31,7 @@ function Get-RdtOSRolePlan {
     }
     $doc = New-RdtXmlDocument -Text $ServerManagerXml
     $index = [string](Get-RdtVariable $Variables 'OSRoleIndex')
-    $roleSet = $doc.SelectSingleNode("//Roles[@ID='$index']")
+    $roleSet = $doc.SelectSingleNode("//Roles[@ID=$(ConvertTo-RdtXPathLiteral $index)]")
     if ($null -eq $roleSet) {
         return [pscustomobject]@{
             ErrorCode = 9002
@@ -49,8 +49,8 @@ function Get-RdtOSRolePlan {
         if ($items.Contains($id)) { return }
         if ($visiting.ContainsKey($id)) { return }
         $visiting[$id] = $true
-        if (-not $isUninstall) {
-            $node = $roleSet.SelectSingleNode(".//$type[@Id='$id']")
+        if (-not $isUninstall -and $type -in @('Role', 'RoleService', 'Feature')) {
+            $node = $roleSet.SelectSingleNode(".//$type[@Id=$(ConvertTo-RdtXPathLiteral $id)]")
             if ($null -ne $node) {
                 $parentAttribute = $node.Attributes['Parent']
                 if ($null -ne $parentAttribute -and $parentAttribute.Value) {
@@ -429,6 +429,7 @@ function Invoke-RdtOSRole {
                         $command = @"
 Import-Module ServerManager -UseWindowsPowerShell -WarningAction SilentlyContinue
 `$r = $call
+if (`$null -eq `$r) { exit 1000 }
 if (`$r.Success -eq `$false) { if (`$r.RestartNeeded -eq 'Yes') { exit 1001 } else { exit 1000 } }
 if (`$r.RestartNeeded -eq 'Yes') { exit 3010 }
 exit 0
@@ -454,7 +455,6 @@ exit 0
         foreach ($line in @($output)) { if ("$line") { Write-RdtLog -Message "[osrole] $line" -Path $Context.LogPath } }
 
         if ($item.Method -eq 'PS' -and $exit -eq 1001) {
-            Add-RdtProcessedRole -Variables $variables -VariableName $plan.ProcessedVariable -Normalized $item.Normalized
             $variables['SMSTSRebootRequested'] = 'true'
             $variables['SMSTSRetryRequested'] = 'true'
             Write-RdtLog -Message 'osrole: reboot required (1001), will retry after reboot' -Path $Context.LogPath
