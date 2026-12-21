@@ -468,8 +468,10 @@ const WIMTOOLS_DOCKERFILE: &str = "FROM debian:stable-slim\n\
 RUN apt-get update && apt-get install -y --no-install-recommends wimtools \
 && rm -rf /var/lib/apt/lists/*\n";
 
-/// Docker's `-v` source: forward slashes, which Docker Desktop takes on Windows too.
+/// Docker's `-v` source: an absolute path (Docker takes a relative one as a
+/// volume name) with forward slashes, which Docker Desktop takes on Windows too.
 pub(crate) fn docker_volume(host: &Path, guest: &str) -> String {
+    let host = std::path::absolute(host).unwrap_or_else(|_| host.to_path_buf());
     format!("{}:{guest}", host.display().to_string().replace('\\', "/"))
 }
 
@@ -478,7 +480,10 @@ pub(crate) fn docker_volume(host: &Path, guest: &str) -> String {
 /// `dest_wim` with wimlib. WIM paths are case-insensitive on Windows, so the
 /// overlay must be too, or `Windows\system32` would sit beside `System32`.
 pub fn plan_docker_overlay(docker_dir: &Path, stage_dir: &Path, dest_wim: &Path) -> [Invocation; 2] {
-    let out_dir = dest_wim.parent().unwrap_or(Path::new("."));
+    let out_dir = dest_wim
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     let name = dest_wim
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -802,6 +807,18 @@ mod tests {
         assert!(run.contains("/out/LiteTouchPE_x64.wim 1 --command=add /stage /"));
         assert!(!run.contains('\\'), "docker volumes use forward slashes: {run}");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn docker_overlay_mounts_a_bare_file_name_by_absolute_path() {
+        let [_, run] = plan_docker_overlay(Path::new("d"), Path::new("stage"), Path::new("boot.wim"));
+        let cwd = std::env::current_dir()
+            .unwrap()
+            .display()
+            .to_string()
+            .replace('\\', "/");
+        assert!(run.args.contains(&format!("{cwd}:/out")), "{:?}", run.args);
+        assert!(run.args.contains(&format!("{cwd}/stage:/stage:ro")), "{:?}", run.args);
     }
 
     #[test]

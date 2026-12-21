@@ -7,7 +7,7 @@ fn resolve(text: &str, seed: &[(&str, &str)]) -> VariableStore {
     for (k, v) in seed {
         eng.env_mut().set(k, *v);
     }
-    eng.resolve(None).env
+    eng.resolve().env
 }
 
 #[test]

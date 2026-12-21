@@ -509,6 +509,7 @@ function Start-RdtDeployment {
     if ($wizardRan) { Write-RdtLog -Message "deployment wizard: $wizardRan" -Path $LogPath }
     $machineNote = if ($machine) { "machine record $($machine.Guid) $($machine.Description) matched by $($machine.MatchedBy)" } else { "no machine record matches this computer" }
     Write-RdtLog -Message $machineNote -Path $LogPath
+    if ($Phase -eq 'WinPE' -and -not $Simulate) { Sync-RdtClock -Variables $vars -LogPath $LogPath }
 
     if (-not $TaskSequencePath) {
         $id = if ($TaskSequenceId) { $TaskSequenceId } elseif ($vars.ContainsKey('TaskSequenceID')) { $vars['TaskSequenceID'] } else { '' }

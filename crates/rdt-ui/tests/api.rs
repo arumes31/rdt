@@ -195,6 +195,15 @@ async fn task_sequence_create_and_xml() {
         custom
     );
 
+    // XML the task sequence parser rejects is not saved
+    let bad = serde_json::json!({ "xml": "<sequence name=\"Bad\"><unknown /></sequence>" });
+    let res = request(&mut app, json_request("PUT", &format!("{path}/xml"), &bad)).await;
+    assert_eq!(res.status(), 400);
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("Control").join(&id).join("TS.xml")).unwrap(),
+        custom
+    );
+
     // Save raw XML
     let xml_input = serde_json::json!({ "xml": "<sequence name=\"Custom\" description=\"d\"><step name=\"s\" action=\"cmd.exe\" /></sequence>" });
     let res = request(

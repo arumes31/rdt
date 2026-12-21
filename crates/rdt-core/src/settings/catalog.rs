@@ -55,7 +55,7 @@ mod tests {
     #[test]
     fn priorities_merge_lists_update_roots_and_preserve_scalars() {
         let rules = "[Settings]\nPriority=A,B\n[A]\nUserID=alice\nDeployRoot=old\nApplications1=edit\n[B]\nUserID=bob\nDeployRoot=new\nApplications1=draw";
-        let result = Engine::new(Ini::parse(rules), load()).resolve(None);
+        let result = Engine::new(Ini::parse(rules), load()).resolve();
         assert_eq!(result.env.get("UserID"), Some("alice"));
         assert_eq!(result.env.get("DeployRoot"), Some("new"));
         assert_eq!(result.env.list_items("Applications"), ["edit", "draw"]);

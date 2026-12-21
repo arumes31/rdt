@@ -8,7 +8,7 @@
 //! shortcut: reads the pages' HTML, so a change of Microsoft's page layout stops it
 //! with "no release found"; the update catalog has no API to read instead.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::time::Duration;
 
 /// A page of the Windows 11 update history; its navigation lists every release.
@@ -196,6 +196,7 @@ pub fn download(url: &str, dest: &std::path::Path) -> Result<(), String> {
     let part = dest.with_extension("part");
     let mut response = ureq::get(url)
         .config()
+        .timeout_global(Some(Duration::from_secs(4 * 60 * 60)))
         .timeout_connect(Some(Duration::from_secs(60)))
         .timeout_recv_response(Some(Duration::from_secs(120)))
         // A stalled transfer fails instead of waiting forever; the .part file is redone on the next run.
@@ -204,11 +205,17 @@ pub fn download(url: &str, dest: &std::path::Path) -> Result<(), String> {
         .call()
         .map_err(|e| fail(&e))?;
     let mut file = std::fs::File::create(&part).map_err(|e| fail(&e))?;
-    std::io::copy(
-        &mut response.body_mut().with_config().limit(u64::MAX).reader(),
-        &mut file,
-    )
-    .map_err(|e| fail(&e))?;
+    let mut body = response.body_mut().with_config().limit(u64::MAX).reader();
+    let mut buf = vec![0; 1024 * 1024];
+    loop {
+        rdt_share::progress::check().map_err(|e| fail(&e))?;
+        let n = body.read(&mut buf).map_err(|e| fail(&e))?;
+        if n == 0 {
+            break;
+        }
+        file.write_all(&buf[..n]).map_err(|e| fail(&e))?;
+    }
+    rdt_share::progress::check().map_err(|e| fail(&e))?;
     file.sync_all().map_err(|e| fail(&e))?;
     drop(file);
     std::fs::rename(&part, dest).map_err(|e| fail(&e))

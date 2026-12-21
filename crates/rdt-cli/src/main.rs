@@ -245,7 +245,7 @@ fn resolve(path: &str) -> ExitCode {
         rdt_core::settings::ini::Ini::parse(&text),
         rdt_core::settings::engine::builtin_properties(),
     );
-    let result = engine.resolve(None);
+    let result = engine.resolve();
 
     for event in &result.trace {
         println!("{event}");

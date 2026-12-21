@@ -34,3 +34,20 @@ try {
     $env:TEMP = $oldTemp
     Remove-Item -LiteralPath $deployDir -Recurse -Force
 }
+
+# WinPE clock: set from an HTTPS EventService's Date header when it is more than two minutes off, in the target's zone.
+$clock = & (Get-Module Rdt) {
+    param($dir)
+    $log = Join-Path $dir 'clock.log'
+    $calls = [Collections.Generic.List[string]]::new()
+    $vars = @{ EventService = 'https://rdt.lab:9443/'; TimeZoneName = 'W. Europe Standard Time' }
+    $zone = { param($Id) $calls.Add("zone $Id") }.GetNewClosure()
+    $set = { param($Time) $calls.Add('set') }.GetNewClosure()
+    Sync-RdtClock -Variables $vars -LogPath $log -SetZone $zone -SetClock $set -ServerDate { param($Uri) [DateTimeOffset]::UtcNow.AddHours(-8) }
+    Sync-RdtClock -Variables $vars -LogPath $log -SetZone $zone -SetClock $set -ServerDate { param($Uri) [DateTimeOffset]::UtcNow.AddSeconds(30) }
+    Sync-RdtClock -Variables $vars -LogPath $log -SetZone $zone -SetClock $set -ServerDate { param($Uri) throw 'refused' }
+    Sync-RdtClock -Variables @{ EventService = 'http://rdt.lab:9800' } -LogPath $log -SetZone $zone -SetClock $set -ServerDate { param($Uri) throw 'never asked' }
+    "$($calls -join ';')|$((Get-Content -LiteralPath $log | Where-Object { $_ -match 'clock:' }).Count)|$([bool](Select-String -LiteralPath $log -Pattern 'it was 480 min off' -Quiet))"
+    Remove-Item -LiteralPath $dir -Recurse -Force
+} (New-TempDir)
+Assert-Equal 'zone W. Europe Standard Time;set;zone W. Europe Standard Time;zone W. Europe Standard Time|2|True' $clock 'WinPE clock: an hours-off clock is set in the target zone, a close one is left, a failure only logs, plain HTTP is not asked'

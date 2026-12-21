@@ -12,6 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use rdt_share::boot::{Invocation, Runner};
+use rdt_share::mutation::ensure_plain;
 
 use crate::osimport::{wim_images, WimImage};
 use crate::update_catalog::{self, Release};
@@ -46,8 +47,9 @@ pub fn targets(share: &Path) -> (Vec<Target>, Vec<String>) {
     let mut targets: Vec<Target> = Vec::new();
     let mut notes = Vec::new();
     let path = share.join("Control").join("OperatingSystems.xml");
-    let doc = match fs::read_to_string(&path)
+    let doc = match ensure_plain(share, Path::new("Control/OperatingSystems.xml"))
         .map_err(|e| e.to_string())
+        .and_then(|_| rdt_share::settings::read_text(&path))
         .and_then(|t| crate::xml::parse(&t))
     {
         Ok(doc) => doc,
@@ -66,8 +68,17 @@ pub fn targets(share: &Path) -> (Vec<Target>, Vec<String>) {
             .trim_start_matches(".\\")
             .trim_start_matches("./")
             .replace('\\', "/");
-        let wim = share.join(&relative);
-        if !relative.to_ascii_lowercase().ends_with(".wim") {
+        if relative.contains(':') || relative.starts_with('/') || relative.split('/').any(|p| p.trim_end() == "..") {
+            notes.push(format!("{name}: unsafe image path {file}"));
+            continue;
+        }
+        let relative = Path::new(&relative);
+        if let Err(e) = ensure_plain(share, relative) {
+            notes.push(format!("{name}: {e}"));
+            continue;
+        }
+        let wim = share.join(relative);
+        if !relative.extension().is_some_and(|s| s.eq_ignore_ascii_case("wim")) {
             notes.push(format!(
                 "{name}: {file} is not a WIM file (ESD and split images are not serviced)"
             ));
@@ -226,22 +237,28 @@ fn packages(release: &Release, arch: &str, dir: &Path, source: &Source) -> Resul
 /// replaces it.
 fn swap(wim: &Path, serviced: &Path, previous: &Path) -> Result<(), String> {
     let err = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-    if let Some(parent) = previous.parent() {
-        fs::create_dir_all(parent).map_err(|e| err(parent, e))?;
+    // Retain both the active image and the last rollback until atomic publication succeeds.
+    let parent = previous.parent().ok_or("missing rollback directory")?;
+    fs::create_dir_all(parent).map_err(|e| err(parent, e))?;
+    let staging = tempfile::Builder::new()
+        .prefix(".rdt-rollback-")
+        .tempdir_in(parent)
+        .map_err(|e| err(parent, e))?;
+    let backup = staging.path().join("previous.wim");
+    if fs::hard_link(wim, &backup).is_err() {
+        rdt_share::share::copy_file(wim, &backup).map_err(|e| err(&backup, e))?;
     }
-    if previous.exists() {
-        writable(previous);
-        fs::remove_file(previous).map_err(|e| err(previous, e))?;
-    }
-    if fs::hard_link(wim, previous).is_err() {
-        rdt_share::share::copy_file(wim, previous).map_err(|e| err(previous, e))?;
-    }
-    let staged = wim.with_extension("wim.new");
-    rdt_share::share::copy_file(serviced, &staged).map_err(|e| err(&staged, e))?;
-    writable(wim);
-    if let Err(e) = fs::rename(&staged, wim) {
-        let _ = fs::remove_file(&staged);
-        return Err(err(wim, e));
+    rdt_share::share::copy_file(serviced, wim).map_err(|e| err(wim, e))?;
+    rdt_share::progress::checkpoint(wim);
+    #[cfg(windows)]
+    writable(previous);
+    if let Err(e) = fs::rename(&backup, previous) {
+        let _ = staging.keep();
+        return Err(format!(
+            "{} published, rollback retained at {}: {e}",
+            wim.display(),
+            backup.display()
+        ));
     }
     Ok(())
 }
@@ -292,12 +309,13 @@ pub fn update(
     runner: &dyn Runner,
     source: &Source,
 ) -> Result<Vec<String>, String> {
-    let (targets, mut report) = targets(share);
     let _work = lock_work(work)?;
+    let (targets, mut report) = targets(share);
     if targets.is_empty() {
         return Err(format!(
-            "no WIM image to service in {}",
-            share.join("Control").join("OperatingSystems.xml").display()
+            "no WIM image to service in {}\n{}",
+            share.join("Control").join("OperatingSystems.xml").display(),
+            report.join("\n")
         ));
     }
     let history = (source.page)(update_catalog::HISTORY_URL)?;
@@ -374,6 +392,8 @@ fn service(
     for folder in [&mount, &dir.join("scratch")] {
         fs::create_dir_all(folder).map_err(|e| io(folder, e))?;
     }
+    let relative = target.wim.strip_prefix(share).map_err(|e| e.to_string())?;
+    ensure_plain(share, relative).map_err(|e| e.to_string())?;
     let source_identity = identity(&target.wim)?;
     rdt_share::share::copy_file(&target.wim, &copy).map_err(|e| io(&copy, e))?;
     writable(&copy);
@@ -407,18 +427,16 @@ fn service(
             got.join(", ")
         ));
     }
-    let relative = target.wim.strip_prefix(share).unwrap_or(Path::new("install.wim"));
+    let previous = Path::new("Servicing").join("Previous").join(relative);
     // The swap is the only change to the share: hold its write lock only for that.
     let _lock = rdt_share::mutation::ShareLock::acquire_within(share, std::time::Duration::from_secs(300))
         .map_err(|e| format!("cannot lock the share: {e}"))?;
+    ensure_plain(share, relative).map_err(|e| e.to_string())?;
+    ensure_plain(share, &previous).map_err(|e| e.to_string())?;
     if identity(&target.wim)? != source_identity {
         return Err("the share's image changed while it was serviced; the share keeps it, run again".into());
     }
-    swap(
-        &target.wim,
-        &out,
-        &share.join("Servicing").join("Previous").join(relative),
-    )?;
+    swap(&target.wim, &out, &share.join(previous))?;
     let _ = fs::remove_dir_all(&dir);
     Ok(())
 }
@@ -541,6 +559,37 @@ mod tests {
             &source,
         );
         (result, downloads)
+    }
+
+    #[test]
+    fn rejects_external_catalog_paths_and_explains_skipped_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let share = dir.path().join("share");
+        fs::write(dir.path().join("outside.wim"), wim(9457, 2)).unwrap();
+        share_with(&share, &[("escape", "../outside.wim"), ("split", "install.esd")]);
+        let error = run(dir.path(), &FakeDism::new(10253, None)).0.unwrap_err();
+        assert!(
+            error.contains("unsafe image path") && error.contains("install.esd"),
+            "{error}"
+        );
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path(), share.join("link")).unwrap();
+            share_with(&share, &[("linked", "link/outside.wim")]);
+            assert!(targets(&share).0.is_empty());
+        }
+    }
+
+    #[test]
+    fn failed_publication_keeps_both_generations() {
+        let dir = tempfile::tempdir().unwrap();
+        let live = dir.path().join("live.wim");
+        let previous = dir.path().join("previous.wim");
+        fs::write(&live, b"current").unwrap();
+        fs::write(&previous, b"older").unwrap();
+        assert!(swap(&live, &dir.path().join("missing.wim"), &previous).is_err());
+        assert_eq!(fs::read(previous).unwrap(), b"older");
+        assert_eq!(fs::read(live).unwrap(), b"current");
     }
 
     #[test]
