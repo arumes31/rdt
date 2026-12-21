@@ -123,7 +123,7 @@ impl Share {
         element.set_child_list("Dependency", &dependencies);
 
         if dependencies.is_empty() || !input.command_line.trim().is_empty() {
-            fs::create_dir_all(self.root.join(APPLICATIONS).join(&short))?;
+            fs::create_dir_all(self.resolve(&format!("{APPLICATIONS}/{short}"))?)?;
         }
         let dto = self.application_dto(&element);
         doc.children.push(Node::Element(element));
@@ -142,7 +142,7 @@ impl Share {
             .iter_mut()
             .find_map(|node| match node {
                 Node::Element(e)
-                    if e.name == "application" && e.attr("guid").unwrap_or_default().eq_ignore_ascii_case(guid) =>
+                    if e.name == "application" && guid_key(e.attr("guid").unwrap_or_default()) == guid_key(guid) =>
                 {
                     Some(e)
                 }
@@ -184,7 +184,8 @@ impl Share {
         }
         let has_dependencies = element.children_named("Dependency").next().is_some();
         if !has_dependencies || !input.command_line.trim().is_empty() {
-            fs::create_dir_all(self.root.join(APPLICATIONS).join(&short))?;
+            let short = validate_component(&short)?;
+            fs::create_dir_all(self.resolve(&format!("{APPLICATIONS}/{short}"))?)?;
         }
 
         let dto = self.application_dto(element);
@@ -196,10 +197,11 @@ impl Share {
         self.ensure_unreferenced(guid, true)?;
         let mut doc = self.load_doc("Applications.xml", "applications")?;
         let before = doc.children.len();
+        let key = guid_key(guid);
         doc.children.retain(|node| {
             !matches!(node, Node::Element(e)
                 if e.name == "application"
-                    && e.attr("guid").unwrap_or_default().eq_ignore_ascii_case(guid))
+                    && guid_key(e.attr("guid").unwrap_or_default()) == key)
         });
         if doc.children.len() == before {
             return Err(Error::NotFound(format!("application {guid} not found")));
@@ -208,7 +210,7 @@ impl Share {
         for node in &mut doc.children {
             let Node::Element(other) = node else { continue };
             let all: Vec<String> = other.children_named("Dependency").map(Element::text).collect();
-            let kept: Vec<String> = all.iter().filter(|d| !d.eq_ignore_ascii_case(guid)).cloned().collect();
+            let kept: Vec<String> = all.iter().filter(|d| guid_key(d) != key).cloned().collect();
             if kept.len() != all.len() {
                 other.set_child_list("Dependency", &kept);
             }
@@ -219,26 +221,31 @@ impl Share {
 
 /// The dependency GUIDs of an application: each must be another application of the catalog.
 fn checked_dependencies(doc: &Element, wanted: &[String], own_guid: &str) -> Result<Vec<String>> {
+    let own_key = guid_key(own_guid);
     let mut out: Vec<String> = Vec::new();
     for guid in wanted.iter().map(|g| g.trim()).filter(|g| !g.is_empty()) {
-        if guid.eq_ignore_ascii_case(own_guid) {
+        let key = guid_key(guid);
+        if !own_key.is_empty() && key == own_key {
             return Err(Error::Invalid("an application cannot depend on itself".into()));
         }
         let known = doc
             .children_named("application")
-            .any(|a| a.attr("guid").unwrap_or_default().eq_ignore_ascii_case(guid));
+            .any(|a| guid_key(a.attr("guid").unwrap_or_default()) == key);
         if !known {
             return Err(Error::Invalid(format!("application {guid} is not in the catalog")));
         }
-        if !out.iter().any(|g| g.eq_ignore_ascii_case(guid)) {
+        if !out.iter().any(|g| guid_key(g) == key) {
             out.push(guid.to_string());
         }
+    }
+    if own_key.is_empty() {
+        return Ok(out);
     }
     let mut pending = out.clone();
     let mut seen = std::collections::HashSet::new();
     while let Some(id) = pending.pop() {
         let key = guid_key(&id);
-        if key == guid_key(own_guid) {
+        if key == own_key {
             return Err(Error::Invalid(format!("cyclic dependency through {id}")));
         }
         if !seen.insert(key.clone()) {

@@ -112,6 +112,10 @@ impl Share {
         if segments == 0 {
             return Err(Error::Invalid("path is empty".into()));
         }
+        let rel = path
+            .strip_prefix(&self.root)
+            .map_err(|_| Error::Invalid("path left share root".into()))?;
+        rdt_share::mutation::ensure_plain(&self.root, rel).map_err(|e| Error::Invalid(format!("'{trimmed}': {e}")))?;
         Ok(path)
     }
 
@@ -146,6 +150,7 @@ impl Share {
     }
 
     fn save_doc(&self, file: &str, doc: &Element) -> Result<()> {
+        crate::xml::validate_element(doc).map_err(Error::Invalid)?;
         self.write_control(&[(&self.control_path(file), Some(doc.write().as_bytes()))])?;
         Ok(())
     }
@@ -283,22 +288,28 @@ impl SettingFile {
     }
 }
 
+/// Rewrite a `utf-16`, `utf-16le` or `utf-16be` XML declaration to `utf-8`.
+pub(crate) fn normalize_xml_decl(text: &str) -> String {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let decl_end = if text.starts_with("<?xml") {
+        text.find("?>").unwrap_or(0)
+    } else {
+        return text.to_string();
+    };
+    let lower = text[..decl_end].to_ascii_lowercase();
+    for enc in ["utf-16le", "utf-16be", "utf-16"] {
+        if let Some(at) = lower.find(enc) {
+            return format!("{}utf-8{}", &text[..at], &text[at + enc.len()..]);
+        }
+    }
+    text.to_string()
+}
+
 /// Read a share file that Deployment Workbench may have saved as UTF-16; RDT writes it back as UTF-8.
 fn read_text(path: &Path) -> Result<String> {
     let text = rdt_share::settings::decode_text(fs::read(path)?)
-        .map_err(|e| Error::Io(io::Error::other(format!("{}: {e}", path.display()))))?;
-    let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
-    // A kept `encoding="utf-16"` declaration would make the UTF-8 copy unreadable for .NET.
-    let decl = if text.starts_with("<?xml") {
-        text.find("?>").unwrap_or(0)
-    } else {
-        0
-    };
-    let at = text[..decl].to_ascii_lowercase().find("utf-16");
-    Ok(match at {
-        Some(at) => format!("{}utf-8{}", &text[..at], &text[at + "utf-16".len()..]),
-        None => text.to_string(),
-    })
+        .map_err(|e| Error::Io(io::Error::new(e.kind(), format!("{}: {e}", path.display()))))?;
+    Ok(normalize_xml_decl(&text))
 }
 
 fn new_guid() -> String {

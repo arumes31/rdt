@@ -77,7 +77,7 @@ pub struct Monitor {
 }
 
 fn clip(text: &str) -> String {
-    text.chars().take(MAX_TEXT).collect()
+    text[..text.floor_char_boundary(MAX_TEXT.min(text.len()))].to_string()
 }
 
 fn now() -> u64 {
@@ -148,6 +148,16 @@ impl Monitor {
         }
         if !event.mac_address.trim().is_empty() {
             entry.mac_address = clip(event.mac_address.trim());
+        }
+        // A re-imaged PC reusing its uniqueID/computerName starts a new deployment on 41001.
+        if message_id == 41001 && entry.status != "Running" {
+            entry.status = "Running".into();
+            entry.started = time;
+            entry.errors = 0;
+            entry.warnings = 0;
+            entry.percent = 0;
+            entry.current_step = 0;
+            entry.total_steps = 0;
         }
         // A download can report its own label within a named task sequence step.
         if message_id == 41001

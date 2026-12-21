@@ -66,6 +66,7 @@ impl Imports {
 impl Import {
     pub fn reopen(self, dest: &Path) -> Result<(PathBuf, Vec<WimImage>), String> {
         self.reserve(dest)?;
+        check_plain(dest)?;
         if dest.join(IMPORTING).try_exists().map_err(|e| e.to_string())? {
             return Err("this folder contains an unfinished legacy import".into());
         }
@@ -77,6 +78,7 @@ impl Import {
 
     pub fn extract(self, iso: &Path, dest: &Path) -> Result<(PathBuf, Vec<WimImage>), String> {
         self.reserve(dest)?;
+        check_plain(dest)?;
         let parent = dest.parent().ok_or("missing parent")?;
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         if dest.try_exists().map_err(|e| e.to_string())? {
@@ -89,16 +91,20 @@ impl Import {
             .prefix(rdt_share::media::IMPORT_PREFIX)
             .tempdir_in(parent)
             .map_err(|e| e.to_string())?;
-        run_7z(iso, stage.path(), &self.cancelled)?;
+        let extracted = run_7z(iso, stage.path(), &self.cancelled);
+        make_tree_writable(stage.path());
+        extracted?;
         let file = image_in(stage.path())?;
         let images = wim_images(&file)?;
         let published = dest.join(file.file_name().ok_or("invalid image name")?);
         self.commit(|| {
+            check_plain(dest)?;
             if dest.exists() {
                 return Err("Another import already created this folder".into());
             }
             fs::rename(stage.path(), dest).map_err(|e| e.to_string())
         })?;
+        let _ = stage.keep();
         Ok((published, images))
     }
 
@@ -163,6 +169,44 @@ pub struct WimImage {
     pub version: String,
     /// The update revision of that build (`SPBUILD`, 9457 in 26300.9457), 0 when the image does not say.
     pub revision: u32,
+    /// `Client`, `Server`, etc. from `<INSTALLATIONTYPE>`, or empty.
+    pub installation_type: String,
+}
+
+fn check_plain(dest: &Path) -> Result<(), String> {
+    if let (Some(name), Some(parent)) = (dest.file_name(), dest.parent()) {
+        if let (Some(folder), Some(root)) = (parent.file_name(), parent.parent()) {
+            let rel = Path::new(folder).join(name);
+            rdt_share::mutation::ensure_plain(root, &rel).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+fn make_tree_writable(dir: &Path) {
+    #[cfg(windows)]
+    {
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(folder) = stack.pop() {
+            let Ok(entries) = fs::read_dir(&folder) else { continue };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let Ok(meta) = fs::symlink_metadata(&path) else {
+                    continue;
+                };
+                if rdt_share::mutation::is_link(&meta) {
+                    continue;
+                }
+                if meta.is_dir() {
+                    stack.push(path);
+                } else {
+                    let _ = rdt_share::share::make_writable(&path);
+                }
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = dir;
 }
 
 /// Where the server looks for ISO files: `RDT_ISO_DIR`, else `<share>\ISO`.
@@ -212,12 +256,6 @@ fn image_in(dir: &Path) -> Result<PathBuf, String> {
         .ok_or_else(|| "no sources\\install.wim or install.esd in this ISO: not a Windows setup ISO".to_string())
 }
 
-/// Copy `sources\install.wim|esd` out of `iso` into the folder `dest` and
-/// list its editions. Existing folders are never reused implicitly.
-pub fn import(iso: &Path, dest: &Path) -> Result<(PathBuf, Vec<WimImage>), String> {
-    Imports::default().start(Uuid::new_v4()).unwrap().extract(iso, dest)
-}
-
 fn run_7z(iso: &Path, dest: &Path, cancelled: &AtomicBool) -> Result<(), String> {
     let configured = std::env::var("RDT_7Z").ok().filter(|v| !v.is_empty());
     let candidates =
@@ -230,11 +268,27 @@ fn run_7z(iso: &Path, dest: &Path, cancelled: &AtomicBool) -> Result<(), String>
         if cancelled.load(Ordering::Acquire) {
             return Err("Import cancelled".into());
         }
+        // Check for a split image before spending time extracting multi-GB install.swm.
+        let listing = Command::new(program)
+            .args(["l", "-ba", "-ssc-"])
+            .arg(iso)
+            .args(["sources/install.swm"])
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output();
+        match listing {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(format!("{program}: {e}")),
+            Ok(out) if out.status.success() && !String::from_utf8_lossy(&out.stdout).trim().is_empty() => {
+                return Err("this ISO holds a split image (install.swm); join it to install.wim first".to_string());
+            }
+            Ok(_) => {}
+        }
         let child = Command::new(program)
             .args(["e", "-y", "-ssc-", "-bd"])
             .arg(format!("-o{}", dest.display()))
             .arg(iso)
-            .args(["sources/install.wim", "sources/install.esd", "sources/install.swm"])
+            .args(["sources/install.wim", "sources/install.esd"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -306,36 +360,40 @@ pub fn wim_images(path: &Path) -> Result<Vec<WimImage>, String> {
     let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
     let text = String::from_utf16_lossy(&units);
     let doc = crate::xml::parse(text.trim_start_matches('\u{feff}')).map_err(|e| bad(&e))?;
-    Ok(doc
-        .children_named("IMAGE")
-        .map(|image| {
-            let windows = image.child("WINDOWS");
-            let version = windows.and_then(|w| w.child("VERSION"));
-            let part = |name: &str| version.map(|v| v.child_text(name)).unwrap_or_default();
-            let display = image.child_text("DISPLAYNAME");
-            WimImage {
-                index: image.attr("INDEX").and_then(|i| i.parse().ok()).unwrap_or(0),
-                name: if display.is_empty() {
-                    image.child_text("NAME")
-                } else {
-                    display
-                },
-                description: image.child_text("DESCRIPTION"),
-                platform: match windows.map(|w| w.child_text("ARCH")).unwrap_or_default().as_str() {
-                    "0" => "x86",
-                    "9" => "x64",
-                    "12" => "arm64",
-                    _ => "",
-                }
-                .to_string(),
-                version: match (part("MAJOR"), part("MINOR"), part("BUILD")) {
-                    (major, _, _) if major.is_empty() => String::new(),
-                    (major, minor, build) => format!("{major}.{minor}.{build}"),
-                },
-                revision: part("SPBUILD").parse().unwrap_or(0),
+    let mut images = Vec::new();
+    for image in doc.children_named("IMAGE") {
+        let index: u32 = image.attr("INDEX").and_then(|i| i.parse().ok()).unwrap_or(0);
+        if index == 0 {
+            return Err(bad("image entry has missing or zero INDEX"));
+        }
+        let windows = image.child("WINDOWS");
+        let version = windows.and_then(|w| w.child("VERSION"));
+        let part = |name: &str| version.map(|v| v.child_text(name)).unwrap_or_default();
+        let display = image.child_text("DISPLAYNAME");
+        images.push(WimImage {
+            index,
+            name: if display.is_empty() {
+                image.child_text("NAME")
+            } else {
+                display
+            },
+            description: image.child_text("DESCRIPTION"),
+            platform: match windows.map(|w| w.child_text("ARCH")).unwrap_or_default().as_str() {
+                "0" => "x86",
+                "9" => "x64",
+                "12" => "arm64",
+                _ => "",
             }
-        })
-        .collect())
+            .to_string(),
+            version: match (part("MAJOR"), part("MINOR"), part("BUILD")) {
+                (major, _, _) if major.is_empty() => String::new(),
+                (major, minor, build) => format!("{major}.{minor}.{build}"),
+            },
+            revision: part("SPBUILD").parse().unwrap_or(0),
+            installation_type: windows.map(|w| w.child_text("INSTALLATIONTYPE")).unwrap_or_default(),
+        });
+    }
+    Ok(images)
 }
 
 #[cfg(test)]
@@ -412,7 +470,10 @@ mod tests {
             ),
         )
         .unwrap();
-        assert!(import(&dir.path().join("different.iso"), dir.path())
+        assert!(Imports::default()
+            .start(Uuid::new_v4())
+            .unwrap()
+            .extract(&dir.path().join("different.iso"), dir.path())
             .unwrap_err()
             .contains("already exists"));
         let (actual, images) = Imports::default()
@@ -464,7 +525,10 @@ mod tests {
         let names: Vec<String> = list_isos(dir.path()).into_iter().map(|i| i.name).collect();
         assert_eq!(names, ["a.iso", "b.ISO"]);
         assert!(list_isos(&dir.path().join("missing")).is_empty());
-        assert!(import(&dir.path().join("a.iso"), dir.path())
+        assert!(Imports::default()
+            .start(Uuid::new_v4())
+            .unwrap()
+            .extract(&dir.path().join("a.iso"), dir.path())
             .unwrap_err()
             .contains("already exists"));
         assert!(

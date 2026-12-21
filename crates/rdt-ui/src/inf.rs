@@ -6,12 +6,24 @@ use std::path::Path;
 
 /// Device IDs listed in the models sections that `[Manufacturer]` names,
 /// including decorated ones (`Models.NTamd64.10.0`). `%token%` IDs resolve
-/// through `[Strings]`. Sorted, de-duplicated case-insensitively.
+/// through `[Strings]` (and `[Strings.0409]`/`[Strings.*]`). Sorted, de-duplicated case-insensitively.
 pub fn hardware_ids(text: &str) -> Vec<String> {
-    let mut sections: HashMap<String, Vec<&str>> = HashMap::new();
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut sections: HashMap<String, Vec<String>> = HashMap::new();
     let mut current: Option<String> = None;
+    let mut continued = String::new();
     for raw in text.lines() {
-        let line = raw.split(';').next().unwrap_or("").trim();
+        let stripped = strip_comment(raw).trim();
+        let line = if let Some(rest) = stripped.strip_suffix('\\') {
+            continued.push_str(rest);
+            continue;
+        } else if !continued.is_empty() {
+            continued.push_str(stripped);
+            std::mem::take(&mut continued)
+        } else {
+            stripped.to_string()
+        };
+        let line = line.trim();
         if line.is_empty() {
             continue;
         }
@@ -20,42 +32,59 @@ pub fn hardware_ids(text: &str) -> Vec<String> {
             sections.entry(name.clone()).or_default();
             current = Some(name);
         } else if let Some(name) = &current {
-            sections.get_mut(name).unwrap().push(line);
+            sections.get_mut(name).unwrap().push(line.to_string());
         }
     }
     fn value(line: &str) -> Option<(&str, &str)> {
         line.split_once('=').map(|(k, v)| (k.trim(), v.trim()))
     }
     let unquote = |s: &str| s.trim().trim_matches('"').to_string();
-    let strings: HashMap<String, String> = sections
-        .get("strings")
-        .into_iter()
-        .flatten()
-        .filter_map(|l| value(l))
-        .map(|(k, v)| (k.to_ascii_lowercase(), unquote(v)))
+    let mut strings: HashMap<String, String> = HashMap::new();
+    let mut string_sections: Vec<&String> = sections
+        .keys()
+        .filter(|k| *k == "strings" || k.starts_with("strings."))
         .collect();
-    let models: Vec<String> = sections
+    string_sections.sort_by_key(|k| match k.as_str() {
+        "strings" => (0, k.as_str()),
+        "strings.0409" => (1, k.as_str()),
+        _ => (2, k.as_str()),
+    });
+    for name in string_sections {
+        for (k, v) in sections[name].iter().filter_map(|l| value(l)) {
+            strings.entry(k.to_ascii_lowercase()).or_insert_with(|| unquote(v));
+        }
+    }
+    let mut model_sections: BTreeSet<String> = BTreeSet::new();
+    for (_, v) in sections
         .get("manufacturer")
         .into_iter()
         .flatten()
         .filter_map(|l| value(l))
-        .map(|(_, v)| unquote(v.split(',').next().unwrap_or("")).to_ascii_lowercase())
-        .filter(|m| !m.is_empty())
-        .collect();
+    {
+        let mut parts = v.split(',').map(unquote).filter(|p| !p.is_empty());
+        let Some(base) = parts.next().map(|s| s.to_ascii_lowercase()) else {
+            continue;
+        };
+        model_sections.insert(base.clone());
+        for dec in parts {
+            model_sections.insert(format!("{base}.{}", dec.to_ascii_lowercase()));
+        }
+    }
 
     let mut seen = BTreeSet::new();
     let mut ids = Vec::new();
     for (name, lines) in &sections {
-        if !models.iter().any(|m| name == m || name.starts_with(&format!("{m}."))) {
+        if !model_sections.contains(name) {
             continue;
         }
         for (_, rest) in lines.iter().filter_map(|l| value(l)) {
             for id in rest.split(',').skip(1) {
                 let mut id = unquote(id);
                 if id.len() > 2 && id.starts_with('%') && id.ends_with('%') {
-                    if let Some(s) = strings.get(&id[1..id.len() - 1].to_ascii_lowercase()) {
-                        id = s.clone();
-                    }
+                    let Some(s) = strings.get(&id[1..id.len() - 1].to_ascii_lowercase()) else {
+                        continue;
+                    };
+                    id = s.clone();
                 }
                 if !id.is_empty() && seen.insert(id.to_ascii_uppercase()) {
                     ids.push(id);
@@ -67,19 +96,46 @@ pub fn hardware_ids(text: &str) -> Vec<String> {
     ids
 }
 
-/// INF text, UTF-16 (with BOM) or UTF-8/ANSI.
-fn read_inf(path: &Path) -> String {
-    let bytes = std::fs::read(path).unwrap_or_default();
-    if bytes.starts_with(&[0xFF, 0xFE]) {
-        let units: Vec<u16> = bytes[2..]
+/// Strip an INF `;` comment only outside double-quoted strings.
+fn strip_comment(line: &str) -> &str {
+    let mut in_quotes = false;
+    for (idx, ch) in line.char_indices() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            ';' if !in_quotes => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
+const MAX_INF_BYTES: u64 = 8 << 20;
+
+/// INF text, UTF-16LE/BE (with BOM) or UTF-8/ANSI, capped at 8 MiB.
+fn read_inf(path: &Path) -> Option<String> {
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX_INF_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        let units: Vec<u16> = rest
             .as_chunks::<2>()
             .0
             .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
-        String::from_utf16_lossy(&units)
+        Some(String::from_utf16_lossy(&units))
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        let units: Vec<u16> = rest
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        Some(String::from_utf16_lossy(&units))
     } else {
-        String::from_utf8_lossy(&bytes).into_owned()
+        Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 }
 
@@ -104,7 +160,8 @@ pub fn folder_hardware_ids(dir: &Path) -> Vec<String> {
             if meta.is_dir() {
                 stack.push(path);
             } else if meta.is_file() && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("inf")) {
-                for id in hardware_ids(&read_inf(&path)) {
+                let Some(text) = read_inf(&path) else { continue };
+                for id in hardware_ids(&text) {
                     if seen.insert(id.to_ascii_uppercase()) {
                         ids.push(id);
                     }
@@ -112,6 +169,7 @@ pub fn folder_hardware_ids(dir: &Path) -> Vec<String> {
             }
         }
     }
+    ids.sort_by_key(|id| id.to_ascii_uppercase());
     ids
 }
 
@@ -162,6 +220,15 @@ WifiId = "USB\VID_1234&PID_5678"
     #[test]
     fn no_manufacturer_no_ids() {
         assert!(hardware_ids("[Version]\nClass=Net\n").is_empty());
+    }
+
+    #[test]
+    fn ignores_non_model_sections_handles_continuations_quotes_and_strings() {
+        let inf = "\u{feff}[Manufacturer]\n%M%=Models, NTamd64\n[Models.NTamd64]\n\
+            \"A;B\" = Inst, \\\n\"PCI\\VEN_10EC&DEV_8168;REV_01\", %Missing%\n\
+            [Models.Services]\nX=Y, PCI\\BAD_SERVICE\n[Models.AddReg]\nX=Y, PCI\\BAD_REG\n\
+            [Strings.0409]\nM=\"Realtek\"\n";
+        assert_eq!(hardware_ids(inf), vec!["PCI\\VEN_10EC&DEV_8168;REV_01"]);
     }
 
     #[test]

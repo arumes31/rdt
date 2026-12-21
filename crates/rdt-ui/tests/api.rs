@@ -4,11 +4,8 @@
 
 use std::path::Path;
 
-use bytes::Bytes;
-use http_body_util::BodyExt;
-use tower::Service;
-
-use axum::body::Body;
+use axum::body::{to_bytes, Body, Bytes};
+use axum::http::{Request, Response};
 use rdt_ui::{router, AppState};
 
 type App = axum::Router<()>;
@@ -23,14 +20,14 @@ fn app(root: &Path) -> App {
     router(state)
 }
 
-async fn json_body<T: serde::de::DeserializeOwned>(response: hyper::Response<Body>) -> T {
-    let collected = response.into_body().collect().await.unwrap();
-    serde_json::from_slice(&collected.to_bytes()).unwrap()
+async fn json_body<T: serde::de::DeserializeOwned>(response: Response<Body>) -> T {
+    let collected = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    serde_json::from_slice(&collected).unwrap()
 }
 
-fn json_request<T: serde::Serialize>(method: &str, path: &str, value: &T) -> hyper::Request<Body> {
+fn json_request<T: serde::Serialize>(method: &str, path: &str, value: &T) -> Request<Body> {
     let bytes = Bytes::from(serde_json::to_string(value).unwrap());
-    hyper::Request::builder()
+    Request::builder()
         .method(method)
         .uri(path)
         .header("content-type", "application/json")
@@ -38,16 +35,16 @@ fn json_request<T: serde::Serialize>(method: &str, path: &str, value: &T) -> hyp
         .unwrap()
 }
 
-fn empty_request(method: &str, path: &str) -> hyper::Request<Body> {
-    hyper::Request::builder()
+fn empty_request(method: &str, path: &str) -> Request<Body> {
+    Request::builder()
         .method(method)
         .uri(path)
         .body(Body::from(Bytes::new()))
         .unwrap()
 }
 
-async fn request(app: &mut App, req: hyper::Request<Body>) -> hyper::Response<Body> {
-    app.call(req).await.unwrap()
+async fn request(app: &mut App, req: Request<Body>) -> Response<Body> {
+    tower::Service::call(app, req).await.unwrap()
 }
 
 #[tokio::test]
@@ -769,7 +766,7 @@ async fn every_script_index_html_loads_is_served() {
     let dir = temp_share();
     let app = app(dir.path());
     let page = app.clone().oneshot(empty_request("GET", "/")).await.unwrap();
-    let html = String::from_utf8(page.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    let html = String::from_utf8(to_bytes(page.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
     let scripts: Vec<&str> = html
         .split("<script src=\"")
         .skip(1)

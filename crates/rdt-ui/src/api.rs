@@ -1,0 +1,574 @@
+//! HTTP API handlers for share catalog, settings, winget, and OS import routes.
+
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::Json;
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::model::{
+    ApplicationDto, ApplicationInput, DriverDto, DriverInput, MachineDto, OperatingSystemDto, OperatingSystemInput,
+    PackageDto, PackageInput, TaskSequenceDetail, TaskSequenceDto, TaskSequenceRequest, TaskSequenceXmlInput,
+};
+use crate::share::{self, SettingFile};
+use crate::{blocking, inf, model, osimport, winget, ApiError, AppState};
+
+// ----- task sequences ---------------------------------------------------
+
+pub(crate) async fn list_task_sequences(State(state): State<AppState>) -> Result<Json<Vec<TaskSequenceDto>>, ApiError> {
+    let share = state.share.clone();
+    Ok(Json(blocking(move || Ok(share.task_sequences()?)).await?))
+}
+
+pub(crate) async fn get_task_sequence(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<TaskSequenceDetail>, ApiError> {
+    let share = state.share.clone();
+    Ok(Json(blocking(move || Ok(share.task_sequence(&id)?)).await?))
+}
+
+pub(crate) async fn create_task_sequence(
+    State(state): State<AppState>,
+    Json(request): Json<TaskSequenceRequest>,
+) -> Result<Json<TaskSequenceDetail>, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    Ok(Json(
+        blocking(move || {
+            let _lock = lock;
+            Ok(share.create_task_sequence(&request)?)
+        })
+        .await?,
+    ))
+}
+
+pub(crate) async fn update_task_sequence(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<TaskSequenceRequest>,
+) -> Result<Json<TaskSequenceDetail>, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    Ok(Json(
+        blocking(move || {
+            let _lock = lock;
+            Ok(share.update_task_sequence(&id, &request)?)
+        })
+        .await?,
+    ))
+}
+
+pub(crate) async fn save_task_sequence_xml(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<TaskSequenceXmlInput>,
+) -> Result<Json<TaskSequenceDetail>, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    Ok(Json(
+        blocking(move || {
+            let _lock = lock;
+            Ok(share.save_task_sequence_xml(&id, &input.xml)?)
+        })
+        .await?,
+    ))
+}
+
+pub(crate) async fn delete_task_sequence(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    blocking(move || {
+        let _lock = lock;
+        Ok(share.delete_task_sequence(&id)?)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ----- applications -----------------------------------------------------
+
+pub(crate) async fn list_applications(State(state): State<AppState>) -> Result<Json<Vec<ApplicationDto>>, ApiError> {
+    let share = state.share.clone();
+    Ok(Json(blocking(move || Ok(share.applications()?)).await?))
+}
+
+pub(crate) async fn create_application(
+    State(state): State<AppState>,
+    Json(input): Json<ApplicationInput>,
+) -> Result<Json<ApplicationDto>, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    Ok(Json(
+        blocking(move || {
+            let _lock = lock;
+            Ok(share.add_application(&input)?)
+        })
+        .await?,
+    ))
+}
+
+pub(crate) async fn update_application(
+    State(state): State<AppState>,
+    Path(guid): Path<String>,
+    Json(input): Json<ApplicationInput>,
+) -> Result<Json<ApplicationDto>, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    Ok(Json(
+        blocking(move || {
+            let _lock = lock;
+            Ok(share.update_application(&guid, &input)?)
+        })
+        .await?,
+    ))
+}
+
+pub(crate) async fn delete_application(
+    State(state): State<AppState>,
+    Path(guid): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    blocking(move || {
+        let _lock = lock;
+        Ok(share.delete_application(&guid)?)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ----- machine records --------------------------------------------------
+
+pub(crate) async fn list_machines(State(state): State<AppState>) -> Result<Json<Vec<MachineDto>>, ApiError> {
+    let share = state.share.clone();
+    Ok(Json(blocking(move || Ok(share.machines()?)).await?))
+}
+
+pub(crate) async fn get_machine(
+    State(state): State<AppState>,
+    Path(guid): Path<String>,
+) -> Result<Json<MachineDto>, ApiError> {
+    let share = state.share.clone();
+    Ok(Json(blocking(move || Ok(share.machine(&guid)?)).await?))
+}
+
+pub(crate) async fn create_machine(
+    State(state): State<AppState>,
+    Json(input): Json<MachineDto>,
+) -> Result<Json<MachineDto>, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    Ok(Json(
+        blocking(move || {
+            let _lock = lock;
+            Ok(share.add_machine(&input)?)
+        })
+        .await?,
+    ))
+}
+
+pub(crate) async fn update_machine(
+    State(state): State<AppState>,
+    Path(guid): Path<String>,
+    Json(input): Json<MachineDto>,
+) -> Result<Json<MachineDto>, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    Ok(Json(
+        blocking(move || {
+            let _lock = lock;
+            Ok(share.update_machine(&guid, &input)?)
+        })
+        .await?,
+    ))
+}
+
+pub(crate) async fn delete_machine(
+    State(state): State<AppState>,
+    Path(guid): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    blocking(move || {
+        let _lock = lock;
+        Ok(share.delete_machine(&guid)?)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ----- winget catalog ---------------------------------------------------
+
+/// Comments marker of applications added from the winget catalog.
+pub(crate) const WINGET_MARKER: &str = "winget:";
+
+fn winget_error(message: String) -> ApiError {
+    ApiError::new(StatusCode::BAD_GATEWAY, message)
+}
+
+pub(crate) async fn winget_info(State(state): State<AppState>) -> Json<Option<winget::CatalogInfo>> {
+    let root = state.share.root().to_path_buf();
+    Json(
+        tokio::task::spawn_blocking(move || winget::info(&root))
+            .await
+            .ok()
+            .flatten(),
+    )
+}
+
+pub(crate) async fn winget_refresh(State(state): State<AppState>) -> Result<Json<winget::CatalogInfo>, ApiError> {
+    state.check_writable()?;
+    let refresh = state
+        .refresh_lock
+        .clone()
+        .try_lock_owned()
+        .map_err(|_| ApiError::new(StatusCode::CONFLICT, "winget refresh already running"))?;
+    let root = state.share.root().to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let _refresh = refresh;
+        let bytes = winget::download()?;
+        winget::install(&root, &bytes, winget::SOURCE_URL)
+    })
+    .await
+    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    .map(Json)
+    .map_err(winget_error)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct WingetQuery {
+    #[serde(default)]
+    q: String,
+}
+
+pub(crate) async fn winget_search(
+    State(state): State<AppState>,
+    Query(query): Query<WingetQuery>,
+) -> Result<Json<Vec<winget::Package>>, ApiError> {
+    let root = state.share.root().to_path_buf();
+    tokio::task::spawn_blocking(move || winget::search(&root, &query.q, winget::MAX_RESULTS))
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .map(Json)
+        .map_err(|e| ApiError::new(StatusCode::CONFLICT, e))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct WingetAdd {
+    ids: Vec<String>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct WingetAddResult {
+    added: Vec<ApplicationDto>,
+    skipped: Vec<String>,
+}
+
+pub(crate) async fn winget_add(
+    State(state): State<AppState>,
+    Json(input): Json<WingetAdd>,
+) -> Result<Json<WingetAddResult>, ApiError> {
+    if input.ids.len() > 200 {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "at most 200 winget IDs can be added at once",
+        ));
+    }
+    if let Some(bad) = input.ids.iter().find(|id| !winget::valid_id(id)) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            format!("invalid winget id '{bad}'"),
+        ));
+    }
+    let root = state.share.root().to_path_buf();
+    let ids = input.ids;
+    // Resolve every id outside the control write lock so SQLite work never blocks API writes.
+    let packages = blocking(move || {
+        let found = winget::find_many(&root, &ids).map_err(|e| ApiError::new(StatusCode::CONFLICT, e))?;
+        ids.iter()
+            .zip(found)
+            .map(|(id, pkg)| {
+                pkg.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("'{id}' is not in the winget catalog")))
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })
+    .await?;
+    let inputs: Vec<_> = packages
+        .into_iter()
+        .map(|package| ApplicationInput {
+            command_line: winget::command_line(&package.id),
+            comments: format!("{WINGET_MARKER}{}", package.id),
+            name: package.name,
+            short_name: String::new(),
+            version: String::new(),
+            publisher: package.publisher,
+            language: String::new(),
+            working_directory: String::new(),
+            uninstall_key: String::new(),
+            reboot: false,
+            platforms: model::default_platforms(),
+            dependencies: None,
+        })
+        .collect();
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    let (added, skipped) = blocking(move || {
+        let _lock = lock;
+        Ok(share.import_applications(&inputs)?)
+    })
+    .await?;
+    Ok(Json(WingetAddResult { added, skipped }))
+}
+
+// ----- operating systems, drivers, packages -----------------------------
+
+pub(crate) async fn list_operating_systems(
+    State(state): State<AppState>,
+) -> Result<Json<Vec<OperatingSystemDto>>, ApiError> {
+    let share = state.share.clone();
+    Ok(Json(blocking(move || Ok(share.operating_systems()?)).await?))
+}
+
+pub(crate) async fn create_operating_system(
+    State(state): State<AppState>,
+    Json(input): Json<OperatingSystemInput>,
+) -> Result<Json<OperatingSystemDto>, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    Ok(Json(
+        blocking(move || {
+            let _lock = lock;
+            Ok(share.add_operating_system(&input)?)
+        })
+        .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct OsImportInput {
+    #[serde(default)]
+    reuse: bool,
+    #[serde(default)]
+    iso: String,
+    folder: String,
+    #[serde(default, rename = "jobId")]
+    job_id: Option<String>,
+}
+
+pub(crate) async fn cancel_import(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    state.check_writable()?;
+    let id = uuid::Uuid::parse_str(&id).map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid import ID"))?;
+    if state.imports.cancel(id) {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(ApiError::new(StatusCode::NOT_FOUND, "Import is no longer active"))
+    }
+}
+
+pub(crate) async fn os_import_sources(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let dir = osimport::iso_dir(state.share.root());
+    let dir_clone = dir.clone();
+    let isos = tokio::task::spawn_blocking(move || osimport::list_isos(&dir_clone))
+        .await
+        .unwrap_or_default();
+    Json(json!({ "dir": dir.display().to_string(), "isos": isos }))
+}
+
+/// Copies the image out of an ISO and lists its editions; the caller then registers the ones it wants.
+pub(crate) async fn os_import(
+    State(state): State<AppState>,
+    Json(input): Json<OsImportInput>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    // No control file changes here, and the copy takes minutes: the write lock stays free.
+    state.check_writable()?;
+    let dir = osimport::iso_dir(state.share.root());
+    // Only a file the listing shows: no path from the request reaches the file system.
+    let iso_path = if input.reuse {
+        if !input.iso.is_empty() {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "choose either an ISO or reuse, not both",
+            ));
+        }
+        None
+    } else {
+        let iso_name = input.iso;
+        let dir_clone = dir.clone();
+        let iso = blocking(move || {
+            osimport::list_isos(&dir_clone)
+                .into_iter()
+                .find(|i| i.name == iso_name)
+                .ok_or_else(|| {
+                    ApiError::new(
+                        StatusCode::NOT_FOUND,
+                        format!("no ISO '{iso_name}' in {}", dir_clone.display()),
+                    )
+                })
+        })
+        .await?;
+        Some(dir.join(iso.name))
+    };
+    let folder = share::validate_component(&input.folder)?;
+    let dest = state.share.root().join(osimport::OS_FOLDER).join(&folder);
+    let id = input
+        .job_id
+        .as_deref()
+        .map(uuid::Uuid::parse_str)
+        .transpose()
+        .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid import ID"))?
+        .unwrap_or_else(uuid::Uuid::new_v4);
+    let job = state
+        .imports
+        .start(id)
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Import ID already used"))?;
+    let (file, images) = blocking(move || {
+        match iso_path {
+            Some(iso) => job.extract(&iso, &dest),
+            None => job.reopen(&dest),
+        }
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))
+    })
+    .await?;
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    Ok(Json(json!({
+        "imageFile": format!("{}\\{folder}\\{name}", osimport::OS_FOLDER),
+        "images": images,
+    })))
+}
+
+pub(crate) async fn delete_operating_system(
+    State(state): State<AppState>,
+    Path(guid): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    blocking(move || {
+        let _lock = lock;
+        Ok(share.delete_operating_system(&guid)?)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn list_drivers(State(state): State<AppState>) -> Result<Json<Vec<DriverDto>>, ApiError> {
+    let share = state.share.clone();
+    Ok(Json(blocking(move || Ok(share.drivers()?)).await?))
+}
+
+pub(crate) async fn create_driver(
+    State(state): State<AppState>,
+    Json(input): Json<DriverInput>,
+) -> Result<Json<DriverDto>, ApiError> {
+    state.check_writable()?;
+    // Scan INFs outside the write lock so large driver trees never block other API edits.
+    let share_scan = state.share.clone();
+    let folder = input.folder.clone();
+    let ids = blocking(move || {
+        let path = share_scan.resolve(&folder)?;
+        if !path.is_dir() {
+            return Err(share::Error::Invalid(format!("driver folder '{folder}' does not exist in the share")).into());
+        }
+        Ok(inf::folder_hardware_ids(&path))
+    })
+    .await?;
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    Ok(Json(
+        blocking(move || {
+            let _lock = lock;
+            Ok(share.add_driver_with_ids(&input, &ids)?)
+        })
+        .await?,
+    ))
+}
+
+pub(crate) async fn delete_driver(
+    State(state): State<AppState>,
+    Path(guid): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    blocking(move || {
+        let _lock = lock;
+        Ok(share.delete_driver(&guid)?)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn list_packages(State(state): State<AppState>) -> Result<Json<Vec<PackageDto>>, ApiError> {
+    let share = state.share.clone();
+    Ok(Json(blocking(move || Ok(share.packages()?)).await?))
+}
+
+pub(crate) async fn create_package(
+    State(state): State<AppState>,
+    Json(input): Json<PackageInput>,
+) -> Result<Json<PackageDto>, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    Ok(Json(
+        blocking(move || {
+            let _lock = lock;
+            Ok(share.add_package(&input)?)
+        })
+        .await?,
+    ))
+}
+
+pub(crate) async fn delete_package(
+    State(state): State<AppState>,
+    Path(guid): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    blocking(move || {
+        let _lock = lock;
+        Ok(share.delete_package(&guid)?)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+// ----- settings ---------------------------------------------------------
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SettingsDoc {
+    pub content: String,
+}
+
+pub(crate) async fn get_settings(
+    State(state): State<AppState>,
+    Path(file): Path<String>,
+) -> Result<Json<SettingsDoc>, ApiError> {
+    let file =
+        SettingFile::parse(&file).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "unknown settings file"))?;
+    let share = state.share.clone();
+    Ok(Json(SettingsDoc {
+        content: blocking(move || Ok(share.settings(file)?)).await?,
+    }))
+}
+
+pub(crate) async fn put_settings(
+    State(state): State<AppState>,
+    Path(file): Path<String>,
+    Json(doc): Json<SettingsDoc>,
+) -> Result<StatusCode, ApiError> {
+    let lock = state.writable().await?;
+    let file =
+        SettingFile::parse(&file).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "unknown settings file"))?;
+    let share = state.share.clone();
+    blocking(move || {
+        let _lock = lock;
+        Ok(share.save_settings(file, &doc.content)?)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
