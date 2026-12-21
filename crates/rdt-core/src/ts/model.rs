@@ -76,6 +76,14 @@ pub enum CondItem {
     Or(Vec<CondItem>),
     And(Vec<CondItem>),
     Expr(VarExpr),
+    Registry(RegistryExpr),
+}
+
+/// `SMS_TaskSequence_RegistryConditionExpression`: preserves raw variables/attributes for roundtrip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegistryExpr {
+    pub attrs: Vec<(String, String)>,
+    pub vars: Vec<Variable>,
 }
 
 /// `SMS_TaskSequence_VariableConditionExpression`: variable <op> value.
@@ -100,6 +108,7 @@ impl CondItem {
             CondItem::Or(children) => children.iter().any(|c| c.evaluate(env)),
             CondItem::And(children) => children.iter().all(|c| c.evaluate(env)),
             CondItem::Expr(e) => e.evaluate(env),
+            CondItem::Registry(_) => false,
         }
     }
 }

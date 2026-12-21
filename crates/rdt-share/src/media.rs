@@ -18,9 +18,16 @@ pub(crate) const SUPPORT: [&str; 5] = ["Scripts", "Tools", "DriverPacks", "Engin
 
 pub(crate) fn staging(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    [IMPORT_PREFIX, crate::mutation::ATOMIC_PREFIX, ".rdt-pack-"]
-        .iter()
-        .any(|prefix| name.starts_with(prefix))
+    [
+        IMPORT_PREFIX,
+        crate::mutation::ATOMIC_PREFIX,
+        ".rdt-pack-",
+        ".rdt-copy-",
+        ".rdt-wim-",
+        ".rdt-iso-",
+    ]
+    .iter()
+    .any(|prefix| name.starts_with(prefix))
 }
 
 #[derive(Debug, Clone)]
@@ -52,11 +59,19 @@ pub fn update_media(share: &Path, media: &Path, profile: &Profile) -> io::Result
 /// Read a named selection profile under the same lock used for its export.
 pub fn update_media_profile(share: &Path, media: &Path, profile: &str) -> io::Result<MediaUpdate> {
     update_with_profile(share, media, |share| {
-        let relative = Path::new("Control").join("SelectionProfiles.xml");
-        ensure_plain(share, &relative)?;
-        let path = share.join(relative);
+        let Some(path) = crate::media_catalog::find_entry_ci(&share.join("Control"), "SelectionProfiles.xml")? else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!(
+                    "no selection profile named '{profile}': Control/SelectionProfiles.xml missing in {}",
+                    share.display()
+                ),
+            ));
+        };
+        let relative = path.strip_prefix(share).map_err(io::Error::other)?;
+        ensure_plain(share, relative)?;
         let xml = crate::settings::read_text(&path)
-            .map_err(|error| io::Error::other(format!("cannot read {}: {error}", path.display())))?;
+            .map_err(|error| io::Error::new(error.kind(), format!("cannot read {}: {error}", path.display())))?;
         let profiles = Profile::parse_all(&xml)
             .map_err(|error| io::Error::other(format!("cannot parse {}: {error}", path.display())))?;
         profiles
@@ -133,12 +148,11 @@ fn publish_media(share: &Path, media: &Path, profile: &Profile) -> io::Result<Me
         let dest = control.join(name);
         ensure_plain(media, &dest)?;
         if !media.join(&dest).try_exists()? {
-            let relative = Path::new("Control").join(name);
             if let Some(data) = data {
                 plan.bytes(dest, data.as_bytes());
-            } else {
-                ensure_plain(share, &relative)?;
-                let source = share.join(relative);
+            } else if let Some(source) = crate::media_catalog::find_entry_ci(&share.join("Control"), name)? {
+                let relative = source.strip_prefix(share).map_err(io::Error::other)?;
+                ensure_plain(share, relative)?;
                 if source.is_file() {
                     plan.file(source, dest);
                 }
@@ -210,9 +224,14 @@ fn publish_media(share: &Path, media: &Path, profile: &Profile) -> io::Result<Me
     plan.bytes(deploy.join("Scripts").join("Media.tag"), b"");
     let autorun = Path::new("Content").join("autorun.inf");
     ensure_plain(media, &autorun)?;
-    let autorun_src = share.join("Scripts").join("Autorun.inf");
-    if !media.join(&autorun).try_exists()? && autorun_src.is_file() {
-        plan.file(autorun_src, autorun);
+    if !media.join(&autorun).try_exists()? {
+        if let Some(autorun_src) = crate::media_catalog::find_entry_ci(&share.join("Scripts"), "Autorun.inf")? {
+            let relative = autorun_src.strip_prefix(share).map_err(io::Error::other)?;
+            ensure_plain(share, relative)?;
+            if autorun_src.is_file() {
+                plan.file(autorun_src, autorun);
+            }
+        }
     }
     let reused_files = plan.publish(media, &deploy)?;
     Ok(MediaUpdate {

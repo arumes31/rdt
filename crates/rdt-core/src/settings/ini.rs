@@ -13,7 +13,6 @@ use std::collections::BTreeMap;
 /// One `[Section]` with ordered entries.
 #[derive(Debug, Clone, Default)]
 pub struct Section {
-    pub name: String,
     pub entries: Vec<(String, String)>,
 }
 
@@ -26,24 +25,19 @@ impl Section {
             .find(|(k, _)| k.eq_ignore_ascii_case(key))
             .map(|(_, v)| v.as_str())
     }
-
-    pub fn keys(&self) -> impl Iterator<Item = &str> {
-        self.entries.iter().map(|(k, _)| k.as_str())
-    }
 }
 
-/// A parsed INI document. Section/key lookup is case-insensitive; insertion
-/// order of sections is preserved for deterministic iteration.
+/// A parsed INI document. Section/key lookup is case-insensitive.
 #[derive(Debug, Clone, Default)]
 pub struct Ini {
     sections: BTreeMap<String, Section>,
-    order: Vec<String>,
 }
 
 impl Ini {
     pub fn parse(text: &str) -> Self {
         let mut ini = Ini::default();
         let mut current = String::new();
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
 
         for raw in text.lines() {
             let line = raw.trim();
@@ -53,31 +47,23 @@ impl Ini {
 
             if line.starts_with('[') {
                 if let Some(end) = line.find(']') {
-                    let name = line[1..end].trim().to_string();
-                    let key = name.to_lowercase();
-                    if !ini.sections.contains_key(&key) {
-                        ini.order.push(key.clone());
-                    }
-                    ini.sections.entry(key.clone()).or_insert_with(|| Section {
-                        name: name.clone(),
-                        entries: Vec::new(),
-                    });
+                    let key = line[1..end].trim().to_lowercase();
+                    ini.sections.entry(key.clone()).or_default();
                     current = key;
                 }
                 continue;
             }
 
+            if current.is_empty() {
+                continue;
+            }
             if let Some((k, v)) = line.split_once('=') {
                 let k = k.trim().to_string();
                 let v = v.trim().to_string();
                 if k.is_empty() {
                     continue;
                 }
-                // Keys before any section header land in an implicit "" section.
-                let entry = ini.sections.entry(current.clone()).or_insert_with(|| Section {
-                    name: current.clone(),
-                    entries: Vec::new(),
-                });
+                let entry = ini.sections.entry(current.clone()).or_default();
                 // Last-write-wins: replace existing key, else push.
                 if let Some(slot) = entry.entries.iter_mut().find(|(ek, _)| ek.eq_ignore_ascii_case(&k)) {
                     slot.1 = v;
@@ -97,10 +83,6 @@ impl Ini {
     pub fn get(&self, section: &str, key: &str) -> Option<&str> {
         self.section(section).and_then(|s| s.get(key))
     }
-
-    pub fn section_names(&self) -> impl Iterator<Item = &str> {
-        self.order.iter().map(|s| s.as_str())
-    }
 }
 
 #[cfg(test)]
@@ -113,6 +95,13 @@ mod tests {
         assert_eq!(ini.get("Settings", "Priority"), Some("Default"));
         assert_eq!(ini.get("default", "osinstall"), Some("Y"));
         assert_eq!(ini.get("Default", "OSINSTALL"), Some("Y"));
+    }
+
+    #[test]
+    fn strips_utf8_bom_and_ignores_pre_section_keys() {
+        let ini = Ini::parse("\u{feff}Stray=1\n[Settings]\nPriority=Default\n");
+        assert_eq!(ini.get("", "Stray"), None);
+        assert_eq!(ini.get("Settings", "Priority"), Some("Default"));
     }
 
     #[test]

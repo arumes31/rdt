@@ -1,63 +1,22 @@
 //! Deployment CustomSettings.ini rules engine.
 //!
-//! Port of the resolution semantics in the `ZTIUtility.vbs` /
-//! `ZTIGather.wsf` (v6.3.8456):
+//! Port of the resolution semantics in `Settings.ps1`:
 //!
-//! * `[Settings]` supplies `Priority` (comma-separated rule list) plus custom
-//!   property keys via `Properties`, `OSDVariableKeys`, `CustomKeysUserData`
-//!   and `CustomKeysSysprep` (a `(*)` suffix marks a list property).
-//! * Only sections named in `Priority` are processed, in order. An unlisted
-//!   `[Default]` is *not* processed (stock samples always list `Default`).
-//! * Each rule resolves to a section name:
-//!   1. `DEFAULTGATEWAY` → network probe (stubbed offline),
-//!   2. a known *list* property (or env list var) → each item is a section,
-//!   3. else a non-empty env var of that name → its value is the section,
+//! * `[Settings]` supplies `Priority` (comma-separated rule list).
+//! * Only sections named in `Priority` are processed, in order.
+//! * Each rule resolves to section name(s):
+//!   1. `DEFAULTGATEWAY` → network probe (skipped offline),
+//!   2. numbered env slots (`Rule001`.. / `Rule1`..) → each item is a section,
+//!   3. else a non-empty scalar env var of that name → its unsplit value is the section,
 //!   4. else the rule itself is the section name.
 //! * Each numbered slot and scalar uses the first nonempty value by priority.
 //! * Values pass through `%VAR%` substitution (case-insensitive, nested,
 //!   recursion-guarded); unknown references stay literal.
 
-use std::collections::BTreeMap;
-
 use super::ini::Ini;
 use super::variable::VariableStore;
 
 const MAX_SUBST_DEPTH: usize = 32;
-
-/// How to combine values for one deployment key.
-#[derive(Debug, Clone)]
-pub struct PropertyDef {
-    pub id: String,
-    pub list: bool,
-    pub overwrite: bool,
-}
-
-impl PropertyDef {
-    pub fn string(id: &str) -> Self {
-        Self {
-            id: id.to_string(),
-            list: false,
-            overwrite: false,
-        }
-    }
-    pub fn list(id: &str) -> Self {
-        Self {
-            id: id.to_string(),
-            list: true,
-            overwrite: false,
-        }
-    }
-    pub fn with_overwrite(mut self, overwrite: bool) -> Self {
-        self.overwrite = overwrite;
-        self
-    }
-}
-
-/// Keys that require explicit merge behavior.
-/// See [`super::catalog`].
-pub fn builtin_properties() -> Vec<PropertyDef> {
-    super::catalog::load()
-}
 
 #[derive(Debug, Clone)]
 pub enum TraceEvent {
@@ -69,21 +28,11 @@ pub enum TraceEvent {
     SectionEntered {
         section: String,
     },
-    DataSourceDeclared {
-        section: String,
-        kind: String,
-        target: String,
-    },
     SubsectionEntered {
         parent: String,
         subsection: String,
     },
     KeySet {
-        section: String,
-        key: String,
-        value: String,
-    },
-    KeyOverwritten {
         section: String,
         key: String,
         value: String,
@@ -106,14 +55,10 @@ impl std::fmt::Display for TraceEvent {
             }
             TraceEvent::SectionMissing { section } => write!(f, "SKIP: section [{section}] not found"),
             TraceEvent::SectionEntered { section } => write!(f, "------ Processing the [{section}] section ------"),
-            TraceEvent::DataSourceDeclared { section, kind, target } => {
-                write!(f, "DATASOURCE: [{section}] uses {kind} -> {target}")
-            }
             TraceEvent::SubsectionEntered { parent, subsection } => {
                 write!(f, "SUBSECTION: [{parent}] -> [{subsection}]")
             }
             TraceEvent::KeySet { section, key, value } => write!(f, "SET: [{section}] {key} = {value}"),
-            TraceEvent::KeyOverwritten { section, key, value } => write!(f, "OVERWRITE: [{section}] {key} = {value}"),
             TraceEvent::KeySkippedAlreadySet { section, key } => write!(f, "KEEP: [{section}] {key} already set"),
             TraceEvent::SubstitutionCycle { token } => write!(f, "WARN: variable substitution cycle at %{token}%"),
         }
@@ -128,22 +73,15 @@ pub struct Resolution {
 }
 
 /// The rules engine.
-#[derive(Default)]
 pub struct Engine {
-    ini: Option<Ini>,
-    properties: BTreeMap<String, PropertyDef>,
+    ini: Ini,
     env: VariableStore,
 }
 
 impl Engine {
-    pub fn new(ini: Ini, properties: impl IntoIterator<Item = PropertyDef>) -> Self {
-        let mut map = BTreeMap::new();
-        for p in properties {
-            map.insert(p.id.to_lowercase(), p);
-        }
+    pub fn new(ini: Ini) -> Self {
         Self {
-            ini: Some(ini),
-            properties: map,
+            ini,
             env: VariableStore::new(),
         }
     }
@@ -156,14 +94,12 @@ impl Engine {
         &mut self.env
     }
 
-    pub fn define_property(&mut self, def: PropertyDef) {
-        self.properties.insert(def.id.to_lowercase(), def);
-    }
-
     /// Resolve the INI into the environment.
     pub fn resolve(&mut self) -> Resolution {
         let mut trace = Vec::new();
-        let Some(ini) = self.ini.clone() else {
+
+        // Priority rules — mirrors Settings.ps1: only sections named in `Priority` are processed, in order.
+        let Some(p) = self.ini.get("Settings", "Priority").map(str::to_string) else {
             trace.push(TraceEvent::PriorityMissing);
             return Resolution {
                 env: self.env.clone(),
@@ -171,18 +107,7 @@ impl Engine {
             };
         };
 
-        self.ingest_settings_keys(&ini);
-
-        // Priority rules — mirrors ZTIGather.wsf ProcessRules(): only sections
-        // named in `Priority` are processed, in order.
-        let Some(p) = ini.get("Settings", "Priority").map(str::to_string) else {
-            trace.push(TraceEvent::PriorityMissing);
-            return Resolution {
-                env: self.env.clone(),
-                trace,
-            };
-        };
-
+        let ini = std::mem::take(&mut self.ini);
         for rule in p.split([',', ';']) {
             let rule = rule.trim().to_uppercase();
             if rule.is_empty() {
@@ -193,67 +118,30 @@ impl Engine {
                 continue;
             }
 
-            // List-property indirection.
-            let env_list = self.env.list_items(&rule);
-            if !env_list.is_empty() {
-                for item in env_list {
+            // Numbered env slots take precedence; otherwise keep scalar values unsplit (e.g. "Dell, Inc.").
+            let numbered = self.env.numbered_items(&rule);
+            if !numbered.is_empty() {
+                for item in numbered {
                     self.process_section(&ini, &item, &mut Vec::new(), &mut trace);
                 }
                 continue;
             }
 
-            // Env-var indirection.
-            if let Some(v) = self.env.get(&rule) {
-                if !v.is_empty() {
-                    let v = v.to_string();
-                    self.process_section(&ini, &v, &mut Vec::new(), &mut trace);
-                    continue;
-                }
+            if let Some(v) = self.env.get(&rule).filter(|v| !v.trim().is_empty()) {
+                let v = v.to_string();
+                self.process_section(&ini, &v, &mut Vec::new(), &mut trace);
+                continue;
             }
 
             // Literal section name.
             let section = self.substitute(&rule, &mut trace);
             self.process_section(&ini, &section, &mut Vec::new(), &mut trace);
         }
+        self.ini = ini;
 
         Resolution {
             env: self.env.clone(),
             trace,
-        }
-    }
-
-    fn ingest_settings_keys(&mut self, ini: &Ini) {
-        for key in [
-            "Properties",
-            "OSDVariableKeys",
-            "CustomKeysUserData",
-            "CustomKeysSysprep",
-        ] {
-            if let Some(raw) = ini.get("Settings", key) {
-                for entry in raw.split(',') {
-                    let mut name = entry.trim().to_string();
-                    if name.is_empty() {
-                        continue;
-                    }
-                    let mut is_list = false;
-                    if name.ends_with("(*)") {
-                        is_list = true;
-                        name.truncate(name.len() - 3);
-                    }
-                    let lookup = name.to_lowercase();
-                    if lookup.is_empty() || self.properties.contains_key(&lookup) {
-                        continue;
-                    }
-                    self.properties.insert(
-                        lookup,
-                        PropertyDef {
-                            id: name.to_uppercase(),
-                            list: is_list,
-                            overwrite: false,
-                        },
-                    );
-                }
-            }
         }
     }
 
@@ -273,101 +161,56 @@ impl Engine {
             section: name.to_string(),
         });
 
-        let mut data_source = false;
-        if let Some(v) = ini.get(name, "SQLServer") {
-            if !v.is_empty() {
-                data_source = true;
-                trace.push(TraceEvent::DataSourceDeclared {
-                    section: name.to_string(),
-                    kind: "SQL".into(),
-                    target: v.to_string(),
-                });
-            }
-        }
-        if let Some(v) = ini.get(name, "WebService") {
-            if !v.is_empty() {
-                data_source = true;
-                trace.push(TraceEvent::DataSourceDeclared {
-                    section: name.to_string(),
-                    kind: "WebService".into(),
-                    target: v.to_string(),
-                });
-            }
-        }
-
         active.push(key);
         if let Some(v) = ini.get(name, "Subsection") {
             let sub = self.substitute(v, trace);
-            trace.push(TraceEvent::SubsectionEntered {
-                parent: name.to_string(),
-                subsection: sub.clone(),
-            });
-            self.process_section(ini, &sub, active, trace);
-        }
-        if let Some(v) = ini.get(name, "SQLDefault") {
-            let sub = self.substitute(v, trace);
-            trace.push(TraceEvent::SubsectionEntered {
-                parent: name.to_string(),
-                subsection: sub.clone(),
-            });
-            self.process_section(ini, &sub, active, trace);
+            if !sub.trim().is_empty() {
+                trace.push(TraceEvent::SubsectionEntered {
+                    parent: name.to_string(),
+                    subsection: sub.clone(),
+                });
+                self.process_section(ini, &sub, active, trace);
+            }
         }
         active.pop();
 
-        if !data_source {
-            // Iterate the section's own keys (like the dicSection loop).
-            let keys: Vec<(String, String)> = section.entries.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            for (key, value) in keys {
-                // Skip structural keys handled above.
-                if matches!(
-                    key.to_uppercase().as_str(),
-                    "PRIORITY"
-                        | "PROPERTIES"
-                        | "INCLUDE"
-                        | "USEREXIT"
-                        | "USEREXITSECTION"
-                        | "SQLSERVER"
-                        | "WEBSERVICE"
-                        | "SUBSECTION"
-                        | "SQLDEFAULT"
-                ) {
-                    continue;
-                }
-                let key_upper = key.to_uppercase();
-                let overwrite = self
-                    .properties
-                    .get(&key.to_lowercase())
-                    .map(|d| d.overwrite)
-                    .unwrap_or(false);
-                let current = self.env.get(&key_upper).unwrap_or("").to_string();
+        for (key, value) in &section.entries {
+            // Skip structural keys handled above (and SQL/WebService directives ignored by Settings.ps1).
+            if matches!(
+                key.to_uppercase().as_str(),
+                "PRIORITY"
+                    | "PROPERTIES"
+                    | "INCLUDE"
+                    | "USEREXIT"
+                    | "USEREXITSECTION"
+                    | "SQLSERVER"
+                    | "WEBSERVICE"
+                    | "SUBSECTION"
+                    | "SQLDEFAULT"
+            ) {
+                continue;
+            }
+            let key_upper = key.to_uppercase();
+            if value.trim().is_empty() {
+                continue;
+            }
+            let current = self.env.get(&key_upper).unwrap_or("");
+            if current.is_empty() {
+                let value = self.substitute(value, trace);
                 if value.trim().is_empty() {
                     continue;
                 }
-                if current.is_empty() || overwrite {
-                    let value = self.substitute(&value, trace);
-                    if value.trim().is_empty() {
-                        continue;
-                    }
-                    self.env.set(&key_upper, &value);
-                    if current.is_empty() {
-                        trace.push(TraceEvent::KeySet {
-                            section: name.to_string(),
-                            key: key_upper,
-                            value,
-                        });
-                    } else {
-                        trace.push(TraceEvent::KeyOverwritten {
-                            section: name.to_string(),
-                            key: key_upper,
-                            value,
-                        });
-                    }
-                } else {
-                    trace.push(TraceEvent::KeySkippedAlreadySet {
-                        section: name.to_string(),
-                        key: key_upper,
-                    });
-                }
+                self.env.set(&key_upper, &value);
+                trace.push(TraceEvent::KeySet {
+                    section: name.to_string(),
+                    key: key_upper,
+                    value,
+                });
+            } else {
+                trace.push(TraceEvent::KeySkippedAlreadySet {
+                    section: name.to_string(),
+                    key: key_upper,
+                });
             }
         }
     }
@@ -388,23 +231,26 @@ impl Engine {
                 if let Some(rel) = value[i + 1..].find('%') {
                     let inner = &value[i + 1..i + 1 + rel];
                     let name = inner.to_lowercase();
-                    if seen.contains(&name) {
-                        trace.push(TraceEvent::SubstitutionCycle {
-                            token: inner.to_string(),
-                        });
-                        i += rel + 2;
-                        continue;
+                    if !inner.is_empty() && !inner.chars().any(char::is_whitespace) {
+                        if seen.contains(&name) {
+                            trace.push(TraceEvent::SubstitutionCycle {
+                                token: inner.to_string(),
+                            });
+                            i += rel + 2;
+                            continue;
+                        }
+                        if let Some(replacement) = self.env.get(&name) {
+                            seen.push(name);
+                            let expanded = self.expand(replacement, seen, depth + 1, trace);
+                            seen.pop();
+                            out.push_str(&expanded);
+                            i += rel + 2;
+                            continue;
+                        }
                     }
-                    let Some(replacement) = self.env.get(&name) else {
-                        out.push_str(&value[i..i + rel + 2]);
-                        i += rel + 2;
-                        continue;
-                    };
-                    seen.push(name);
-                    let expanded = self.expand(replacement, seen, depth + 1, trace);
-                    seen.pop();
-                    out.push_str(&expanded);
-                    i += rel + 2;
+                    // Unmatched token: advance by one byte so a lone '%' before %VAR% does not swallow it.
+                    out.push('%');
+                    i += 1;
                     continue;
                 }
             }
@@ -422,7 +268,7 @@ mod tests {
     use crate::settings::ini::Ini;
 
     fn eng(text: &str) -> Engine {
-        Engine::new(Ini::parse(text), builtin_properties())
+        Engine::new(Ini::parse(text))
     }
 
     #[test]
@@ -435,29 +281,30 @@ mod tests {
     }
 
     #[test]
-    fn unknown_variable_is_preserved() {
-        let e = eng("[Default]\nX=1\n");
+    fn unknown_variable_and_lone_percent_are_preserved() {
+        let mut e = eng("[Default]\nX=1\n");
+        e.env_mut().set("Model", "X1");
         assert_eq!(e.substitute("a%Nope%b", &mut vec![]), "a%Nope%b");
+        assert_eq!(e.substitute("100% %Model%", &mut vec![]), "100% X1");
     }
 
     #[test]
-    fn subsection_loops_stop_and_shared_sections_still_apply() {
+    fn scalar_priority_value_with_comma_is_not_split() {
+        let mut e = eng("[Settings]\nPriority=Make\n[Dell, Inc.]\nTag=Matched\n");
+        e.env_mut().set("Make", "Dell, Inc.");
+        let res = e.resolve();
+        assert_eq!(res.env.get("Tag"), Some("Matched"));
+    }
+
+    #[test]
+    fn subsection_loops_stop_and_empty_subsection_is_skipped() {
         let mut e = eng(
-            "[Settings]\nPriority=A,C\nProperties=X,Y,Z\n[A]\nSubsection=b\nSQLDefault=C\nX=1\n[B]\nSubsection=a\nY=2\n[C]\nSubsection=C\nZ=3\n",
+            "[Settings]\nPriority=A,C\n[A]\nSubsection=b\nSQLServer=ignored\nX=1\n[B]\nSubsection=a\nY=2\n[C]\nSubsection=\nZ=3\n",
         );
         let res = e.resolve();
         assert_eq!(
             (res.env.get("X"), res.env.get("Y"), res.env.get("Z")),
             (Some("1"), Some("2"), Some("3"))
-        );
-        let entered = res
-            .trace
-            .iter()
-            .filter(|t| matches!(t, TraceEvent::SectionEntered { section } if section == "C"));
-        assert_eq!(
-            entered.count(),
-            2,
-            "a section reached twice from different places still runs"
         );
     }
 

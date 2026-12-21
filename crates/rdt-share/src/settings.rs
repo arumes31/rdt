@@ -25,10 +25,6 @@ impl Platform {
             Platform::X64 => "amd64",
         }
     }
-
-    pub fn all() -> [Platform; 2] {
-        [Platform::X86, Platform::X64]
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -77,20 +73,6 @@ impl BootSettings {
             selection_profile: "All Drivers and Packages".into(),
             support_uefi: true,
             feature_packs: vec!["winpe-mdac".into()],
-        }
-    }
-
-    /// Does the boot image include drivers of `class` (an INF `Class` value)?
-    pub fn wants_driver_class(&self, class: &str) -> bool {
-        if self.include_all_drivers {
-            return true;
-        }
-        match class.to_ascii_lowercase().as_str() {
-            "net" => self.include_network_drivers,
-            "scsiadapter" | "hdc" | "volume" | "diskdrive" => self.include_mass_storage_drivers,
-            "display" => self.include_video_drivers,
-            "system" => self.include_system_drivers,
-            _ => false,
         }
     }
 }
@@ -150,38 +132,43 @@ impl std::error::Error for SettingsError {}
 /// defaults, so older/newer shares still load.
 pub fn parse_settings(xml: &str) -> Result<ShareSettings, SettingsError> {
     let mut reader = Reader::from_str(xml);
-    reader.config_mut().trim_text(true);
 
     let mut settings = ShareSettings::default();
     let mut key: Option<String> = None;
-    let mut raw = String::new();
+    let mut value = String::new();
 
     loop {
         match reader.read_event().map_err(SettingsError::Xml)? {
             Event::Start(el) => {
                 key = Some(el.local_name().as_ref().to_string());
-                raw.clear();
+                value.clear();
             }
             Event::Empty(el) => {
                 settings.apply(el.local_name().as_ref(), "");
             }
             Event::Text(t) => {
                 if key.is_some() {
-                    raw.push_str(t.as_ref());
+                    value.push_str(t.as_ref());
+                }
+            }
+            Event::CData(c) => {
+                if key.is_some() {
+                    value.push_str(c.as_ref());
                 }
             }
             Event::GeneralRef(r) => {
-                // quick-xml splits `&lt;` etc. out of text events; keep the
-                // escaped form so one unescape below reconstructs the value.
                 if key.is_some() {
-                    raw.push('&');
-                    raw.push_str(r.as_ref());
-                    raw.push(';');
+                    match r.resolve_char_ref().map_err(SettingsError::Xml)? {
+                        Some(ch) => value.push(ch),
+                        None => match quick_xml::escape::resolve_xml_entity(&r) {
+                            Some(decoded) => value.push_str(decoded),
+                            None => return Err(SettingsError::Msg(format!("unknown entity &{};", &*r))),
+                        },
+                    }
                 }
             }
             Event::End(_) => {
                 if let Some(k) = key.take() {
-                    let value = quick_xml::escape::unescape(&raw).map_err(|e| SettingsError::Msg(e.to_string()))?;
                     settings.apply(&k, value.trim());
                 }
             }
@@ -250,37 +237,38 @@ fn truthy(value: &str) -> bool {
 /// Read a share file, sniffing the BOM the way the ZTIGather does via
 /// FileSystemObject: Deployment Workbench writes some `Control\*.ini`
 /// files as UTF-16, so a strict UTF-8 read would silently skip them.
-pub fn read_text(path: &std::path::Path) -> Result<String, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("cannot read: {e}"))?;
+pub fn read_text(path: &std::path::Path) -> std::io::Result<String> {
+    let bytes = std::fs::read(path)?;
     decode_text(bytes)
 }
 
-pub fn decode_text(bytes: Vec<u8>) -> Result<String, String> {
+pub fn decode_text(bytes: Vec<u8>) -> std::io::Result<String> {
+    let invalid = |msg: String| std::io::Error::new(std::io::ErrorKind::InvalidData, msg);
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        if rest.len() % 2 != 0 {
+            return Err(invalid("truncated UTF-16".into()));
+        }
         let units: Vec<u16> = rest
             .as_chunks::<2>()
             .0
             .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
-        if rest.len() % 2 != 0 {
-            return Err("truncated UTF-16".into());
-        }
-        return String::from_utf16(&units).map_err(|e| e.to_string());
+        return String::from_utf16(&units).map_err(|e| invalid(e.to_string()));
     }
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        if rest.len() % 2 != 0 {
+            return Err(invalid("truncated UTF-16".into()));
+        }
         let units: Vec<u16> = rest
             .as_chunks::<2>()
             .0
             .iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
-        if rest.len() % 2 != 0 {
-            return Err("truncated UTF-16".into());
-        }
-        return String::from_utf16(&units).map_err(|e| e.to_string());
+        return String::from_utf16(&units).map_err(|e| invalid(e.to_string()));
     }
-    String::from_utf8(bytes).map_err(|e| format!("not valid UTF-8: {e}"))
+    String::from_utf8(bytes).map_err(|e| invalid(format!("not valid UTF-8: {e}")))
 }
 
 #[cfg(test)]
@@ -325,21 +313,10 @@ mod tests {
     }
 
     #[test]
-    fn decodes_entities_in_values() {
-        let xml = r#"<Settings><Boot.x64.BackgroundFile>a&amp;b.bmp</Boot.x64.BackgroundFile></Settings>"#;
+    fn decodes_entities_spaces_and_cdata_in_values() {
+        let xml = r#"<Settings><Boot.x64.BackgroundFile>a &amp; b.bmp</Boot.x64.BackgroundFile><UNCPath><![CDATA[\\srv\a&b$]]></UNCPath></Settings>"#;
         let s = parse_settings(xml).unwrap();
-        assert_eq!(s.boot_x64.background_file, "a&b.bmp");
-    }
-
-    #[test]
-    fn driver_class_filter_follows_flags() {
-        let mut b = BootSettings::defaults(Platform::X64);
-        assert!(b.wants_driver_class("Net"));
-        assert!(b.wants_driver_class("SCSIAdapter"));
-        assert!(!b.wants_driver_class("Display"));
-        b.include_video_drivers = true;
-        assert!(b.wants_driver_class("Display"));
-        b.include_all_drivers = true;
-        assert!(b.wants_driver_class("Anything"));
+        assert_eq!(s.boot_x64.background_file, "a & b.bmp");
+        assert_eq!(s.unc_path, r"\\srv\a&b$");
     }
 }

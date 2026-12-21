@@ -30,16 +30,8 @@ impl VariableStore {
         self.map.insert(key.to_lowercase(), value.into());
     }
 
-    pub fn remove(&mut self, key: &str) -> Option<String> {
-        self.map.remove(&key.to_lowercase())
-    }
-
-    pub fn contains(&self, key: &str) -> bool {
-        self.map.contains_key(&key.to_lowercase())
-    }
-
-    /// Numbered slots take precedence over a direct comma-separated list.
-    pub fn list_items(&self, key: &str) -> Vec<String> {
+    /// Numbered slots (`Key001`..`Key999` / `Key1`..`Key999`) up to the first gap.
+    pub fn numbered_items(&self, key: &str) -> Vec<String> {
         let mut slots = Vec::new();
         for i in 1..=999 {
             let Some(v) = self
@@ -54,6 +46,12 @@ impl VariableStore {
                 slots.push(v.to_string());
             }
         }
+        slots
+    }
+
+    /// Numbered slots take precedence over a direct comma-separated list.
+    pub fn list_items(&self, key: &str) -> Vec<String> {
+        let slots = self.numbered_items(key);
         if !slots.is_empty() {
             return slots;
         }
@@ -67,43 +65,6 @@ impl VariableStore {
         }
     }
 
-    /// Append an item to a comma-separated list if not already present
-    /// (case-insensitive). Returns true when the item was added.
-    pub fn add_list_item(&mut self, key: &str, item: &str) -> bool {
-        let item = item.trim();
-        if item.is_empty() {
-            return false;
-        }
-        let mut items = self.list_items(key);
-        if items.iter().any(|i| i.eq_ignore_ascii_case(item)) {
-            return false;
-        }
-        for i in 1..=999 {
-            let slot = format!("{key}{i:03}");
-            if self.get(&slot).is_none_or(str::is_empty) && self.get(&format!("{key}{i}")).is_none_or(str::is_empty) {
-                if i == 1 {
-                    break;
-                }
-                self.set(&slot, item);
-                return true;
-            }
-            if i == 999 {
-                return false;
-            }
-        }
-        items.push(item.to_string());
-        self.set(key, items.join(","));
-        true
-    }
-
-    pub fn len(&self) -> usize {
-        self.map.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
-    }
-
     pub fn iter(&self) -> impl Iterator<Item = (&String, &String)> {
         self.map.iter()
     }
@@ -114,11 +75,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn numbered_append() {
+    fn numbered_precedence_and_gap() {
         let mut store = VariableStore::new();
-        store.set("Apps1", "A");
-        assert!(store.add_list_item("Apps", "B"));
-        assert!(!store.add_list_item("Apps", "b"));
+        store.set("Apps001", "A");
+        store.set("Apps1", "Ignored");
+        store.set("Apps2", "B");
+        store.set("Apps004", "AfterGap");
         assert_eq!(store.list_items("Apps"), ["A", "B"]);
     }
 
@@ -132,13 +94,10 @@ mod tests {
     }
 
     #[test]
-    fn list_items_round_trip() {
+    fn list_items_splits_scalar() {
         let mut v = VariableStore::new();
-        assert!(v.add_list_item("Apps", "AppOne"));
-        assert!(v.add_list_item("Apps", "AppTwo"));
-        assert!(!v.add_list_item("Apps", "appone")); // duplicate, case-insensitive
+        v.set("Apps", "AppOne, AppTwo");
         assert_eq!(v.list_items("Apps"), vec!["AppOne".to_string(), "AppTwo".to_string()]);
-        assert_eq!(v.get("Apps"), Some("AppOne,AppTwo"));
     }
 
     #[test]

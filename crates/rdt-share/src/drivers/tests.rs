@@ -1,16 +1,21 @@
 use super::*;
 use std::cell::RefCell;
 
+const SHA_DD: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
+const SHA_EE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+const SHA_CC: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+const SHA_AA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
 const CATALOG: &str = "\u{feff}\n<ModelList version=\"1.0\">\n\
  <Model name=\"ThinkCentre M715Q\" arch=\"AMD\"><Types><Type>10M4</Type></Types>\n\
-  <SCCM os=\"win10\" version=\"*\" date=\"2018-04-30\" crc=\"AA\">https://x/m715q.exe</SCCM></Model>\n\
+  <SCCM os=\"win10\" version=\"*\" date=\"2018-04-30\" crc=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\">https://x/m715q.exe</SCCM></Model>\n\
  <Model name=\"ThinkPad X1 Carbon 10TH Gen\" arch=\"Intel\"><Types><Type>21CB</Type><Type>21CC</Type></Types>\n\
-  <BIOS version=\"1.58\" crc=\"BB\">https://x/bios.exe</BIOS>\n\
-  <SCCM os=\"win10\" version=\"22H2\" date=\"2024-03-27\" crc=\"CC\">https://x/w10_22h2.exe</SCCM>\n\
-  <SCCM os=\"win11\" version=\"22H2\" date=\"2023-10-03\" crc=\"DD\">https://x/w11_22.exe</SCCM>\n\
-  <SCCM os=\"win11\" version=\"24H2\" date=\"2024-07-17\" crc=\"EE\">https://x/w11_24.exe</SCCM>\n\
-  <SCCM os=\"win11\" version=\"25H2\" date=\"2025-12-23\" crc=\"FF\">https://x/w11_25.exe</SCCM>\n\
-  <HSA os=\"win11\" version=\"22H2\" crc=\"00\">https://x/hsa.exe</HSA>\n\
+  <BIOS version=\"1.58\" crc=\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\">https://x/bios.exe</BIOS>\n\
+  <SCCM os=\"win10\" version=\"22H2\" date=\"2024-03-27\" crc=\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\">https://x/w10_22h2.exe</SCCM>\n\
+  <SCCM os=\"win11\" version=\"22H2\" date=\"2023-10-03\" crc=\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\">https://x/w11_22.exe</SCCM>\n\
+  <SCCM os=\"win11\" version=\"24H2\" date=\"2024-07-17\" crc=\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\">https://x/w11_24.exe</SCCM>\n\
+  <SCCM os=\"win11\" version=\"25H2\" date=\"2025-12-23\" crc=\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\">https://x/w11_25.exe</SCCM>\n\
+  <HSA os=\"win11\" version=\"22H2\" crc=\"0000000000000000000000000000000000000000000000000000000000000000\">https://x/hsa.exe</HSA>\n\
  </Model>\n</ModelList>\n";
 
 #[test]
@@ -19,7 +24,7 @@ fn finds_the_packs_of_a_machine_type() {
     assert_eq!(packs.len(), 4, "SCCM packs only, no BIOS/HSA: {packs:?}");
     assert!(packs.iter().all(|p| p.model == "ThinkPad X1 Carbon 10TH Gen"));
     assert_eq!(packs[2].url, "https://x/w11_24.exe");
-    assert_eq!(packs[2].sha256, "ee");
+    assert_eq!(packs[2].sha256, SHA_EE);
     assert!(lenovo_packs(CATALOG, "9999").unwrap().is_empty());
 }
 
@@ -61,12 +66,11 @@ impl Runner for Recording {
 
 #[test]
 fn fetch_unpacks_into_the_model_folder_and_records_the_pack() {
-    let tmp = std::env::temp_dir().join(format!("rdt-drivers-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
-    let share = tmp.join("share");
-    let work = tmp.join("work");
+    let tmp = tempfile::tempdir().unwrap();
+    let share = tmp.path().join("share");
+    let work = tmp.path().join("work");
     fs::create_dir_all(&work).unwrap();
-    let catalog = tmp.join("catalog.xml");
+    let catalog = tmp.path().join("catalog.xml");
     fs::write(&catalog, CATALOG).unwrap();
 
     let runner = Recording(RefCell::new(Vec::new()));
@@ -86,13 +90,15 @@ fn fetch_unpacks_into_the_model_folder_and_records_the_pack() {
     assert_eq!(calls.len(), 2, "build + unpack, no catalog download");
     let script = calls[1].args.last().unwrap();
     assert!(
-        script.contains("curl -fsSL -o /work/pack.exe 'https://x/w11_24.exe'"),
+        script
+            .contains("curl --proto '=https' --proto-redir '=https' -fsSL -o /work/pack.exe -- 'https://x/w11_24.exe'"),
         "{script}"
     );
     assert!(
-        script.contains("echo 'ee''  /work/pack.exe' | sha256sum -c -"),
+        script.contains(&format!("printf '%s  /work/pack.exe\\n' '{SHA_EE}' | sha256sum -c -")),
         "{script}"
     );
+    assert!(script.contains("trap 'rm -rf /work/x /work/pack.exe' EXIT"), "{script}");
     assert!(
         script.contains("chown -R \"$owner\" /out; chmod -R u+rwX /out"),
         "{script}"
@@ -107,7 +113,6 @@ fn fetch_unpacks_into_the_model_folder_and_records_the_pack() {
     );
     let record = fs::read_to_string(fetched.dest.join("DriverPack.txt")).unwrap();
     assert!(record.contains("Release=24H2"));
-    fs::remove_dir_all(&tmp).unwrap();
 }
 
 // Real entries from DriverPackCatalog.xml (descriptions trimmed).
@@ -278,17 +283,16 @@ fn quotes_shell_words() {
 
 #[test]
 fn sync_updates_changed_packs_and_adds_listed_models() {
-    let tmp = std::env::temp_dir().join(format!("rdt-sync-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp);
-    let share = tmp.join("share");
-    let work = tmp.join("work");
+    let tmp = tempfile::tempdir().unwrap();
+    let share = tmp.path().join("share");
+    let work = tmp.path().join("work");
     fs::create_dir_all(&work).unwrap();
-    let catalog = tmp.join("catalog.xml");
+    let catalog = tmp.path().join("catalog.xml");
     fs::write(&catalog, CATALOG).unwrap();
     // 21CB is on an old pack, 10M4 has no win11 pack, 21CC is listed but not downloaded yet
     let old = share.join("DriverPacks").join("Lenovo").join("21CB");
     fs::create_dir_all(&old).unwrap();
-    fs::write(old.join("DriverPack.txt"), "SHA256=dd\r\n").unwrap();
+    fs::write(old.join("DriverPack.txt"), format!("SHA256={SHA_DD}\r\n")).unwrap();
     fs::create_dir_all(share.join("DriverPacks").join("Lenovo").join("10M4")).unwrap();
     fs::write(
         share.join("DriverPacks").join("Models.txt"),
@@ -313,6 +317,11 @@ fn sync_updates_changed_packs_and_adds_listed_models() {
     assert!(matches!(outcome("21CC"), SyncOutcome::Added(_)), "{report:?}");
     assert!(matches!(outcome("10M4"), SyncOutcome::Failed(_)), "{report:?}");
     assert_eq!(report.len(), 3, "unknown makes are ignored: {report:?}");
+    assert_eq!(
+        runner.0.borrow().iter().filter(|c| c.args[0] == "build").count(),
+        1,
+        "drivertools image is built once per sync"
+    );
 
     // a second run finds both packs current and downloads nothing
     let again = Recording(RefCell::new(Vec::new()));
@@ -325,7 +334,6 @@ fn sync_updates_changed_packs_and_adds_listed_models() {
         "{report:?}"
     );
     assert!(again.0.into_inner().is_empty());
-    fs::remove_dir_all(&tmp).unwrap();
 }
 
 #[test]
@@ -341,6 +349,108 @@ fn empty_extraction_keeps_the_previous_pack() {
     fs::create_dir_all(&dest).unwrap();
     fs::write(dest.join("prior.inf"), b"keep").unwrap();
     let pack = lenovo_packs(CATALOG, "21CB").unwrap().remove(0);
-    assert!(install(Vendor::Lenovo, tmp.path(), tmp.path(), "21CB", pack, &Empty).is_err());
+    let mut built = false;
+    assert!(install(Vendor::Lenovo, tmp.path(), tmp.path(), "21CB", pack, &Empty, &mut built).is_err());
     assert_eq!(fs::read(dest.join("prior.inf")).unwrap(), b"keep");
+}
+
+#[test]
+fn dell_self_closing_metadata_and_empty_path_are_handled() {
+    let xml = r#"<DriverPackManifest>
+      <DriverPackage path="" dateTime="2025-01-01T00:00:00">
+        <SupportedOperatingSystems><OperatingSystem osCode="Windows11" osArch="x64"/></SupportedOperatingSystems>
+        <SupportedSystems><Brand><Model systemID="0E2A" name="Empty"/></Brand></SupportedSystems>
+        <Cryptography><Hash algorithm="SHA256">00</Hash></Cryptography>
+      </DriverPackage>
+      <DriverPackage path="a.exe" dateTime="2025-01-01T00:00:00">
+        <SupportedOperatingSystems><OperatingSystem osCode="Windows11" osArch="x64"/></SupportedOperatingSystems>
+        <SupportedSystems><Brand><Model systemID="0E2A" name="First"/></Brand></SupportedSystems>
+        <DriverPackMetadataInfo/>
+        <Cryptography><Hash algorithm="SHA256"/></Cryptography>
+      </DriverPackage>
+      <DriverPackage path="b.exe" dateTime="2026-01-01T00:00:00">
+        <SupportedOperatingSystems><OperatingSystem osCode="Windows11" osArch="x64"/></SupportedOperatingSystems>
+        <SupportedSystems><Brand><Model systemID="0E2A" name="Second"/></Brand></SupportedSystems>
+        <Cryptography><Hash algorithm="SHA256">DEAD</Hash></Cryptography>
+      </DriverPackage>
+    </DriverPackManifest>"#;
+    let packs = dell_packs(xml, "0E2A").unwrap();
+    assert_eq!(packs.len(), 2);
+    assert_eq!(packs[0].sha256, "");
+    assert_eq!(packs[1].sha256, "dead");
+}
+
+#[test]
+fn rejects_non_https_and_bad_sha_and_decodes_lenovo_entities() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut built = false;
+    struct Fail;
+    impl Runner for Fail {
+        fn run(&self, _: &Invocation) -> io::Result<()> {
+            panic!("must not run docker")
+        }
+    }
+    let bad_url = DriverPack {
+        model: "X".into(),
+        os: "win11".into(),
+        release: "24H2".into(),
+        date: "2025-01-01".into(),
+        url: "http://x/a.exe".into(),
+        sha256: SHA_AA.into(),
+    };
+    assert!(install(
+        Vendor::Lenovo,
+        tmp.path(),
+        tmp.path(),
+        "21CB",
+        bad_url,
+        &Fail,
+        &mut built
+    )
+    .is_err());
+    let bad_sha = DriverPack {
+        url: "https://x/a.exe".into(),
+        sha256: "short".into(),
+        ..lenovo_packs(CATALOG, "21CB").unwrap().remove(0)
+    };
+    assert!(install(
+        Vendor::Lenovo,
+        tmp.path(),
+        tmp.path(),
+        "21CB",
+        bad_sha,
+        &Fail,
+        &mut built
+    )
+    .is_err());
+
+    let amp = CATALOG
+        .replace("https://x/w11_24.exe", "https://x/a?b=1&amp;c=&#50;")
+        .replace("ThinkPad X1 Carbon 10TH Gen", "ThinkPad &amp; X1");
+    let packs = lenovo_packs(&amp, "21CB").unwrap();
+    assert_eq!(packs[2].url, "https://x/a?b=1&c=2");
+    assert_eq!(packs[2].model, "ThinkPad & X1");
+    let _ = SHA_CC;
+}
+
+#[test]
+fn sync_recovers_previous_pack_before_reading_sha() {
+    let tmp = tempfile::tempdir().unwrap();
+    let share = tmp.path().join("share");
+    let work = tmp.path().join("work");
+    fs::create_dir_all(&work).unwrap();
+    let catalog = tmp.path().join("catalog.xml");
+    fs::write(&catalog, CATALOG).unwrap();
+    let prev = share.join("DriverPacks/Lenovo/.rdt-pack-previous-21CB");
+    fs::create_dir_all(&prev).unwrap();
+    fs::write(prev.join("DriverPack.txt"), format!("SHA256={SHA_EE}\r\n")).unwrap();
+    struct Fail;
+    impl Runner for Fail {
+        fn run(&self, _: &Invocation) -> io::Result<()> {
+            panic!("should recover current pack and skip download")
+        }
+    }
+    let report = sync(&share, &work, "win11", "24H2", &[(Vendor::Lenovo, catalog)], &Fail);
+    assert_eq!(report, vec![(Vendor::Lenovo, "21CB".into(), SyncOutcome::Unchanged)]);
+    assert!(share.join("DriverPacks/Lenovo/21CB/DriverPack.txt").is_file());
 }

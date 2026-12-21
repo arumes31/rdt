@@ -62,58 +62,86 @@ fn scratch_dir(work: Option<&str>) -> Result<tempfile::TempDir, ExitCode> {
         })
 }
 
+type ParsedArgs<'a> = (Vec<&'a str>, std::collections::BTreeMap<&'static str, Vec<&'a str>>);
+
+fn parse_args<'a>(args: &'a [String]) -> Result<ParsedArgs<'a>, String> {
+    const VALUE_FLAGS: &[&str] = &[
+        "--templates",
+        "--profile",
+        "--engine",
+        "--powershell",
+        "--platform",
+        "--scratch",
+        "--work",
+        "--bind",
+        "--driver",
+        "--secure-boot-ca",
+        "--base",
+        "--os",
+        "--release",
+        "--catalog",
+        "--boot-wim",
+        "--server",
+        "--interface",
+    ];
+    const SWITCHES: &[&str] = &["--no-prompt", "--ipxe", "--no-run"];
+    const REPEATABLE: &[&str] = &["--driver"];
+    let mut pos = Vec::new();
+    let mut flags: std::collections::BTreeMap<&'static str, Vec<&'a str>> = std::collections::BTreeMap::new();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i].as_str();
+        if let Some(&name) = SWITCHES.iter().find(|&&s| s == arg) {
+            if flags.contains_key(name) {
+                return Err(format!("duplicate flag {name}"));
+            }
+            flags.insert(name, vec!["true"]);
+            i += 1;
+        } else if let Some(&name) = VALUE_FLAGS.iter().find(|&&f| f == arg) {
+            let value = args
+                .get(i + 1)
+                .map(String::as_str)
+                .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
+                .ok_or_else(|| format!("{name} requires a value"))?;
+            if !REPEATABLE.contains(&name) && flags.contains_key(name) {
+                return Err(format!("duplicate flag {name}"));
+            }
+            flags.entry(name).or_default().push(value);
+            i += 2;
+        } else if arg.starts_with("--") && arg != "--help" {
+            return Err(format!("unknown flag {arg}"));
+        } else {
+            pos.push(arg);
+            i += 1;
+        }
+    }
+    Ok((pos, flags))
+}
+
+fn check_allowed(flags: &std::collections::BTreeMap<&'static str, Vec<&str>>, allowed: &[&str]) -> Result<(), String> {
+    for key in flags.keys() {
+        if !allowed.contains(key) {
+            return Err(format!("flag {key} does not apply to this command"));
+        }
+    }
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // Switches carry no value, so they are taken out before positional parsing.
-    let no_prompt = args.iter().any(|a| a == "--no-prompt");
-    let ipxe = args.iter().any(|a| a == "--ipxe");
-    let no_run = args.iter().any(|a| a == "--no-run");
-    let refs: Vec<&str> = args
-        .iter()
-        .map(String::as_str)
-        .filter(|a| !matches!(*a, "--no-prompt" | "--ipxe" | "--no-run"))
-        .collect();
-    let templates = flag(&refs, "--templates");
-    if args.iter().enumerate().any(|(i, a)| {
-        a == "--profile"
-            && args
-                .get(i + 1)
-                .is_none_or(|v| v.trim().is_empty() || v.starts_with("--"))
-    }) {
-        eprintln!("rdt: --profile requires a name");
-        return ExitCode::FAILURE;
-    }
-    let profile = flag(&refs, "--profile").unwrap_or_else(|| "Everything".to_string());
-    let engine = flag(&refs, "--engine");
-    let powershell = flag(&refs, "--powershell");
-    let platform = flag(&refs, "--platform").unwrap_or_else(|| "x64".to_string());
-    let scratch = flag(&refs, "--scratch");
-    let work = flag(&refs, "--work");
-    let bind = flag(&refs, "--bind");
-    let drivers = flags(&refs, "--driver");
-    let base = flag(&refs, "--base");
-    let pos = positionals(
-        &refs,
-        &[
-            "--templates",
-            "--profile",
-            "--engine",
-            "--powershell",
-            "--platform",
-            "--scratch",
-            "--work",
-            "--bind",
-            "--driver",
-            "--secure-boot-ca",
-            "--base",
-            "--os",
-            "--release",
-            "--catalog",
-            "--boot-wim",
-            "--server",
-            "--interface",
-        ],
-    );
+    let (pos, flags) = match parse_args(&args) {
+        Ok(parsed) => parsed,
+        Err(e) => {
+            eprintln!("rdt: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let one = |name: &str| flags.get(name).and_then(|v| v.first().copied());
+    let has = |name: &str| flags.contains_key(name);
+    let drivers: Vec<String> = flags
+        .get("--driver")
+        .map(|v| v.iter().map(|s| s.to_string()).collect())
+        .unwrap_or_default();
 
     let reports_progress = matches!(
         pos.first().copied(),
@@ -126,57 +154,85 @@ fn main() -> ExitCode {
         }
     }
 
+    let allowed: &[&str] = match pos.as_slice() {
+        ["settings", "resolve", _] => &[],
+        ["share", "update", _] => &["--templates", "--engine"],
+        ["media", "update", _, _] => &["--profile"],
+        ["boot", "wim", _, _] => &[
+            "--templates",
+            "--platform",
+            "--work",
+            "--scratch",
+            "--driver",
+            "--powershell",
+            "--engine",
+            "--base",
+        ],
+        ["boot", "base", _] => &["--platform", "--work", "--scratch"],
+        ["boot", "stage", _, _] => &["--platform"],
+        ["boot", "iso", _, _] => &["--platform", "--no-prompt", "--secure-boot-ca"],
+        ["drivers", "sync", _] => &["--os", "--release", "--work"],
+        ["drivers", "lenovo" | "dell" | "hp", _, _] => &["--os", "--release", "--work", "--catalog"],
+        ["os", "update", _] => &["--work"],
+        ["pxe", "serve", _, _] => &["--boot-wim", "--server", "--interface", "--ipxe", "--no-run"],
+        ["serve", _] => &["--bind"],
+        ["mcp", _] => &[],
+        _ => &[],
+    };
+    if !pos.is_empty() && !matches!(pos.as_slice(), ["-h"] | ["--help"]) {
+        if let Err(e) = check_allowed(&flags, allowed) {
+            eprintln!("rdt: {e}");
+            return ExitCode::FAILURE;
+        }
+    }
+
+    let profile = one("--profile").unwrap_or("Everything");
+    let platform = one("--platform").unwrap_or("x64");
     let status = match pos.as_slice() {
         ["settings", "resolve", path] => resolve(path),
-        ["share", "update", share] => share_update(share, templates.as_deref(), engine.as_deref()),
-        ["media", "update", share, media] => media_update(share, media, &profile),
+        ["share", "update", share] => share_update(share, one("--templates"), one("--engine")),
+        ["media", "update", share, media] => media_update(share, media, profile),
         ["boot", "wim", share, out] => boot_wim(
             share,
             out,
-            templates.as_deref(),
-            &platform,
-            work.as_deref(),
-            scratch.as_deref(),
+            one("--templates"),
+            platform,
+            one("--work"),
+            one("--scratch"),
             &drivers,
-            powershell.as_deref(),
-            engine.as_deref(),
-            base.as_deref(),
+            one("--powershell"),
+            one("--engine"),
+            one("--base"),
         ),
-        ["boot", "base", out] => boot_base(out, &platform, work.as_deref(), scratch.as_deref()),
-        ["boot", "stage", media, wim] => boot_stage(media, wim, &platform),
-        ["boot", "iso", media, out] => boot_iso(
-            media,
-            out,
-            &platform,
-            no_prompt,
-            flag(&refs, "--secure-boot-ca").as_deref(),
-        ),
+        ["boot", "base", out] => boot_base(out, platform, one("--work"), one("--scratch")),
+        ["boot", "stage", media, wim] => boot_stage(media, wim, platform),
+        ["boot", "iso", media, out] => boot_iso(media, out, platform, has("--no-prompt"), one("--secure-boot-ca")),
         ["drivers", "sync", share] => drivers_sync(
             share,
-            flag(&refs, "--os").as_deref().unwrap_or("win11"),
-            flag(&refs, "--release").as_deref().unwrap_or("24H2"),
-            work.as_deref(),
+            one("--os").unwrap_or("win11"),
+            one("--release").unwrap_or("24H2"),
+            one("--work"),
         ),
         ["drivers", vendor @ ("lenovo" | "dell" | "hp"), share, machine_type] => drivers_fetch(
             vendor,
             share,
             machine_type,
-            flag(&refs, "--os").as_deref().unwrap_or("win11"),
-            flag(&refs, "--release").as_deref().unwrap_or("24H2"),
-            work.as_deref(),
-            flag(&refs, "--catalog").as_deref(),
+            one("--os").unwrap_or("win11"),
+            one("--release").unwrap_or("24H2"),
+            one("--work"),
+            one("--catalog"),
         ),
-        ["os", "update", share] => os::os_update(share, work.as_deref()),
+        ["os", "update", share] => os::os_update(share, one("--work")),
         ["pxe", "serve", media, root] => pxe_serve(
             media,
             root,
-            flag(&refs, "--boot-wim").as_deref(),
-            flag(&refs, "--server").as_deref(),
-            flag(&refs, "--interface").as_deref(),
-            ipxe,
-            no_run,
+            one("--boot-wim"),
+            one("--server"),
+            one("--interface"),
+            has("--ipxe"),
+            has("--no-run"),
         ),
-        ["serve", share] => ui_serve(share, bind.as_deref()),
+        ["serve", share] => ui_serve(share, one("--bind")),
         ["mcp", share] => match rdt_ui::mcp::serve_stdio(Path::new(share)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -223,36 +279,35 @@ fn main() -> ExitCode {
     }
     status
 }
-/// Value of `--name <value>` in `args`, if present.
-fn flag(args: &[&str], name: &str) -> Option<String> {
-    args.windows(2).find(|w| w[0] == name).map(|w| w[1].to_string())
-}
-
-/// All values of a repeatable `--name <value>` flag.
-fn flags(args: &[&str], name: &str) -> Vec<String> {
-    args.windows(2)
-        .filter(|w| w[0] == name)
-        .map(|w| w[1].to_string())
-        .collect()
-}
-
-/// Args with flags and their values removed.
-fn positionals<'a>(args: &'a [&'a str], flags: &'a [&'a str]) -> Vec<&'a str> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        if flags.contains(&args[i]) {
-            i += 2;
-        } else {
-            out.push(args[i]);
-            i += 1;
-        }
+fn is_secret_key(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    if k.starts_with("skip") || k == "osdbitlockercreaterecoverypassword" {
+        return false;
     }
-    out
+    [
+        "password",
+        "secret",
+        "token",
+        "productkey",
+        "userdatakey",
+        "api_key",
+        "private_key",
+    ]
+    .iter()
+    .any(|part| k.contains(part))
+        || k.ends_with("pin")
+}
+
+fn is_redactable_value(value: &str) -> bool {
+    value.len() >= 4
+        && !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "yes" | "no" | "true" | "false"
+        )
 }
 
 fn resolve(path: &str) -> ExitCode {
-    let text = match std::fs::read_to_string(path) {
+    let text = match rdt_share::settings::read_text(Path::new(path)) {
         Ok(t) => t,
         Err(e) => {
             eprintln!("rdt: cannot read {path}: {e}");
@@ -260,10 +315,7 @@ fn resolve(path: &str) -> ExitCode {
         }
     };
 
-    let mut engine = rdt_core::settings::engine::Engine::new(
-        rdt_core::settings::ini::Ini::parse(&text),
-        rdt_core::settings::engine::builtin_properties(),
-    );
+    let mut engine = rdt_core::settings::engine::Engine::new(rdt_core::settings::ini::Ini::parse(&text));
     // Resolve against the same environment as Gather without dumping inherited values.
     for (key, value) in std::env::vars_os() {
         if let (Some(key), Some(value)) = (key.to_str(), value.to_str()) {
@@ -275,36 +327,31 @@ fn resolve(path: &str) -> ExitCode {
     let mut secrets: Vec<_> = result
         .env
         .iter()
-        .filter(|(k, v)| {
-            !v.is_empty()
-                && ([
-                    "password",
-                    "secret",
-                    "token",
-                    "productkey",
-                    "userdatakey",
-                    "api_key",
-                    "private_key",
-                ]
-                .iter()
-                .any(|part| k.contains(part))
-                    || k.ends_with("pin"))
-        })
+        .filter(|(k, _)| is_secret_key(k))
         .flat_map(|(_, v)| [v.clone(), engine.substitute(v, &mut Vec::new())])
-        .filter(|value| !value.is_empty())
+        .filter(|value| is_redactable_value(value))
         .collect();
     secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
     let redact = |line: String| secrets.iter().fold(line, |s, secret| s.replace(secret, "[redacted]"));
 
     for event in &result.trace {
-        println!("{}", redact(event.to_string()));
+        match event {
+            rdt_core::settings::engine::TraceEvent::KeySet { section, key, .. } if is_secret_key(key) => {
+                println!("SET: [{section}] {key} = [redacted]");
+            }
+            _ => println!("{}", redact(event.to_string())),
+        }
     }
     let mut vars: Vec<(&String, &String)> = result.env.iter().collect();
     vars.sort();
     println!("; --- resolved variables ---");
     for (key, value) in vars {
         if inherited.get(key) != Some(value.as_str()) {
-            println!("{}", redact(format!("{key}={value}")));
+            if is_secret_key(key) {
+                println!("{key}=[redacted]");
+            } else {
+                println!("{}", redact(format!("{key}={value}")));
+            }
         }
     }
     ExitCode::SUCCESS
@@ -342,7 +389,12 @@ fn share_update(share: &str, templates: Option<&str>, engine: Option<&str>) -> E
                 return ExitCode::FAILURE;
             }
         },
-        None => None,
+        None => {
+            eprintln!(
+                "rdt: warning: no --engine given and powershell/engine not found; share Engine folder was not updated"
+            );
+            None
+        }
     };
 
     println!(
@@ -379,6 +431,21 @@ fn pxe_serve(
         eprintln!("rdt: pxe serve needs --boot-wim <wim> and --server <this host's IP on the client network>");
         return ExitCode::FAILURE;
     };
+    if server.parse::<std::net::Ipv4Addr>().is_err() {
+        eprintln!("rdt: --server must be an IPv4 address");
+        return ExitCode::FAILURE;
+    }
+    if let Some(nic) = interface {
+        if nic.is_empty()
+            || nic.len() > 15
+            || !nic
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
+        {
+            eprintln!("rdt: --interface must be a single interface name");
+            return ExitCode::FAILURE;
+        }
+    }
     let media = Path::new(media);
     let _media_lock = match lock_complete_media(media, true) {
         Ok(lock) => lock,
@@ -406,7 +473,12 @@ fn pxe_serve(
     }
     let abs = std::fs::canonicalize(root_path).unwrap_or_else(|_| root_path.to_path_buf());
     // Docker rejects Windows' verbatim \\?\ prefix in volume paths.
-    let abs = abs.to_string_lossy().trim_start_matches(r"\\?\").to_string();
+    let raw = abs.to_string_lossy();
+    let abs = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else {
+        raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+    };
     let run = rdt_share::pxe::docker_run_args(&abs);
     if no_run {
         println!(
@@ -414,7 +486,17 @@ fn pxe_serve(
             rdt_share::pxe::IMAGE,
             rdt_share::pxe::DOCKERFILE
         );
-        println!("docker {}", run.join(" "));
+        let quoted: Vec<String> = run
+            .iter()
+            .map(|a| {
+                if a.chars().any(char::is_whitespace) {
+                    format!("'{}'", a.replace('\'', "'\\''"))
+                } else {
+                    a.clone()
+                }
+            })
+            .collect();
+        println!("docker {}", quoted.join(" "));
         return ExitCode::SUCCESS;
     }
     if cfg!(windows) {

@@ -172,24 +172,27 @@ impl CopyPlan {
             fs::remove_dir_all(&work)?;
         }
         let was_pending = media.join(PENDING).try_exists()?;
-        let stale = self.stale_layout(media, deploy)?;
+        let (stale_files, stale_dirs, ownership) = self.stale_layout(media, deploy)?;
+        let stale = (stale_files, stale_dirs);
         #[cfg_attr(not(unix), allow(unused_mut))]
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.create(&work)?;
-        let reused = self.publish_into(media, deploy, &work, &stale).inspect_err(|_| {
-            // Nothing was published yet: leave the media as complete as it was.
-            if matches!(work.join(REPLACEMENTS).try_exists(), Ok(false))
-                && journaled_stages(media, &work)
-                    .and_then(|stages| remove_stages(&stages))
-                    .is_ok()
-                && fs::remove_dir_all(&work).is_ok()
-                && !was_pending
-            {
-                let _ = fs::remove_file(media.join(PENDING));
-            }
-        })?;
+        let reused = self
+            .publish_into(media, deploy, &work, &stale, ownership, was_pending)
+            .inspect_err(|_| {
+                // Nothing was published yet: leave the media as complete as it was.
+                if matches!(work.join(REPLACEMENTS).try_exists(), Ok(false))
+                    && journaled_stages(media, &work)
+                        .and_then(|stages| remove_stages(&stages))
+                        .is_ok()
+                    && fs::remove_dir_all(&work).is_ok()
+                    && !was_pending
+                {
+                    let _ = fs::remove_file(media.join(PENDING));
+                }
+            })?;
         fs::remove_dir_all(&work)?;
         fs::remove_file(media.join(PENDING))?;
         progress::checkpoint(&media.join("Content"));
@@ -198,7 +201,7 @@ impl CopyPlan {
 
     /// Stale published files and folders where the new layout swaps a file and a folder.
     /// Fails when an entry the media did not publish is in the way.
-    fn stale_layout(&self, media: &Path, deploy: &Path) -> io::Result<Stale> {
+    fn stale_layout(&self, media: &Path, deploy: &Path) -> io::Result<(Vec<PathBuf>, Vec<PathBuf>, Ownership)> {
         let ownership = Ownership::load(media, deploy)?;
         let stale = |path: &Path| -> io::Result<bool> {
             Ok(!self.files.contains_key(&path_key(path)) && ownership.previously_owned(media, path)?)
@@ -242,11 +245,18 @@ impl CopyPlan {
                 stale_tree(media, target, target, &stale, &mut files, &mut dirs)?;
             }
         }
-        Ok((files, dirs))
+        Ok((files, dirs, ownership))
     }
 
-    fn publish_into(&self, media: &Path, deploy: &Path, work: &Path, stale: &Stale) -> io::Result<u64> {
-        let mut ownership = Ownership::load(media, deploy)?;
+    fn publish_into(
+        &self,
+        media: &Path,
+        deploy: &Path,
+        work: &Path,
+        stale: &Stale,
+        mut ownership: Ownership,
+        was_pending: bool,
+    ) -> io::Result<u64> {
         let mut pending = Vec::new();
         let mut reused = 0;
         for (target, source) in self.files.values() {
@@ -256,7 +266,7 @@ impl CopyPlan {
             let bytes = source.len()?;
             // A stale folder at the target, or a stale file above it, is removed before publication.
             let replaced = stale.1.contains(target) || below_stale(media, target, &stale.0);
-            let matches = !replaced && source.matches(&dest, bytes)?;
+            let matches = !replaced && source.matches(&dest, bytes, was_pending)?;
             // A new file is claimed through the replacement journal once its rename publishes it.
             ownership.plan_file(deploy, target, matches);
             if matches {
@@ -298,8 +308,8 @@ impl CopyPlan {
             progress::check()?;
             reserve(&private_file(&media.join(stage))?, *bytes, &media.join(target))?;
         }
-        ownership.mark_pending(media)?;
         Ownership::record_replacements(work, deploy, pending.iter().map(|(target, _, _, _)| target.as_path()))?;
+        ownership.mark_pending(media)?;
         // Only now, with every stage reserved and the replacements journaled, does the old layout go.
         for file in &stale.0 {
             let path = media.join(file);
@@ -340,7 +350,7 @@ impl Source {
         }
     }
 
-    fn matches(&self, dest: &Path, bytes: u64) -> io::Result<bool> {
+    fn matches(&self, dest: &Path, bytes: u64, verify_bytes: bool) -> io::Result<bool> {
         let existing = match File::open(dest) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
@@ -360,6 +370,15 @@ impl Source {
         #[cfg(unix)]
         if std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777 != self.mode()? {
             return Ok(false);
+        }
+        if let Self::File(path) = self {
+            if !verify_bytes {
+                if let (Ok(src_mtime), Ok(dst_mtime)) = (fs::metadata(path)?.modified(), meta.modified()) {
+                    if src_mtime == dst_mtime {
+                        return Ok(true);
+                    }
+                }
+            }
         }
         let existing = BufReader::with_capacity(256 * 1024, existing);
         match self {

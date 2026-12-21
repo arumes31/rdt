@@ -118,17 +118,6 @@ pub struct BootPlan {
     pub export: Invocation,
 }
 
-impl BootPlan {
-    /// All commands in execution order (without the content copy step).
-    pub fn invocations(&self) -> Vec<&Invocation> {
-        let mut out = vec![&self.mount];
-        out.extend(self.image_ops.iter());
-        out.push(&self.unmount);
-        out.push(&self.export);
-        out
-    }
-}
-
 /// Build the DISM plan for a LiteTouch WinPE image.
 /// WinPE optional components the PS7 engine needs (the LiteTouch PE adds
 /// the same set): WMI/CIM, .NET, scripting, storage and DISM cmdlets, and
@@ -470,7 +459,7 @@ pub fn execute_plan(plan: &BootPlan, content: Option<MountContent<'_>>, runner: 
                 *arg = "/Discard".into();
             }
         }
-        return match runner.run_cleanup(&discard) {
+        let result = match runner.run_cleanup(&discard) {
             Ok(()) => Err(error),
             Err(unmount) => Err(io::Error::new(
                 error.kind(),
@@ -480,30 +469,37 @@ pub fn execute_plan(plan: &BootPlan, content: Option<MountContent<'_>>, runner: 
                 ),
             )),
         };
+        let _ = fs::remove_file(&plan.boot_wim);
+        return result;
     }
-    // DISM /Export-Image appends to an existing WIM, and WinPE boots index 1,
-    // so a rebuild must replace the old image instead of adding a second one.
-    let parent = plan
-        .dest_wim
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    fs::create_dir_all(parent)?;
-    let staging = tempfile::Builder::new().prefix(".rdt-wim-").tempdir_in(parent)?;
-    let staged = staging.path().join("export.wim");
-    let mut export = plan.export.clone();
-    let destination_arg = export
-        .args
-        .iter_mut()
-        .find(|arg| arg.starts_with("/DestinationImageFile:"))
-        .ok_or_else(|| io::Error::other("WIM export plan has no destination"))?;
-    *destination_arg = format!("/DestinationImageFile:{}", staged.display());
-    runner.run(&export)?;
-    fs::File::options().write(true).open(&staged)?.sync_all()?;
-    crate::progress::check()?;
-    crate::share::make_writable(&plan.dest_wim)?;
-    fs::rename(staged, &plan.dest_wim)?;
-    Ok(())
+    let result = (|| {
+        // DISM /Export-Image appends to an existing WIM, and WinPE boots index 1,
+        // so a rebuild must replace the old image instead of adding a second one.
+        let parent = plan
+            .dest_wim
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(parent)?;
+        let staging = tempfile::Builder::new().prefix(".rdt-wim-").tempdir_in(parent)?;
+        let staged = staging.path().join("export.wim");
+        let mut export = plan.export.clone();
+        let destination_arg = export
+            .args
+            .iter_mut()
+            .find(|arg| arg.starts_with("/DestinationImageFile:"))
+            .ok_or_else(|| io::Error::other("WIM export plan has no destination"))?;
+        *destination_arg = format!("/DestinationImageFile:{}", staged.display());
+        runner.run(&export)?;
+        fs::File::options().write(true).open(&staged)?.sync_all()?;
+        crate::progress::check()?;
+        crate::share::make_writable(&plan.dest_wim)?;
+        fs::rename(staged, &plan.dest_wim)?;
+        Ok(())
+    })();
+    // Remove work boot.wim even on error so Bootstrap.ini credentials do not linger.
+    let _ = fs::remove_file(&plan.boot_wim);
+    result
 }
 
 /// Docker image the unelevated boot image build runs wimlib in.
@@ -516,7 +512,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends wimtools \
 /// volume name) with forward slashes, which Docker Desktop takes on Windows too.
 pub(crate) fn docker_volume(host: &Path, guest: &str) -> String {
     let host = std::path::absolute(host).unwrap_or_else(|_| host.to_path_buf());
-    format!("{}:{guest}", host.display().to_string().replace('\\', "/"))
+    let text = host.display().to_string();
+    let stripped = if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else {
+        text.strip_prefix(r"\\?\").unwrap_or(&text).to_string()
+    };
+    format!("{}:{guest}", stripped.replace('\\', "/"))
 }
 
 /// The `docker build` that provides [`WIMTOOLS_IMAGE`] (cached after the
@@ -532,6 +534,12 @@ pub fn plan_docker_overlay(docker_dir: &Path, stage_dir: &Path, dest_wim: &Path)
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
+    let target = format!("/out/{}", crate::drivers::sh_quote(&name));
+    let script = format!(
+        "set -e; owner=$(stat -c '%u:%g' /out); \
+wimlib-imagex update {target} 1 --command='add /stage /'; \
+[ \"$owner\" = '0:0' ] || chown \"$owner\" {target}"
+    );
     [
         Invocation {
             program: "docker".into(),
@@ -555,11 +563,9 @@ pub fn plan_docker_overlay(docker_dir: &Path, stage_dir: &Path, dest_wim: &Path)
                 "-v".into(),
                 docker_volume(stage_dir, "/stage:ro"),
                 WIMTOOLS_IMAGE.into(),
-                "wimlib-imagex".into(),
-                "update".into(),
-                format!("/out/{name}"),
-                "1".into(),
-                "--command=add /stage /".into(),
+                "sh".into(),
+                "-c".into(),
+                script,
             ],
         },
     ]
@@ -581,38 +587,43 @@ pub fn build_wim_in_docker(
         fs::remove_dir_all(&stage)?;
     }
     fs::create_dir_all(&stage)?;
-    deploy_into_mount(
-        &stage,
-        content.deploy_dir,
-        content.templates,
-        content.platform,
-        content.engine_dir,
-        content.powershell_dir,
-    )?;
-    let docker_dir = work_dir.join("docker");
-    fs::create_dir_all(&docker_dir)?;
-    fs::write(docker_dir.join("Dockerfile"), WIMTOOLS_DOCKERFILE)?;
-    // Build into a staged copy next to the destination and publish it only when complete.
-    let parent = dest_wim
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    fs::create_dir_all(parent)?;
-    let staging = tempfile::Builder::new().prefix(".rdt-wim-").tempdir_in(parent)?;
-    let staged = staging.path().join(
-        dest_wim
-            .file_name()
-            .ok_or_else(|| io::Error::other("boot image path has no file name"))?,
-    );
-    crate::share::copy_file(base_wim, &staged)?;
-    for invocation in plan_docker_overlay(&docker_dir, &stage, &staged) {
-        runner.run(&invocation)?;
-    }
-    fs::File::options().write(true).open(&staged)?.sync_all()?;
-    crate::progress::check()?;
-    crate::share::make_writable(dest_wim)?;
-    fs::rename(&staged, dest_wim)?;
-    Ok(())
+    let result = (|| {
+        deploy_into_mount(
+            &stage,
+            content.deploy_dir,
+            content.templates,
+            content.platform,
+            content.engine_dir,
+            content.powershell_dir,
+        )?;
+        let docker_dir = work_dir.join("docker");
+        fs::create_dir_all(&docker_dir)?;
+        fs::write(docker_dir.join("Dockerfile"), WIMTOOLS_DOCKERFILE)?;
+        // Build into a staged copy next to the destination and publish it only when complete.
+        let parent = dest_wim
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        fs::create_dir_all(parent)?;
+        let staging = tempfile::Builder::new().prefix(".rdt-wim-").tempdir_in(parent)?;
+        let staged = staging.path().join(
+            dest_wim
+                .file_name()
+                .ok_or_else(|| io::Error::other("boot image path has no file name"))?,
+        );
+        crate::share::copy_file(base_wim, &staged)?;
+        for invocation in plan_docker_overlay(&docker_dir, &stage, &staged) {
+            runner.run(&invocation)?;
+        }
+        fs::File::options().write(true).open(&staged)?.sync_all()?;
+        crate::progress::check()?;
+        crate::share::make_writable(dest_wim)?;
+        fs::rename(&staged, dest_wim)?;
+        Ok(())
+    })();
+    // Remove staged share content (Bootstrap.ini credentials) regardless of outcome.
+    let _ = fs::remove_dir_all(&stage);
+    result
 }
 
 fn copy_file_if_exists(src: &Path, dest: &Path) -> io::Result<()> {
@@ -661,7 +672,6 @@ mod tests {
         assert_eq!(plan.unmount.args[2], "/Commit");
         assert_eq!(plan.export.args[0], "/Export-Image");
         assert_eq!(plan.export.args[4], "/Compress:max");
-        assert_eq!(plan.invocations().len(), 6 + 2 * WINPE_COMPONENTS.len());
     }
 
     #[test]
@@ -761,8 +771,8 @@ mod tests {
 
     #[test]
     fn a_failure_after_the_mount_discards_the_mounted_image() {
-        let dir = std::env::temp_dir().join(format!("rdt-discard-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
         let adk = Adk::from_root(&dir.join("adk"), Platform::X64);
         fs::create_dir_all(adk.winpe_wim().parent().unwrap()).unwrap();
         fs::write(adk.winpe_wim(), b"winpe").unwrap();
@@ -777,13 +787,13 @@ mod tests {
         assert_eq!(cleanup[0].args[0], "/Unmount-Wim");
         assert_eq!(cleanup[0].args[2], "/Discard");
         assert!(!dir.join("out.wim").exists());
-        let _ = fs::remove_dir_all(&dir);
+        assert!(!plan.boot_wim.exists());
     }
 
     #[test]
     fn an_interrupted_docker_build_keeps_the_published_image() {
-        let dir = std::env::temp_dir().join(format!("rdt-docker-keep-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
         let deploy = dir.join("share");
         fs::create_dir_all(deploy.join("Control")).unwrap();
         let base = dir.join("base.wim");
@@ -803,18 +813,35 @@ mod tests {
         assert!(build_wim_in_docker(&base, &dest, &dir.join("work"), content, &runner).is_err());
 
         assert_eq!(fs::read(&dest).unwrap(), b"published");
+        assert!(!dir.join("work/stage").exists());
         assert_eq!(
             fs::read_dir(dest.parent().unwrap()).unwrap().count(),
             1,
             "no staged copy is left"
         );
-        let _ = fs::remove_dir_all(&dir);
+    }
+
+    struct InspectStageRunner {
+        calls: std::cell::RefCell<Vec<Invocation>>,
+        stage: PathBuf,
+    }
+
+    impl Runner for InspectStageRunner {
+        fn run(&self, invocation: &Invocation) -> io::Result<()> {
+            if invocation.args[0] == "run" {
+                assert!(self.stage.join("Deploy/Engine/Start-Rdt.ps1").is_file());
+                assert!(self.stage.join("Deploy/Scripts/Bootstrap.ini").is_file());
+                assert!(self.stage.join("Windows/system32/winpeshl.ini").is_file());
+            }
+            self.calls.borrow_mut().push(invocation.clone());
+            Ok(())
+        }
     }
 
     #[test]
     fn docker_build_stages_content_over_a_copy_of_the_base() {
-        let dir = std::env::temp_dir().join(format!("rdt-docker-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
         let deploy = dir.join("share");
         fs::create_dir_all(deploy.join("Control")).unwrap();
         fs::write(deploy.join("Control").join("Bootstrap.ini"), "[Settings]").unwrap();
@@ -835,22 +862,23 @@ mod tests {
             powershell_dir: Some(&pwsh),
         };
 
-        let runner = RecordingRunner(std::cell::RefCell::new(Vec::new()));
+        let stage = dir.join("work").join("stage");
+        let runner = InspectStageRunner {
+            calls: std::cell::RefCell::new(Vec::new()),
+            stage: stage.clone(),
+        };
         build_wim_in_docker(&base, &dest, &dir.join("work"), content, &runner).unwrap();
 
         assert_eq!(fs::read(&dest).unwrap(), b"base image");
-        let stage = dir.join("work").join("stage");
-        assert!(stage.join("Deploy/Engine/Start-Rdt.ps1").is_file());
-        assert!(stage.join("Deploy/Scripts/Bootstrap.ini").is_file());
-        assert!(stage.join("Windows/system32/winpeshl.ini").is_file());
+        assert!(!stage.exists(), "stage cleaned up after build");
         assert!(dir.join("work/docker/Dockerfile").is_file());
-        let calls = runner.0.borrow();
+        let calls = runner.calls.borrow();
         assert_eq!(calls[0].args[..4], ["build", "-q", "-t", WIMTOOLS_IMAGE]);
         let run = calls[1].args.join(" ");
         assert!(run.contains("WIMLIB_IMAGEX_IGNORE_CASE=1"));
-        assert!(run.contains("/out/LiteTouchPE_x64.wim 1 --command=add /stage /"));
+        assert!(run.contains("/out/'LiteTouchPE_x64.wim' 1 --command='add /stage /'"));
+        assert!(run.contains("chown \"$owner\""));
         assert!(!run.contains('\\'), "docker volumes use forward slashes: {run}");
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -863,13 +891,14 @@ mod tests {
             .replace('\\', "/");
         assert!(run.args.contains(&format!("{cwd}:/out")), "{:?}", run.args);
         assert!(run.args.contains(&format!("{cwd}/stage:/stage:ro")), "{:?}", run.args);
+        assert!(docker_volume(Path::new(r"\\?\C:\foo\bar"), "/out").starts_with("C:/foo/bar:"));
+        assert!(docker_volume(Path::new(r"\\?\UNC\srv\share"), "/out").starts_with("//srv/share:"));
     }
 
     #[test]
     fn execute_plan_replaces_an_existing_boot_image() {
-        let dir = std::env::temp_dir().join(format!("rdt-exec-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
         let adk = Adk::from_root(&dir.join("adk"), Platform::X64);
         let source = adk.winpe_wim();
         fs::create_dir_all(source.parent().unwrap()).unwrap();
@@ -882,6 +911,7 @@ mod tests {
         execute_plan(&plan, None, &runner).unwrap();
 
         assert_eq!(fs::read(&dest).unwrap(), b"new build");
+        assert!(!plan.boot_wim.exists());
         assert_eq!(runner.0.borrow().last().unwrap().args[0], "/Export-Image");
 
         assert_eq!(
@@ -895,13 +925,12 @@ mod tests {
         let plan = plan_litertouch_wim(&adk, &dir.join("work"), &nested, &[], None);
         execute_plan(&plan, None, &runner).unwrap();
         assert!(nested.parent().unwrap().is_dir());
-        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn stage_media_boot_copies_adk_media_and_boot_wim() {
-        let dir = std::env::temp_dir().join(format!("rdt-stage-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
         let adk = Adk::from_root(&dir.join("adk"), Platform::X64);
         let media = adk.media_dir();
         fs::create_dir_all(media.join("Boot")).unwrap();
@@ -923,6 +952,5 @@ mod tests {
         assert!(verify_boot_stage(&content, false).is_err());
         assert!(stage_media_boot(&adk, &dir.join("missing.wim"), &content).is_err());
         assert!(!stage_marker(&content).exists());
-        let _ = fs::remove_dir_all(&dir);
     }
 }

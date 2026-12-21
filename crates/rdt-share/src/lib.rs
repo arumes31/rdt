@@ -6,7 +6,6 @@
 //! profile. Boot-image and ISO generation build on this layout later.
 
 pub mod boot;
-pub mod content;
 pub mod drivers;
 pub mod media;
 mod media_catalog;

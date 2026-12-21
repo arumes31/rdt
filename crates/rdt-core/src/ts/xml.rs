@@ -54,7 +54,7 @@ pub fn parse(input: &str) -> Result<TaskSequence, TsError> {
                     attrs: el_attrs(&el)?,
                     children: Vec::new(),
                 });
-                attach(&mut stack, &mut root, node);
+                attach(&mut stack, &mut root, node)?;
             }
             Event::End(_) => {
                 let (name, attrs, mut children) = stack
@@ -65,7 +65,7 @@ pub fn parse(input: &str) -> Result<TaskSequence, TsError> {
                     children.push(Node::Text(trimmed.to_string()));
                 }
                 text.clear();
-                attach(&mut stack, &mut root, Node::Element(El { name, attrs, children }));
+                attach(&mut stack, &mut root, Node::Element(El { name, attrs, children }))?;
             }
             Event::Text(t) => {
                 text.push_str(&quick_xml::escape::unescape(t.as_ref()).map_err(|e| TsError::Msg(e.to_string()))?);
@@ -74,15 +74,18 @@ pub fn parse(input: &str) -> Result<TaskSequence, TsError> {
                 text.push_str(&t.into_inner());
             }
             Event::GeneralRef(r) => {
-                let name = r.as_ref();
-                match quick_xml::escape::resolve_xml_entity(name) {
-                    Some(decoded) => text.push_str(decoded),
-                    // Unknown entity: keep it verbatim so re-serialization
-                    // round-trips (`&name;` -> `&amp;name;` -> `&name;`).
-                    None => {
-                        text.push('&');
-                        text.push_str(name);
-                        text.push(';');
+                if let Some(ch) = r.resolve_char_ref().map_err(|e| TsError::Msg(e.to_string()))? {
+                    text.push(ch);
+                } else {
+                    let name = r.as_ref();
+                    match quick_xml::escape::resolve_xml_entity(name) {
+                        Some(decoded) => text.push_str(decoded),
+                        // Unknown entity: keep it verbatim so re-serialization round-trips.
+                        None => {
+                            text.push('&');
+                            text.push_str(name);
+                            text.push(';');
+                        }
                     }
                 }
             }
@@ -143,11 +146,13 @@ struct El {
 /// An open element: name, attributes, children.
 type Open = (String, Vec<(String, String)>, Vec<Node>);
 
-fn attach(stack: &mut [Open], root: &mut Option<Node>, node: Node) {
+fn attach(stack: &mut [Open], root: &mut Option<Node>, node: Node) -> Result<(), TsError> {
     match stack.last_mut() {
         Some((_, _, kids)) => kids.push(node),
+        None if root.is_some() => return Err(TsError::Msg("multiple root elements".into())),
         None => *root = Some(node),
     }
+    Ok(())
 }
 
 fn el_name(el: &BytesStart<'_>) -> Result<String, TsError> {
@@ -261,8 +266,11 @@ fn parse_step(el: &El) -> Result<super::model::Step, TsError> {
         success_code_list: attr(&el.attrs, "successCodeList")
             .unwrap_or_default()
             .split_whitespace()
-            .filter_map(|s| s.parse().ok())
-            .collect(),
+            .map(|s| {
+                s.parse::<i32>()
+                    .map_err(|_| TsError::Msg(format!("invalid successCodeList entry '{s}'")))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
         description: attr(&el.attrs, "description").unwrap_or_default().to_string(),
         start_in: attr(&el.attrs, "startIn").map(str::to_string),
         run_in: attr(&el.attrs, "runIn").map(str::to_string),
@@ -292,14 +300,20 @@ fn parse_cond_item(el: &El) -> Result<super::model::CondItem, TsError> {
                     children.push(parse_cond_item(c)?);
                 }
             }
-            Ok(if op == "or" {
-                super::model::CondItem::Or(children)
-            } else {
-                super::model::CondItem::And(children)
-            })
+            match op.as_str() {
+                "or" => Ok(super::model::CondItem::Or(children)),
+                "and" => Ok(super::model::CondItem::And(children)),
+                other => Err(TsError::Msg(format!("unsupported condition operator '{other}'"))),
+            }
         }
         "expression" => {
             let ty = attr(&el.attrs, "type").unwrap_or_default();
+            if ty == "SMS_TaskSequence_RegistryConditionExpression" {
+                return Ok(super::model::CondItem::Registry(super::model::RegistryExpr {
+                    attrs: el.attrs.clone(),
+                    vars: parse_var_list(el)?,
+                }));
+            }
             if ty != "SMS_TaskSequence_VariableConditionExpression" {
                 return Err(TsError::Msg(format!("unsupported expression type <{ty}>")));
             }
@@ -470,6 +484,26 @@ fn write_cond_item(item: &super::model::CondItem, depth: usize, out: &mut String
             ));
             out.push_str(&format!("{pad}</expression>\n"));
         }
+        super::model::CondItem::Registry(r) => {
+            out.push_str(&format!("{pad}<expression"));
+            for (k, v) in &r.attrs {
+                out.push_str(&format!(" {k}=\"{}\"", esc_attr(v)));
+            }
+            if r.vars.is_empty() {
+                out.push_str(" />\n");
+            } else {
+                out.push_str(">\n");
+                for v in &r.vars {
+                    out.push_str(&format!(
+                        "{pad}  <variable name=\"{}\" property=\"{}\">{}</variable>\n",
+                        esc_attr(&v.name),
+                        esc_attr(&v.property),
+                        esc(&v.value)
+                    ));
+                }
+                out.push_str(&format!("{pad}</expression>\n"));
+            }
+        }
     }
 }
 
@@ -505,6 +539,9 @@ fn esc_attr(s: &str) -> String {
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
+            '\r' => out.push_str("&#13;"),
+            '\n' => out.push_str("&#10;"),
+            '\t' => out.push_str("&#9;"),
             _ => out.push(c),
         }
     }
@@ -565,5 +602,29 @@ mod tests {
     fn rejects_garbage() {
         assert!(parse("not xml at all").is_err());
         assert!(parse("<other/>").is_err());
+        assert!(parse("<sequence/><sequence/>").is_err());
+        assert!(parse(r#"<sequence><step name="S" successCodeList="0,3010"/></sequence>"#).is_err());
+        assert!(parse(r#"<sequence><group><condition><operator type="not"/></condition></group></sequence>"#).is_err());
+    }
+
+    #[test]
+    fn roundtrips_char_refs_multiline_attrs_and_registry_conditions() {
+        let xml = r#"<sequence version="3.00" name="A" description="line1&#10;line2&#9;end">
+  <group name="G" disable="false" continueOnError="false" description="" expand="false">
+    <condition>
+      <expression type="SMS_TaskSequence_RegistryConditionExpression">
+        <variable name="KeyPath">HKLM\SOFTWARE\Test</variable>
+        <variable name="Operator">equals</variable>
+        <variable name="Data">ok</variable>
+      </expression>
+    </condition>
+    <step name="S" disable="false" continueOnError="false" successCodeList="0" description=""><action>a&#10;b</action></step>
+  </group>
+</sequence>"#;
+        let ts = parse(xml).unwrap();
+        assert_eq!(ts.description, "line1\nline2\tend");
+        let saved = write(&ts);
+        assert!(saved.contains("&#10;") && saved.contains("&#9;"));
+        assert_eq!(parse(&saved).unwrap(), ts);
     }
 }
