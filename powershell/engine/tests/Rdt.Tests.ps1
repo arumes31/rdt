@@ -52,7 +52,9 @@ $temp = New-TempDir
 try {
     $oldProgress = $env:RDT_PROGRESS
     try {
-        $env:RDT_PROGRESS = Join-Path $temp 'missing/progress.json'
+        $blocked = Join-Path $temp 'blocked'
+        Write-TestFile $blocked 'x'
+        $env:RDT_PROGRESS = Join-Path $blocked 'progress.json'
         $warningLog = Join-Path $temp 'warnings.log'
         Write-RdtStatus -Message 'starting' -LogPath $warningLog
         Assert-Contains (Get-Content $warningLog -Raw) '[WARN] cannot write startup progress' 'progress failure is logged and nonfatal'
@@ -1843,7 +1845,7 @@ exit $Code
     Assert-True $psPlan.Exists 'ScriptName resolves through deployment share scripts'
     Assert-Equal $psScript $psPlan.ScriptPath 'resolved script path points at share Scripts'
     $psArgs = $psPlan.ArgumentList -join '|'
-    Assert-Contains $psArgs '-NoProfile|-File' 'plan uses PS7 -NoProfile -File'
+    Assert-Contains $psArgs '-NoProfile|-ExecutionPolicy|Bypass|-File' 'plan uses PS7 -NoProfile -ExecutionPolicy Bypass -File'
     Assert-Contains $psArgs 'Jane Doe' 'quoted Parameters value is parsed as one argument'
     Assert-Contains $psArgs '-Count|2' 'Parameters tokens are split'
     Assert-Equal 'pwsh' $psPlan.Program 'planner uses supplied PowerShell host'

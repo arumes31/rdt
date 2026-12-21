@@ -539,7 +539,6 @@ function Invoke-RdtStep {
     if ($reboot) {
         Write-RdtLog -Message "reboot required after: $name" -Path $Context.LogPath
         [void]$Context.Completed.Add($Key)
-        Write-RdtProgress -Context $Context -Key $Key -Status $(if ($Context.StepSkipped) { 'skipped' } else { 'done' })
         Request-RdtPhaseReboot -Context $Context -StepName $name
         return
     }
