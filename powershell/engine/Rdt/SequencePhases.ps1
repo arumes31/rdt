@@ -78,7 +78,7 @@ function Invoke-RdtSequencePhases {
         $stalled = if ($completed -eq $Context.Completed.Count) { $stalled + 1 } else { 0 }
         if ($stalled -ge 8) { throw 'Simulation stopped after eight reboots without a completed step' }
         $boundary = $Context.Reboots[$Context.Reboots.Count - 1]
-        Write-RdtProgress -Context $Context -State rebooting
+        Write-RdtProgress -Context $Context -State rebooting -RebootSeconds $(if ($Context.Phase -eq 'WinPE') { 5 } else { 10 })
         $Context.Phase = $boundary.NextPhase
         Enter-RdtResumedPhase -Variables $vars -Phase $Context.Phase -NextNumber $boundary.NextPhaseNumber
         $Context.Stop = $false

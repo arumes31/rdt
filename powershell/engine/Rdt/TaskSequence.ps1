@@ -86,7 +86,7 @@ function Get-RdtNativeHandler {
 }
 
 function Invoke-RdtCommandPlan {
-    param($Commands, [hashtable]$Context, [string]$StepName)
+    param($Commands, [hashtable]$Context, [string]$StepName, [scriptblock]$OnOutput)
 
     foreach ($command in $Commands) {
         $display = "$($command.Program) $($command.Arguments -join ' ')"
@@ -95,7 +95,11 @@ function Invoke-RdtCommandPlan {
 
         try {
             & $command.Program @($command.Arguments) 2>&1 | ForEach-Object {
-                if ("$_") { Write-RdtLog -Message "[$StepName] $_" -Path $Context.LogPath }
+                $line = "$_"
+                if ($line) {
+                    Write-RdtLog -Message "[$StepName] $line" -Path $Context.LogPath
+                    if ($OnOutput) { & $OnOutput $line }
+                }
             }
             $exitCode = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
         } catch {
@@ -284,7 +288,17 @@ function Invoke-RdtNativeStep {
                     throw
                 }
             }
-            $exit = Invoke-RdtCommandPlan -Commands $plan.Commands -Context $Context -StepName 'Apply image'
+            $lastPct = @{ Value = -2 }
+            $onDism = { param($line)
+                if ($line -match '\[\s*=*\s*(\d+(?:\.\d+)?)\s*%\s*\]' -or $line -match '(?<!\d)(\d+(?:\.\d+)?)%') {
+                    $pct = [int][Math]::Floor([double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture))
+                    if ($pct -ge $lastPct.Value + 2 -or $pct -eq 100) {
+                        $lastPct.Value = $pct
+                        Write-RdtProgress -Context $Context -StepPercent $pct
+                    }
+                }
+            }
+            $exit = Invoke-RdtCommandPlan -Commands $plan.Commands -Context $Context -StepName 'Apply image' -OnOutput $onDism
             if ($exit -eq 0 -and $plan.AnswerFile) {
                 Write-RdtLog -Message "apply image: $($plan.AnswerFile) -> $($plan.Unattend)" -Path $Context.LogPath
                 if (-not $Context.Simulate) {
@@ -335,7 +349,17 @@ function Invoke-RdtNativeStep {
                 Write-RdtLog -Message "capture image: $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
                 return 1
             }
-            return Invoke-RdtCommandPlan -Commands $plan.Commands -Context $Context -StepName 'Capture image'
+            $lastPct = @{ Value = -2 }
+            $onDism = { param($line)
+                if ($line -match '\[\s*=*\s*(\d+(?:\.\d+)?)\s*%\s*\]' -or $line -match '(?<!\d)(\d+(?:\.\d+)?)%') {
+                    $pct = [int][Math]::Floor([double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture))
+                    if ($pct -ge $lastPct.Value + 2 -or $pct -eq 100) {
+                        $lastPct.Value = $pct
+                        Write-RdtProgress -Context $Context -StepPercent $pct
+                    }
+                }
+            }
+            return Invoke-RdtCommandPlan -Commands $plan.Commands -Context $Context -StepName 'Capture image' -OnOutput $onDism
         }
         'application' {
             return Invoke-RdtInstallApplication -Context $Context
@@ -773,7 +797,8 @@ function Invoke-RdtTaskSequence {
     if ($context.ExitCode -eq 0) {
         # A finish that cleans up (Start-Rdt sets RDT_CLEANUP) ends on that step: "complete" must not show before it.
         if (-not $context.RebootRequired -and $env:RDT_CLEANUP -eq '1') { Add-RdtCleanupStep -Context $context }
-        else { Write-RdtProgress -Context $context -State $(if ($context.RebootRequired) { 'rebooting' } else { 'succeeded' }) }
+        elseif ($context.RebootRequired) { Write-RdtProgress -Context $context -State rebooting -RebootSeconds $(if ($context.Phase -eq 'WinPE') { 5 } else { 10 }) }
+        else { Write-RdtProgress -Context $context -State succeeded }
     }
     if ($context.ExitCode -ne 0) {
         Send-RdtMonitorEvent -Context $context -MessageId 41014 -Severity 3 -Message "Deployment failed, exit $($context.ExitCode)"
