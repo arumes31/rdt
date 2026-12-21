@@ -21,6 +21,8 @@
 //!                                      DriverPacks folder (Docker, no elevation).
 //!   rdt drivers dell <share> <sku>     Same for a Dell system SKU (e.g. 0A6C).
 //!   rdt drivers hp <share> <product>   Same for an HP baseboard product (e.g. 8B41).
+//!   rdt os update <share>              Install the newest cumulative update into
+//!                                      every Windows image of the share (elevated).
 //!   rdt serve <share>                  Run the web UI (default 127.0.0.1:8080).
 //!
 //! Options:
@@ -36,6 +38,7 @@
 
 mod boot;
 mod drivers;
+mod os;
 
 use boot::*;
 use drivers::*;
@@ -95,7 +98,7 @@ fn main() -> ExitCode {
 
     let reports_progress = matches!(
         pos.first().copied(),
-        Some("share" | "media" | "boot" | "drivers" | "pxe")
+        Some("share" | "media" | "boot" | "drivers" | "os" | "pxe")
     );
     if reports_progress {
         if let Err(error) = ctrlc::set_handler(progress::interrupt) {
@@ -144,6 +147,7 @@ fn main() -> ExitCode {
             work.as_deref(),
             flag(&refs, "--catalog").as_deref(),
         ),
+        ["os", "update", share] => os::os_update(share, work.as_deref()),
         ["pxe", "serve", media, root] => pxe_serve(
             media,
             root,
@@ -179,6 +183,7 @@ fn main() -> ExitCode {
                 "  rdt drivers dell <share-dir> <system-sku> [--os win11|win10] [--catalog <DriverPackCatalog.xml>]"
             );
             println!("  rdt drivers hp <share-dir> <baseboard-product> [--os win11|win10] [--release 24H2] [--catalog <HPClientDriverPackCatalog.xml>]");
+            println!("  rdt os update <share-dir> [--work <dir>]   (elevated: newest cumulative update into every Windows image)");
             println!("  rdt pxe serve <media-dir> <pxe-root> --boot-wim <wim> --server <ip> [--interface <nic>] [--ipxe] [--no-run]   (Linux Docker host)");
             println!("  rdt serve <share-dir> [--bind 127.0.0.1:8080]");
             println!("  rdt mcp <share-dir>   (MCP server on stdio: create/update/build task sequences)");

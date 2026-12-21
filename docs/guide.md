@@ -204,6 +204,26 @@ and ARM64 editions are not supported. The server needs 7-Zip to read ISO files: 
 Windows install folder, or `RDT_7Z`. The container image includes it. An import into a folder that already holds an image
 copies nothing and lists that image's editions, so an import whose dialog was closed can be finished later.
 
+### Keep the Windows images current
+
+`rdt os update <share> [--work <dir>]` puts the newest cumulative update into every Windows image the share's
+`OperatingSystems.xml` names, so a new PC starts on this month's build and Windows Update has little left to do.
+It runs on Windows from an elevated prompt (DISM mounts the images; the ADK's DISM is used when installed). Each
+WIM file is serviced once, with all its editions: copied into the work folder (default `%TEMP%\rdt-os-update`,
+it needs about three times the image size), given the release's update (DISM adds the checkpoint updates the image still needs from the same folder),
+cleaned up with `/ResetBase` and exported. Only a result whose editions all report the new build replaces the
+share's file, under the share's write lock; the replaced file stays in `Servicing\Previous`. An image that is
+already current is skipped, so the command can run on a schedule, for example monthly after Patch Tuesday:
+
+```
+schtasks /Create /TN "RDT OS update" /SC MONTHLY /MO THIRD /D WED /ST 03:00 /RL HIGHEST /RU SYSTEM ^
+  /TR "\"C:\RDT\rdt.exe\" os update D:\DeploymentShare"
+```
+
+The release comes from Microsoft's Windows 11 update history pages (preview updates are skipped) and the files
+from the Microsoft Update catalog; behind a proxy set `HTTPS_PROXY` (and `NO_PROXY`) for the task. ESD and split images are listed and left alone; Windows 10 images are not
+serviced. Run `rdt media update` afterwards to carry the new images to offline media.
+
 ### Watch deployments
 
 The Monitoring page refreshes every three seconds and shows, for each PC, the running step, a progress bar and
