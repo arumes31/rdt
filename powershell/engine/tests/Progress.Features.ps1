@@ -70,12 +70,14 @@ try {
 
     # SystemLoad deterministic math + formatting + live smoke.
     $t0 = [datetime]::new(2026, 12, 21, 14, 0, 0, [DateTimeKind]::Utc)
-    $s0 = [pscustomobject]@{ TimestampUtc = $t0; CpuOk = $true; CpuIdle = [uint64]100; CpuKernel = [uint64]200; CpuUser = [uint64]100; CpuDetail = '3.4 GHz'; MemOk = $true; MemLoad = 52; MemTotalBytes = [uint64](16 * 1GB); MemAvailBytes = [uint64](8 * 1GB); DiskBytes = [int64]0; DiskIdle = [int64]0; DiskQuery = [int64]0; DiskSource = 'diskperf' }
-    $s1 = [pscustomobject]@{ TimestampUtc = $t0.AddSeconds(1); CpuOk = $true; CpuIdle = [uint64]125; CpuKernel = [uint64]250; CpuUser = [uint64]150; CpuDetail = '3.4 GHz'; MemOk = $true; MemLoad = 52; MemTotalBytes = [uint64](16 * 1GB); MemAvailBytes = [uint64](8 * 1GB); DiskBytes = [int64](250 * 1MB); DiskIdle = [int64]250; DiskQuery = [int64]1000; DiskSource = 'diskperf' }
+    $s0 = [pscustomobject]@{ TimestampUtc = $t0; CpuOk = $true; CpuIdle = [uint64]100; CpuKernel = [uint64]200; CpuUser = [uint64]100; CpuDetail = '3.4 GHz'; MemOk = $true; MemLoad = 52; MemTotalBytes = [uint64](16 * 1GB); MemAvailBytes = [uint64](8 * 1GB); DiskBytes = [int64]0; DiskIdle = [int64]0; DiskQuery = [int64]0; DiskMask = 1; DiskSource = 'diskperf' }
+    $s1 = [pscustomobject]@{ TimestampUtc = $t0.AddSeconds(1); CpuOk = $true; CpuIdle = [uint64]125; CpuKernel = [uint64]250; CpuUser = [uint64]150; CpuDetail = '3.4 GHz'; MemOk = $true; MemLoad = 52; MemTotalBytes = [uint64](16 * 1GB); MemAvailBytes = [uint64](8 * 1GB); DiskBytes = [int64](250 * 1MB); DiskIdle = [int64]250; DiskQuery = [int64]1000; DiskMask = 1; DiskSource = 'diskperf' }
     $load = ConvertFrom-RdtSystemLoadSample -Previous $s0 -Current $s1
     Assert-Equal 75 $load.CpuPercent 'system load: CPU delta percent'
     Assert-Equal 52 $load.MemoryPercent 'system load: memory percent'
     Assert-Equal 75 $load.DiskPercent 'system load: diskperf busy percent'
+    $sPlug = $s1.PSObject.Copy(); $sPlug.DiskMask = 3
+    Assert-Equal $null (ConvertFrom-RdtSystemLoadSample -Previous $s0 -Current $sPlug).DiskPercent 'system load: disk membership change resets disk baseline'
     $rows = @(Format-RdtSystemLoad -Load $load)
     Assert-Equal 'CPU,MEM,DISK' (@($rows.Label) -join ',') 'system load: formats CPU/MEM/DISK rows'
     Assert-Equal '8.0 / 16 GB' $rows[1].Detail 'system load: invariant memory detail'

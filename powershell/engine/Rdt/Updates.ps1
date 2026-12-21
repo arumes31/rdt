@@ -280,6 +280,10 @@ function Invoke-RdtWindowsUpdate {
             & $log "installing $($eligible.Count) update(s)"
             $downloadTotal.Count = $eligible.Count
             $downloadProgress.Clear()
+            foreach ($u in $eligible) {
+                $uid = [string]$u.PSObject.Properties['Identity']?.Value?.UpdateID
+                if ($uid -and $u.PSObject.Properties['IsDownloaded']?.Value) { $downloadProgress[$uid] = 100 }
+            }
             $r = & $Api.Install $eligible $progress
             if ($r.ContainsKey('Updates')) {
                 foreach ($result in $r.Updates) {

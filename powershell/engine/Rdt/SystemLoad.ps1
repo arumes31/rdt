@@ -49,10 +49,11 @@ public static class RdtSystemLoadNative {
     [DllImport("ntdll.dll")]
     public static extern int NtQuerySystemInformation(int infoClass, byte[] info, uint length, out uint returnLength);
 
-    public static bool TryGetDiskPerf(out long totalBytes, out long idleTicks, out long queryTicks) {
+    public static bool TryGetDiskPerf(out long totalBytes, out long idleTicks, out long queryTicks, out int diskMask) {
         totalBytes = 0;
         idleTicks = 0;
         queryTicks = 0;
+        diskMask = 0;
         int hits = 0;
         byte[] buf = new byte[256];
         IntPtr invalid = new IntPtr(-1);
@@ -70,6 +71,7 @@ public static class RdtSystemLoadNative {
                         totalBytes += bytesRead + bytesWritten;
                         idleTicks += idle;
                         queryTicks += query;
+                        diskMask |= (1 << i);
                         hits++;
                     }
                 }
@@ -125,9 +127,9 @@ function Get-RdtSystemLoadRaw {
     $mem.dwLength = [uint32][Runtime.InteropServices.Marshal]::SizeOf([type][RdtSystemLoadNative+MEMORYSTATUSEX])
     $memOk = [RdtSystemLoadNative]::GlobalMemoryStatusEx([ref]$mem)
 
-    [long]$diskBytes = 0; [long]$diskIdle = 0; [long]$diskQuery = 0
+    [long]$diskBytes = 0; [long]$diskIdle = 0; [long]$diskQuery = 0; [int]$diskMask = 0
     $diskSource = 'none'
-    if ([RdtSystemLoadNative]::TryGetDiskPerf([ref]$diskBytes, [ref]$diskIdle, [ref]$diskQuery)) {
+    if ([RdtSystemLoadNative]::TryGetDiskPerf([ref]$diskBytes, [ref]$diskIdle, [ref]$diskQuery, [ref]$diskMask)) {
         $diskSource = 'diskperf'
     } elseif ([RdtSystemLoadNative]::TryGetNtIoBytes([ref]$diskBytes)) {
         $diskSource = 'ntsysinfo'
@@ -147,6 +149,7 @@ function Get-RdtSystemLoadRaw {
         DiskBytes     = [int64]$diskBytes
         DiskIdle      = [int64]$diskIdle
         DiskQuery     = [int64]$diskQuery
+        DiskMask      = [int]$diskMask
         DiskSource    = $diskSource
     }
 }
@@ -173,7 +176,10 @@ function ConvertFrom-RdtSystemLoadSample {
     }
 
     $diskPct = $null; $diskMbps = $null
-    if ($Previous -and $Current.DiskSource -in 'diskperf', 'ntsysinfo' -and $Previous.DiskSource -eq $Current.DiskSource) {
+    $sameDisks = ($Current.DiskSource -ne 'diskperf') -or (
+        [int]($Previous.PSObject.Properties['DiskMask']?.Value ?? 0) -eq [int]($Current.PSObject.Properties['DiskMask']?.Value ?? 0)
+    )
+    if ($Previous -and $Current.DiskSource -in 'diskperf', 'ntsysinfo' -and $Previous.DiskSource -eq $Current.DiskSource -and $sameDisks) {
         $elapsed = ([datetime]$Current.TimestampUtc - [datetime]$Previous.TimestampUtc).TotalSeconds
         if ($elapsed -gt 0.05) {
             $bytesDelta = [Math]::Max(0.0, ([double]$Current.DiskBytes - [double]$Previous.DiskBytes))
