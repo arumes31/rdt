@@ -3,34 +3,39 @@
 // Click actions, event wiring and start-up. Loaded last.
 // Classic scripts loaded in order by index.html: they share one global scope.
 
-async function deleteSequence(id) {
+async function deleteSequence(id, button) {
   if (!confirm(`Delete task sequence ${id}? The TS.xml body and its Control folder are removed. Payload folders are kept.`)) return;
-  try {
-    await api(`/api/task-sequences/${enc(id)}`, { method: 'DELETE' });
-    toast('Task sequence deleted');
-    location.hash = '#/task-sequences';
-    render();
-  } catch (error) {
-    toast(error.message, 'error');
-  }
+  await withBusy(button, async () => {
+    try {
+      await api(`/api/task-sequences/${enc(id)}`, { method: 'DELETE' });
+      toast('Task sequence deleted');
+      if (location.hash === '#/task-sequences') render();
+      else location.hash = '#/task-sequences';
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
 }
 
-async function deleteCatalogEntry(kind, guid, name, endpoint) {
+async function deleteCatalogEntry(kind, guid, name, endpoint, button) {
   const question = kind === 'application'
     ? `Remove ${name} from the catalog? The Applications folder is kept.`
     : `Remove ${name} from ${kind} metadata? Files in the share are kept.`;
   if (!confirm(question)) return;
-  try {
-    await api(`/api/${endpoint}/${enc(guid)}`, { method: 'DELETE' });
-    toast(`${name} removed`);
-    render();
-  } catch (error) {
-    toast(error.message, 'error');
-  }
+  await withBusy(button, async () => {
+    try {
+      await api(`/api/${endpoint}/${enc(guid)}`, { method: 'DELETE' });
+      toast(`${name} removed`);
+      render();
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
 }
 
 const actions = {
   'close-modal': () => closeModal(),
+  'lock-token': () => { clearToken(); promptToken(); },
   conditions: () => editConditions(),
   retry: () => render(),
   'finish-view': (element) => openFinishSummary(element.dataset.id),
@@ -39,71 +44,75 @@ const actions = {
   'app-edit': (element) => appForm(state.apps.find((app) => app.guid === element.dataset.guid)),
   'app-delete': (element) => {
     const app = state.apps.find((item) => item.guid === element.dataset.guid);
-    if (app) deleteCatalogEntry('application', app.guid, app.name, 'applications');
+    if (app) deleteCatalogEntry('application', app.guid, app.name, 'applications', element);
   },
-  'winget-refresh': async (element) => {
-    element.disabled = true;
+  'winget-refresh': (element) => withBusy(element, async () => {
     try {
       const info = await api('/api/winget/refresh', { method: 'POST' });
       toast(`winget catalog refreshed: ${info.packages} packages`);
       loadWingetInfo();
     } catch (error) {
       toast(error.message, 'error');
-    } finally {
-      element.disabled = false;
     }
-  },
-  'winget-add': async () => {
+  }),
+  'winget-add': (element) => {
     const ids = $$('input[name="winget-id"]:checked').map((input) => input.value);
     if (!ids.length) {
       toast('Select at least one package', 'error');
       return;
     }
-    try {
-      const result = await api('/api/winget/add', { method: 'POST', body: { ids } });
-      const skipped = result.skipped.length ? `, ${result.skipped.length} already present` : '';
-      toast(`Added ${result.added.length} application(s)${skipped}`);
-      render();
-    } catch (error) {
-      toast(error.message, 'error');
-    }
-  },  'machine-new': () => machineForm(null),
+    return withBusy(element, async () => {
+      try {
+        const result = await api('/api/winget/add', { method: 'POST', body: { ids } });
+        const skipped = result.skipped.length ? `, ${result.skipped.length} already present` : '';
+        toast(`Added ${result.added.length} application(s)${skipped}`);
+        render();
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
+  },
+  'machine-new': () => machineForm(null),
   'machine-edit': (element) => machineForm(state.machines.find((m) => m.guid === element.dataset.guid)),
-  'machine-delete': (element) => deleteCatalogEntry('machine record', element.dataset.guid, 'This machine', 'machines'),
+  'machine-delete': (element) => deleteCatalogEntry('machine record', element.dataset.guid, 'This machine', 'machines', element),
   'machine-var-add': () => $('#m-vars').insertAdjacentHTML('beforeend', machineVarRow()),
   'machine-var-remove': (element) => element.closest('.var-row').remove(),
   'os-new': () => osForm(),
   'os-import': () => osImportForm(),
-  'os-delete': (element) => deleteCatalogEntry('operating system', element.dataset.guid, element.dataset.name, 'operating-systems'),
+  'os-delete': (element) => deleteCatalogEntry('operating system', element.dataset.guid, element.dataset.name, 'operating-systems', element),
   'driver-new': () => driverForm(),
-  'driver-delete': (element) => deleteCatalogEntry('driver', element.dataset.guid, element.dataset.name, 'drivers'),
+  'driver-delete': (element) => deleteCatalogEntry('driver', element.dataset.guid, element.dataset.name, 'drivers', element),
   'package-new': () => packageForm(),
-  'package-delete': (element) => deleteCatalogEntry('package', element.dataset.guid, element.dataset.name, 'packages'),
-  'save-xml': async (element) => {
+  'package-delete': (element) => deleteCatalogEntry('package', element.dataset.guid, element.dataset.name, 'packages', element),
+  'save-xml': (element) => {
     const editor = $('#ts-xml');
     if (!editor) return;
-    try {
-      await api(`/api/task-sequences/${enc(element.dataset.id)}/xml`, {
-        method: 'PUT',
-        body: { xml: editor.value },
-      });
-      toast('Task sequence XML saved');
-      render();
-    } catch (error) {
-      toast(error.message, 'error');
-    }
+    return withBusy(element, async () => {
+      try {
+        await api(`/api/task-sequences/${enc(element.dataset.id)}/xml`, {
+          method: 'PUT',
+          body: { xml: editor.value },
+        });
+        toast('Task sequence XML saved');
+        render();
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
   },
-  'delete-ts': (element) => deleteSequence(element.dataset.id),
-  'save-settings': async (element) => {
+  'delete-ts': (element) => deleteSequence(element.dataset.id, element),
+  'save-settings': (element) => {
     const file = element.dataset.file;
     const editor = file === 'bootstrap' ? $('#bootstrap-settings') : $('#custom-settings');
     if (!editor) return;
-    try {
-      await api(`/api/settings/${file}`, { method: 'PUT', body: { content: editor.value } });
-      toast('Settings saved');
-    } catch (error) {
-      toast(error.message, 'error');
-    }
+    return withBusy(element, async () => {
+      try {
+        await api(`/api/settings/${file}`, { method: 'PUT', body: { content: editor.value } });
+        toast('Settings saved');
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
   },
 };
 
@@ -126,12 +135,15 @@ document.addEventListener('keydown', (event) => {
 
 window.addEventListener('hashchange', render);
 
+updateLockButton();
 render();
-api('/api/state')
-  .then((data) => {
-    state.ui = data;
-    updateRail(data);
-  })
-  .catch(() => {
-    /* the view reports the error */
-  });
+if (!['dashboard', 'task-sequences', 'new-task-sequence'].includes(currentRoute().name)) {
+  api('/api/state')
+    .then((data) => {
+      state.ui = data;
+      updateRail(data);
+    })
+    .catch(() => {
+      /* the view reports the error */
+    });
+}

@@ -17,7 +17,9 @@ COPY crates/rdt-ui/Cargo.toml crates/rdt-ui/
 COPY crates/ crates/
 
 # Build release binary
-RUN cargo build --locked --release --bin rdt
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/build/target \
+    cargo build --locked --release --bin rdt && cp /build/target/release/rdt /usr/local/bin/rdt-built
 
 # Runtime stage
 FROM debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
@@ -30,7 +32,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy binary from build stage
-COPY --from=builder /build/target/release/rdt /usr/local/bin/rdt
+COPY --from=builder /usr/local/bin/rdt-built /usr/local/bin/rdt
 
 # Copy the PowerShell engine (the web UI assets are embedded in the binary)
 COPY LICENSE /opt/rdt/LICENSE
@@ -39,7 +41,7 @@ COPY powershell/ /opt/rdt/powershell/
 # Create non-root user
 RUN groupadd -g 1001 rdt && useradd -u 1001 -g rdt -m -d /home/rdt rdt && \
     mkdir -p /data && \
-    chown -R rdt:rdt /data /opt/rdt
+    chown -R rdt:rdt /data
 
 USER rdt
 

@@ -1,1 +1,1 @@
-{"name":"rdt-assets","private":true,"type":"module","dependencies":{"@ffmpeg-installer/ffmpeg":"1.1.0","marked":"18.4.2","playwright":"1.66.0","sharp":"0.35.6","svgo":"4.1.0"},"overrides":{"css-what":"8.1.0"}}
+{"name":"rdt-assets","private":true,"type":"module","dependencies":{"@ffmpeg-installer/ffmpeg":"1.1.0","playwright":"1.66.0","sharp":"0.35.6","svgo":"4.1.0"},"overrides":{"css-what":"8.1.0"}}

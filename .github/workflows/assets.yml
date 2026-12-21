@@ -1,8 +1,11 @@
 name: Assets
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['scripts/**', 'crates/rdt-ui/**', 'crates/rdt-core/**', 'crates/rdt-share/**', '.github/assets/**', '.github/workflows/assets.yml', 'README.md']
   pull_request:
-    paths: ['scripts/**', 'crates/rdt-ui/**', '.github/assets/**', '.github/workflows/assets.yml', 'README.md']
+    paths: ['scripts/**', 'crates/rdt-ui/**', 'crates/rdt-core/**', 'crates/rdt-share/**', '.github/assets/**', '.github/workflows/assets.yml', 'README.md']
 permissions:
   contents: read
 concurrency:

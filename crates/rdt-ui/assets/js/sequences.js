@@ -109,7 +109,6 @@ async function viewSequenceForm(id) {
   state.ui = data;
   state.os = systems;
   state.apps = applications;
-  state.seq = detail;
   updateRail(data);
 
   if (id && !detail.request) {
@@ -233,16 +232,18 @@ async function viewSequenceForm(id) {
       onlineUpdates: form.onlineUpdates ? form.onlineUpdates.checked : false,
       capture: form.capture ? form.capture.checked : false,
     };
-    try {
-      const saved = isNew
-        ? await api('/api/task-sequences', { method: 'POST', body: payload })
-        : await api(`/api/task-sequences/${enc(detail.id)}`, { method: 'PUT', body: payload });
-      toast(isNew ? 'Task sequence created' : 'Task sequence saved');
-      if (isNew) location.hash = `#/task-sequences/${enc(saved.id)}`;
-      else await render();
-    } catch (error) {
-      toast(error.message, 'error');
-    }
+    await withBusy(form.querySelector('button[type="submit"]'), async () => {
+      try {
+        const saved = isNew
+          ? await api('/api/task-sequences', { method: 'POST', body: payload })
+          : await api(`/api/task-sequences/${enc(detail.id)}`, { method: 'PUT', body: payload });
+        toast(isNew ? 'Task sequence created' : 'Task sequence saved');
+        if (isNew) location.hash = `#/task-sequences/${enc(saved.id)}`;
+        else await render();
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
   });
 }
 
