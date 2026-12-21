@@ -113,4 +113,47 @@ try {
         & $module { param($c) $null = Invoke-RdtPostApplyCleanup -Context $c } $context
         Assert-True (Test-Path $archive) 'post-apply cleanup preserves local driver archives'
     } finally { $env:SystemDrive = $oldDrive }
+
+    # CodeRabbit review regressions (#9-#16).
+    $appShare = Join-Path $root 'app-arch'
+    Write-TestFile (Join-Path $appShare 'Control\Applications.xml') '<applications><application guid="{X86}"><CommandLine>x86.exe</CommandLine><SupportedPlatform>x86</SupportedPlatform></application></applications>'
+    [xml]$appSeq = '<sequence><step type="BDD_InstallApplication" name="Install"><defaultVarList><variable name="ImageProcessor">x86</variable><variable name="ApplicationGUID">{X86}</variable></defaultVarList></step></sequence>'
+    & $module { param($v, $s, $c) Get-RdtApplicationPreflight -Variables $v -Sequence $s -Context $c } @{ DeployRoot = $appShare; ImageProcessor = 'x64' } $appSeq @{ LogPath = '' }
+    Assert-True $true 'application preflight validates mandatory apps against step-level ImageProcessor'
+
+    $stallLog = Join-Path $root 'stall.log'
+    $psi = [Diagnostics.ProcessStartInfo]::new('pwsh', '-NoProfile -Command "[Console]::Out.Write(''partial-line''); [Console]::Out.Flush(); Start-Sleep 5"')
+    $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
+    $procRes = & $module { param($p, $l) Invoke-RdtInstallerProcess -StartInfo $p -TimeoutSeconds 1 -LogPath $l } $psi $stallLog
+    Assert-True ($procRes.TimedOut -and (Get-Content -LiteralPath $stallLog -Raw) -match 'partial-line') 'installer timeout flushes pending partial output'
+
+    $mbrExt = @{
+        IsUEFI = 'TRUE'; OSDPartitionStyle = 'MBR'; OSDPartitions = '2'
+        OSDPartitions0Type = 'Extended'; OSDPartitions0Size = '9998'; OSDPartitions0SizeUnits = 'MB'
+        OSDPartitions1Type = 'Logical'; OSDPartitions1Size = '100'; OSDPartitions1SizeUnits = '%'; OSDPartitions1FileSystem = 'NTFS'; OSDPartitions1VolumeLetterVariable = 'OSDisk'
+    }
+    $gptPlan = & $module { param($v) Get-RdtPartitionPlan -Variables $v -DiskSizeMB 10000 -AvailableDrives @('C:', 'D:', 'E:', 'W:') } $mbrExt
+    Assert-Contains ($gptPlan.Script -join "`n") 'CONVERT GPT' 'UEFI conversion ignores capacity of discarded extended containers'
+
+    $done = Complete-RdtPhase -Result ([pscustomobject]@{ ExitCode = 0; RebootRequired = $false; Variables = @{ SCRIPTROOT = (Join-Path $root 'Scripts') } }) -Phase WinPE -TargetRoot $root
+    Assert-True ($null -eq $done) 'Complete-RdtPhase succeeds when DeployRoot is omitted and SCRIPTROOT is set'
+
+    $updShare = Join-Path $root 'upd-pre'
+    Write-TestFile (Join-Path $updShare 'Packages\Sec\kb.cab') 'x'
+    Write-TestFile (Join-Path $updShare 'Control\Packages.xml') '<packages><package guid="{P}"><Name>Sec</Name><Source>.\Packages\Sec</Source></package></packages>'
+    $simUpd = & $module { param($v) Invoke-RdtInstallUpdatesOffline -Context @{ Variables = $v; LogPath = ''; Simulate = $true } } @{ DEPLOYROOT = $updShare; OSDisk = (Join-Path $root 'no-os'); OSVersion = 'WinPE' }
+    Assert-Equal 0 $simUpd 'simulated offline updates do not require an applied Windows directory'
+
+    [xml]$legacySeq = '<sequence><step type="BDD_InstallUpdatesOffline" name="Pre"><action>ZTIPatches.wsf</action></step><step type="BDD_InstallOS" name="Apply"><action>LTIApply.wsf</action></step><step type="BDD_InstallUpdatesOffline" name="Post"><action>ZTIPatches.wsf</action></step></sequence>'
+    $preCtx = @{ Variables = @{ DEPLOYROOT = $updShare; OSDisk = (Join-Path $root 'no-os'); OSVersion = 'WinPE' }; LogPath = ''; Simulate = $false }
+    $preRc = & $module { param($c, $s) Invoke-RdtInstallUpdatesOffline -Context $c -Step $s } $preCtx $legacySeq.SelectSingleNode('//step[@name="Pre"]')
+    Assert-True ($preRc -eq 0 -and $preCtx.StepSkipped) 'Preinstall offline updates before BDD_InstallOS defer when a post-apply patch step follows'
+
+    [xml]$disabledApplySeq = '<sequence><step type="BDD_InstallUpdatesOffline" name="Pre"><action>ZTIPatches.wsf</action></step><step type="BDD_InstallOS" name="Apply" disable="True"><action>LTIApply.wsf</action></step><step type="BDD_InstallUpdatesOffline" name="Post"><action>ZTIPatches.wsf</action></step></sequence>'
+    $disRc = & $module { param($c, $s) Invoke-RdtInstallUpdatesOffline -Context $c -Step $s } @{ Variables = @{ DEPLOYROOT = $updShare; OSDisk = (Join-Path $root 'no-os'); OSVersion = 'WinPE' }; LogPath = ''; Simulate = $false } $disabledApplySeq.SelectSingleNode('//step[@name="Pre"]')
+    Assert-Equal 1 $disRc 'mixed-case disabled apply step does not defer offline updates'
+
+    [xml]$orphanPreSeq = '<sequence><step type="BDD_InstallUpdatesOffline" name="Pre"><action>ZTIPatches.wsf</action></step><step type="BDD_InstallOS" name="Apply"><action>LTIApply.wsf</action></step></sequence>'
+    $orphRc = & $module { param($c, $s) Invoke-RdtInstallUpdatesOffline -Context $c -Step $s } @{ Variables = @{ DEPLOYROOT = $updShare; OSDisk = (Join-Path $root 'no-os'); OSVersion = 'WinPE' }; LogPath = ''; Simulate = $false } $orphanPreSeq.SelectSingleNode('//step[@name="Pre"]')
+    Assert-Equal 1 $orphRc 'Preinstall offline updates without a post-apply patch step fail instead of dropping work'
 } finally { Remove-Item -LiteralPath $root -Force -Recurse }

@@ -94,6 +94,10 @@ fn fetch_unpacks_into_the_model_folder_and_records_the_pack() {
         "{script}"
     );
     assert!(
+        script.contains("chown -R \"$owner\" /out; chmod -R u+rwX /out"),
+        "{script}"
+    );
+    assert!(
         calls[1]
             .args
             .iter()

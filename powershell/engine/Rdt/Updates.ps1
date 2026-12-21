@@ -7,7 +7,7 @@ function Invoke-RdtInstallUpdatesOffline {
         step wrote (OSDisk; ImageMountPoint for a mounted image) with DISM.
         A selected package needs an offline target and a successful DISM result.
     #>
-    param([hashtable]$Context)
+    param([hashtable]$Context, [Xml.XmlElement]$Step)
 
     $v = $Context.Variables
     $shareRoot = Get-RdtVariable $v 'DEPLOYROOT'
@@ -30,7 +30,21 @@ function Invoke-RdtInstallUpdatesOffline {
     # OSDisk only from WinPE: in the full OS it is the running Windows, which DISM /Image cannot service.
     $osDisk = if ((Get-RdtVariable $v 'OSVersion') -eq 'WinPE') { Get-RdtVariable $v 'OSDisk' }
     $target = ([string]$(if ($osDisk) { $osDisk } else { Get-RdtVariable $v 'ImageMountPoint' })).TrimEnd('\')
-    if (-not $target -or -not (Test-Path -LiteralPath "$target\Windows\System32")) {
+    # Legacy templates run a Preinstall patch step before BDD_InstallOS and a Postinstall patch step after it;
+    # defer only when an enabled apply step and a later enabled patches step both follow.
+    $following = [string[]]@(if ($Step -and (Get-RdtVariable $v 'OSVersion') -eq 'WinPE') {
+        $Step.SelectNodes("following::step$script:RdtEnabledStep") | ForEach-Object {
+            Get-RdtNativeHandler -Type $_.GetAttribute('type') -Action ([string]$_.SelectSingleNode('action')?.InnerText)
+        }
+    })
+    $applyAt = if ($following.Count) { [array]::IndexOf($following, 'apply') } else { -1 }
+    $beforeApply = $applyAt -ge 0 -and ([array]::IndexOf($following, 'patches', $applyAt + 1) -ge 0)
+    if ($beforeApply -and (-not $target -or -not (Test-Path -LiteralPath "$target\Windows\System32"))) {
+        Write-RdtLog -Message "install offline updates: no applied OS on '$target' yet, deferred until after image apply" -Path $Context.LogPath
+        $Context.StepSkipped = $true
+        return 0
+    }
+    if (-not $target -or (-not $Context.Simulate -and -not (Test-Path -LiteralPath "$target\Windows\System32"))) {
         Write-RdtLog -Message "install offline updates: no applied OS on '$target'" -Level ERROR -Path $Context.LogPath
         return 1
     }

@@ -110,18 +110,21 @@ function Get-RdtRequiredApplicationQueue {
 function Get-RdtApplicationPreflight {
     param($Variables, [xml]$Sequence, [hashtable]$Context)
 
-    $required = @()
+    $requiredSteps = @()
     $selections = foreach ($step in $Sequence.SelectNodes('//step')) {
         $handler = Get-RdtNativeHandler -Type $step.GetAttribute('type') -Action $step.SelectSingleNode('action')?.InnerText
         if ($handler -ne 'application') { continue }
         $selection = Get-RdtPreflightStepInputs $Variables $step -Replaceable 'MandatoryApplications*', 'Applications*', 'ApplicationGUID', 'ApplicationProfile'
         if ($null -eq $selection) { continue }
         # A previous step can provide these references at runtime. Check again at installation.
+        $stepRequired = @()
         $explicit = Get-RdtVariable $selection 'ApplicationGUID'
-        if ($explicit -and $explicit -notmatch '%[^%]+%') { $required += $explicit }
-        $required += @(Get-RdtMandatoryApplicationIds $selection | Where-Object { $_ -notmatch '%[^%]+%' })
+        if ($explicit -and $explicit -notmatch '%[^%]+%') { $stepRequired += $explicit }
+        $stepRequired += @(Get-RdtMandatoryApplicationIds $selection | Where-Object { $_ -notmatch '%[^%]+%' })
+        if ($stepRequired.Count) { $requiredSteps += [pscustomobject]@{ Selection = $selection; Required = $stepRequired } }
         $selection
     }
+    $allRequired = @($requiredSteps | ForEach-Object { $_.Required })
     $root = Get-RdtVariable $Variables 'DeployRoot'
     $catalog = $null
     if ($root) {
@@ -129,19 +132,21 @@ function Get-RdtApplicationPreflight {
         if (Test-Path -LiteralPath $catalogPath -PathType Leaf) {
             try { $catalog = [xml](Get-Content -LiteralPath $catalogPath -Raw -ErrorAction Stop) }
             catch {
-                if ($required.Count) { throw "Cannot validate mandatory applications: $catalogPath is unreadable: $_" }
+                if ($allRequired.Count) { throw "Cannot validate mandatory applications: $catalogPath is unreadable: $_" }
                 Write-RdtLog -Message "application estimate: $catalogPath is unreadable: $_" -Level WARN -Path $Context.LogPath
             }
         }
     }
     if (-not $catalog) {
-        if ($required.Count) { throw "Mandatory applications require Control\Applications.xml: $($required -join ', ')" }
+        if ($allRequired.Count) { throw "Mandatory applications require Control\Applications.xml: $($allRequired -join ', ')" }
         return
     }
     $byGuid = @{}
     foreach ($node in $catalog.SelectNodes('//application')) { $byGuid[[string]$node.guid] = $node }
     $queue = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($member in (Get-RdtRequiredApplicationQueue -Required $required -Catalog $catalog -Variables $Variables)) { [void]$queue.Add($member) }
+    foreach ($entry in $requiredSteps) {
+        foreach ($member in (Get-RdtRequiredApplicationQueue -Required $entry.Required -Catalog $catalog -Variables $entry.Selection)) { [void]$queue.Add($member) }
+    }
     foreach ($selection in $selections) {
         foreach ($member in (Get-RdtApplicationQueue -Variables $selection -Catalog $catalog).Queue) { [void]$queue.Add($member) }
     }
@@ -352,6 +357,11 @@ function Invoke-RdtInstallerProcess {
                 $pending = foreach ($stream in $streams) { if ($stream.Read) { $stream.Read } }
                 if ($pending) { $null = [Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]$pending, 100) }
                 else { $null = $process.WaitForExit(100) }
+            }
+        }
+        if ($LogPath) {
+            foreach ($s in $streams) {
+                if ($s.Pending) { Write-RdtLog -Message "[install application] $($s.Pending.TrimEnd())" -Path $LogPath }
             }
         }
         [pscustomobject]@{

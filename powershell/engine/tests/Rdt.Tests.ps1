@@ -1136,6 +1136,7 @@ HookGatherBefore=gather-hook.ps1
 [Settings]
 Priority=Default
 [Default]
+SkipWizard=YES
 TaskSequenceID=HookDeploy
 HookPostApplyAfter=post-apply.ps1
 '@

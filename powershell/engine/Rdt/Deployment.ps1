@@ -589,7 +589,7 @@ function Complete-RdtPhase {
         $TargetRoot = if ($Phase -eq 'WinPE') { Get-RdtVariable $vars 'OSDisk' } else { $sysDrive }
     }
     if (-not $Result.RebootRequired -and $Result.ExitCode -eq 0 -and -not $Simulate) {
-        $postRoot = Get-RdtVariable $vars 'SCRIPTROOT' (Join-Path $DeployRoot 'Scripts')
+        $postRoot = Get-RdtVariable $vars 'SCRIPTROOT' $(if ($DeployRoot) { Join-Path $DeployRoot 'Scripts' })
         [void](Invoke-RdtHook -Name PostApply -Phase After -Variables $vars -ScriptRoot $postRoot)
     }
     if (-not $TargetRoot -and $Result.RebootRequired -and -not $Simulate) { throw 'Cannot restart without a durable handoff target.' }

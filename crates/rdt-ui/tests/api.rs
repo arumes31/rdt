@@ -877,4 +877,55 @@ async fn application_names_platforms_and_dependency_cycles() {
             expected
         );
     }
+
+    // Commandless profile has no payload folder until a command is added (#8).
+    let res = request(
+        &mut app,
+        json_request(
+            "POST",
+            path,
+            &json!({"name":"Bundle","dependencies":[entries[0]["guid"]]}),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let bundle: serde_json::Value = json_body(res).await;
+    let bundle_dir = dir
+        .path()
+        .join("Applications")
+        .join(bundle["shortName"].as_str().unwrap());
+    assert!(!bundle_dir.exists());
+    let bundle_url = format!("{path}/{}", bundle["guid"].as_str().unwrap());
+    let res = request(
+        &mut app,
+        json_request(
+            "PUT",
+            &bundle_url,
+            &json!({"name":"Bundle","commandLine":"install.exe"}),
+        ),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    assert!(bundle_dir.is_dir());
+
+    // Absent TS.xml and DTD-bearing TS.xml do not break reference checks or parseability (#6, #7).
+    let ts_index = dir.path().join("Control").join("TaskSequences.xml");
+    std::fs::write(
+        &ts_index,
+        "<taskSequences><ts guid=\"{1}\"><ID>MISSING</ID><Name>Missing</Name></ts><ts guid=\"{2}\"><ID>DTD</ID><Name>DTD</Name></ts></taskSequences>",
+    )
+    .unwrap();
+    let dtd_xml = "<!DOCTYPE sequence><sequence version=\"3.00\" name=\"DTD\"/>";
+    let res = request(
+        &mut app,
+        json_request("PUT", "/api/task-sequences/DTD/xml", &json!({"xml": dtd_xml})),
+    )
+    .await;
+    assert_eq!(res.status(), 200);
+    let dtd_detail: serde_json::Value = json_body(res).await;
+    assert_eq!(dtd_detail["parseable"], true);
+    assert_eq!(
+        request(&mut app, empty_request("DELETE", &bundle_url)).await.status(),
+        204
+    );
 }

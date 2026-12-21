@@ -293,11 +293,11 @@ function Invoke-RdtNativeStep {
                 if (-not $Context.Simulate) {
                     try {
                         [void](New-Item -ItemType Directory -Path (Split-Path -Parent $plan.Unattend) -Force)
-                        Copy-Item -LiteralPath $plan.AnswerFile -Destination $plan.Unattend -Force -ErrorAction Stop
                         $copy = Join-Path $plan.Destination 'RDT\state\Sysprep.xml'
                         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $copy))
                         Copy-RdtPrivateAnswerFile $plan.AnswerFile $copy
-                        $Context.Variables['RdtAnswerHash'] = (Get-FileHash -LiteralPath $plan.AnswerFile).Hash
+                        Copy-Item -LiteralPath $copy -Destination $plan.Unattend -Force -ErrorAction Stop
+                        $Context.Variables['RdtAnswerHash'] = (Get-FileHash -LiteralPath $copy).Hash
                     } catch {
                         Write-RdtLog -Message "apply image: copying the answer file failed: $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
                         $exit = 1
@@ -347,7 +347,7 @@ function Invoke-RdtNativeStep {
             return Invoke-RdtInjectDrivers -Context $Context
         }
         'patches' {
-            return Invoke-RdtInstallUpdatesOffline -Context $Context
+            return Invoke-RdtInstallUpdatesOffline -Context $Context -Step $Step
         }
         'windowsupdate' {
             return Invoke-RdtWindowsUpdate -Context $Context

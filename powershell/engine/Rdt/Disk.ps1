@@ -5,13 +5,13 @@ function ConvertTo-RdtPartitionSizeMB {
         legacy SizeUnits semantics: MB, GB/TB (decimal), %/PERCENT of remaining
         space. Returns $null when the partition should consume the remainder.
     #>
-    param([string]$Size, [string]$Units, [double]$RemainingMB)
+    param([string]$Size, [string]$Units, [double]$RemainingMB, [switch]$SyntaxOnly)
 
     $value = 0.0
     if (-not (ConvertTo-RdtInvariantDouble -Text $Size -Value ([ref]$value))) {
         throw "partition size is not numeric: '$Size'"
     }
-    if ($RemainingMB -lt 1) { throw "Partition does not fit the disk." }
+    if (-not $SyntaxOnly -and $RemainingMB -lt 1) { throw "Partition does not fit the disk." }
     if ($Units -in @('%', 'PERCENT') -and $value -gt 100) { throw "partition size cannot exceed 100 percent (got '$Size')" }
     if ($value -le 0) { throw "partition size must be positive (got '$Size')" }
 
@@ -19,14 +19,15 @@ function ConvertTo-RdtPartitionSizeMB {
         'TB' { $value * 1000 * 1000 }
         'GB' { $value * 1000 }
         'MB' { $value }
-        '%' { if ($value -ge 100) { return $null }; [math]::Floor($RemainingMB * $value / 100) }
-        'PERCENT' { if ($value -ge 100) { return $null }; [math]::Floor($RemainingMB * $value / 100) }
+        '%' { if ($value -ge 100 -or $SyntaxOnly) { return $null }; [math]::Floor($RemainingMB * $value / 100) }
+        'PERCENT' { if ($value -ge 100 -or $SyntaxOnly) { return $null }; [math]::Floor($RemainingMB * $value / 100) }
         default { throw "unknown partition size units: '$Units'" }
     }
 
-    if ($mb -gt $RemainingMB -or ($mb -lt $RemainingMB -and $RemainingMB - $mb -lt 2)) { throw "Partition size $Size $Units does not fit the disk." }
     $floored = [int64][math]::Floor($mb)
     if ($floored -lt 1) { throw "partition size rounds down to 0 MB (got '$Size' $Units)" }
+    if ($SyntaxOnly) { return $null }
+    if ($mb -gt $RemainingMB -or ($mb -lt $RemainingMB -and $RemainingMB - $mb -lt 2)) { throw "Partition size $Size $Units does not fit the disk." }
     return $floored
 }
 
@@ -68,14 +69,18 @@ function ConvertTo-RdtUefiPartitionLayout {
         $volumeVariable = Get-RdtVariable $Variables "${prefix}VolumeLetterVariable"
         $size = Get-RdtVariable $Variables "${prefix}Size" '100'
         $units = Get-RdtVariable $Variables "${prefix}SizeUnits" '%'
-        # Reject malformed sizes even when the corresponding partition is replaced.
-        $sizeMB = ConvertTo-RdtPartitionSizeMB -Size $size -Units $units -RemainingMB $remaining
+        # Reject malformed sizes even when the corresponding partition is replaced, without capacity-checking discarded entries.
         if ($type -in @('Extended', 'EFI', 'MSR')) {
+            $null = ConvertTo-RdtPartitionSizeMB -Size $size -Units $units -RemainingMB $remaining -SyntaxOnly
             if ($volumeVariable) { throw "Cannot convert partition $i ($type) with an exported drive variable to GPT." }
             continue
         }
         if ($i -ne $os[0] -and -not $volumeVariable -and (Get-RdtVariable $Variables "${prefix}Bootable") -eq 'TRUE' -and
-            (Get-RdtVariable $Variables "${prefix}VolumeName") -in @('System Reserved', 'System')) { continue }
+            (Get-RdtVariable $Variables "${prefix}VolumeName") -in @('System Reserved', 'System')) {
+            $null = ConvertTo-RdtPartitionSizeMB -Size $size -Units $units -RemainingMB $remaining -SyntaxOnly
+            continue
+        }
+        $sizeMB = ConvertTo-RdtPartitionSizeMB -Size $size -Units $units -RemainingMB $remaining
         if ($type -notin @('Primary', 'Logical', 'Recovery', 'Hidden')) { throw "Cannot convert partition $i ($type) to GPT." }
         if ($remaining -le 0 -or ($null -eq $sizeMB -and ($units -notin @('%', 'PERCENT') -or [double]::Parse($size, [cultureinfo]::InvariantCulture) -ne 100))) {
             throw "Partition $i does not fit the corrected GPT layout."

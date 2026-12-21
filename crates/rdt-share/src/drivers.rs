@@ -446,6 +446,7 @@ rm -rf /work/x; {unpack}; \
 [ -n \"$src\" ] || src=/work/x; \
 ls -A \"$src\" | grep -q . || {{ echo 'the driver pack extracted no files' >&2; exit 1; }}; \
 find \"$src\" -mindepth 1 -maxdepth 1 -exec cp -a -t /out/ -- {{}} +; \
+owner=$(stat -c '%u:%g' /out); [ \"$owner\" = '0:0' ] || chown -R \"$owner\" /out; chmod -R u+rwX /out; \
 rm -rf /work/x /work/pack.exe",
         url = sh_quote(&pack.url),
         sha = sh_quote(&pack.sha256),

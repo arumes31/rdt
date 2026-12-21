@@ -27,8 +27,19 @@ impl Share {
         let mut users = Vec::new();
         for entry in self.load_doc(TS_INDEX, "taskSequences")?.children_named("ts") {
             let id = entry.child_text("ID");
-            let xml = read_text(&self.ts_body_path(&id)?)?;
-            let doc = roxmltree::Document::parse(&xml).map_err(|e| Error::Xml(format!("{id}: {e}")))?;
+            let xml = match read_text(&self.ts_body_path(&id)?) {
+                Ok(xml) => xml,
+                Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e),
+            };
+            let doc = roxmltree::Document::parse_with_options(
+                &xml,
+                roxmltree::ParsingOptions {
+                    allow_dtd: true,
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| Error::Xml(format!("{id}: {e}")))?;
             if doc.descendants().filter(|n| n.is_element()).any(|n| {
                 n.text()
                     .is_some_and(|s| s.split([',', ';']).any(|s| guid_key(s.trim()) == key))
@@ -135,7 +146,15 @@ impl Share {
             Err(e) => return (dto, Err(e), None),
         };
         dto.exists = true;
-        if roxmltree::Document::parse(&xml).is_err() {
+        if roxmltree::Document::parse_with_options(
+            &xml,
+            roxmltree::ParsingOptions {
+                allow_dtd: true,
+                ..Default::default()
+            },
+        )
+        .is_err()
+        {
             return (dto, Ok(xml), None);
         }
         let Ok(ts) = rdt_core::ts::parse(&xml) else {

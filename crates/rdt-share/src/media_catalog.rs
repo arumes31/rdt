@@ -484,34 +484,63 @@ fn check_profiles(
     }
 }
 
+fn is_apply_step(step: Node<'_, '_>, has_local_image: bool) -> bool {
+    let kind = step.attribute("type").unwrap_or_default();
+    if kind.eq_ignore_ascii_case("BDD_InstallOS")
+        || kind.eq_ignore_ascii_case("SMS_TaskSequence_ApplyOperatingSystemAction")
+    {
+        return true;
+    }
+    let action = step
+        .children()
+        .find(|n| named(*n, "action"))
+        .and_then(|n| n.text())
+        .unwrap_or_default();
+    if action.to_ascii_lowercase().contains("ltiapply.wsf") {
+        return true;
+    }
+    has_local_image && kind.is_empty() && action.trim().is_empty()
+}
+
 fn unavailable_reference(
     doc: &Document<'_>,
     systems: &BTreeSet<String>,
     applications: &BTreeSet<String>,
     has_image: impl Fn(&str) -> bool,
 ) -> Option<String> {
-    // A step inherits global inputs unless it supplies its own. Only the effective image source is required.
-    let mut images = BTreeMap::new();
+    // Steps inherit globals and preceding step assignments in document order.
+    let mut globals = [None; 3];
+    let mut step_images: BTreeMap<usize, [Option<&str>; 3]> = BTreeMap::new();
+    let mut scopes: BTreeMap<Option<usize>, BTreeMap<String, (&str, &str)>> = BTreeMap::new();
     for node in active_variables(doc) {
         let scope = node.ancestors().find(|n| named(*n, "step")).map(|n| n.range().start);
-        let key = node
+        let value = node.text().unwrap_or("").trim();
+        let name = node
             .attribute("name")
             .filter(|s| !s.is_empty())
             .or_else(|| node.attribute("property"))
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let priority = match key.as_str() {
-            "osguid" | "operatingsystemguid" => 0,
-            "imagefile" => 1,
-            "imagepath" => 2,
-            _ => continue,
-        };
-        images.entry(scope).or_insert([None; 3])[priority] = Some(node.text().unwrap_or("").trim());
+            .unwrap_or("");
+        let key = name.to_ascii_lowercase();
+        if let Some(priority) = match key.as_str() {
+            "osguid" | "operatingsystemguid" => Some(0),
+            "imagefile" => Some(1),
+            "imagepath" => Some(2),
+            _ => None,
+        } {
+            let entry = match scope {
+                Some(id) => step_images.entry(id).or_insert([None; 3]),
+                None => &mut globals,
+            };
+            entry[priority] = Some(value);
+        }
+        if !name.is_empty() {
+            scopes.entry(scope).or_default().insert(key, (name, value));
+        }
     }
-    let globals = images.get(&None).copied().unwrap_or_default();
-    for values in images.values() {
+
+    let check_image = |state: [Option<&str>; 3]| -> Option<String> {
         for (i, key) in ["OSGUID", "ImageFile", "ImagePath"].iter().enumerate() {
-            let Some(image) = values[i].or(globals[i]).filter(|s| !s.is_empty()) else {
+            let Some(image) = state[i].filter(|s| !s.is_empty()) else {
                 continue;
             };
             if i > 0 && !image.contains('%') && !has_image(image) {
@@ -519,26 +548,94 @@ fn unavailable_reference(
             }
             break;
         }
+        None
+    };
+
+    let mut image_state = globals;
+    let mut saw_apply = false;
+    for step in doc.descendants().filter(|n| {
+        named(*n, "step")
+            && !n
+                .ancestors()
+                .any(|a| a.attribute("disable").is_some_and(|v| v.eq_ignore_ascii_case("true")))
+    }) {
+        let id = step.range().start;
+        if let Some(values) = step_images.get(&id) {
+            for (slot, value) in image_state.iter_mut().zip(values.iter()) {
+                if let Some(v) = value.filter(|s| !s.is_empty()) {
+                    *slot = Some(v);
+                }
+            }
+        }
+        if is_apply_step(step, step_images.contains_key(&id)) {
+            saw_apply = true;
+            if let Some(missing) = check_image(image_state) {
+                return Some(missing);
+            }
+        }
     }
-    active_variables(doc).find_map(|node| {
-        let value = node.text().unwrap_or("").trim();
-        ["property", "name"]
-            .into_iter()
-            .filter_map(|attr| node.attribute(attr))
-            .find_map(|name| {
-                let key = name.to_ascii_lowercase();
-                let available = match key.trim_end_matches(|c: char| c.is_ascii_digit()) {
-                    "osguid" | "operatingsystemguid" => systems,
-                    "applicationguid" | "applications" | "mandatoryapplications" | "applicationprofile" => applications,
-                    _ => return None,
+    if !saw_apply {
+        if let Some(missing) = check_image(globals) {
+            return Some(missing);
+        }
+    }
+
+    let check_ids = |name: &str, value: &str, available: &BTreeSet<String>| -> Option<String> {
+        value
+            .split([',', ';'])
+            .map(str::trim)
+            .find(|id| !id.is_empty() && !id.contains('%') && !available.contains(&guid_key(id)))
+            .map(|id| format!("{name} {id}"))
+    };
+
+    let global_vars = scopes.get(&None).cloned().unwrap_or_default();
+    let mut running = global_vars.clone();
+    for (scope, vars) in &scopes {
+        if scope.is_some() {
+            for (k, v) in vars {
+                if !v.1.is_empty() {
+                    running.insert(k.clone(), *v);
+                }
+            }
+        }
+        let active = if scope.is_some() { &running } else { &global_vars };
+        for (key, (name, value)) in vars {
+            let available = match key.as_str() {
+                "osguid" | "operatingsystemguid" => systems,
+                "applicationguid" | "applicationprofile" | "mandatoryapplications" => applications,
+                _ => continue,
+            };
+            if let Some(missing) = check_ids(name, value, available) {
+                return Some(missing);
+            }
+        }
+        for prefix in ["applications", "mandatoryapplications"] {
+            let mut has_numbered = false;
+            for index in 1..=999 {
+                let padded = format!("{prefix}{index:03}");
+                let plain = format!("{prefix}{index}");
+                let Some((name, value)) = active
+                    .get(&padded)
+                    .filter(|(_, v)| !v.is_empty())
+                    .or_else(|| active.get(&plain).filter(|(_, v)| !v.is_empty()))
+                else {
+                    break;
                 };
-                value
-                    .split([',', ';'])
-                    .map(str::trim)
-                    .find(|id| !id.is_empty() && !id.contains('%') && !available.contains(&guid_key(id)))
-                    .map(|id| format!("{name} {id}"))
-            })
-    })
+                has_numbered = true;
+                if let Some(missing) = check_ids(name, value, applications) {
+                    return Some(missing);
+                }
+            }
+            if prefix == "applications" && !has_numbered {
+                if let Some((name, value)) = active.get(prefix).filter(|(_, v)| !v.is_empty()) {
+                    if let Some(missing) = check_ids(name, value, applications) {
+                        return Some(missing);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn included(plan: &CopyPlan, deploy: &Path, path: &str, file: bool, profile: &Profile) -> bool {
@@ -794,4 +891,34 @@ fn filtered_image_and_profile_content_is_reported() {
     );
     assert_eq!(warnings.len(), 2);
     assert!(warnings[0].contains("Example") && warnings[1].contains("absent"));
+
+    // Global ImageFile is ignored when an apply step picks an available OSGUID (#3).
+    let override_global = Document::parse(
+        r#"<sequence><variable name="ImageFile">missing.wim</variable><step type="BDD_InstallOS"><variable name="OSGUID">{a}</variable></step></sequence>"#,
+    )
+    .unwrap();
+    assert!(unavailable_reference(&override_global, &known, &known, |_| false).is_none());
+
+    // Preceding step's ImageFile persists into a later apply step with ImagePath (#4).
+    let carried = Document::parse(
+        r#"<sequence><step type="BDD_InstallOS"><variable name="ImageFile">good.wim</variable></step><step type="BDD_InstallOS"><variable name="ImagePath">unused.wim</variable></step></sequence>"#,
+    )
+    .unwrap();
+    assert!(unavailable_reference(&carried, &known, &known, |p| p == "good.wim").is_none());
+
+    // Action-only LTIApply.wsf step with no type or local image vars still checks carried ImageFile.
+    let action_only = Document::parse(
+        r#"<sequence><step type="SMS_TaskSequence_SetVariableAction"><variable name="ImageFile">missing.wim</variable></step><step><action>cscript.exe "%SCRIPTROOT%\LTIApply.wsf"</action></step></sequence>"#,
+    )
+    .unwrap();
+    assert!(unavailable_reference(&action_only, &known, &known, |_| false)
+        .unwrap()
+        .contains("missing.wim"));
+
+    // Numbered lists use padded precedence and stop at the first gap (#5).
+    let numbered = Document::parse(
+        r#"<sequence><variable name="Applications001">{a}</variable><variable name="Applications1">{missing}</variable><variable name="Applications003">{missing2}</variable></sequence>"#,
+    )
+    .unwrap();
+    assert!(unavailable_reference(&numbered, &known, &known, |_| true).is_none());
 }

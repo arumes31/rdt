@@ -182,6 +182,10 @@ impl Share {
         if let Some(dependencies) = &dependencies {
             element.set_child_list("Dependency", dependencies);
         }
+        let has_dependencies = element.children_named("Dependency").next().is_some();
+        if !has_dependencies || !input.command_line.trim().is_empty() {
+            fs::create_dir_all(self.root.join(APPLICATIONS).join(&short))?;
+        }
 
         let dto = self.application_dto(element);
         self.save_doc("Applications.xml", &doc)?;
