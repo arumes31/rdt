@@ -11,9 +11,11 @@ pub mod mcp;
 pub mod model;
 pub mod monitor;
 pub mod osimport;
+pub mod osupdate;
 mod server;
 pub mod share;
 pub mod ts;
+pub mod update_catalog;
 pub mod winget;
 mod xml;
 

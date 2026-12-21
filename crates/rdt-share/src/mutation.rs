@@ -116,7 +116,7 @@ impl ShareLock {
 }
 
 /// Check every existing component below the trusted root before writing.
-pub(crate) fn ensure_plain(root: &Path, relative: &Path) -> io::Result<()> {
+pub fn ensure_plain(root: &Path, relative: &Path) -> io::Result<()> {
     let mut path = root.to_path_buf();
     for component in relative.components() {
         let Component::Normal(name) = component else {

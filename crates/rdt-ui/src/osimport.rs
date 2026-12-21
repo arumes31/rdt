@@ -161,6 +161,8 @@ pub struct WimImage {
     pub platform: String,
     /// `10.0.26100`, or empty.
     pub version: String,
+    /// The update revision of that build (`SPBUILD`, 9457 in 26300.9457), 0 when the image does not say.
+    pub revision: u32,
 }
 
 /// Where the server looks for ISO files: `RDT_ISO_DIR`, else `<share>\ISO`.
@@ -330,6 +332,7 @@ pub fn wim_images(path: &Path) -> Result<Vec<WimImage>, String> {
                     (major, _, _) if major.is_empty() => String::new(),
                     (major, minor, build) => format!("{major}.{minor}.{build}"),
                 },
+                revision: part("SPBUILD").parse().unwrap_or(0),
             }
         })
         .collect())
@@ -403,7 +406,7 @@ mod tests {
             &path,
             wim_with(
                 "<WIM><IMAGE INDEX=\"1\"><NAME>Windows 11 Pro</NAME><WINDOWS><ARCH>9</ARCH>\
-                 <VERSION><MAJOR>10</MAJOR><MINOR>0</MINOR><BUILD>26200</BUILD></VERSION></WINDOWS></IMAGE>\
+                 <VERSION><MAJOR>10</MAJOR><MINOR>0</MINOR><BUILD>26200</BUILD><SPBUILD>6584</SPBUILD></VERSION></WINDOWS></IMAGE>\
                  <IMAGE INDEX=\"2\"><NAME>n</NAME><DISPLAYNAME>Windows 7 Starter</DISPLAYNAME>\
                  <WINDOWS><ARCH>0</ARCH></WINDOWS></IMAGE></WIM>",
             ),
@@ -427,6 +430,11 @@ mod tests {
                 images[0].version.as_str()
             ),
             (1, "Windows 11 Pro", "x64", "10.0.26200")
+        );
+        assert_eq!(
+            (images[0].revision, images[1].revision),
+            (6584, 0),
+            "the update revision, 0 when missing"
         );
         assert_eq!(
             (
