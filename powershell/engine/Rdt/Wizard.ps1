@@ -218,7 +218,11 @@ function Invoke-RdtWizard {
                 }
             }
             $Variables[$f.Name] = $answer
+            if ($f.Name -eq 'BdeInstall' -and $answer) { $Variables['BdeInstallSuppress'] = 'NO' }
         }
+    }
+    if ((Get-RdtVariable $Variables 'JoinDomain') -and (Get-RdtVariable $Variables 'DoCapture') -in 'YES', 'PREPARE', 'SYSPREP') {
+        throw 'Cannot join a domain and capture an image in the same deployment.'
     }
     if (-not (Test-RdtYes $Variables 'SkipSummary')) {
         & $Writer "`n== Ready to begin =="
@@ -269,15 +273,17 @@ function Get-RdtWizardChoices {
     $read = { param($file) $p = Join-Path $DeployRoot "Control\$file"; if (Test-Path -LiteralPath $p) { [xml](Get-Content -LiteralPath $p -Raw) } }
     $ts = @(); $apps = @(); $profiles = @()
     $tsDoc = & $read 'TaskSequences.xml'
+    $osDoc = & $read 'OperatingSystems.xml'
     if ($tsDoc) {
         $imageCache = @{}
         $ts = @($tsDoc.SelectNodes('//ts') | Where-Object { $_.GetAttribute('enable') -ne 'False' -and $_.GetAttribute('hide') -ne 'True' } |
             ForEach-Object {
                 $id = $_.SelectSingleNode('ID').InnerText
-                $os = Get-RdtTaskSequenceOs -DeployRoot $DeployRoot -Id $id
-                $label = if ($os.Name) { "$($os.Name)  -  $($_.SelectSingleNode('Name').InnerText) ($id)" } else { "$id  $($_.SelectSingleNode('Name').InnerText)" }
+                $tsFile = Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $id
                 try {
-                    $sequence = Import-RdtTaskSequence -Path (Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $id)
+                    $sequence = Import-RdtTaskSequence -Path $tsFile
+                    $os = Get-RdtTaskSequenceOs -DeployRoot $DeployRoot -Id $id -Sequence $sequence -OsCatalog $osDoc
+                    $label = if ($os.Name) { "$($os.Name)  -  $($_.SelectSingleNode('Name').InnerText) ($id)" } else { "$id  $($_.SelectSingleNode('Name').InnerText)" }
                     $capture = $false
                     foreach ($step in $sequence.SelectNodes("//step$script:RdtEnabledStep")) {
                         if ((Get-RdtNativeHandler $step.GetAttribute('type') ([string]$step.SelectSingleNode('action')?.InnerText)) -eq 'capture') {
@@ -285,9 +291,12 @@ function Get-RdtWizardChoices {
                             break
                         }
                     }
-                    $status = Get-RdtTaskSequenceTargetStatus -Variables $Variables -TaskSequencePath (Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $id) -DeployRoot $DeployRoot -ImageCache $imageCache -Wizard
+                    $status = Get-RdtTaskSequenceTargetStatus -Variables $Variables -TaskSequencePath $tsFile -DeployRoot $DeployRoot -ImageCache $imageCache -Wizard
                     if (-not $status.ArchitectureMismatch) { [pscustomobject]@{ Value = $id; Label = $label; Capture = $capture; DisabledReason = $status.Reasons -join ' '; Languages = $os.Languages } }
-                } catch { [pscustomobject]@{ Value = $id; Label = $label; DisabledReason = $_.Exception.Message; Languages = $os.Languages } }
+                } catch {
+                    $label = "$id  $($_.SelectSingleNode('Name').InnerText)"
+                    [pscustomobject]@{ Value = $id; Label = $label; DisabledReason = $_.Exception.Message; Languages = @() }
+                }
             })
     }
     if (-not $ts.Count) { $ts = @([pscustomobject]@{ Value = ''; Label = 'No task sequences available'; DisabledReason = 'No enabled task sequence matches this computer.' }) }
@@ -319,15 +328,22 @@ function Get-RdtTaskSequenceOs {
         OperatingSystems.xml); empty when unknown. Languages come from the entry's Language
         elements (MDT writes them; the RDT import does not).
     #>
-    param([Parameter(Mandatory)][string]$DeployRoot, [Parameter(Mandatory)][string]$Id)
+    param([Parameter(Mandatory)][string]$DeployRoot, [Parameter(Mandatory)][string]$Id, [xml]$Sequence, [xml]$OsCatalog)
     $none = [pscustomobject]@{ Name = ''; Languages = @() }
-    $tsPath = Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $Id
-    $osPath = Join-Path $DeployRoot 'Control\OperatingSystems.xml'
-    if (-not $tsPath -or -not (Test-Path -LiteralPath $osPath)) { return $none }
+    if (-not $OsCatalog) {
+        $osPath = Join-Path $DeployRoot 'Control\OperatingSystems.xml'
+        if (-not (Test-Path -LiteralPath $osPath)) { return $none }
+        $OsCatalog = [xml](Get-Content -LiteralPath $osPath -Raw)
+    }
     try {
-        $guid = ([xml](Get-Content -LiteralPath $tsPath -Raw)).SelectSingleNode("//*[@name='OSGUID']")?.InnerText
+        if (-not $Sequence) {
+            $tsPath = Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $Id
+            if (-not $tsPath) { return $none }
+            $Sequence = [xml](Get-Content -LiteralPath $tsPath -Raw)
+        }
+        $guid = $Sequence.SelectSingleNode("//*[@name='OSGUID']")?.InnerText
         if (-not $guid) { return $none }
-        $os = ([xml](Get-Content -LiteralPath $osPath -Raw)).SelectNodes('//os') | Where-Object { $_.GetAttribute('guid') -ieq $guid.Trim() } | Select-Object -First 1
+        $os = $OsCatalog.SelectNodes('//os') | Where-Object { $_.GetAttribute('guid') -ieq $guid.Trim() } | Select-Object -First 1
         if (-not $os) { return $none }
         [pscustomobject]@{ Name = [string]$os.SelectSingleNode('Name')?.InnerText
             Languages = @($os.SelectNodes('Language') | ForEach-Object { $_.InnerText -split '[,;\s]+' } | Where-Object { $_ }) }
@@ -396,6 +412,11 @@ function Set-RdtWizardAnswers {
                 if ($p) { $p }
             }
         })
+    $joinDomain = if ($Answers.ContainsKey('JoinDomain')) { ([string]$Answers['JoinDomain']).Trim() } else { Get-RdtVariable $Variables 'JoinDomain' }
+    $doCapture = if ($Answers.ContainsKey('DoCapture')) { ([string]$Answers['DoCapture']).Trim() } else { Get-RdtVariable $Variables 'DoCapture' }
+    if ($joinDomain -and $doCapture -in 'YES', 'PREPARE', 'SYSPREP') {
+        $problems += 'Cannot join a domain and capture an image in the same deployment.'
+    }
     if ($problems) { return $problems }
     foreach ($f in $fields) {
         if (-not $Answers.ContainsKey($f.Name)) { continue }
@@ -409,6 +430,7 @@ function Set-RdtWizardAnswers {
         }
         # A choice can be cleared (no profile); free text left empty keeps the current value.
         if ($a -or $f.Choices) { $Variables[$f.Name] = $a }
+        if ($f.Name -eq 'BdeInstall' -and $a) { $Variables['BdeInstallSuppress'] = 'NO' }
     }
     return @()
 }

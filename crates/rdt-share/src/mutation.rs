@@ -52,33 +52,52 @@ impl ShareLock {
     /// exclusive access for recovery before the source can be read.
     pub fn acquire_source(root: &Path) -> io::Result<Self> {
         let relative = Path::new(STATE).join("write.lock");
-        ensure_plain(root, &relative)?;
-        let path = root.join(relative);
-        let file = match File::open(&path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                return Self::acquire(root).map_err(|error| {
-                    io::Error::new(
-                        error.kind(),
-                        format!("cannot initialize source lock at {}: {error}", path.display()),
-                    )
-                });
-            }
-            Err(error) => return Err(error),
-        };
-        Self::wait(&file, true, None)?;
         let journal = Path::new(STATE).join("control").join("ready.json");
-        ensure_plain(root, &journal)?;
-        if !root.join(journal).try_exists()? {
-            return Ok(Self { _file: file });
+        ensure_plain(root, &relative)?;
+        let path = root.join(&relative);
+        let mut recovered = false;
+        loop {
+            let file = match File::open(&path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    if recovered {
+                        return Err(io::Error::new(
+                            io::ErrorKind::NotFound,
+                            format!("source lock disappeared at {}", path.display()),
+                        ));
+                    }
+                    // Initialize under an exclusive lock, then drop it and re-acquire shared.
+                    drop(Self::acquire(root).map_err(|error| {
+                        io::Error::new(
+                            error.kind(),
+                            format!("cannot initialize source lock at {}: {error}", path.display()),
+                        )
+                    })?);
+                    recovered = true;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            Self::wait(&file, true, None)?;
+            ensure_plain(root, &journal)?;
+            if !root.join(&journal).try_exists()? {
+                return Ok(Self { _file: file });
+            }
+            drop(file);
+            if recovered {
+                return Err(io::Error::other(format!(
+                    "control journal at {} still present after recovery",
+                    root.join(&journal).display()
+                )));
+            }
+            drop(Self::acquire(root).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("cannot recover the control transaction at {}: {error}", root.display()),
+                )
+            })?);
+            recovered = true;
         }
-        drop(file);
-        Self::acquire(root).map_err(|error| {
-            io::Error::new(
-                error.kind(),
-                format!("cannot recover the control transaction at {}: {error}", root.display()),
-            )
-        })
     }
 
     fn wait(file: &File, shared: bool, deadline: Option<Instant>) -> io::Result<()> {
@@ -115,21 +134,27 @@ impl ShareLock {
     }
 }
 
-/// Check every existing component below the trusted root before writing.
+/// Check every component below the trusted root before writing.
 pub fn ensure_plain(root: &Path, relative: &Path) -> io::Result<()> {
     let mut path = root.to_path_buf();
+    let mut missing = false;
     for component in relative.components() {
         let Component::Normal(name) = component else {
             return Err(io::Error::other(format!("unsafe destination {}", relative.display())));
         };
+        if missing {
+            continue;
+        }
         path.push(name);
         match fs::symlink_metadata(&path) {
             Ok(metadata) if is_link(&metadata) => {
                 return Err(io::Error::other(format!("linked destination {}", path.display())));
             }
             Ok(_) => {}
-            // Nothing exists below a missing entry or a file, so no link can either.
-            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => break,
+            // Keep checking remaining components for `..`, but skip stat below a missing entry or file.
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => {
+                missing = true;
+            }
             Err(error) => return Err(error),
         }
     }
@@ -147,18 +172,43 @@ pub fn is_link(metadata: &Metadata) -> bool {
     metadata.is_symlink()
 }
 
-/// Physically allocate temporary space before writing. Using set_len alone can
-/// create a sparse file and allow a later write to fail for lack of space.
+/// Physically allocate temporary space on Linux without falling back to zero-filling.
+/// Filesystems without `fallocate` support (e.g. FAT32/exFAT) continue normally; `ENOSPC` fails.
 pub(crate) fn reserve(file: &File, bytes: u64, path: &Path) -> io::Result<()> {
     if bytes == 0 {
         return Ok(());
     }
-    fs2::FileExt::allocate(file, bytes).map_err(|error| {
-        io::Error::new(
-            error.kind(),
-            format!("cannot reserve {bytes} bytes at {}: {error}", path.display()),
-        )
-    })
+    #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+    {
+        use std::os::fd::AsRawFd;
+        extern "C" {
+            fn fallocate(fd: std::ffi::c_int, mode: std::ffi::c_int, offset: i64, len: i64) -> std::ffi::c_int;
+        }
+        let len = i64::try_from(bytes).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "cannot reserve {bytes} bytes at {}: size exceeds i64::MAX",
+                    path.display()
+                ),
+            )
+        })?;
+        // SAFETY: fd stays open for the lifetime of `file`; mode 0 allocates extents without pointers.
+        let rc = unsafe { fallocate(file.as_raw_fd(), 0, 0, len) };
+        if rc != 0 {
+            let error = io::Error::last_os_error();
+            // EOPNOTSUPP/ENOTSUP (95) and EINVAL (22) mean the filesystem does not implement fallocate.
+            if !matches!(error.raw_os_error(), Some(95 | 22)) {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("cannot reserve {bytes} bytes at {}: {error}", path.display()),
+                ));
+            }
+        }
+    }
+    #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
+    let _ = (file, path);
+    Ok(())
 }
 
 /// Write on the destination volume and publish only after flushing the bytes.
@@ -195,10 +245,14 @@ fn write_staged(file: &mut File, path: &Path, data: &[u8], permissions: Option<&
             {
                 // Probe the destination's umask and default ACL on an empty file. Never change the process umask.
                 use std::os::unix::fs::PermissionsExt;
+                let parent = path
+                    .parent()
+                    .filter(|dir| !dir.as_os_str().is_empty())
+                    .unwrap_or(Path::new("."));
                 let probe = tempfile::Builder::new()
                     .prefix(ATOMIC_PREFIX)
                     .permissions(fs::Permissions::from_mode(0o666))
-                    .tempfile_in(path.parent().unwrap_or(Path::new(".")))?;
+                    .tempfile_in(parent)?;
                 Some(probe.as_file().metadata()?.permissions())
             } else {
                 None
@@ -272,8 +326,16 @@ pub(crate) fn write_control_with_permissions(
     let journal = root.join(STATE).join("control");
     recover_control(root)?;
     let mut changes = Vec::new();
+    let mut seen = BTreeSet::new();
     for &(path, data) in writes {
         let relative = path.strip_prefix(root).map_err(io::Error::other)?;
+        let key = crate::media_copy::path_key(relative);
+        if !seen.insert(key) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("duplicate control path {}", relative.display()),
+            ));
+        }
         let change = Change {
             path: relative.to_path_buf(),
             replace: data.is_some(),
@@ -637,5 +699,40 @@ mod tests {
             assert!(!sibling.exists());
             assert!(!journal.exists());
         }
+    }
+
+    #[test]
+    fn ensure_plain_rejects_traversal_after_missing_segment() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(ensure_plain(dir.path(), Path::new("Control/missing/../../outside.txt")).is_err());
+    }
+
+    #[test]
+    fn write_control_rejects_duplicate_and_case_colliding_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("Control/CustomSettings.ini");
+        let b = dir.path().join("Control/customsettings.ini");
+        let err = write_control(dir.path(), &[(&a, Some(b"1")), (&b, Some(b"2"))]).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn acquire_source_downgrades_to_shared_after_init_and_recovery() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = ShareLock::acquire_source(dir.path()).unwrap();
+        let second = ShareLock::acquire_source(dir.path()).unwrap();
+        drop((first, second));
+
+        let journal = dir.path().join(STATE).join("control");
+        write_atomic(&journal.join("0"), b"recovered").unwrap();
+        write_atomic(
+            &journal.join("ready.json"),
+            br#"[{"path":"Control/Test.xml","replace":true}]"#,
+        )
+        .unwrap();
+        let first = ShareLock::acquire_source(dir.path()).unwrap();
+        let second = ShareLock::acquire_source(dir.path()).unwrap();
+        drop((first, second));
+        assert_eq!(fs::read(dir.path().join("Control/Test.xml")).unwrap(), b"recovered");
     }
 }

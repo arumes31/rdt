@@ -131,11 +131,49 @@ function Get-RdtUpdateResult {
     }
 }
 
+function Invoke-RdtWuaJob {
+    param([Parameter(Mandatory)][scriptblock]$Start, [Parameter(Mandatory)][scriptblock]$Finish, [Parameter(Mandatory)][timespan]$Timeout, [string]$Label)
+    if (-not ('RdtDownloadCallback' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+
+[ComVisible(true), InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
+public interface IRdtDownloadCallback {
+    [DispId(0)] void Invoke(object job, object args);
+}
+
+[ComVisible(true), ClassInterface(ClassInterfaceType.None)]
+[ComDefaultInterface(typeof(IRdtDownloadCallback))]
+public sealed class RdtDownloadCallback : IRdtDownloadCallback {
+    public void Invoke(object job, object args) {}
+}
+'@
+    }
+    $callback = [RdtDownloadCallback]::new()
+    $job = & $Start $callback
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        while (-not $job.IsCompleted) {
+            if ($timer.Elapsed -ge $Timeout) { throw "Windows Update $Label timed out after $($Timeout.TotalMinutes) minutes" }
+            Start-Sleep -Seconds 2
+        }
+        return & $Finish $job
+    } finally {
+        if ($job.IsCompleted) { $job.CleanUp() } else { $job.RequestAbort() }
+    }
+}
+
 function Get-RdtWindowsUpdateApi {
     <# The Windows Update Agent calls Invoke-RdtWindowsUpdate needs; tests pass their own. #>
     @{
         RebootPending = { [bool](New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired }
-        Search        = { (New-Object -ComObject Microsoft.Update.Searcher).Search("IsInstalled=0 and IsHidden=0 and Type='Software'").Updates }
+        Search        = {
+            $searcher = New-Object -ComObject Microsoft.Update.Searcher
+            $res = Invoke-RdtWuaJob -Label 'search' -Timeout ([timespan]::FromMinutes(15)) `
+                -Start { param($cb) $searcher.BeginSearch("IsInstalled=0 and IsHidden=0 and Type='Software'", $cb, 0) } `
+                -Finish { param($j) $searcher.EndSearch($j) }
+            $res.Updates
+        }
         Install       = { param($Updates, [scriptblock]$Progress)
             $download = New-Object -ComObject Microsoft.Update.UpdateColl
             $ready = New-Object -ComObject Microsoft.Update.UpdateColl
@@ -161,7 +199,9 @@ function Get-RdtWindowsUpdateApi {
             $reboot = $false
             if ($ready.Count) {
                 $installer = $session.CreateUpdateInstaller(); $installer.Updates = $ready
-                $r = $installer.Install()
+                $r = Invoke-RdtWuaJob -Label 'install' -Timeout ([timespan]::FromHours(2)) `
+                    -Start { param($cb) $installer.BeginInstall($cb, $cb, 0) } `
+                    -Finish { param($j) $installer.EndInstall($j) }
                 $reboot = [bool]$r.RebootRequired
                 for ($i = 0; $i -lt $ready.Count; $i++) {
                     $results.Add((Get-RdtUpdateResult -Update $ready.Item($i) -Result $r.GetUpdateResult($i) -Stage 'install'))
@@ -310,18 +350,27 @@ function Invoke-RdtLangPacks {
     }
     else { 'lpksetup.exe' }
 
-    $folders = [System.Collections.Generic.List[string]]::new()
-    try {
-        foreach ($directory in @(Get-ChildItem -LiteralPath (Get-Location).Path -Directory -ErrorAction Stop)) {
-            $hasCab = $false
-            foreach ($file in @(Get-ChildItem -LiteralPath $directory.FullName -File -ErrorAction SilentlyContinue)) {
-                if ($file.Extension -ieq '.CAB') { $hasCab = $true; break }
-            }
-            if ($hasCab) { $folders.Add($directory.FullName) }
-        }
+    $scanRoot = [string](Get-RdtVariable $Context.Variables 'LanguagePackPath')
+    if (-not $scanRoot) {
+        $deployRoot = [string](Get-RdtVariable $Context.Variables 'DEPLOYROOT')
+        if ($deployRoot) { $scanRoot = Join-Path $deployRoot 'Packages\LanguagePacks' }
     }
-    catch {
-        Write-RdtLog -Message "langpacks: cannot scan current directory: $($_.Exception.Message)" -Level WARN -Path $Context.LogPath
+    $folders = [System.Collections.Generic.List[string]]::new()
+    if ($scanRoot -and (Test-Path -LiteralPath $scanRoot -PathType Container)) {
+        try {
+            $rootCabs = @(Get-ChildItem -LiteralPath $scanRoot -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -ieq '.CAB' })
+            if ($rootCabs.Count) { $folders.Add($scanRoot) }
+            foreach ($directory in @(Get-ChildItem -LiteralPath $scanRoot -Directory -ErrorAction Stop)) {
+                $hasCab = $false
+                foreach ($file in @(Get-ChildItem -LiteralPath $directory.FullName -File -ErrorAction SilentlyContinue)) {
+                    if ($file.Extension -ieq '.CAB') { $hasCab = $true; break }
+                }
+                if ($hasCab) { $folders.Add($directory.FullName) }
+            }
+        }
+        catch {
+            Write-RdtLog -Message "langpacks: cannot scan '$scanRoot': $($_.Exception.Message)" -Level WARN -Path $Context.LogPath
+        }
     }
 
     $plan = Get-RdtLangPacksPlan -Variables $Context.Variables -Folders @($folders) -LpkSetupPath $lpkSetup
@@ -329,6 +378,7 @@ function Invoke-RdtLangPacks {
         Write-RdtLog -Message "langpacks: $($plan.SkipReason)" -Level ERROR -Path $Context.LogPath
         return 0
     }
+    $failed = 0
     foreach ($command in $plan.Commands) {
         Write-RdtLog -Message "langpacks: $($command.Description)" -Path $Context.LogPath
         if ($Context.Simulate) { continue }
@@ -339,15 +389,19 @@ function Invoke-RdtLangPacks {
             foreach ($line in @($output)) {
                 if ("$line") { Write-RdtLog -Message "[langpacks] $line" -Path $Context.LogPath }
             }
-            if ($exit -ne 0 -and $exit -ne 3010) {
+            if ($exit -eq 3010) {
+                $Context.Variables['SMSTSRebootRequested'] = 'true'
+            } elseif ($exit -ne 0) {
                 Write-RdtLog -Message "langpacks: lpksetup exited $exit for $($command.Arguments[3])" `
                     -Level ERROR -Path $Context.LogPath
+                $failed = $exit
             }
         }
         catch {
             Write-RdtLog -Message "langpacks: cannot run lpksetup: $($_.Exception.Message)" `
                 -Level ERROR -Path $Context.LogPath
+            $failed = 1
         }
     }
-    return 0
+    return $failed
 }

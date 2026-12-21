@@ -115,22 +115,28 @@ pub(crate) fn filter_catalogs(
                             && safe_relative(id).is_some_and(|id| id.components().count() == 1)
                             && sequence_groups.selected(*record, id, profile)?;
                         if let Some((_, source)) = folder.filter(|_| selected) {
-                            let body = source.join("TS.xml");
-                            ensure_plain(source, Path::new("TS.xml"))?;
-                            if let Some(xml) = source_xml(&body)? {
-                                let sequence = parse(&xml, &body.display().to_string())?;
-                                let missing = unavailable_reference(&sequence, &systems, &applications, |image| {
-                                    safe_relative(image).is_some_and(|path| plan.includes(&deploy.join(path), true))
-                                });
-                                if let Some(reference) = missing {
-                                    warnings.push(format!(
-                                        "task sequence '{id}' omitted because {reference} is unavailable"
-                                    ));
-                                    false
+                            let body = find_entry_ci(source, "TS.xml")?;
+                            if let Some(body) = body {
+                                let relative = body.strip_prefix(source).map_err(io::Error::other)?;
+                                ensure_plain(source, relative)?;
+                                if let Some(xml) = source_xml(&body)? {
+                                    let sequence = parse(&xml, &body.display().to_string())?;
+                                    let missing = unavailable_reference(&sequence, &systems, &applications, |image| {
+                                        safe_relative(image).is_some_and(|path| plan.includes(&deploy.join(path), true))
+                                    });
+                                    if let Some(reference) = missing {
+                                        warnings.push(format!(
+                                            "task sequence '{id}' omitted because {reference} is unavailable"
+                                        ));
+                                        false
+                                    } else {
+                                        check_profiles(id, &sequence, &profiles, &excluded, warnings);
+                                        plan.tree(source, &deploy.join("Control").join(id), |_| true, |_| true)?;
+                                        true
+                                    }
                                 } else {
-                                    check_profiles(id, &sequence, &profiles, &excluded, warnings);
-                                    plan.tree(source, &deploy.join("Control").join(id), |_| true, |_| true)?;
-                                    true
+                                    warnings.push(format!("task sequence '{id}' omitted because TS.xml is missing"));
+                                    false
                                 }
                             } else {
                                 warnings.push(format!("task sequence '{id}' omitted because TS.xml is missing"));
@@ -228,7 +234,7 @@ fn filter_machine_xml(
             if value.is_empty() {
                 continue;
             }
-            if name.eq_ignore_ascii_case("MandatoryApplications") {
+            if name.eq_ignore_ascii_case("MandatoryApplications") || name.eq_ignore_ascii_case("Applications") {
                 let values: Vec<_> = value
                     .split([',', ';'])
                     .map(str::trim)
@@ -237,7 +243,9 @@ fn filter_machine_xml(
                 let (selected, removed): (Vec<_>, Vec<_>) =
                     values.into_iter().partition(|id| applications.contains(&guid_key(id)));
                 if !removed.is_empty() {
-                    removed_mandatory.extend(removed.into_iter().map(|id| (guid_key(id), id)));
+                    if name.eq_ignore_ascii_case("MandatoryApplications") {
+                        removed_mandatory.extend(removed.into_iter().map(|id| (guid_key(id), id)));
+                    }
                     let replacement = if selected.is_empty() {
                         String::new()
                     } else {
@@ -249,7 +257,11 @@ fn filter_machine_xml(
                 || (["ApplicationGUID", "ApplicationProfile"]
                     .iter()
                     .any(|key| name.eq_ignore_ascii_case(key))
-                    && !applications.contains(&guid_key(value)))
+                    && value
+                        .split([',', ';'])
+                        .map(str::trim)
+                        .filter(|id| !id.is_empty())
+                        .any(|id| !applications.contains(&guid_key(id))))
             {
                 edits.push((node.range(), String::new()));
             }
@@ -514,6 +526,10 @@ fn unavailable_reference(
     let mut scopes: BTreeMap<Option<usize>, BTreeMap<String, (&str, &str)>> = BTreeMap::new();
     for node in active_variables(doc) {
         let scope = node.ancestors().find(|n| named(*n, "step")).map(|n| n.range().start);
+        // Ignore group-level defaults when collecting global variables; they only scope their group.
+        if scope.is_none() && node.ancestors().any(|n| named(n, "group")) {
+            continue;
+        }
         let value = node.text().unwrap_or("").trim();
         let name = node
             .attribute("name")
@@ -562,8 +578,8 @@ fn unavailable_reference(
         let id = step.range().start;
         if let Some(values) = step_images.get(&id) {
             for (slot, value) in image_state.iter_mut().zip(values.iter()) {
-                if let Some(v) = value.filter(|s| !s.is_empty()) {
-                    *slot = Some(v);
+                if let Some(v) = value {
+                    *slot = (!v.is_empty()).then_some(*v);
                 }
             }
         }
@@ -670,10 +686,9 @@ fn control_xml(share: &Path, name: &str) -> io::Result<Option<String>> {
     }
 }
 
-/// The share's control file with this name in any case.
-fn control_path(share: &Path, name: &str) -> io::Result<Option<PathBuf>> {
-    ensure_plain(share, Path::new("Control"))?;
-    let entries = match fs::read_dir(share.join("Control")) {
+/// Find `name` inside `dir` regardless of letter case, rejecting ambiguous duplicates.
+pub(crate) fn find_entry_ci(dir: &Path, name: &str) -> io::Result<Option<PathBuf>> {
+    let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -684,17 +699,22 @@ fn control_path(share: &Path, name: &str) -> io::Result<Option<PathBuf>> {
         if file.to_str().is_some_and(|file| file.eq_ignore_ascii_case(name)) && found.replace(file).is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!(
-                    "{} has more than one {name} differing only in case",
-                    share.join("Control").display()
-                ),
+                format!("{} has more than one {name} differing only in case", dir.display()),
             ));
         }
     }
-    let Some(file) = found else { return Ok(None) };
-    let relative = Path::new("Control").join(file);
-    ensure_plain(share, &relative)?;
-    Ok(Some(share.join(relative)))
+    Ok(found.map(|file| dir.join(file)))
+}
+
+/// The share's control file with this name in any case.
+fn control_path(share: &Path, name: &str) -> io::Result<Option<PathBuf>> {
+    ensure_plain(share, Path::new("Control"))?;
+    let Some(path) = find_entry_ci(&share.join("Control"), name)? else {
+        return Ok(None);
+    };
+    let relative = path.strip_prefix(share).map_err(io::Error::other)?;
+    ensure_plain(share, relative)?;
+    Ok(Some(path))
 }
 
 fn source_xml(path: &Path) -> io::Result<Option<String>> {
@@ -703,7 +723,7 @@ fn source_xml(path: &Path) -> io::Result<Option<String>> {
     }
     read_text(path)
         .map(Some)
-        .map_err(|error| io::Error::other(format!("{}: {error}", path.display())))
+        .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
 }
 
 fn parse<'a>(xml: &'a str, name: &str) -> io::Result<Document<'a>> {

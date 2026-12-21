@@ -663,7 +663,7 @@ fn summarize_step(step: &Step, apps: &HashMap<String, String>) -> StepDto {
             let name = match guid.trim() {
                 "" => WIZARD_APPLICATIONS.to_string(),
                 _ => apps
-                    .get(&normalize_guid(&guid))
+                    .get(&crate::share::guid_key(&guid))
                     .cloned()
                     .unwrap_or_else(|| guid.clone()),
             };
@@ -684,10 +684,6 @@ fn summarize_step(step: &Step, apps: &HashMap<String, String>) -> StepDto {
         name: step.name.clone(),
         detail,
     }
-}
-
-fn normalize_guid(value: &str) -> String {
-    value.trim().trim_matches(['{', '}']).to_ascii_uppercase()
 }
 
 fn truncate(value: &str, limit: usize) -> String {

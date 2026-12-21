@@ -93,7 +93,6 @@ pub struct DriverPack {
 /// `21CB`). BIOS and HSA entries are not driver packs and are skipped.
 pub fn lenovo_packs(catalog: &str, machine_type: &str) -> Result<Vec<DriverPack>, quick_xml::Error> {
     let mut reader = Reader::from_str(catalog.trim_start_matches('\u{feff}'));
-    reader.config_mut().trim_text(true);
     let wanted = machine_type.trim().to_ascii_uppercase();
 
     let mut packs = Vec::new();
@@ -101,54 +100,69 @@ pub fn lenovo_packs(catalog: &str, machine_type: &str) -> Result<Vec<DriverPack>
     let mut model_packs: Vec<DriverPack> = Vec::new();
     let mut matches = false;
     let mut element = String::new();
+    let mut text = String::new();
     let mut pending: Option<DriverPack> = None;
 
     loop {
         match reader.read_event()? {
             Event::Start(el) => {
                 element = el.local_name().as_ref().to_string();
-                let attr = |name: &str| {
-                    el.attributes()
-                        .flatten()
-                        .find(|a| a.key.local_name().as_ref() == name)
-                        .map(|a| a.value.to_string())
-                        .unwrap_or_default()
-                };
+                text.clear();
                 match element.as_str() {
                     "Model" => {
-                        model = attr("name");
+                        model = attr(&el, "name");
                         model_packs.clear();
                         matches = false;
                     }
                     "SCCM" => {
                         pending = Some(DriverPack {
                             model: model.clone(),
-                            os: attr("os"),
-                            release: attr("version"),
-                            date: attr("date"),
+                            os: attr(&el, "os"),
+                            release: attr(&el, "version"),
+                            date: attr(&el, "date"),
                             url: String::new(),
-                            sha256: attr("crc").to_ascii_lowercase(),
+                            sha256: attr(&el, "crc").to_ascii_lowercase(),
                         })
                     }
                     _ => {}
                 }
             }
-            Event::Text(t) => {
-                let text: &str = t.as_ref();
-                match element.as_str() {
-                    "Type" if text.trim().eq_ignore_ascii_case(&wanted) => matches = true,
-                    "SCCM" => {
-                        if let Some(pack) = pending.as_mut() {
-                            pack.url.push_str(text.trim());
-                        }
-                    }
-                    _ => {}
-                }
-            }
+            Event::Text(t) => text.push_str(&t),
+            Event::CData(c) => text.push_str(&c),
+            Event::GeneralRef(r) => match r.resolve_char_ref()? {
+                Some(c) => text.push(c),
+                None => match quick_xml::escape::resolve_xml_entity(&r) {
+                    Some(decoded) => text.push_str(decoded),
+                    None => text.push_str(&format!("&{};", &*r)),
+                },
+            },
             Event::End(el) => match el.local_name().as_ref() {
-                "SCCM" => model_packs.extend(pending.take()),
-                "Model" if matches => packs.append(&mut model_packs),
-                _ => element.clear(),
+                "Type" => {
+                    if text.trim().eq_ignore_ascii_case(&wanted) {
+                        matches = true;
+                    }
+                    text.clear();
+                    element.clear();
+                }
+                "SCCM" => {
+                    if let Some(mut pack) = pending.take() {
+                        pack.url = text.trim().to_string();
+                        model_packs.push(pack);
+                    }
+                    text.clear();
+                    element.clear();
+                }
+                "Model" => {
+                    if matches {
+                        packs.append(&mut model_packs);
+                    }
+                    text.clear();
+                    element.clear();
+                }
+                _ => {
+                    text.clear();
+                    element.clear();
+                }
             },
             Event::Eof => break,
             _ => {}
@@ -157,12 +171,16 @@ pub fn lenovo_packs(catalog: &str, machine_type: &str) -> Result<Vec<DriverPack>
     Ok(packs)
 }
 
-/// Attribute `name` of an element, or "".
+/// Attribute `name` of an element, unescaped, or "".
 fn attr(el: &quick_xml::events::BytesStart, name: &str) -> String {
     el.attributes()
         .flatten()
         .find(|a| a.key.local_name().as_ref() == name)
-        .map(|a| a.value.to_string())
+        .map(|a| {
+            a.normalized_value(quick_xml::XmlVersion::Explicit1_0)
+                .map(|v| v.into_owned())
+                .unwrap_or_else(|_| a.value.to_string())
+        })
         .unwrap_or_default()
 }
 
@@ -182,22 +200,25 @@ pub fn dell_packs(catalog: &str, sku: &str) -> Result<Vec<DriverPack>, quick_xml
     let mut in_sha256 = false;
     loop {
         match reader.read_event()? {
-            Event::Start(el) | Event::Empty(el) => match el.local_name().as_ref() {
+            Event::Start(el) => match el.local_name().as_ref() {
                 "DriverPackage" => {
-                    let date = attr(&el, "dateTime");
-                    base = Some(DriverPack {
-                        model: String::new(),
-                        os: String::new(),
-                        release: "*".into(),
-                        date: date.get(..10).unwrap_or(&date).to_string(),
-                        url: format!(
-                            "https://downloads.dell.com/{}",
-                            attr(&el, "path").trim_start_matches('/')
-                        ),
-                        sha256: String::new(),
+                    let path = attr(&el, "path");
+                    let path = path.trim().trim_start_matches('/');
+                    base = (!path.is_empty()).then(|| {
+                        let date = attr(&el, "dateTime");
+                        DriverPack {
+                            model: String::new(),
+                            os: String::new(),
+                            release: "*".into(),
+                            date: date.get(..10).unwrap_or(&date).to_string(),
+                            url: format!("https://downloads.dell.com/{path}"),
+                            sha256: String::new(),
+                        }
                     });
                     oses.clear();
                     matches = false;
+                    in_metadata = false;
+                    in_sha256 = false;
                 }
                 "OperatingSystem" if attr(&el, "osArch").eq_ignore_ascii_case("x64") => {
                     match attr(&el, "osCode").as_str() {
@@ -212,9 +233,26 @@ pub fn dell_packs(catalog: &str, sku: &str) -> Result<Vec<DriverPack>, quick_xml
                         b.model = attr(&el, "name");
                     }
                 }
+                // Only Start enters a block; self-closing tags emit no End event.
                 "DriverPackMetadataInfo" => in_metadata = true,
                 // the pack's own hash; the metadata XML has its own Cryptography block
                 "Hash" => in_sha256 = !in_metadata && attr(&el, "algorithm").eq_ignore_ascii_case("SHA256"),
+                _ => {}
+            },
+            Event::Empty(el) => match el.local_name().as_ref() {
+                "OperatingSystem" if attr(&el, "osArch").eq_ignore_ascii_case("x64") => {
+                    match attr(&el, "osCode").as_str() {
+                        "Windows11" => oses.push("win11"),
+                        "Windows10" => oses.push("win10"),
+                        _ => {}
+                    }
+                }
+                "Model" if attr(&el, "systemID").trim().eq_ignore_ascii_case(&wanted) => {
+                    matches = true;
+                    if let Some(b) = base.as_mut() {
+                        b.model = attr(&el, "name");
+                    }
+                }
                 _ => {}
             },
             Event::Text(t) if in_sha256 => {
@@ -283,7 +321,12 @@ pub fn hp_packs(catalog: &str, product: &str) -> Result<Vec<DriverPack>, quick_x
                 },
             },
             Event::End(el) => {
-                if el.local_name().as_ref() == element {
+                if el.local_name().as_ref() == element
+                    && matches!(
+                        element.as_str(),
+                        "Id" | "DateReleased" | "Url" | "SHA256" | "SystemId" | "OSName" | "SoftPaqId" | "SystemName"
+                    )
+                {
                     fields.insert(element.clone(), text.trim().to_string());
                 }
                 text.clear();
@@ -353,8 +396,18 @@ pub fn select_pack<'a>(packs: &'a [DriverPack], os: &str, release: &str) -> Opti
     candidates
         .clone()
         .filter(|p| release_key(&p.release) <= target)
-        .max_by_key(|p| (release_key(&p.release), p.date.clone()))
-        .or_else(|| candidates.min_by_key(|p| release_key(&p.release)))
+        .max_by(|a, b| {
+            release_key(&a.release)
+                .cmp(&release_key(&b.release))
+                .then_with(|| a.date.cmp(&b.date))
+        })
+        .or_else(|| {
+            candidates.min_by(|a, b| {
+                release_key(&a.release)
+                    .cmp(&release_key(&b.release))
+                    .then_with(|| b.date.cmp(&a.date))
+            })
+        })
 }
 
 /// A model key (Lenovo machine type, Dell SKU, HP product) is four ASCII
@@ -378,8 +431,16 @@ pub fn pack_dir(share: &Path, make: &str, model_key: &str) -> io::Result<PathBuf
 }
 
 /// A quoted shell word; URLs come from the vendor's catalog.
-fn sh_quote(s: &str) -> String {
+pub(crate) fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
+}
+
+fn valid_https_url(url: &str) -> bool {
+    url.starts_with("https://") && !url.bytes().any(|b| b <= b' ' || b == 0x7f)
+}
+
+fn valid_sha256(sha: &str) -> bool {
+    sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 fn docker_build(docker_dir: &Path) -> Invocation {
@@ -398,7 +459,11 @@ fn docker_build(docker_dir: &Path) -> Invocation {
 /// The `docker run` that downloads `url` to `/work/<file>` and, for a cab,
 /// extracts it there.
 fn download(work_dir: &Path, url: &str, file: &str) -> Invocation {
-    let mut script = format!("set -e; curl -fsSL -o /work/{file} {}", sh_quote(url));
+    let mut script = format!(
+        "set -e; trap 'status=$?; [ \"$status\" -eq 0 ] || rm -f /work/{file}; exit \"$status\"' EXIT; \
+curl --proto '=https' --proto-redir '=https' -fsSL -o /work/{file} -- {}",
+        sh_quote(url)
+    );
     if file.ends_with(".cab") {
         script.push_str(&format!("; cabextract -q -d /work /work/{file}"));
     }
@@ -428,10 +493,11 @@ pub fn plan_pack_fetch(
     dest: &Path,
 ) -> Vec<Invocation> {
     let unpack = match vendor {
-        // Inno Setup installers that extract to {code:GetExtractPath}: take that folder's content.
+        // Only descend when the Inno installer extracted a single top-level directory; keep siblings.
         Vendor::Lenovo => {
             "innoextract -s -d /work/x /work/pack.exe; \
-src=$(find /work/x -mindepth 1 -maxdepth 1 -type d | head -1)"
+if [ \"$(ls -A /work/x | wc -l)\" -eq 1 ]; then \
+src=$(find /work/x -mindepth 1 -maxdepth 1 -type d); else src=/work/x; fi"
         }
         Vendor::Dell if pack.url.to_ascii_lowercase().ends_with(".cab") => {
             "cabextract -q -d /work/x /work/pack.exe; src=/work/x"
@@ -440,14 +506,14 @@ src=$(find /work/x -mindepth 1 -maxdepth 1 -type d | head -1)"
         Vendor::Dell | Vendor::Hp => "7z x -y -bd -o/work/x /work/pack.exe >/dev/null; src=/work/x",
     };
     let script = format!(
-        "set -e; curl -fsSL -o /work/pack.exe {url}; \
-echo {sha}'  /work/pack.exe' | sha256sum -c -; \
+        "set -e; trap 'rm -rf /work/x /work/pack.exe' EXIT; \
+curl --proto '=https' --proto-redir '=https' -fsSL -o /work/pack.exe -- {url}; \
+printf '%s  /work/pack.exe\\n' {sha} | sha256sum -c -; \
 rm -rf /work/x; {unpack}; \
 [ -n \"$src\" ] || src=/work/x; \
 ls -A \"$src\" | grep -q . || {{ echo 'the driver pack extracted no files' >&2; exit 1; }}; \
 find \"$src\" -mindepth 1 -maxdepth 1 -exec cp -a -t /out/ -- {{}} +; \
-owner=$(stat -c '%u:%g' /out); [ \"$owner\" = '0:0' ] || chown -R \"$owner\" /out; chmod -R u+rwX /out; \
-rm -rf /work/x /work/pack.exe",
+owner=$(stat -c '%u:%g' /out); [ \"$owner\" = '0:0' ] || chown -R \"$owner\" /out; chmod -R u+rwX /out",
         url = sh_quote(&pack.url),
         sha = sh_quote(&pack.sha256),
     );
@@ -479,7 +545,13 @@ pub struct Fetched {
 }
 
 /// The vendor's catalog XML: `catalog` if given, else downloaded into `work_dir`.
-fn load_catalog(vendor: Vendor, work_dir: &Path, catalog: Option<&Path>, runner: &dyn Runner) -> io::Result<String> {
+fn load_catalog(
+    vendor: Vendor,
+    work_dir: &Path,
+    catalog: Option<&Path>,
+    runner: &dyn Runner,
+    built: &mut bool,
+) -> io::Result<String> {
     let docker_dir = work_dir.join("docker");
     fs::create_dir_all(&docker_dir)?;
     fs::write(docker_dir.join("Dockerfile"), DRIVERTOOLS_DOCKERFILE)?;
@@ -487,12 +559,21 @@ fn load_catalog(vendor: Vendor, work_dir: &Path, catalog: Option<&Path>, runner:
         Some(path) => path.to_path_buf(),
         None => {
             let (url, file, xml) = vendor.catalog();
-            runner.run(&docker_build(&docker_dir))?;
+            if !valid_https_url(url) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("invalid catalog URL '{url}'"),
+                ));
+            }
+            if !*built {
+                runner.run(&docker_build(&docker_dir))?;
+                *built = true;
+            }
             runner.run(&download(work_dir, url, file))?;
             work_dir.join(xml)
         }
     };
-    fs::read_to_string(path)
+    crate::settings::read_text(&path)
 }
 
 /// The pack for the model `key` in `catalog`.
@@ -509,6 +590,47 @@ fn find_pack(vendor: Vendor, catalog: &str, key: &str, os: &str, release: &str) 
     })
 }
 
+fn remove_tree_writable(dir: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    if dir.exists() {
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(folder) = stack.pop() {
+            for entry in fs::read_dir(&folder)? {
+                let path = entry?.path();
+                let meta = fs::symlink_metadata(&path)?;
+                if crate::mutation::is_link(&meta) {
+                    continue;
+                }
+                if meta.is_dir() {
+                    stack.push(path);
+                } else {
+                    crate::share::make_writable(&path)?;
+                }
+            }
+        }
+    }
+    fs::remove_dir_all(dir)
+}
+
+fn recover_previous(share: &Path, vendor: Vendor, key: &str) -> io::Result<()> {
+    let dest = pack_dir(share, vendor.make(), key)?;
+    let parent = dest.parent().unwrap();
+    let previous = parent.join(format!(".rdt-pack-previous-{}", key.to_ascii_uppercase()));
+    for path in [&previous, &dest] {
+        crate::mutation::ensure_plain(share, path.strip_prefix(share).unwrap())?;
+    }
+    if previous.try_exists()? && !dest.try_exists()? {
+        let _lock = crate::mutation::ShareLock::acquire(share)?;
+        for path in [&previous, &dest] {
+            crate::mutation::ensure_plain(share, path.strip_prefix(share).unwrap())?;
+        }
+        if previous.try_exists()? && !dest.try_exists()? {
+            fs::rename(&previous, &dest)?;
+        }
+    }
+    Ok(())
+}
+
 /// Unpack `pack` into `DriverPacks\<Make>\<key>` and record it in `DriverPack.txt`.
 fn install(
     vendor: Vendor,
@@ -517,7 +639,20 @@ fn install(
     key: &str,
     pack: DriverPack,
     runner: &dyn Runner,
+    built: &mut bool,
 ) -> io::Result<Fetched> {
+    if !valid_https_url(&pack.url) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("refusing non-HTTPS or invalid driver pack URL '{}'", pack.url),
+        ));
+    }
+    if !valid_sha256(&pack.sha256) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("refusing invalid SHA-256 '{}' for {}", pack.sha256, pack.url),
+        ));
+    }
     let dest = pack_dir(share, vendor.make(), key)?;
     let parent = dest.parent().unwrap();
     let previous = parent.join(format!(".rdt-pack-previous-{}", key.to_ascii_uppercase()));
@@ -525,12 +660,17 @@ fn install(
         crate::mutation::ensure_plain(share, path.strip_prefix(share).unwrap())?;
     }
     fs::create_dir_all(parent)?;
-    if previous.try_exists()? && !dest.try_exists()? {
-        fs::rename(&previous, &dest)?;
-    }
+    // Stage and extract outside ShareLock so slow downloads do not block UI/media.
     let stage = tempfile::Builder::new().prefix(".rdt-pack-").tempdir_in(parent)?;
-    for step in plan_pack_fetch(vendor, &work_dir.join("docker"), work_dir, &pack, stage.path()) {
-        runner.run(&step)?;
+    let steps = plan_pack_fetch(vendor, &work_dir.join("docker"), work_dir, &pack, stage.path());
+    for (index, step) in steps.iter().enumerate() {
+        if index == 0 && *built {
+            continue;
+        }
+        runner.run(step)?;
+        if index == 0 {
+            *built = true;
+        }
     }
     let mut folders = vec![stage.path().to_path_buf()];
     let mut inf = false;
@@ -562,10 +702,18 @@ fn install(
         )
         .as_bytes(),
     )?;
+    // Lock only around the final directory swap.
+    let _lock = crate::mutation::ShareLock::acquire(share)?;
+    for path in [&previous, &dest] {
+        crate::mutation::ensure_plain(share, path.strip_prefix(share).unwrap())?;
+    }
+    if previous.try_exists()? && !dest.try_exists()? {
+        fs::rename(&previous, &dest)?;
+    }
     let replacing = dest.try_exists()?;
     if replacing {
         if previous.try_exists()? {
-            fs::remove_dir_all(&previous)?;
+            remove_tree_writable(&previous)?;
         }
         fs::rename(&dest, &previous)?;
     }
@@ -577,8 +725,14 @@ fn install(
         }
         return Err(error);
     }
+    let _ = stage.keep();
     if replacing {
-        fs::remove_dir_all(&previous)?;
+        if let Err(error) = remove_tree_writable(&previous) {
+            eprintln!(
+                "rdt: warning: could not remove old driver pack {}: {error}",
+                previous.display()
+            );
+        }
     }
     crate::progress::checkpoint(&dest);
     Ok(Fetched { pack, dest })
@@ -598,9 +752,10 @@ pub fn fetch(
     catalog: Option<&Path>,
     runner: &dyn Runner,
 ) -> io::Result<Fetched> {
-    let xml = load_catalog(vendor, work_dir, catalog, runner)?;
+    let mut built = false;
+    let xml = load_catalog(vendor, work_dir, catalog, runner, &mut built)?;
     let pack = find_pack(vendor, &xml, key, os, release)?;
-    install(vendor, share, work_dir, key, pack, runner)
+    install(vendor, share, work_dir, key, pack, runner, &mut built)
 }
 
 /// What [`sync`] did for one model.
@@ -672,15 +827,29 @@ pub fn sync(
     catalogs: &[(Vendor, PathBuf)],
     runner: &dyn Runner,
 ) -> Vec<(Vendor, String, SyncOutcome)> {
-    let models = sync_models(share);
+    let models = {
+        let _lock = share
+            .join(".rdt-state/write.lock")
+            .exists()
+            .then(|| crate::mutation::ShareLock::acquire_source(share).ok())
+            .flatten();
+        sync_models(share)
+    };
     let mut report = Vec::new();
+    let mut built = false;
     for vendor in [Vendor::Lenovo, Vendor::Dell, Vendor::Hp] {
         let keys: Vec<&String> = models.iter().filter(|(v, _)| *v == vendor).map(|(_, k)| k).collect();
         if keys.is_empty() {
             continue;
         }
+        if crate::progress::interrupted() {
+            for key in keys {
+                report.push((vendor, key.clone(), SyncOutcome::Failed("interrupted".into())));
+            }
+            continue;
+        }
         let local = catalogs.iter().find(|(v, _)| *v == vendor).map(|(_, p)| p.as_path());
-        let xml = match load_catalog(vendor, work_dir, local, runner) {
+        let xml = match load_catalog(vendor, work_dir, local, runner, &mut built) {
             Ok(xml) => xml,
             Err(e) => {
                 for key in keys {
@@ -690,6 +859,14 @@ pub fn sync(
             }
         };
         for key in keys {
+            if crate::progress::interrupted() {
+                report.push((vendor, key.clone(), SyncOutcome::Failed("interrupted".into())));
+                continue;
+            }
+            if let Err(e) = recover_previous(share, vendor, key) {
+                report.push((vendor, key.clone(), SyncOutcome::Failed(e.to_string())));
+                continue;
+            }
             let dir = match pack_dir(share, vendor.make(), key) {
                 Ok(dir) => dir,
                 Err(e) => {
@@ -702,7 +879,7 @@ pub fn sync(
                 Ok(pack) if recorded(&dir, "SHA256").as_deref() == Some(pack.sha256.as_str()) => SyncOutcome::Unchanged,
                 Ok(pack) => {
                     let had = recorded(&dir, "SHA256").is_some();
-                    match install(vendor, share, work_dir, key, pack, runner) {
+                    match install(vendor, share, work_dir, key, pack, runner, &mut built) {
                         Ok(f) if had => SyncOutcome::Updated(f.pack),
                         Ok(f) => SyncOutcome::Added(f.pack),
                         Err(e) => SyncOutcome::Failed(e.to_string()),

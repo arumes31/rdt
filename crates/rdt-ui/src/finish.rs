@@ -78,9 +78,15 @@ fn hash(key: &str) -> String {
         .collect()
 }
 
-/// Constant-time string compare for keys and tokens.
+/// Constant-time string compare for keys and tokens via SHA-256 digests (avoids leaking length).
 pub(crate) fn same(a: &str, b: &str) -> bool {
-    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    let ha = ring::digest::digest(&ring::digest::SHA256, a.as_bytes());
+    let hb = ring::digest::digest(&ring::digest::SHA256, b.as_bytes());
+    ha.as_ref()
+        .iter()
+        .zip(hb.as_ref())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
 }
 
 /// The last `max` bytes of the log, cut at a character boundary.
@@ -165,11 +171,12 @@ pub fn purge(share: &FsPath, now: u64, days: u64) -> usize {
     removed
 }
 
-/// Purge under the write lock; a read-only share keeps what it has.
+/// Purge `Logs\Deployments\` under the finish-store lock (never blocking control-file writes).
 pub(crate) async fn purge_locked(state: &AppState) {
-    let Ok(lock) = state.writable().await else {
+    if state.read_only {
         return;
-    };
+    }
+    let lock = state.finish_lock.clone().lock_owned().await;
     let share = state.share.root().to_path_buf();
     let days = state.finish_days;
     let _ = tokio::task::spawn_blocking(move || {
@@ -191,9 +198,12 @@ pub(crate) fn spawn_retention(state: AppState) {
 }
 
 pub(crate) async fn upload(State(state): State<AppState>, headers: HeaderMap, body: Body) -> Response {
-    // Authorize before reading the body: without the token the route reads and parses nothing.
+    // Authorize and check read-only mode before reading up to 8 MiB.
     if let Err(status) = crate::event_authorized(&state, &headers) {
         return status.into_response();
+    }
+    if let Err(error) = state.check_writable() {
+        return error.into_response();
     }
     let Ok(bytes) = axum::body::to_bytes(body, UPLOAD_LIMIT).await else {
         return ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "upload too large").into_response();
@@ -205,10 +215,7 @@ pub(crate) async fn upload(State(state): State<AppState>, headers: HeaderMap, bo
     if serde_json::to_vec(&upload.summary).map_or(true, |s| s.len() > MAX_SUMMARY) {
         return ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "summary too large").into_response();
     }
-    let lock = match state.writable().await {
-        Ok(lock) => lock,
-        Err(error) => return error.into_response(),
-    };
+    let lock = state.finish_lock.clone().lock_owned().await;
     let share = state.share.root().to_path_buf();
     let days = state.finish_days;
     let stored = tokio::task::spawn_blocking(move || {
@@ -285,6 +292,7 @@ pub(crate) async fn admin_view(State(state): State<AppState>, Path(id): Path<Str
 pub(crate) async fn list(State(state): State<AppState>) -> Json<Vec<Value>> {
     let share = state.share.root().to_path_buf();
     let days = state.finish_days;
+    let cache = state.finish_cache.clone();
     let list = tokio::task::spawn_blocking(move || {
         let time = now();
         let mut newest: Vec<(u64, String)> = folders(&share)
@@ -293,16 +301,28 @@ pub(crate) async fn list(State(state): State<AppState>) -> Json<Vec<Value>> {
             .collect();
         newest.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
         newest.truncate(LIST_MAX);
+        let live: std::collections::HashSet<&str> = newest.iter().map(|(_, id)| id.as_str()).collect();
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|id, _| live.contains(id.as_str()));
         let mut list: Vec<(u64, Value)> = newest
             .into_iter()
-            .filter_map(|(_, id)| {
-                let s = read(&share, &id).filter(|s| !expired(s.received, time, days))?;
-                let field = |name: &str| s.summary.get(name).and_then(Value::as_str).unwrap_or("").to_owned();
-                Some((
-                    s.received,
-                    json!({ "id": id, "received": s.received, "uniqueId": field("UniqueId"),
-                        "computerName": field("ComputerName"), "taskSequence": field("TaskSequence"), "result": field("Result") }),
-                ))
+            .filter_map(|(mtime, id)| {
+                let (received, value) = match guard.get(&id) {
+                    Some((cached_mtime, entry)) if *cached_mtime == mtime => entry.clone()?,
+                    _ => {
+                        let entry = read(&share, &id).map(|s| {
+                            let field = |name: &str| s.summary.get(name).and_then(Value::as_str).unwrap_or("").to_owned();
+                            (
+                                s.received,
+                                json!({ "id": id, "received": s.received, "uniqueId": field("UniqueId"),
+                                    "computerName": field("ComputerName"), "taskSequence": field("TaskSequence"), "result": field("Result") }),
+                            )
+                        });
+                        guard.insert(id, (mtime, entry.clone()));
+                        entry?
+                    }
+                };
+                (!expired(received, time, days)).then_some((received, value))
             })
             .collect();
         list.sort_by_key(|a| std::cmp::Reverse(a.0));
@@ -319,7 +339,6 @@ mod tests {
     use crate::share::Share;
     use axum::body::Body;
     use axum::extract::Request;
-    use http_body_util::BodyExt;
     use tower::ServiceExt;
 
     fn state(dir: &FsPath) -> AppState {
@@ -347,7 +366,8 @@ mod tests {
     }
 
     async fn text(response: Response) -> String {
-        String::from_utf8(response.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap()
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        String::from_utf8(bytes.to_vec()).unwrap()
     }
 
     fn hostile() -> Value {

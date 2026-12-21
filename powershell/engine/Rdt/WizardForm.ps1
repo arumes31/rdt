@@ -60,18 +60,18 @@ function Show-RdtWizardForm {
     $networkOf = { & $netFormat -Status @(& $netRead) }.GetNewClosure()
     $logoPath = Join-Path $PSScriptRoot 'logo.png'
     $logo = if (Test-Path -LiteralPath $logoPath) { [Drawing.Image]::FromFile($logoPath) }
-    $c = { param($hex) [Drawing.ColorTranslator]::FromHtml($hex) }
-    $ink = & $c '#FFFFFF'; $muted = & $c '#9A9CA5'; $accent = & $c '#4CB8FF'; $field = & $c '#303137'; $paper = & $c '#26272C'
+    $ink = Get-RdtUiColor Ink; $muted = Get-RdtUiColor Muted; $accent = Get-RdtUiColor Accent; $field = Get-RdtUiColor Field; $paper = Get-RdtUiColor Paper
+    $warn = Get-RdtUiColor Warn; $danger = Get-RdtUiColor Danger
     $regular = Get-RdtUiFontFamily
     $font = { param($size, $style = 'Regular') [Drawing.Font]::new($(if ($style -eq 'Regular') { $regular } else { 'Segoe UI' }), [float]$size, [Drawing.FontStyle]$style) }.GetNewClosure()
     $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     # Its own title bar replaces the system frame, which WinPE draws in the basic Windows 7 look.
-    $form = [Windows.Forms.Form]@{ Text = 'RDT Setup'; BackColor = & $c '#1C1C20'; ForeColor = $ink; Font = (& $font 10); TopMost = $true; FormBorderStyle = 'None'
+    $form = [Windows.Forms.Form]@{ Text = 'RDT Setup'; BackColor = Get-RdtUiColor Back; ForeColor = $ink; Font = (& $font 10); TopMost = $true; FormBorderStyle = 'None'
         StartPosition = 'CenterScreen'; Size = [Drawing.Size]::new([Math]::Min(1280, $area.Width), [Math]::Min(860, $area.Height)) }
     # WinPE runs at 1024 x 768 or similar: there the wizard takes the whole screen. A window gets a thin frame.
     if ($area.Width -le 1280 -or $area.Height -le 860) { $form.WindowState = 'Maximized' }
     else {
-        $form.Padding = '1,1,1,1'; $frame = & $c '#3D3E45'
+        $form.Padding = '1,1,1,1'; $frame = Get-RdtUiColor Line
         $form.Add_Paint({ param($s, $e) $p = [Drawing.Pen]::new($frame); try { $e.Graphics.DrawRectangle($p, 0, 0, $s.Width - 1, $s.Height - 1) } finally { $p.Dispose() } }.GetNewClosure())
     }
     # The progress screen is TopMost too; the wizard must still come out above it.
@@ -173,7 +173,7 @@ function Show-RdtWizardForm {
                 continue
             }
             $flow.Controls.Add((& $caption $f.Prompt))
-            if ($f.Notice) { $flow.Controls.Add([Windows.Forms.Label]@{ Text = $f.Notice -join "`r`n"; AutoSize = $true; ForeColor = & $c '#FFB454' }) }
+            if ($f.Notice) { $flow.Controls.Add([Windows.Forms.Label]@{ Text = $f.Notice -join "`r`n"; AutoSize = $true; ForeColor = $warn }) }
             switch ($f.Kind) {
                 'ChoiceList' {
                     $before = $flow.Controls.Count
@@ -197,7 +197,10 @@ function Show-RdtWizardForm {
                         $touched = @{ On = $false }
                         $box.Add_SelectionChangeCommitted({ $touched.On = $true }.GetNewClosure())
                         $shown[[array]::IndexOf($pages, $page)] = { if (-not $touched.On -and $read['TaskSequenceID']) {
-                                $box.SelectedIndex = [Math]::Max(0, [array]::IndexOf($values, (& $languageOf -TaskSequences $tsChoices -Id (& $read['TaskSequenceID'])))) } }.GetNewClosure()
+                                $want = & $languageOf -TaskSequences $tsChoices -Id (& $read['TaskSequenceID'])
+                                $hit = -1
+                                for ($li = 0; $li -lt $values.Count; $li++) { if ([string]$values[$li] -ieq [string]$want) { $hit = $li; break } }
+                                $box.SelectedIndex = [Math]::Max(0, $hit) } }.GetNewClosure()
                     }
                 }
                 default {
@@ -208,7 +211,7 @@ function Show-RdtWizardForm {
                         $hint = [Windows.Forms.Label]@{ AutoSize = $true; ForeColor = $muted }
                         $check = { $problem = & $validate 'OSDComputerName' $box.Text
                             $hint.Text = if ($problem) { $problem } elseif ($box.Text) { "$($box.Text.Length) of 15 characters" } else { 'Letters, digits and hyphens, 15 at most' }
-                            $hint.ForeColor = if ($problem) { & $c '#FF6B6B' } else { $muted } }.GetNewClosure()
+                            $hint.ForeColor = if ($problem) { $danger } else { $muted } }.GetNewClosure()
                         $box.Add_TextChanged($check); & $check
                         $flow.Controls.Add($hint)
                     }

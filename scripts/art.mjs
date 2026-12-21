@@ -3,6 +3,7 @@ import { optimize } from 'svgo';
 import { chromium } from 'playwright';
 
 const browser = await chromium.launch();
+try {
 const page = await browser.newPage({ viewport: { width: 1280, height: 640 }, reducedMotion: 'reduce' });
 const motion = `
 @keyframes drift{50%{transform:translate(76px,-16px)}}
@@ -91,4 +92,6 @@ for (const theme of ['light','dark']) {
   save('features',286,cards.map(([title,desc,d],i)=>`<g transform="translate(${(i%3)*430+2} ${Math.floor(i/3)*148+2})"><rect width="415" height="132" rx="18" fill="${panel}" stroke="${line}"/><g transform="translate(29 44)"><path style="animation:pulse 6s ${-i}s infinite" d="${d}" stroke="${accent}" fill="none" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></g>${text(94,59,25,title)}${text(94,91,20,desc,sub,450)}</g>`).join(''));
   save('how-it-works',126,['Prepare share','Build sequence','Simulate','Deploy'].map((t,i)=>`<g transform="translate(${i*334+2} 8)">${i<3?`<path d="M274 55h60" class="route" stroke="${accent}" stroke-width="3"/>`:''}<rect width="274" height="108" rx="18" fill="${panel}" stroke="${line}"/>${text(23,39,19,'0'+(i+1),accent)}${text(23,79,27,t)}</g>`).join(''));
 }
-await browser.close();
+} finally {
+  await browser.close();
+}

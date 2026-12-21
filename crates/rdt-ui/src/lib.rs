@@ -4,6 +4,7 @@
 //! files in place, so imported shares, the Workbench and the PS7 engine all
 //! keep working. Run it with `rdt serve <share>`.
 
+mod api;
 mod finish;
 mod finish_page;
 pub mod inf;
@@ -29,16 +30,13 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, put};
 use axum::Json;
 
+pub use api::SettingsDoc;
 pub use axum::Router;
-use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::model::{
-    ApplicationDto, ApplicationInput, Counts, DriverDto, DriverInput, MachineDto, OperatingSystemDto,
-    OperatingSystemInput, PackageDto, PackageInput, StateDto, TaskSequenceDetail, TaskSequenceDto, TaskSequenceRequest,
-    TaskSequenceXmlInput,
-};
-use crate::share::{SettingFile, Share};
+use crate::api::*;
+use crate::model::{Counts, StateDto};
+use crate::share::Share;
 
 const INDEX_HTML: &str = include_str!("../assets/index.html");
 /// The UI scripts, in the order index.html loads them.
@@ -58,6 +56,8 @@ const APP_CSS: &str = include_str!("../assets/app.css");
 const LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
 const FAVICON_ICO: &[u8] = include_bytes!("../assets/favicon.ico");
 
+type FinishCache = std::collections::HashMap<String, (u64, Option<(u64, serde_json::Value)>)>;
+
 #[derive(Clone)]
 pub struct AppState {
     pub share: Arc<Share>,
@@ -70,6 +70,9 @@ pub struct AppState {
     read_only: bool,
     /// Serializes every load-edit-save of the share's control files.
     write_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes `Logs\Deployments\` uploads and hourly purge independently of control writes.
+    finish_lock: Arc<tokio::sync::Mutex<()>>,
+    finish_cache: Arc<std::sync::Mutex<FinishCache>>,
     // At most one large MSIX download per share, independent of control file edits.
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
 }
@@ -87,6 +90,8 @@ impl AppState {
             imports: osimport::Imports::default(),
             read_only,
             write_lock: Arc::default(),
+            finish_lock: Arc::default(),
+            finish_cache: Arc::default(),
             refresh_lock: Arc::default(),
         }
     }
@@ -100,7 +105,9 @@ impl AppState {
             .ok()
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
-        state.legacy_events = std::env::var("RDT_LEGACY_EVENTS").map_or(true, |v| v.trim() != "0");
+        state.legacy_events = std::env::var("RDT_LEGACY_EVENTS").map_or(true, |v| {
+            !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no")
+        });
         state.finish_days = finish::retention_days(std::env::var("RDT_FINISH_RETENTION_DAYS").ok().as_deref());
         state
     }
@@ -270,14 +277,26 @@ fn event_authorized(state: &AppState, headers: &axum::http::HeaderMap) -> Result
     Ok(())
 }
 
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, ApiError> + Send + 'static) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+}
+
 async fn verified_monitor_event(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
-    Json(event): Json<monitor::PostEvent>,
+    body: axum::body::Body,
 ) -> StatusCode {
     if let Err(status) = event_authorized(&state, &headers) {
         return status;
     }
+    let Ok(bytes) = axum::body::to_bytes(body, 16 * 1024).await else {
+        return StatusCode::PAYLOAD_TOO_LARGE;
+    };
+    let Ok(event) = serde_json::from_slice::<monitor::PostEvent>(&bytes) else {
+        return StatusCode::BAD_REQUEST;
+    };
     if state.monitor.record(&event, true) {
         StatusCode::NO_CONTENT
     } else {
@@ -311,6 +330,15 @@ async fn delete_monitoring(State(state): State<AppState>, Path(id): Path<String>
     }
 }
 
+fn is_loopback_host(host: &str) -> bool {
+    let name = if let Some(rest) = host.strip_prefix('[') {
+        rest.split_once(']').map(|(ip, _)| ip).unwrap_or("")
+    } else {
+        host.rsplit_once(':').map_or(host, |(h, _)| h)
+    };
+    name.eq_ignore_ascii_case("localhost") || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
+}
+
 async fn require_token(State(state): State<AppState>, request: Request, next: Next) -> Response {
     if let Some(expected) = &state.token {
         let provided = request
@@ -321,6 +349,32 @@ async fn require_token(State(state): State<AppState>, request: Request, next: Ne
             .map(str::trim);
         if !provided.is_some_and(|p| finish::same(p, expected)) {
             return ApiError::new(StatusCode::UNAUTHORIZED, "authentication required").into_response();
+        }
+    } else {
+        // Loopback mode has no bearer token: defend against DNS rebinding and cross-site requests.
+        if let Some(host) = request.headers().get(header::HOST).and_then(|v| v.to_str().ok()) {
+            if !is_loopback_host(host) {
+                return ApiError::new(StatusCode::FORBIDDEN, "forbidden host").into_response();
+            }
+        }
+        if request
+            .headers()
+            .get("sec-fetch-site")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|s| s.eq_ignore_ascii_case("cross-site"))
+        {
+            return ApiError::new(StatusCode::FORBIDDEN, "cross-site request blocked").into_response();
+        }
+        if !matches!(*request.method(), axum::http::Method::GET | axum::http::Method::HEAD) {
+            if let Some(origin) = request.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+                let origin_host = origin
+                    .strip_prefix("http://")
+                    .or_else(|| origin.strip_prefix("https://"))
+                    .map(|rest| rest.split('/').next().unwrap_or(""));
+                if !origin_host.is_some_and(is_loopback_host) {
+                    return ApiError::new(StatusCode::FORBIDDEN, "cross-origin request blocked").into_response();
+                }
+            }
         }
     }
     next.run(request).await
@@ -334,7 +388,7 @@ async fn security_headers(request: Request, next: Next) -> Response {
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(
-            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'",
+            "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
         ),
     );
     response
@@ -349,8 +403,8 @@ async fn get_state(State(state): State<AppState>) -> Result<Json<StateDto>, ApiE
         let counts = Counts {
             task_sequences: sequences.len(),
             applications: apps.len(),
-            drivers: share.drivers()?.len(),
-            packages: share.packages()?.len(),
+            drivers: share.count_catalog("Drivers.xml", "drivers", "driver")?,
+            packages: share.count_catalog("Packages.xml", "packages", "package")?,
             operating_systems: systems.len(),
         };
         let checks = share.checks(&systems, &sequences);
@@ -371,389 +425,6 @@ async fn get_state(State(state): State<AppState>) -> Result<Json<StateDto>, ApiE
     })
     .await
     .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-}
-
-// ----- task sequences ---------------------------------------------------
-
-async fn list_task_sequences(State(state): State<AppState>) -> Result<Json<Vec<TaskSequenceDto>>, ApiError> {
-    Ok(Json(state.share.task_sequences()?))
-}
-
-async fn get_task_sequence(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-) -> Result<Json<TaskSequenceDetail>, ApiError> {
-    Ok(Json(state.share.task_sequence(&id)?))
-}
-
-async fn create_task_sequence(
-    State(state): State<AppState>,
-    Json(request): Json<TaskSequenceRequest>,
-) -> Result<Json<TaskSequenceDetail>, ApiError> {
-    let _write = state.writable().await?;
-    Ok(Json(state.share.create_task_sequence(&request)?))
-}
-
-async fn update_task_sequence(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(request): Json<TaskSequenceRequest>,
-) -> Result<Json<TaskSequenceDetail>, ApiError> {
-    let _write = state.writable().await?;
-    Ok(Json(state.share.update_task_sequence(&id, &request)?))
-}
-
-async fn save_task_sequence_xml(
-    State(state): State<AppState>,
-    Path(id): Path<String>,
-    Json(input): Json<TaskSequenceXmlInput>,
-) -> Result<Json<TaskSequenceDetail>, ApiError> {
-    let _write = state.writable().await?;
-    Ok(Json(state.share.save_task_sequence_xml(&id, &input.xml)?))
-}
-
-async fn delete_task_sequence(State(state): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
-    let _write = state.writable().await?;
-    state.share.delete_task_sequence(&id)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-// ----- applications -----------------------------------------------------
-
-async fn list_applications(State(state): State<AppState>) -> Result<Json<Vec<ApplicationDto>>, ApiError> {
-    Ok(Json(state.share.applications()?))
-}
-
-async fn create_application(
-    State(state): State<AppState>,
-    Json(input): Json<ApplicationInput>,
-) -> Result<Json<ApplicationDto>, ApiError> {
-    let _write = state.writable().await?;
-    Ok(Json(state.share.add_application(&input)?))
-}
-
-async fn update_application(
-    State(state): State<AppState>,
-    Path(guid): Path<String>,
-    Json(input): Json<ApplicationInput>,
-) -> Result<Json<ApplicationDto>, ApiError> {
-    let _write = state.writable().await?;
-    Ok(Json(state.share.update_application(&guid, &input)?))
-}
-
-async fn delete_application(State(state): State<AppState>, Path(guid): Path<String>) -> Result<StatusCode, ApiError> {
-    let _write = state.writable().await?;
-    state.share.delete_application(&guid)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-// ----- machine records --------------------------------------------------
-
-async fn list_machines(State(state): State<AppState>) -> Result<Json<Vec<MachineDto>>, ApiError> {
-    Ok(Json(state.share.machines()?))
-}
-
-async fn get_machine(State(state): State<AppState>, Path(guid): Path<String>) -> Result<Json<MachineDto>, ApiError> {
-    Ok(Json(state.share.machine(&guid)?))
-}
-
-async fn create_machine(
-    State(state): State<AppState>,
-    Json(input): Json<MachineDto>,
-) -> Result<Json<MachineDto>, ApiError> {
-    let _write = state.writable().await?;
-    Ok(Json(state.share.add_machine(&input)?))
-}
-
-async fn update_machine(
-    State(state): State<AppState>,
-    Path(guid): Path<String>,
-    Json(input): Json<MachineDto>,
-) -> Result<Json<MachineDto>, ApiError> {
-    let _write = state.writable().await?;
-    Ok(Json(state.share.update_machine(&guid, &input)?))
-}
-
-async fn delete_machine(State(state): State<AppState>, Path(guid): Path<String>) -> Result<StatusCode, ApiError> {
-    let _write = state.writable().await?;
-    state.share.delete_machine(&guid)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-// ----- winget catalog ---------------------------------------------------
-
-/// Comments marker of applications added from the winget catalog.
-const WINGET_MARKER: &str = "winget:";
-
-fn winget_error(message: String) -> ApiError {
-    ApiError::new(StatusCode::BAD_GATEWAY, message)
-}
-
-async fn winget_info(State(state): State<AppState>) -> Json<Option<winget::CatalogInfo>> {
-    Json(winget::info(state.share.root()))
-}
-
-async fn winget_refresh(State(state): State<AppState>) -> Result<Json<winget::CatalogInfo>, ApiError> {
-    state.check_writable()?;
-    let refresh = state
-        .refresh_lock
-        .clone()
-        .try_lock_owned()
-        .map_err(|_| ApiError::new(StatusCode::CONFLICT, "winget refresh already running"))?;
-    let (refresh, bytes) = tokio::task::spawn_blocking(move || winget::download().map(|bytes| (refresh, bytes)))
-        .await
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .map_err(winget_error)?;
-    let write = state.writable().await?;
-    let root = state.share.root().to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        // A disconnected client must not release the locks while the worker is writing.
-        let _guards = (refresh, write);
-        winget::install(&root, &bytes, winget::SOURCE_URL)
-    })
-    .await
-    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    .map(Json)
-    .map_err(winget_error)
-}
-
-#[derive(Deserialize)]
-struct WingetQuery {
-    #[serde(default)]
-    q: String,
-}
-
-async fn winget_search(
-    State(state): State<AppState>,
-    Query(query): Query<WingetQuery>,
-) -> Result<Json<Vec<winget::Package>>, ApiError> {
-    let root = state.share.root().to_path_buf();
-    tokio::task::spawn_blocking(move || winget::search(&root, &query.q, winget::MAX_RESULTS))
-        .await
-        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .map(Json)
-        .map_err(|e| ApiError::new(StatusCode::CONFLICT, e))
-}
-
-#[derive(Deserialize)]
-struct WingetAdd {
-    ids: Vec<String>,
-}
-
-#[derive(Serialize)]
-struct WingetAddResult {
-    added: Vec<ApplicationDto>,
-    skipped: Vec<String>,
-}
-
-async fn winget_add(
-    State(state): State<AppState>,
-    Json(input): Json<WingetAdd>,
-) -> Result<Json<WingetAddResult>, ApiError> {
-    let _write = state.writable().await?;
-    if let Some(bad) = input.ids.iter().find(|id| !winget::valid_id(id)) {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            format!("invalid winget id '{bad}'"),
-        ));
-    }
-    let root = state.share.root().to_path_buf();
-    // Resolve every id before writing so an unknown id adds nothing.
-    let mut packages = Vec::new();
-    for id in &input.ids {
-        packages.push(
-            winget::find(&root, id)
-                .map_err(|e| ApiError::new(StatusCode::CONFLICT, e))?
-                .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("'{id}' is not in the winget catalog")))?,
-        );
-    }
-    let inputs: Vec<_> = packages
-        .into_iter()
-        .map(|package| ApplicationInput {
-            command_line: winget::command_line(&package.id),
-            comments: format!("{WINGET_MARKER}{}", package.id),
-            name: package.name,
-            short_name: String::new(),
-            version: String::new(),
-            publisher: package.publisher,
-            language: String::new(),
-            working_directory: String::new(),
-            uninstall_key: String::new(),
-            reboot: false,
-            platforms: model::default_platforms(),
-            dependencies: None,
-        })
-        .collect();
-    let (added, skipped) = state.share.import_applications(&inputs)?;
-    Ok(Json(WingetAddResult { added, skipped }))
-}
-
-// ----- operating systems, drivers, packages -----------------------------
-
-async fn list_operating_systems(State(state): State<AppState>) -> Result<Json<Vec<OperatingSystemDto>>, ApiError> {
-    Ok(Json(state.share.operating_systems()?))
-}
-
-async fn create_operating_system(
-    State(state): State<AppState>,
-    Json(input): Json<OperatingSystemInput>,
-) -> Result<Json<OperatingSystemDto>, ApiError> {
-    let _write = state.writable().await?;
-    Ok(Json(state.share.add_operating_system(&input)?))
-}
-
-#[derive(Deserialize)]
-struct OsImportInput {
-    #[serde(default)]
-    reuse: bool,
-    #[serde(default)]
-    iso: String,
-    folder: String,
-    #[serde(default, rename = "jobId")]
-    job_id: Option<String>,
-}
-
-async fn cancel_import(State(state): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
-    state.check_writable()?;
-    let id = uuid::Uuid::parse_str(&id).map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid import ID"))?;
-    if state.imports.cancel(id) {
-        Ok(StatusCode::NO_CONTENT)
-    } else {
-        Err(ApiError::new(StatusCode::NOT_FOUND, "Import is no longer active"))
-    }
-}
-
-async fn os_import_sources(State(state): State<AppState>) -> Json<serde_json::Value> {
-    let dir = osimport::iso_dir(state.share.root());
-    Json(json!({ "dir": dir.display().to_string(), "isos": osimport::list_isos(&dir) }))
-}
-
-/// Copies the image out of an ISO and lists its editions; the caller then registers the ones it wants.
-async fn os_import(
-    State(state): State<AppState>,
-    Json(input): Json<OsImportInput>,
-) -> Result<Json<serde_json::Value>, ApiError> {
-    // No control file changes here, and the copy takes minutes: the write lock stays free.
-    state.check_writable()?;
-    let dir = osimport::iso_dir(state.share.root());
-    // Only a file the listing shows: no path from the request reaches the file system.
-    let iso_path = if input.reuse {
-        if !input.iso.is_empty() {
-            return Err(ApiError::new(
-                StatusCode::BAD_REQUEST,
-                "choose either an ISO or reuse, not both",
-            ));
-        }
-        None
-    } else {
-        let iso = osimport::list_isos(&dir)
-            .into_iter()
-            .find(|i| i.name == input.iso)
-            .ok_or_else(|| {
-                ApiError::new(
-                    StatusCode::NOT_FOUND,
-                    format!("no ISO '{}' in {}", input.iso, dir.display()),
-                )
-            })?;
-        Some(dir.join(iso.name))
-    };
-    let folder = share::validate_component(&input.folder)?;
-    let dest = state.share.root().join(osimport::OS_FOLDER).join(&folder);
-    let id = input
-        .job_id
-        .as_deref()
-        .map(uuid::Uuid::parse_str)
-        .transpose()
-        .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "invalid import ID"))?
-        .unwrap_or_else(uuid::Uuid::new_v4);
-    let job = state
-        .imports
-        .start(id)
-        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Import ID already used"))?;
-    let (file, images) = tokio::task::spawn_blocking(move || match iso_path {
-        Some(iso) => job.extract(&iso, &dest),
-        None => job.reopen(&dest),
-    })
-    .await
-    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-    .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
-    let name = file.file_name().unwrap_or_default().to_string_lossy();
-    Ok(Json(json!({
-        "imageFile": format!("{}\\{folder}\\{name}", osimport::OS_FOLDER),
-        "images": images,
-    })))
-}
-
-async fn delete_operating_system(
-    State(state): State<AppState>,
-    Path(guid): Path<String>,
-) -> Result<StatusCode, ApiError> {
-    let _write = state.writable().await?;
-    state.share.delete_operating_system(&guid)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn list_drivers(State(state): State<AppState>) -> Result<Json<Vec<DriverDto>>, ApiError> {
-    Ok(Json(state.share.drivers()?))
-}
-
-async fn create_driver(
-    State(state): State<AppState>,
-    Json(input): Json<DriverInput>,
-) -> Result<Json<DriverDto>, ApiError> {
-    let _write = state.writable().await?;
-    Ok(Json(state.share.add_driver(&input)?))
-}
-
-async fn delete_driver(State(state): State<AppState>, Path(guid): Path<String>) -> Result<StatusCode, ApiError> {
-    let _write = state.writable().await?;
-    state.share.delete_driver(&guid)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn list_packages(State(state): State<AppState>) -> Result<Json<Vec<PackageDto>>, ApiError> {
-    Ok(Json(state.share.packages()?))
-}
-
-async fn create_package(
-    State(state): State<AppState>,
-    Json(input): Json<PackageInput>,
-) -> Result<Json<PackageDto>, ApiError> {
-    let _write = state.writable().await?;
-    Ok(Json(state.share.add_package(&input)?))
-}
-
-async fn delete_package(State(state): State<AppState>, Path(guid): Path<String>) -> Result<StatusCode, ApiError> {
-    let _write = state.writable().await?;
-    state.share.delete_package(&guid)?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-// ----- settings ---------------------------------------------------------
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct SettingsDoc {
-    pub content: String,
-}
-
-async fn get_settings(State(state): State<AppState>, Path(file): Path<String>) -> Result<Json<SettingsDoc>, ApiError> {
-    let file =
-        SettingFile::parse(&file).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "unknown settings file"))?;
-    Ok(Json(SettingsDoc {
-        content: state.share.settings(file)?,
-    }))
-}
-
-async fn put_settings(
-    State(state): State<AppState>,
-    Path(file): Path<String>,
-    Json(doc): Json<SettingsDoc>,
-) -> Result<StatusCode, ApiError> {
-    let _write = state.writable().await?;
-    let file =
-        SettingFile::parse(&file).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "unknown settings file"))?;
-    state.share.save_settings(file, &doc.content)?;
-    Ok(StatusCode::NO_CONTENT)
 }
 
 // ----- static assets ----------------------------------------------------
@@ -930,5 +601,33 @@ mod tests {
         .await
         .expect("the local wait counts against the budget");
         assert!(matches!(queued, Err(error) if error.status == StatusCode::SERVICE_UNAVAILABLE));
+    }
+
+    #[tokio::test]
+    async fn loopback_mode_rejects_foreign_host_origin_and_cross_site_requests() {
+        use axum::body::Body;
+        use tower::ServiceExt;
+        let dir = tempfile::tempdir().unwrap();
+        let app = router(AppState::new(Share::new(dir.path()).unwrap(), None, false));
+        let rebind = Request::get("/api/state")
+            .header(header::HOST, "evil.example:8080")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            app.clone().oneshot(rebind).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        let csrf = Request::post("/api/winget/refresh")
+            .header(header::HOST, "127.0.0.1:8080")
+            .header(header::ORIGIN, "https://evil.example")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(app.clone().oneshot(csrf).await.unwrap().status(), StatusCode::FORBIDDEN);
+        let fetch_site = Request::get("/api/state")
+            .header(header::HOST, "127.0.0.1:8080")
+            .header("sec-fetch-site", "cross-site")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(app.oneshot(fetch_site).await.unwrap().status(), StatusCode::FORBIDDEN);
     }
 }

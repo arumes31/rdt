@@ -5,10 +5,6 @@ use super::*;
 pub(super) fn drivers_sync(share: &str, os: &str, release: &str, work: Option<&str>) -> ExitCode {
     use rdt_share::drivers::SyncOutcome;
     let share = Path::new(share);
-    let _write = match write_lock(share) {
-        Ok(write) => write,
-        Err(status) => return status,
-    };
     let scratch_dir = match scratch_dir(work) {
         Ok(d) => d,
         Err(code) => return code,
@@ -64,10 +60,6 @@ pub(super) fn drivers_fetch(
         return ExitCode::FAILURE;
     }
     let share = Path::new(share);
-    let _write = match write_lock(share) {
-        Ok(write) => write,
-        Err(status) => return status,
-    };
     let scratch_dir = match scratch_dir(work) {
         Ok(d) => d,
         Err(code) => return code,
@@ -84,7 +76,6 @@ pub(super) fn drivers_fetch(
         &ProcessRunner,
     ) {
         Ok(f) => {
-            progress::checkpoint(&f.dest);
             println!(
                 "driver pack added: {} {} {} ({}) -> {}",
                 f.pack.model,

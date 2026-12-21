@@ -83,28 +83,23 @@ impl Share {
     }
 
     fn app_names(&self) -> HashMap<String, String> {
-        self.applications()
+        self.load_doc("Applications.xml", "applications")
+            .map(|doc| {
+                doc.children_named("application")
+                    .map(|a| (guid_key(a.attr("guid").unwrap_or_default()), a.child_text("Name")))
+                    .collect()
+            })
             .unwrap_or_default()
-            .into_iter()
-            .map(|a| (guid_key(&a.guid), a.name))
-            .collect()
     }
 
     fn os_names(&self) -> HashMap<String, String> {
-        self.operating_systems()
+        self.load_doc("OperatingSystems.xml", "operatingSystems")
+            .map(|doc| {
+                doc.children_named("os")
+                    .map(|o| (guid_key(o.attr("guid").unwrap_or_default()), o.child_text("Name")))
+                    .collect()
+            })
             .unwrap_or_default()
-            .into_iter()
-            .map(|o| (guid_key(&o.guid), o.name))
-            .collect()
-    }
-
-    fn ts_summary(
-        &self,
-        entry: &Element,
-        apps: &HashMap<String, String>,
-        os: &HashMap<String, String>,
-    ) -> TaskSequenceDto {
-        self.ts_read(entry, apps, os).0
     }
 
     /// The summary of a task sequence with its TS.xml text and, when the
@@ -184,7 +179,7 @@ impl Share {
         let os = self.os_names();
         Ok(doc
             .children_named("ts")
-            .map(|entry| self.ts_summary(entry, &apps, &os))
+            .map(|entry| self.ts_read(entry, &apps, &os).0)
             .collect())
     }
 
@@ -291,12 +286,16 @@ impl Share {
         let mut changes = vec![(body.as_path(), Some(xml.as_bytes()))];
         let fresh;
         if guid_key(&existing.summary.os_guid) != guid_key(&normalized.os_guid) {
-            let systems = self.operating_systems()?;
+            let systems = self.load_doc("OperatingSystems.xml", "operatingSystems")?;
             let platform = |id: &str| {
-                systems
-                    .iter()
-                    .find(|o| guid_key(&o.guid) == guid_key(id))
-                    .map(|o| o.platform.to_ascii_lowercase())
+                systems.children_named("os").find_map(|o| {
+                    (guid_key(o.attr("guid").unwrap_or_default()) == guid_key(id)).then(|| {
+                        match o.child_text("Platform").trim().to_ascii_lowercase().as_str() {
+                            "" | "x64" | "amd64" => "x64".to_string(),
+                            other => other.to_string(),
+                        }
+                    })
+                })
             };
             if platform(&existing.summary.os_guid) != platform(&normalized.os_guid) {
                 let old = self.answer_template(&existing.summary.os_guid)?;
@@ -316,18 +315,20 @@ impl Share {
         if xml.len() > 2 * 1024 * 1024 {
             return Err(Error::Invalid("task sequence XML is too large".into()));
         }
+        crate::xml::reject_control_chars(xml).map_err(Error::Invalid)?;
+        let xml = normalize_xml_decl(xml);
         let mut doc = self.load_doc(TS_INDEX, "taskSequences")?;
         let entry =
             Self::find_ts_mut(&mut doc, id).ok_or_else(|| Error::NotFound(format!("task sequence {id} not found")))?;
         let canonical = entry.child_text("ID");
-        let parsed = crate::xml::parse(xml).map_err(|e| Error::Invalid(format!("XML: {e}")))?;
+        let parsed = crate::xml::parse(&xml).map_err(|e| Error::Invalid(format!("XML: {e}")))?;
         if parsed.name != "sequence" {
             return Err(Error::Invalid(
                 "task sequence XML must have a <sequence> root element".into(),
             ));
         }
         // The list and the guided builder read TS.xml with this parser: refuse what it cannot read.
-        rdt_core::ts::parse(xml).map_err(|e| Error::Invalid(format!("task sequence XML: {e}")))?;
+        rdt_core::ts::parse(&xml).map_err(|e| Error::Invalid(format!("task sequence XML: {e}")))?;
 
         if let Some(name) = parsed.attr("name").filter(|v| !v.trim().is_empty()) {
             entry.set_child_text("Name", name.trim());
@@ -347,14 +348,10 @@ impl Share {
             .ok_or_else(|| Error::NotFound(format!("task sequence {id} not found")))?;
 
         let body = self.ts_body_path(&canonical)?;
-        let before = doc.children.len();
         doc.children.retain(|node| {
             !matches!(node, Node::Element(e)
                 if e.name == "ts" && e.child_text("ID").eq_ignore_ascii_case(&canonical))
         });
-        if doc.children.len() == before {
-            return Err(Error::NotFound(format!("task sequence {canonical} not found")));
-        }
         self.write_control(&[
             (&body, None),
             (&body.with_file_name("Unattend.xml"), None),
@@ -373,23 +370,29 @@ impl Share {
         }
         let name = require_text(&request.name, "task sequence name")?;
         let os_guid = require_text(&request.os_guid, "operating system")?;
-        let systems = self.operating_systems()?;
-        let os = systems
-            .iter()
-            .find(|o| guid_key(&o.guid) == guid_key(&os_guid))
+        let systems = self.load_doc("OperatingSystems.xml", "operatingSystems")?;
+        let os_canon = systems
+            .children_named("os")
+            .find_map(|o| {
+                let g = o.attr("guid").unwrap_or_default();
+                (guid_key(g) == guid_key(&os_guid)).then(|| g.to_string())
+            })
             .ok_or_else(|| Error::Invalid(format!("operating system {os_guid} is not registered")))?;
-        let applications = self.applications()?;
+        let applications = self.load_doc("Applications.xml", "applications")?;
         let mut apps = Vec::new();
         for guid in &request.applications {
             let app = applications
-                .iter()
-                .find(|a| guid_key(&a.guid) == guid_key(guid))
+                .children_named("application")
+                .find_map(|a| {
+                    let g = a.attr("guid").unwrap_or_default();
+                    (guid_key(g) == guid_key(guid)).then(|| (a.child_text("Name"), g.to_string()))
+                })
                 .ok_or_else(|| Error::Invalid(format!("application {guid} is not registered")))?;
             if apps
                 .iter()
                 .all(|(_, existing): &(String, String)| guid_key(existing) != guid_key(guid))
             {
-                apps.push((app.name.clone(), app.guid.clone()));
+                apps.push(app);
             }
         }
         let profile = match request
@@ -412,7 +415,7 @@ impl Share {
 
         let mut normalized = request.clone();
         normalized.name = name;
-        normalized.os_guid = os.guid.clone();
+        normalized.os_guid = os_canon;
         normalized.description = normalized.description.trim().to_string();
         normalized.driver_profile = profile;
         Ok((normalized, apps))
@@ -442,6 +445,9 @@ impl Share {
         if base.len() > 40 {
             base.truncate(40);
             base = base.trim_end_matches('-').to_string();
+        }
+        if validate_component(&base).is_err() {
+            base = "TASK-SEQUENCE".to_string();
         }
         let mut candidate = base.clone();
         let mut suffix = 2;

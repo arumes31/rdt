@@ -15,10 +15,11 @@ for (const d of ['Control','Scripts','Images','Applications/Editor','Application
 }
 writeFileSync(join(root,'Images/studio.wim'),'');
 writeFileSync(join(root,'Control/CustomSettings.ini'),'[Settings]\nPriority=Default\n[Default]\nOSInstall=YES\n');
-const server = spawn(resolve('target/debug/rdt'+(process.platform==='win32'?'.exe':'')),['serve',root,'--bind','127.0.0.1:0'],
-  {env:{...process.env,RDT_TOKEN:'',RDT_READ_ONLY:'0'},stdio:['ignore','pipe','inherit']});
-const browser = await chromium.launch();
+let server, browser;
 try {
+  server = spawn(resolve('target/debug/rdt'+(process.platform==='win32'?'.exe':'')),['serve',root,'--bind','127.0.0.1:0'],
+    {env:{...process.env,RDT_TOKEN:'',RDT_READ_ONLY:'0'},stdio:['ignore','pipe','inherit']});
+  browser = await chromium.launch();
   let output='';
   for await (const chunk of server.stdout) {
     output += chunk;
@@ -104,7 +105,7 @@ try {
     if(statSync(file).size>=1000000||meta.pages<5) throw Error('Unexpected animation size or length');
   }
 } finally {
-  await browser.close();
-  if(server.exitCode===null){server.kill();await once(server,'exit');}
-  rmSync(tmp,{recursive:true,force:true});
+  await browser?.close();
+  if (server?.pid && server.exitCode === null) { server.kill(); await once(server, 'exit'); }
+  rmSync(tmp, { recursive: true, force: true });
 }

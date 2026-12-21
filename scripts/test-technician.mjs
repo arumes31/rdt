@@ -68,7 +68,7 @@ try {
   const errors = [];
   page.on('pageerror', e => errors.push(e.message));
   page.setDefaultTimeout(7500);
-  await page.addInitScript(key => localStorage.setItem('rdt-token', key), token);
+  await page.addInitScript(key => sessionStorage.setItem('rdt-token', key), token);
   await page.goto(url + '/#/task-sequences/new');
   assert.equal(await page.inputValue('#ts-id'), 'new');
   await page.fill('#ts-description', 'Only this changes');
@@ -126,6 +126,13 @@ try {
   await page.getByText('Legacy · unverified').waitFor();
   assert.equal(await page.evaluate(() => deploymentStatus({status:'Running',lastSeen:1}, 800)[0]), 'Contact overdue');
   assert.equal(await page.evaluate(() => stepDuration(3700)), '01:01:40');
+  // Malformed URL hash must not throw URIError.
+  await page.goto(url + '/#/task-sequences/%E0%A4%A');
+  await page.getByText('Task sequence', { exact: false }).first().waitFor();
+  // Lock button clears token and prompts for authentication.
+  await page.click('#token-lock');
+  await page.locator('#token-form').waitFor();
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('rdt-token')), null);
   assert.deepEqual(errors, []);
   console.log('Selection order, delete guards, modal focus, TPM, nested conditions, monitoring and authentication passed.');
 } finally {

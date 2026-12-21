@@ -101,7 +101,7 @@ function Get-RdtApplyImagePlan {
     if (-not $isUefi) {
         [void]$commands.Add([pscustomobject]@{
             Program     = 'bootsect.exe'
-            Arguments   = @('/nt60', $drive)
+            Arguments   = @('/nt60', $(if ($system) { $system } else { $drive }))
             Description = 'update BIOS boot sector'
         })
     }
@@ -258,7 +258,8 @@ function Get-RdtBootPEPlan {
         # UEFI boot drives have no bootmgr; takeown would exit 1 there.
         [bool]$BootmgrExists = $false,
         # A UEFI full OS has no \boot on its system drive (the ESP has no letter).
-        [bool]$BootDirExists = $true
+        [bool]$BootDirExists = $true,
+        [bool]$SourceBootmgrExists = $true
     )
 
     $arch = Get-RdtVariable $Variables 'ImageProcessor' (Get-RdtVariable $Variables 'Architecture' 'X64')
@@ -270,11 +271,13 @@ function Get-RdtBootPEPlan {
 
     if (-not $BcdOnly) {
         $wim = Join-Path $deployRoot "Boot\LiteTouchPE_$arch.wim"
-        if ($BootmgrExists) {
-            $commands.Add((New-RdtCommand 'takeown.exe' @('/F', "$bd\bootmgr") 'take ownership of bootmgr'))
-            $commands.Add((New-RdtCommand 'cmd.exe' @('/c', 'attrib', "$bd\bootmgr", '-H', '-S', '-R') 'clear bootmgr attributes'))
+        if ($SourceBootmgrExists) {
+            if ($BootmgrExists) {
+                $commands.Add((New-RdtCommand 'takeown.exe' @('/F', "$bd\bootmgr") 'take ownership of bootmgr'))
+                $commands.Add((New-RdtCommand 'cmd.exe' @('/c', 'attrib', "$bd\bootmgr", '-H', '-S', '-R') 'clear bootmgr attributes'))
+            }
+            $commands.Add((New-RdtCommand 'cmd.exe' @('/c', 'copy', '/y', "$bootSrc\bootmgr", "$bd\") 'copy bootmgr'))
         }
-        $commands.Add((New-RdtCommand 'cmd.exe' @('/c', 'copy', '/y', "$bootSrc\bootmgr", "$bd\") 'copy bootmgr'))
         $commands.Add((New-RdtCommand 'cmd.exe' @('/c', 'if not exist', "$bd\sources", 'mkdir', "$bd\sources") 'create sources'))
         # shortcut: no wdsmcast multicast copy, plain file copy only; add when multicast lands.
         $commands.Add((New-RdtCommand 'cmd.exe' @('/c', 'copy', '/y', $wim, "$bd\sources\boot.wim") 'copy boot.wim'))
@@ -283,8 +286,8 @@ function Get-RdtBootPEPlan {
                 $commands.Add((New-RdtCommand 'robocopy.exe' @('/mir', '/ndl', '/njs', '/njh', "$bootSrc\$d", "$bd\$d", '/xf', 'BCD*') "mirror $d"))
             }
             $commands.Add((New-RdtCommand 'robocopy.exe' @('/e', '/ndl', '/njs', '/njh', "$bd\efi\boot", "$bd\efi\Microsoft\boot", '/xf', 'BCD*') 'copy efi\boot'))
-            $efi = if ($arch -ieq 'X64') { 'bootx64.efi' } else { 'bootia32.efi' }
-            $commands.Add((New-RdtCommand 'cmd.exe' @('/c', 'move', '/y', "$bd\EFI\Microsoft\Boot\$efi", "$bd\EFI\Microsoft\Boot\BootMgFW.efi") 'rename boot manager'))
+            $efi = switch ($arch.ToUpperInvariant()) { 'ARM64' { 'bootaa64.efi' } 'X64' { 'bootx64.efi' } default { 'bootia32.efi' } }
+            $commands.Add((New-RdtCommand 'cmd.exe' @('/c', 'copy', '/y', "$bd\efi\boot\$efi", "$bd\EFI\Microsoft\Boot\BootMgFW.efi") 'copy boot manager'))
         } else {
             foreach ($d in 'boot', 'boot\fonts') {
                 # /xc /xn /xo: copy only files not already on the target.
@@ -303,7 +306,7 @@ function Get-RdtBootPEPlan {
         if (-not $BootDirExists) {
             $commands.Add((New-RdtCommand 'cmd.exe' @('/c', 'if not exist', "$bd\boot", 'mkdir', "$bd\boot") 'create boot folder for the BCD backup'))
         }
-        $commands.Add((New-RdtCommand 'bcdedit.exe' @('/export', "$bd\boot\bcd.save") 'back up BCD'))
+        $commands.Add((& $bcd @('/export', "$bd\boot\bcd.save") 'back up BCD'))
         # A previous attempt may have left the entry; delete it without failing the step.
         $commands.Add((New-RdtCommand 'cmd.exe' (@('/c', 'bcdedit') + $store + @('/delete', $g, '/cleanup', '>nul', '2>&1', '&', 'exit', '/b', '0')) 'remove stale WinPE entry'))
         $commands.Add((& $bcd @('/create', $g, '/d', 'Microsoft Deployment WinPE', '/application', 'OSLOADER') 'create WinPE entry'))
@@ -354,6 +357,7 @@ function Invoke-RdtBootPE {
         $peStore = Join-Path $bootDrive 'efi\microsoft\boot\bcd'
         if ((Get-RdtVariable $vars 'OSVersion') -eq 'WinPE' -and (Get-RdtVariable $vars 'IsUEFI') -ieq 'TRUE') {
             if (-not (Test-Path -LiteralPath $peStore)) {
+                New-Item -ItemType Directory -Path (Split-Path -Parent $peStore) -Force | Out-Null
                 Copy-Item -LiteralPath (Join-Path $deployRoot "Boot\$arch\EFI\Microsoft\Boot\BCD") -Destination $peStore -Force
             }
             $storeArgs = @('/store', $peStore)
@@ -363,7 +367,8 @@ function Invoke-RdtBootPE {
     }
     $plan = Get-RdtBootPEPlan -Variables $vars -BootDrive $bootDrive -Stage:$Stage -BcdOnly:$BcdOnly -HasRamdiskOptions $hasRamdisk `
         -BootmgrExists $(if ($Context.Simulate) { $false } else { Test-Path -LiteralPath (Join-Path $bootDrive 'bootmgr') }) `
-        -BootDirExists $(if ($Context.Simulate) { $true } else { Test-Path -LiteralPath (Join-Path $bootDrive 'boot') })
+        -BootDirExists $(if ($Context.Simulate) { $true } else { Test-Path -LiteralPath (Join-Path $bootDrive 'boot') }) `
+        -SourceBootmgrExists $(if ($Context.Simulate) { $true } else { Test-Path -LiteralPath (Join-Path $deployRoot "Boot\$arch\bootmgr") })
     $vars['BootDrive'] = $plan.BootDrive
     foreach ($command in $plan.Commands) {
         # robocopy exit codes below 8 mean success.
@@ -466,7 +471,7 @@ function Invoke-RdtSysprep {
     if ($plan.AnswerFile -notmatch '\.xml$' -or -not (Test-Path -LiteralPath $plan.AnswerFile -PathType Leaf)) {
         throw "Sysprep answer file is missing: $($plan.AnswerFile)"
     }
-    Copy-Item -LiteralPath $plan.AnswerFile -Destination $plan.Unattend -Force -ErrorAction Stop
+    Copy-RdtPrivateAnswerFile $plan.AnswerFile $plan.Unattend
     $winlogon = 'HKLM:\Software\Microsoft\Windows NT\CurrentVersion\Winlogon'
     Set-ItemProperty $winlogon -Name AutoAdminLogon -Value '0' -ErrorAction SilentlyContinue
     Set-ItemProperty $winlogon -Name DefaultUserName -Value '' -ErrorAction SilentlyContinue
@@ -516,10 +521,8 @@ function Invoke-RdtCopyScripts {
     New-Item -ItemType Directory -Path $dest -Force | Out-Null
     foreach ($file in Get-ChildItem -LiteralPath $engine -Recurse -File) {
         $target = Join-Path $dest $file.FullName.Substring($engine.TrimEnd('\', '/').Length + 1)
-        if (-not (Test-Path -LiteralPath $target)) {
-            New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
-            Copy-Item -LiteralPath $file.FullName -Destination $target
-        }
+        New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+        Copy-Item -LiteralPath $file.FullName -Destination $target -Force
     }
     # Always succeeds, like LTICopyScripts.wsf.
     return 0
@@ -539,24 +542,29 @@ function Invoke-RdtOemCopy {
         Write-RdtLog -Message 'OEM copy: TSGUID is not set' -Level ERROR -Path $Context.LogPath
         return 6010
     }
+    if (-not $deployDrive) {
+        if (-not $Context.Simulate) { return 6002 }
+        Write-RdtLog -Message 'OEM copy: DeployDrive is not set' -Level ERROR -Path $Context.LogPath
+        return 6002
+    }
     $copy = New-RdtCommand 'robocopy.exe' @('/E', '/A-:R', '/NP', "$($deployDrive.Substring(0, 2))\Deploy", "$target\Deploy") 'copy media'
     if ($Context.Simulate) { return Invoke-RdtCommandPlan -Commands @($copy) -Context $Context -StepName 'OEM copy' }
     if (-not (Test-Path -LiteralPath "$target\")) { return 6001 }
-    if (-not $deployDrive -or -not (Test-Path -LiteralPath "$deployDrive\")) { return 6002 }
+    if (-not (Test-Path -LiteralPath "$deployDrive\")) { return 6002 }
     $exit = Invoke-RdtCommandPlan -Commands @($copy) -Context $Context -StepName 'OEM copy'
     if ($exit -band 16) { return 6021 }
     if ($exit -band 8) { return 6020 }
 
     $tsXml = Join-Path $deployRoot 'Control\TaskSequences.xml'
     [xml]$doc = Get-Content -LiteralPath $tsXml -Raw
-    $node = $doc.SelectSingleNode("//ts[@guid='$tsGuid']")
+    $node = $doc.SelectSingleNode("//ts[@guid=$(ConvertTo-RdtXPathLiteral $tsGuid)]")
     if (-not $node) {
         Write-RdtLog -Message "OEM copy: task sequence $tsGuid not in $tsXml" -Level ERROR -Path $Context.LogPath
         return 6010
     }
     $node.SetAttribute('enable', 'False')
-    # legacy assumes DeployRoot looks like D:\Deploy and keeps its path on the target drive.
-    $control = Join-Path $target "$($deployRoot.Substring(3))\Control"
+    $relDeploy = if ($deployRoot -match '^[A-Za-z]:\\(.*)$') { $Matches[1] } else { 'Deploy' }
+    $control = Join-Path $target "$relDeploy\Control"
     New-Item -ItemType Directory -Path $control -Force | Out-Null
     $doc.Save((Join-Path $control 'TaskSequences.xml'))
     $vars['_DoNotCleanLiteTouch'] = 'TRUE'

@@ -27,7 +27,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends dnsmasq ipxe bu
  && echo '5f067ccdc4d084d5bf77b6c853bd0f8402dfc2b4cd1b103d358993ae97fae8e3  /usr/lib/ipxe/wimboot' | sha256sum -c - \
  && apt-get purge -y curl && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*
 # iPXE binaries and wimboot come from the image, the rest from the staged root.
-CMD ["/bin/sh", "-c", "cp /usr/lib/ipxe/snponly.efi /usr/lib/ipxe/ipxe.efi /usr/lib/ipxe/wimboot /srv/pxe/ && busybox httpd -p 80 -h /srv/pxe && exec dnsmasq --keep-in-foreground --log-facility=- --conf-file=/srv/pxe/dnsmasq.conf"]
+CMD ["/bin/sh", "-c", "cp /usr/lib/ipxe/snponly.efi /usr/lib/ipxe/ipxe.efi /usr/lib/ipxe/wimboot /srv/pxe/ && { [ ! -f /srv/pxe/boot.ipxe ] || busybox httpd -p 80 -h /srv/pxe; } && exec dnsmasq --keep-in-foreground --log-facility=- --conf-file=/srv/pxe/dnsmasq.conf"]
 "#;
 
 /// Copy the boot files of a media `Content` tree (after `rdt boot stage`) and
@@ -42,7 +42,20 @@ pub fn stage_root(content: &Path, boot_wim: &Path, root: &Path) -> io::Result<u6
     ];
     let mut count = 0;
     for (src, rel) in files {
-        if !src.is_file() {
+        let meta = fs::symlink_metadata(src).map_err(|e| {
+            if e.kind() == io::ErrorKind::NotFound {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("{} missing (run `rdt boot stage` first)", src.display()),
+                )
+            } else {
+                e
+            }
+        })?;
+        if crate::mutation::is_link(&meta) {
+            return Err(io::Error::other(format!("linked boot file {}", src.display())));
+        }
+        if !meta.is_file() {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
                 format!("{} missing (run `rdt boot stage` first)", src.display()),
@@ -56,14 +69,28 @@ pub fn stage_root(content: &Path, boot_wim: &Path, root: &Path) -> io::Result<u6
     // Optional, but a network-booted bootmgr asks for its fonts, resources
     // (bootres.dll) and messages under \EFI\Microsoft\Boot and \<lang>\.
     count += copy_lowercase(&content.join("EFI/Microsoft/Boot"), &root.join("efi/microsoft/boot"))?;
-    if let Ok(langs) = fs::read_dir(content.join("EFI/Boot")) {
-        for lang in langs.flatten() {
-            let mui = lang.path().join("bootx64.efi.mui");
-            if mui.is_file() {
-                let dir = root.join(lang.file_name().to_string_lossy().to_lowercase());
-                fs::create_dir_all(&dir)?;
-                crate::share::copy_file(&mui, dir.join("bootmgfw.efi.mui"))?;
-                count += 1;
+    let efi_boot = content.join("EFI/Boot");
+    if let Ok(langs) = fs::read_dir(&efi_boot) {
+        for lang in langs {
+            let lang = lang?;
+            let lang_path = lang.path();
+            if crate::mutation::is_link(&fs::symlink_metadata(&lang_path)?) {
+                return Err(io::Error::other(format!(
+                    "linked boot directory {}",
+                    lang_path.display()
+                )));
+            }
+            let mui = lang_path.join("bootx64.efi.mui");
+            if let Ok(meta) = fs::symlink_metadata(&mui) {
+                if crate::mutation::is_link(&meta) {
+                    return Err(io::Error::other(format!("linked boot file {}", mui.display())));
+                }
+                if meta.is_file() {
+                    let dir = root.join(lang.file_name().to_string_lossy().to_lowercase());
+                    fs::create_dir_all(&dir)?;
+                    crate::share::copy_file(&mui, dir.join("bootmgfw.efi.mui"))?;
+                    count += 1;
+                }
             }
         }
     }
@@ -72,20 +99,57 @@ pub fn stage_root(content: &Path, boot_wim: &Path, root: &Path) -> io::Result<u6
 
 /// Copy a tree with lower-cased names; a missing source copies nothing.
 fn copy_lowercase(src: &Path, dest: &Path) -> io::Result<u64> {
-    let Ok(entries) = fs::read_dir(src) else { return Ok(0) };
+    match fs::symlink_metadata(src) {
+        Ok(meta) if crate::mutation::is_link(&meta) => {
+            return Err(io::Error::other(format!("linked boot directory {}", src.display())));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    }
+    let entries = fs::read_dir(src)?;
     fs::create_dir_all(dest)?;
     let mut count = 0;
     for entry in entries {
         let entry = entry?;
+        let path = entry.path();
+        let meta = fs::symlink_metadata(&path)?;
+        if crate::mutation::is_link(&meta) {
+            return Err(io::Error::other(format!("linked boot entry {}", path.display())));
+        }
         let target = dest.join(entry.file_name().to_string_lossy().to_lowercase());
-        if entry.path().is_dir() {
-            count += copy_lowercase(&entry.path(), &target)?;
-        } else {
-            crate::share::copy_file(entry.path(), target)?;
+        if meta.is_dir() {
+            count += copy_lowercase(&path, &target)?;
+        } else if meta.is_file() {
+            crate::share::copy_file(&path, target)?;
             count += 1;
         }
     }
     Ok(count)
+}
+
+/// Reject values that could inject dnsmasq directives or malformed URLs into PXE config.
+pub fn validate_target(server: &str, interface: Option<&str>) -> io::Result<()> {
+    if server.parse::<std::net::Ipv4Addr>().is_err() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("invalid PXE server IPv4 address '{server}'"),
+        ));
+    }
+    if let Some(iface) = interface {
+        if iface.is_empty()
+            || iface.len() > 15
+            || !iface
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("invalid PXE interface name '{iface}'"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// dnsmasq configuration: proxyDHCP for `server`'s subnet, TFTP, and the
@@ -123,11 +187,20 @@ pub fn ipxe_script(server: &str) -> String {
     )
 }
 
-/// Write `dnsmasq.conf` (and `boot.ipxe`) into a staged root.
+/// Write `dnsmasq.conf` (and `boot.ipxe`, or remove a stale one) into a staged root.
 pub fn write_config(root: &Path, server: &str, interface: Option<&str>, ipxe: bool) -> io::Result<()> {
-    fs::write(root.join("dnsmasq.conf"), dnsmasq_conf(server, interface, ipxe))?;
+    validate_target(server, interface)?;
+    crate::mutation::write_atomic(
+        &root.join("dnsmasq.conf"),
+        dnsmasq_conf(server, interface, ipxe).as_bytes(),
+    )?;
+    let boot_ipxe = root.join("boot.ipxe");
     if ipxe {
-        fs::write(root.join("boot.ipxe"), ipxe_script(server))?;
+        crate::mutation::write_atomic(&boot_ipxe, ipxe_script(server).as_bytes())?;
+    } else if let Err(error) = fs::remove_file(boot_ipxe) {
+        if error.kind() != io::ErrorKind::NotFound {
+            return Err(error);
+        }
     }
     Ok(())
 }
@@ -182,10 +255,10 @@ mod tests {
 
     #[test]
     fn stage_root_lowercases_and_requires_boot_files() {
-        let tmp = std::env::temp_dir().join(format!("rdt-pxe-{}", std::process::id()));
-        let content = tmp.join("Content");
-        let root = tmp.join("root");
-        let wim = tmp.join("LiteTouchPE_x64.wim");
+        let tmp = tempfile::tempdir().unwrap();
+        let content = tmp.path().join("Content");
+        let root = tmp.path().join("root");
+        let wim = tmp.path().join("LiteTouchPE_x64.wim");
         assert!(stage_root(&content, &wim, &root).is_err());
         for f in [
             "EFI/Boot/bootx64.efi",
@@ -206,6 +279,16 @@ mod tests {
         assert!(root.join("en-us/bootmgfw.efi.mui").is_file());
         assert_eq!(fs::read_to_string(root.join("sources/boot.wim")).unwrap(), "wim");
         assert!(docker_run_args("/srv/x").contains(&"/srv/x:/srv/pxe".to_string()));
-        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn write_config_validates_inputs_and_clears_stale_ipxe() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(write_config(tmp.path(), "10.0.0.5\nscript", None, false).is_err());
+        assert!(write_config(tmp.path(), "10.0.0.5", Some("eth0\nfoo"), false).is_err());
+        write_config(tmp.path(), "10.0.0.5", Some("eth0"), true).unwrap();
+        assert!(tmp.path().join("boot.ipxe").is_file());
+        write_config(tmp.path(), "10.0.0.5", Some("eth0"), false).unwrap();
+        assert!(!tmp.path().join("boot.ipxe").exists());
     }
 }

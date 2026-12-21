@@ -104,10 +104,11 @@ impl Share {
         self.ensure_unreferenced(guid, false)?;
         let mut doc = self.load_doc("OperatingSystems.xml", "operatingSystems")?;
         let before = doc.children.len();
+        let key = guid_key(guid);
         doc.children.retain(|node| {
             !matches!(node, Node::Element(e)
                 if e.name == "os"
-                    && e.attr("guid").unwrap_or_default().eq_ignore_ascii_case(guid))
+                    && guid_key(e.attr("guid").unwrap_or_default()) == key)
         });
         if doc.children.len() == before {
             return Err(Error::NotFound(format!("operating system {guid} not found")));
@@ -130,6 +131,11 @@ impl Share {
         }
     }
 
+    pub(crate) fn count_catalog(&self, file: &str, root: &str, child: &str) -> Result<usize> {
+        let doc = self.load_doc(file, root)?;
+        Ok(doc.children_named(child).count())
+    }
+
     pub fn drivers(&self) -> Result<Vec<DriverDto>> {
         let doc = self.load_doc("Drivers.xml", "drivers")?;
         Ok(doc
@@ -139,6 +145,18 @@ impl Share {
     }
 
     pub fn add_driver(&self, input: &DriverInput) -> Result<DriverDto> {
+        let folder = require_text(&input.folder, "driver folder")?;
+        let path = self.resolve(&folder)?;
+        if !path.is_dir() {
+            return Err(Error::Invalid(format!(
+                "driver folder '{folder}' does not exist in the share"
+            )));
+        }
+        let ids = crate::inf::folder_hardware_ids(&path);
+        self.add_driver_with_ids(input, &ids)
+    }
+
+    pub fn add_driver_with_ids(&self, input: &DriverInput, hardware_ids: &[String]) -> Result<DriverDto> {
         let name = require_text(&input.name, "driver name")?;
         let folder = require_text(&input.folder, "driver folder")?;
         let path = self.resolve(&folder)?;
@@ -164,9 +182,9 @@ impl Share {
         push_child(&mut element, "Class", "");
         push_child(&mut element, "Hash", "");
         push_child(&mut element, "WHQLSigned", "");
-        // By default, list the INF hardware IDs so DriverInjectionMode=Auto can match devices.
-        for id in crate::inf::folder_hardware_ids(&path) {
-            push_child(&mut element, "PNPID", &id);
+        // List the INF hardware IDs so DriverInjectionMode=Auto can match devices.
+        for id in hardware_ids {
+            push_child(&mut element, "PNPID", id);
         }
 
         let dto = self.driver_dto(&element);
@@ -178,10 +196,11 @@ impl Share {
     pub fn delete_driver(&self, guid: &str) -> Result<()> {
         let mut doc = self.load_doc("Drivers.xml", "drivers")?;
         let before = doc.children.len();
+        let key = guid_key(guid);
         doc.children.retain(|node| {
             !matches!(node, Node::Element(e)
                 if e.name == "driver"
-                    && e.attr("guid").unwrap_or_default().eq_ignore_ascii_case(guid))
+                    && guid_key(e.attr("guid").unwrap_or_default()) == key)
         });
         if doc.children.len() == before {
             return Err(Error::NotFound(format!("driver {guid} not found")));
@@ -252,10 +271,11 @@ impl Share {
     pub fn delete_package(&self, guid: &str) -> Result<()> {
         let mut doc = self.load_doc("Packages.xml", "packages")?;
         let before = doc.children.len();
+        let key = guid_key(guid);
         doc.children.retain(|node| {
             !matches!(node, Node::Element(e)
                 if e.name == "package"
-                    && e.attr("guid").unwrap_or_default().eq_ignore_ascii_case(guid))
+                    && guid_key(e.attr("guid").unwrap_or_default()) == key)
         });
         if doc.children.len() == before {
             return Err(Error::NotFound(format!("package {guid} not found")));

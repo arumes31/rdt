@@ -118,7 +118,7 @@ function machineForm(machine) {
         <div id="m-vars">${extra.map((v) => machineVarRow(v.name, v.value)).join('')}</div>
         <button class="btn btn-sm" type="button" data-action="machine-var-add">Add variable</button>
       </fieldset>
-      <div class="modal-foot" style="padding-left:0;padding-right:0;background:none;border:0">
+      <div class="modal-foot plain">
         ${isNew ? '' : '<button class="btn btn-danger" type="button" data-action="machine-delete" data-guid="' + escapeHtml(value.guid) + '">Delete</button>'}
         <button class="btn" type="button" data-action="close-modal">Cancel</button>
         <button class="btn btn-primary" type="submit">${isNew ? 'Create' : 'Save'}</button>
@@ -154,16 +154,18 @@ function machineForm(machine) {
       variables,
       applications: $$('input[name="applications"]:checked', form).map((input) => input.value),
     };
-    try {
-      if (!payload.serialNumber && !payload.uuid && !payload.macAddresses.length) return toast('Provide a serial number, UUID or MAC address.', 'error');
-      if (payload.macAddresses.some(mac => /^(0{12}|f{12})$/i.test(mac.replace(/[.:-]/g, '')))) return toast('Provide a usable MAC address.', 'error');
-      if (isNew) await api('/api/machines', { method: 'POST', body: payload });
-      else await api(`/api/machines/${enc(value.guid)}`, { method: 'PUT', body: payload });
-      toast('Machine saved');
-      closeModal();
-      render();
-    } catch (error) {
-      toast(error.message, 'error');
-    }
+    if (!payload.serialNumber && !payload.uuid && !payload.macAddresses.length) return toast('Provide a serial number, UUID or MAC address.', 'error');
+    if (payload.macAddresses.some(mac => /^(0{12}|f{12})$/i.test(mac.replace(/[.:-]/g, '')))) return toast('Provide a usable MAC address.', 'error');
+    await withBusy(form.querySelector('button[type="submit"]'), async () => {
+      try {
+        if (isNew) await api('/api/machines', { method: 'POST', body: payload });
+        else await api(`/api/machines/${enc(value.guid)}`, { method: 'PUT', body: payload });
+        toast('Machine saved');
+        closeModal();
+        render();
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
   });
 }

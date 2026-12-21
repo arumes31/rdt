@@ -3,5 +3,5 @@
 pub mod model;
 pub mod xml;
 
-pub use model::{TaskSequence, Variable};
+pub use model::TaskSequence;
 pub use xml::{parse, write, TsError};

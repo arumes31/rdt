@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rdt_core::profile::Profile;
-use rdt_share::{boot, content, media, share};
+use rdt_share::{boot, media, share};
 
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
@@ -83,30 +83,6 @@ fn sample_share() -> TempDir {
     share.write("Boot/LiteTouchPE_x64.wim", b"wim");
     share.write("Boot/LiteTouchPE_x64.iso", b"iso");
     share
-}
-
-#[test]
-fn replicate_honours_profile_and_keeps_reincluded_descendant() {
-    let share = sample_share();
-    let dest = TempDir::new("content");
-    let stats = content::replicate(share.path(), dest.path(), &media_profile()).unwrap();
-
-    assert_eq!(stats.files, 4);
-    assert!(dest.exists("Applications/Studio/App/setup.exe"));
-    assert!(!dest.exists("Applications/Studio/Audio/ledger.exe"));
-    assert!(dest.exists("Applications/Studio/Audio/Mix/pay.exe"));
-    assert!(dest.exists("Applications/Other/readme.txt"));
-    assert!(dest.exists("Operating Systems/x86/os.wim"));
-    assert!(!dest.exists("Operating Systems/amd64/os.wim"));
-    assert!(!dest.exists("Packages/pkg.cab"));
-    assert!(!dest.exists("Task Sequences/TS/ts.xml"));
-}
-
-#[test]
-fn replicate_refuses_destination_inside_share() {
-    let share = sample_share();
-    let err = content::replicate(share.path(), &share.path().join("Media"), &media_profile()).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
 }
 
 #[test]

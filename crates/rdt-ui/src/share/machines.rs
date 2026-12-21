@@ -52,14 +52,15 @@ impl Share {
     /// Validate `input` and insert it (guid `None`) or replace the record `guid`.
     fn save_machine(&self, guid: Option<&str>, input: &MachineDto) -> Result<MachineDto> {
         let mut record = normalize_machine(input)?;
-        let apps = self.applications()?;
+        let apps = self.load_doc("Applications.xml", "applications")?;
         for app in &mut record.applications {
             *app = apps
-                .iter()
-                .find(|a| guid_key(&a.guid) == guid_key(app))
-                .ok_or_else(|| Error::Invalid(format!("application {app} does not exist")))?
-                .guid
-                .clone();
+                .children_named("application")
+                .find_map(|a| {
+                    let g = a.attr("guid").unwrap_or_default();
+                    (guid_key(g) == guid_key(app)).then(|| g.to_string())
+                })
+                .ok_or_else(|| Error::Invalid(format!("application {app} does not exist")))?;
         }
         let mut doc = self.load_doc(MACHINES, "machines")?;
         let key = guid.map(guid_key);
@@ -206,9 +207,13 @@ fn shared_identifier(a: &MachineDto, b: &MachineDto) -> Option<String> {
     if same(&a.asset_tag, &b.asset_tag) {
         return Some(format!("asset tag {}", a.asset_tag));
     }
+    let mac_key = |m: &str| normalize_mac(m).ok().unwrap_or_else(|| m.trim().to_ascii_uppercase());
     a.mac_addresses
         .iter()
-        .find(|mac| b.mac_addresses.iter().any(|other| same(mac, other)))
+        .find(|mac| {
+            let key = mac_key(mac);
+            b.mac_addresses.iter().any(|other| mac_key(other) == key)
+        })
         .map(|mac| format!("MAC address {mac}"))
 }
 

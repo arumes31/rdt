@@ -60,6 +60,12 @@ pub struct ShareUpdate {
 /// Create the content/control layout and refresh Scripts/Tools from a legacy
 /// `Templates` directory.
 pub fn update_share(share: &Path, templates: &Path) -> io::Result<ShareUpdate> {
+    for dir in CONTENT_DIRS
+        .into_iter()
+        .chain(["Boot", "Control", "Scripts", "Tools", "Templates"])
+    {
+        crate::mutation::ensure_plain(share, Path::new(dir))?;
+    }
     for dir in CONTENT_DIRS {
         fs::create_dir_all(share.join(dir))?;
     }
@@ -81,6 +87,7 @@ pub fn update_share(share: &Path, templates: &Path) -> io::Result<ShareUpdate> {
 
     let mut seeds = Vec::new();
     for name in CONTROL_TEMPLATES {
+        crate::mutation::ensure_plain(share, &Path::new("Control").join(name))?;
         let dest = share.join("Control").join(name);
         let src = templates.join(name);
         if !dest.exists() && src.exists() {
@@ -104,6 +111,7 @@ pub fn update_share(share: &Path, templates: &Path) -> io::Result<ShareUpdate> {
     for name in UNATTEND_TEMPLATES {
         let src = templates.join(name);
         if src.exists() {
+            crate::mutation::ensure_plain(share, &Path::new("Templates").join(name))?;
             let dest = share.join("Templates").join(name);
             copy_file(&src, &dest)?;
             crate::progress::checkpoint(&dest);
@@ -116,8 +124,32 @@ pub fn update_share(share: &Path, templates: &Path) -> io::Result<ShareUpdate> {
 
 /// Install the PowerShell 7 target engine at `<share>\Engine`.
 pub fn install_engine(share: &Path, engine: &Path) -> io::Result<CopyStats> {
+    crate::mutation::ensure_plain(share, Path::new("Engine"))?;
     let dest = share.join("Engine");
     let stats = engine_copy(engine, &dest, true)?;
+    let src_rdt = engine.join("Rdt");
+    let dest_rdt = dest.join("Rdt");
+    if src_rdt.is_dir() && dest_rdt.is_dir() {
+        crate::mutation::ensure_plain(share, &Path::new("Engine").join("Rdt"))?;
+        let valid: std::collections::HashSet<String> = fs::read_dir(&src_rdt)?
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .filter_map(|e| e.file_name().to_str().map(|n| n.to_ascii_lowercase()))
+            .collect();
+        for entry in fs::read_dir(&dest_rdt)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let path = entry.path();
+            if fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && !crate::mutation::is_link(&m))
+                && name.to_str().is_some_and(|n| {
+                    n.to_ascii_lowercase().ends_with(".ps1") && !valid.contains(&n.to_ascii_lowercase())
+                })
+            {
+                make_writable(&path)?;
+                fs::remove_file(&path)?;
+            }
+        }
+    }
     crate::progress::checkpoint(&dest);
     Ok(stats)
 }
@@ -136,39 +168,8 @@ fn engine_copy(src: &Path, dest: &Path, checkpoint: bool) -> io::Result<CopyStat
         ));
     }
     let mut stats = CopyStats::default();
-    copy_engine_into(src, dest, true, checkpoint, &mut stats)?;
+    copy_into_tree(src, dest, true, checkpoint, &mut stats)?;
     Ok(stats)
-}
-
-fn copy_engine_into(
-    src: &Path,
-    dest: &Path,
-    top_level: bool,
-    checkpoint: bool,
-    stats: &mut CopyStats,
-) -> io::Result<()> {
-    fs::create_dir_all(dest)?;
-    stats.dirs += 1;
-    for entry in fs::read_dir(src)? {
-        let entry = entry?;
-        let file_type = entry.file_type()?;
-        let name = entry.file_name();
-        if top_level && file_type.is_dir() && name == "tests" {
-            continue;
-        }
-        let to = dest.join(&name);
-        if file_type.is_dir() {
-            copy_engine_into(&entry.path(), &to, false, checkpoint, stats)?;
-        } else if file_type.is_file() {
-            stats.bytes += entry.metadata()?.len();
-            stats.files += 1;
-            copy_file(entry.path(), &to)?;
-            if checkpoint {
-                crate::progress::checkpoint(&to);
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Copy a file through a temporary replacement on the same volume.
@@ -185,8 +186,12 @@ pub fn copy_file(src: impl AsRef<Path>, dest: impl AsRef<Path>) -> io::Result<u6
     Ok(bytes)
 }
 
-pub(crate) fn make_writable(dest: &Path) -> io::Result<()> {
-    if let Ok(meta) = fs::metadata(dest) {
+pub fn make_writable(dest: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    if let Ok(meta) = fs::symlink_metadata(dest) {
+        if crate::mutation::is_link(&meta) {
+            return Err(io::Error::other(format!("linked destination {}", dest.display())));
+        }
         let mut perms = meta.permissions();
         if perms.readonly() {
             #[allow(clippy::permissions_set_readonly_false)]
@@ -194,6 +199,10 @@ pub(crate) fn make_writable(dest: &Path) -> io::Result<()> {
             fs::set_permissions(dest, perms)?;
         }
     }
+    // On Unix, replacing or deleting a file depends on directory permissions,
+    // and set_readonly(false) would set 0o222 (world-writable).
+    #[cfg(not(windows))]
+    let _ = dest;
     Ok(())
 }
 
@@ -231,33 +240,47 @@ pub(crate) fn copy_into(src: &Path, out: &mut fs::File, reserved: Option<u64>) -
     }
     #[cfg(unix)]
     out.set_permissions(before.permissions())?;
+    let _ = out.set_modified(after.modified()?);
     out.sync_all()?;
     Ok(bytes)
 }
 
 pub fn copy_tree(src: &Path, dest: &Path) -> io::Result<CopyStats> {
     let mut stats = CopyStats::default();
-    copy_tree_into(src, dest, false, &mut stats)?;
+    copy_into_tree(src, dest, false, false, &mut stats)?;
     Ok(stats)
 }
 
 /// Copy into a published share, recording each replaced file as a checkpoint.
 fn publish_tree(src: &Path, dest: &Path) -> io::Result<CopyStats> {
     let mut stats = CopyStats::default();
-    copy_tree_into(src, dest, true, &mut stats)?;
+    copy_into_tree(src, dest, false, true, &mut stats)?;
     Ok(stats)
 }
 
-fn copy_tree_into(src: &Path, dest: &Path, checkpoint: bool, stats: &mut CopyStats) -> io::Result<()> {
+fn copy_into_tree(
+    src: &Path,
+    dest: &Path,
+    skip_tests: bool,
+    checkpoint: bool,
+    stats: &mut CopyStats,
+) -> io::Result<()> {
     fs::create_dir_all(dest)?;
     stats.dirs += 1;
     for entry in fs::read_dir(src)? {
         let entry = entry?;
         let file_type = entry.file_type()?;
-        let to = dest.join(entry.file_name());
+        let name = entry.file_name();
+        if skip_tests && file_type.is_dir() && name == "tests" {
+            continue;
+        }
+        let to = dest.join(name);
         if file_type.is_dir() {
-            copy_tree_into(&entry.path(), &to, checkpoint, stats)?;
+            copy_into_tree(&entry.path(), &to, false, checkpoint, stats)?;
         } else if file_type.is_file() {
+            if checkpoint && fs::symlink_metadata(&to).is_ok_and(|m| crate::mutation::is_link(&m)) {
+                return Err(io::Error::other(format!("linked destination {}", to.display())));
+            }
             stats.bytes += entry.metadata()?.len();
             stats.files += 1;
             copy_file(entry.path(), &to)?;

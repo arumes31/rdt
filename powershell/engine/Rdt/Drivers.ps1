@@ -219,13 +219,21 @@ function Invoke-RdtVendorUpdate {
     }
     Write-RdtLog -Message "vendor update: $exe $($plan.Arguments -join ' ')" -Path $Context.LogPath
     try {
-        $output = & $exe @($plan.Arguments) 2>&1
-        $code = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
+        $psi = [System.Diagnostics.ProcessStartInfo]::new($exe)
+        foreach ($arg in @($plan.Arguments)) { $psi.ArgumentList.Add([string]$arg) }
+        $psi.UseShellExecute = $false
+        $psi.RedirectStandardOutput = $true
+        $psi.RedirectStandardError = $true
+        $procRes = Invoke-RdtInstallerProcess -StartInfo $psi -TimeoutSeconds 3600 -LogPath $Context.LogPath
+        if ($procRes.TimedOut) {
+            Write-RdtLog -Message "vendor update: $($plan.Tool) timed out after 60 min" -Level $level -Path $Context.LogPath
+            return $failCode
+        }
+        $code = if ($null -ne $procRes.ExitCode) { [int]$procRes.ExitCode } else { 0 }
     } catch {
         Write-RdtLog -Message "vendor update: cannot run $exe`: $($_.Exception.Message)" -Level $level -Path $Context.LogPath
         return $failCode
     }
-    foreach ($line in @($output)) { if ("$line".Trim()) { Write-RdtLog -Message "[vendor update] $line" -Path $Context.LogPath } }
     if ($plan.Make -eq 'Lenovo') {
         # shortcut: tvsu.exe hands the work to Tvsukernel.exe and may return first; unverified on hardware.
         Get-Process -Name 'Tvsukernel' -ErrorAction SilentlyContinue | Wait-Process -Timeout 7200 -ErrorAction SilentlyContinue
@@ -284,7 +292,7 @@ function Get-RdtDriverPlan {
             }
             $selected = @($selected | Where-Object { $keep.Contains($_.GetAttribute('guid')) })
         }
-        $arch = [string](Get-RdtVariable $Variables 'Architecture')
+        $arch = ConvertTo-RdtArchitecture (Get-RdtVariable $Variables 'ImageProcessor' (Get-RdtVariable $Variables 'Architecture'))
         $all = (Get-RdtVariable $Variables 'DriverInjectionMode') -eq 'ALL'
         $pnp = $null
         foreach ($driver in $selected) {
@@ -294,9 +302,10 @@ function Get-RdtDriverPlan {
             $full = Join-Path $root $source
             if (-not (Test-Path -LiteralPath $full) -or $sources.Contains($full)) { continue }
             $name = [string]$driver.SelectSingleNode('Name')?.InnerText
-            $platforms = @($driver.SelectNodes('Platform') | ForEach-Object { $_.InnerText })
+            $rawPlatforms = @($driver.SelectNodes('Platform') | ForEach-Object { $_.InnerText })
+            $platforms = @($rawPlatforms | ForEach-Object { ConvertTo-RdtArchitecture $_ } | Where-Object { $_ })
             # shortcut: legacy skips drivers without <Platform>; RDT imports none, so only a listed mismatch skips.
-            if ($arch -and $platforms -and $platforms -notcontains $arch) { $notes.Add("skipped $name ($($platforms -join ',') != $arch)"); continue }
+            if ($arch -and $platforms -and $platforms -notcontains $arch) { $notes.Add("skipped $name ($($rawPlatforms -join ',') != $arch)"); continue }
             if (-not $all) {
                 if ($null -eq $pnp) {
                     $pnp = [System.Collections.Generic.HashSet[string]]::new([string[]]@(if ($PSBoundParameters.ContainsKey('HardwareIds')) { $HardwareIds } else { Get-RdtHardwareIds }), [StringComparer]::OrdinalIgnoreCase)
@@ -351,11 +360,29 @@ function Invoke-RdtInjectDrivers {
         $list = Join-Path (Get-RdtVariable $Context.Variables 'DEPLOYROOT') 'DriverPacks\Models.txt'
         $line = "$($plan.Pack.Make) $($plan.Pack.Key)"
         try {
-            $known = if (Test-Path -LiteralPath $list) { @(Get-Content -LiteralPath $list) } else { @() }
-            if ($known -notcontains $line) {
-                New-Item -ItemType Directory -Force -Path (Split-Path $list) -ErrorAction Stop | Out-Null
-                Add-Content -LiteralPath $list -Value $line -ErrorAction Stop
-                Write-RdtLog -Message "inject drivers: requested the pack in $list" -Path $Context.LogPath
+            New-Item -ItemType Directory -Force -Path (Split-Path $list) -ErrorAction Stop | Out-Null
+            for ($try = 1; $try -le 5; $try++) {
+                try {
+                    $fs = [IO.File]::Open($list, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+                    try {
+                        $reader = [IO.StreamReader]::new($fs, [Text.Encoding]::UTF8, $true, 4096, $true)
+                        $existing = $reader.ReadToEnd()
+                        $reader.Dispose()
+                        $known = @($existing -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                        if ($known -notcontains $line) {
+                            $prefix = if ($existing -and -not $existing.EndsWith("`n")) { "`r`n" } else { '' }
+                            $bytes = [Text.Encoding]::UTF8.GetBytes("$prefix$line`r`n")
+                            $fs.Seek(0, [IO.SeekOrigin]::End) | Out-Null
+                            $fs.Write($bytes, 0, $bytes.Length)
+                            $fs.Flush()
+                            Write-RdtLog -Message "inject drivers: requested the pack in $list" -Path $Context.LogPath
+                        }
+                    } finally { $fs.Dispose() }
+                    break
+                } catch [IO.IOException] {
+                    if ($try -ge 5) { throw }
+                    Start-Sleep -Milliseconds (Get-Random -Minimum 100 -Maximum 500)
+                }
             }
         } catch {
             Write-RdtLog -Message "inject drivers: cannot request the pack in $list (read-only share?)" -Path $Context.LogPath
@@ -391,7 +418,8 @@ function Invoke-RdtInjectDrivers {
             continue
         }
         foreach ($line in @($output)) { if ("$line".Trim()) { Write-RdtLog -Message "[inject drivers] $line" -Path $Context.LogPath } }
-        if ($code -notin 0, 3010) {
+        if ($code -eq 3010 -and -not $plan.Offline) { $Context.Variables['SMSTSRebootRequested'] = 'true' }
+        elseif ($code -notin 0, 3010 -and -not ($command[0] -eq 'pnputil.exe' -and $code -eq 259)) {
             Write-RdtLog -Message "inject drivers: $($command[0]) exited $code; some drivers were not added" -Level WARN -Path $Context.LogPath
         }
     }

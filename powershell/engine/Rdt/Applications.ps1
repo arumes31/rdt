@@ -5,6 +5,10 @@
 # INSTALL_ALREADY_INSTALLED 0x8A15010D, INSTALL_REBOOT_REQUIRED_TO_FINISH 0x8A150109.
 $script:RdtWingetSuccessCodes = @(-1978335189, -1978335135, -1978334963, -1978334967)
 
+function Get-RdtWingetArch {
+    if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq [Runtime.InteropServices.Architecture]::Arm64) { 'arm64' } else { 'x64' }
+}
+
 function Get-RdtWingetSearchPath {
     <#
         Folders winget.exe needs on PATH when started outside its app package
@@ -12,7 +16,8 @@ function Get-RdtWingetSearchPath {
         Without them it exits 0xC0000135 (DLL not found).
     #>
     param([Parameter(Mandatory)][string]$WingetPath, [string]$ProgramFiles = $env:ProgramFiles)
-    $runtime = Get-ChildItem -LiteralPath (Join-Path $ProgramFiles 'WindowsApps') -Directory -Filter 'Microsoft.VCLibs.140.00.UWPDesktop_*_x64__8wekyb3d8bbwe' -ErrorAction SilentlyContinue |
+    $arch = Get-RdtWingetArch
+    $runtime = Get-ChildItem -LiteralPath (Join-Path $ProgramFiles 'WindowsApps') -Directory -Filter "Microsoft.VCLibs.140.00.UWPDesktop_*_${arch}__8wekyb3d8bbwe" -ErrorAction SilentlyContinue |
         Sort-Object { $v = [version]'0.0'; [void][version]::TryParse($_.Name.Split('_')[1], [ref]$v); $v } -Descending |
         Select-Object -First 1
     @((Split-Path -Parent $WingetPath)) + @($runtime | ForEach-Object FullName)
@@ -31,8 +36,9 @@ function Resolve-RdtWingetPath {
         $onPath = Get-Command winget.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($onPath) { return $onPath.Source }
     }
+    $arch = Get-RdtWingetArch
     $apps = Join-Path $ProgramFiles 'WindowsApps'
-    $candidates = @(Get-ChildItem -LiteralPath $apps -Directory -Filter 'Microsoft.DesktopAppInstaller_*_x64__8wekyb3d8bbwe' -ErrorAction SilentlyContinue |
+    $candidates = @(Get-ChildItem -LiteralPath $apps -Directory -Filter "Microsoft.DesktopAppInstaller_*_${arch}__8wekyb3d8bbwe" -ErrorAction SilentlyContinue |
         Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'winget.exe') } |
         Sort-Object { $v = [version]'0.0'; [void][version]::TryParse($_.Name.Split('_')[1], [ref]$v); $v } -Descending)
     if ($candidates.Count -eq 0) { return $null }
@@ -54,7 +60,10 @@ function Get-RdtApplicationQueue {
         @(Get-RdtMandatoryApplicationIds $Variables) + @(Get-RdtVariable $Variables 'ApplicationProfile') + @(Get-RdtListVariable $Variables 'Applications')
     }
     $byGuid = @{}
-    foreach ($node in $Catalog.SelectNodes('//application')) { $byGuid[$node.GetAttribute('guid').Trim('{}')] = $node }
+    foreach ($node in $Catalog.SelectNodes('//application')) {
+        $k = $node.GetAttribute('guid').Trim('{}')
+        if (-not $byGuid.ContainsKey($k)) { $byGuid[$k] = $node }
+    }
     $arch = ConvertTo-RdtArchitecture (Get-RdtVariable $Variables 'ImageProcessor' (Get-RdtVariable $Variables 'Architecture'))
     if (-not $arch) { $arch = ConvertTo-RdtArchitecture ([string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture) }
     $queue = [System.Collections.Generic.List[string]]::new()
@@ -93,7 +102,10 @@ function Get-RdtRequiredApplicationQueue {
     param([string[]]$Required, [xml]$Catalog, $Variables = @{})
     if (!$Required) { return }
     $byGuid = @{}
-    foreach ($node in $Catalog.SelectNodes('//application')) { $byGuid[[string]$node.guid] = $node }
+    foreach ($node in $Catalog.SelectNodes('//application')) {
+        $k = [string]$node.guid
+        if (-not $byGuid.ContainsKey($k)) { $byGuid[$k] = $node }
+    }
     foreach ($id in $required) {
         $plan = Get-RdtApplicationQueue -Variables @{ ApplicationGUID = $id; Architecture = Get-RdtVariable $Variables 'ImageProcessor' (Get-RdtVariable $Variables 'Architecture') } -Catalog $catalog
         $problems = @($plan.Skipped) + @($plan.Cycles) + @(foreach ($member in $plan.Queue) {
@@ -142,7 +154,10 @@ function Get-RdtApplicationPreflight {
         return
     }
     $byGuid = @{}
-    foreach ($node in $catalog.SelectNodes('//application')) { $byGuid[[string]$node.guid] = $node }
+    foreach ($node in $catalog.SelectNodes('//application')) {
+        $k = [string]$node.guid
+        if (-not $byGuid.ContainsKey($k)) { $byGuid[$k] = $node }
+    }
     $queue = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($entry in $requiredSteps) {
         foreach ($member in (Get-RdtRequiredApplicationQueue -Required $entry.Required -Catalog $catalog -Variables $entry.Selection)) { [void]$queue.Add($member) }
@@ -178,6 +193,7 @@ function Invoke-RdtInstallApplication {
     $appsPath = if ($shareRoot) { Join-Path $shareRoot 'Control\Applications.xml' }
     $mandatory = @(Get-RdtMandatoryApplicationIds $Context.Variables)
     $explicit = Get-RdtVariable $Context.Variables 'ApplicationGUID'
+    try {
     if (-not $appsPath -or -not (Test-Path -LiteralPath $appsPath -PathType Leaf)) {
         if ($mandatory.Count -or $explicit) {
             Write-RdtLog -Message 'install application: Control\Applications.xml is missing for required applications' -Level ERROR -Path $Context.LogPath
@@ -233,15 +249,25 @@ function Invoke-RdtInstallApplication {
         }
         $code = Install-RdtApplication -Guid $guid -Context $Context -App $nodeOf[$guid]
         if ($item) {
-            $item.Status = if ($code -in 0, 3010) { 'done' } else { 'failed' }
+            $item.Status = if ($code -in 0, 3010, 1641) { 'done' } else { 'failed' }
             Write-RdtProgress -Context $Context -Items $items
         }
-        if ($code -eq 3010) {
+        if ($code -in 3010, 1641) {
             $reboot = $true
             $Context.Variables['RdtApplicationRebootPending'] = 'YES'
         }
         $optionalFailures = @($optionalFailures | Where-Object { $_ -ine $guid })
-        if ($code -in 0, 3010) { $installed += $guid; continue }
+        if ($code -in 0, 3010, 1641) {
+            $installed += $guid
+            Set-RdtListVariable $Context.Variables 'InstalledApplications' $installed
+            Set-RdtListVariable -Variables $Context.Variables -Name 'RdtOptionalApplicationFailures' -Values $optionalFailures
+            if ($code -eq 1641) {
+                $Context.Variables['SMSTSRebootRequested'] = 'true'
+                if ($i + 1 -lt $plan.Queue.Count) { $Context.Variables['SMSTSRetryRequested'] = 'true' }
+                break
+            }
+            continue
+        }
         if ($required -contains $guid -or $explicit) { $failed++ }
         else {
             $optionalFailures += $guid
@@ -253,6 +279,9 @@ function Invoke-RdtInstallApplication {
     if ($failed) { return 1 }
     if ($reboot -and -not $Context.TaskSequence) { return 3010 }
     return 0
+    } finally {
+        if ($explicit) { $Context.Variables['ApplicationGUID'] = '' }
+    }
 }
 
 function Complete-RdtOptionalApplications {
@@ -311,11 +340,17 @@ function Invoke-RdtInstallerProcess {
     try {
         $timer = [Diagnostics.Stopwatch]::StartNew()
         $timedOut = $false
+        $exitedAt = $null
         $streams = foreach ($reader in $process.StandardOutput, $process.StandardError) {
             $buffer = [char[]]::new(8192)
             @{ Reader = $reader; Buffer = $buffer; Read = $reader.ReadAsync($buffer, 0, $buffer.Length); Tail = ''; Pending = '' }
         }
         while ($streams[0].Read -or $streams[1].Read -or -not $process.HasExited) {
+            if ($process.HasExited) {
+                if ($null -eq $exitedAt) { $exitedAt = $timer.Elapsed.TotalSeconds }
+                # Stop waiting if a detached grandchild keeps stdout/stderr open after exit.
+                elseif ($timer.Elapsed.TotalSeconds - $exitedAt -ge 5) { break }
+            }
             if ($TimeoutSeconds -gt 0 -and $timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
                 $timedOut = $true
                 if (-not $process.HasExited) {
@@ -414,7 +449,9 @@ function Install-RdtApplication {
     if ($sourceDir) {
         $fullSource = Join-Path $shareRoot $sourceDir
         # Quoted: cmd.exe /c splits an unquoted program path at the first space of the share path.
-        if ($cmdLine -match '^\.\\([^\s<>|&]+)(.*)$') {
+        if ($cmdLine -match '^"\.\\([^"]+)"(.*)$') {
+            $cmdLine = "`"$(Join-Path $fullSource $Matches[1])`"$($Matches[2])"
+        } elseif ($cmdLine -match '^\.\\([^\s<>|&]+)(.*)$') {
             $cmdLine = "`"$(Join-Path $fullSource $Matches[1])`"$($Matches[2])"
         }
     }
@@ -423,7 +460,7 @@ function Install-RdtApplication {
         $workDir = Join-Path $shareRoot $workDir.Substring(2)
     }
 
-    $isWinget = $cmdLine -match '^winget\s'
+    $isWinget = $cmdLine -match '^winget(\.exe)?\s'
     if ($isWinget -and -not $Context.Simulate) {
         $winget = Resolve-RdtWingetPath
         if (-not $winget) {
@@ -432,8 +469,8 @@ function Install-RdtApplication {
         }
         # Pin the community source: without it a package also in msstore is ambiguous,
         # and msstore can fail outright (certificate pinning) on fresh installs.
-        if ($cmdLine -notmatch '\s(--source|-s)\s') { $cmdLine = $cmdLine -replace '^winget\s+(\S+)', 'winget $1 --source winget' }
-        $cmdLine = "`"$winget`"" + $cmdLine.Substring(6)
+        if ($cmdLine -notmatch '\s(--source|-s)[\s=]') { $cmdLine = $cmdLine -replace '^winget(\.exe)?\s+(\S+)', 'winget $2 --source winget' }
+        $cmdLine = "`"$winget`"" + ($cmdLine -replace '^winget(\.exe)?', '')
         $wingetPath = (Get-RdtWingetSearchPath -WingetPath $winget) -join ';'
     }
 
@@ -453,14 +490,16 @@ function Install-RdtApplication {
     try {
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $env:ComSpec
-        $psi.Arguments = "/d /c `"$cmdLine`""
+        if ($workDir -and $workDir.StartsWith('\\')) {
+            $psi.Arguments = "/d /c `"pushd `"$workDir`" && $cmdLine`""
+        } else {
+            $psi.Arguments = "/d /c `"$cmdLine`""
+            if ($workDir) { $psi.WorkingDirectory = $workDir }
+        }
         $psi.UseShellExecute = $false
         $psi.RedirectStandardOutput = $true
         $psi.RedirectStandardError = $true
         if ($isWinget -and $wingetPath) { $psi.EnvironmentVariables['PATH'] = "$wingetPath;$env:PATH" }
-        if ($workDir) {
-            $psi.WorkingDirectory = $workDir
-        }
 
         $result = Invoke-RdtInstallerProcess -StartInfo $psi -TimeoutSeconds ($minutes * 60) -LogPath $Context.LogPath
         $exitCode = $result.ExitCode
@@ -484,7 +523,8 @@ function Install-RdtApplication {
             return 1
         }
 
-        if ($exitCode -in 3010, 1641, -1978334967 -or $app.SelectSingleNode('Reboot')?.InnerText -in 'TRUE', 'YES', '1') { return 3010 }
+        if ($exitCode -eq 1641) { return 1641 }
+        if ($exitCode -in 3010, -1978334967 -or $app.SelectSingleNode('Reboot')?.InnerText -in 'TRUE', 'YES', '1') { return 3010 }
         return 0
     } catch {
         Write-RdtLog -Message "install application: $_" -Level ERROR -Path $Context.LogPath

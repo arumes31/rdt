@@ -150,7 +150,12 @@ impl Element {
 fn write_element(element: &Element, writer: &mut Writer<Vec<u8>>) {
     let mut start = BytesStart::new(element.name.as_str());
     for (name, value) in &element.attrs {
-        start.push_attribute((name.as_str(), escape_attr(value).as_str()));
+        // Bypass Attribute's From<(&str, &str)> escaping so escape_attr runs once
+        // and also escapes \r, \n and \t.
+        start.push_attribute(quick_xml::events::attributes::Attribute {
+            key: quick_xml::name::QName(name.as_str()),
+            value: std::borrow::Cow::Owned(escape_attr(value)),
+        });
     }
 
     if element.children.is_empty() {
@@ -321,6 +326,32 @@ fn escape_text(value: &str) -> String {
     out
 }
 
+/// Reject characters illegal in XML 1.0 so saving cannot corrupt a control file.
+pub fn reject_control_chars(value: &str) -> Result<(), String> {
+    if let Some(ch) = value.chars().find(|&c| {
+        let code = c as u32;
+        (code < 0x20 && !matches!(c, '\t' | '\n' | '\r')) || matches!(code, 0xFFFE | 0xFFFF)
+    }) {
+        return Err(format!("text contains illegal XML 1.0 character U+{:04X}", ch as u32));
+    }
+    Ok(())
+}
+
+/// Validate all names, attributes and text nodes in `element` for XML 1.0 characters.
+pub fn validate_element(element: &Element) -> Result<(), String> {
+    for (k, v) in &element.attrs {
+        reject_control_chars(k)?;
+        reject_control_chars(v)?;
+    }
+    for node in &element.children {
+        match node {
+            Node::Element(child) => validate_element(child)?,
+            Node::Text(text) | Node::Markup(text) => reject_control_chars(text)?,
+        }
+    }
+    Ok(())
+}
+
 fn escape_attr(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
@@ -386,6 +417,25 @@ mod tests {
         assert_eq!(doc.child_text("b"), "");
         assert_eq!(doc.child_text("c"), "x");
         assert!(doc.write().contains("<b/>"));
+    }
+
+    #[test]
+    fn attributes_escape_once_and_reject_control_chars() {
+        let mut doc = Element::new("root");
+        let val = "a & \"b\" <c> >\r\n\td";
+        doc.set_attr("note", val);
+        let mut written = doc.write();
+        for _ in 0..3 {
+            let read = parse(&written).unwrap();
+            // XML 1.0 preserves char-referenced \r, \n and \t across round-trips.
+            assert_eq!(read.attr("note"), Some(val));
+            written = read.write();
+        }
+        assert_eq!(written.matches("&amp;").count(), 1, "{written}");
+        assert!(written.contains("&#xD;&#xA;&#x9;"), "{written}");
+        assert!(reject_control_chars("ok\t\r\n").is_ok());
+        assert!(reject_control_chars("bad\x00char").is_err());
+        assert!(reject_control_chars("bad\x08char").is_err());
     }
 
     #[test]

@@ -15,6 +15,14 @@ use std::time::Duration;
 pub const HISTORY_URL: &str =
     "https://support.microsoft.com/en-us/servicing/os/windows-11/2025/07/windows-11-version-25h2-update-history";
 const MAX_PAGE: u64 = 8 << 20;
+const MAX_MSU: u64 = 4 << 30;
+const MAX_REDIRECTS: usize = 5;
+
+const UPDATE_HOSTS: &[&str] = &["support.microsoft.com"];
+const MSU_HOSTS: &[&str] = &[
+    "catalog.sf.dl.delivery.mp.microsoft.com",
+    "catalog.s.download.windowsupdate.com",
+];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Release {
@@ -42,16 +50,30 @@ fn decode(text: &str) -> String {
         .to_string()
 }
 
-/// The value of attribute `name` in the start tag `tag`.
+/// The value of attribute `name` in the start tag `tag`, respecting attribute name boundaries.
 fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
-    let at = tag.find(&format!("{name}=\""))? + name.len() + 2;
-    tag[at..].split('"').next()
+    let needle = format!("{name}=\"");
+    let mut from = 0;
+    while let Some(rel) = tag[from..].find(&needle) {
+        let pos = from + rel;
+        let boundary = pos == 0 || tag.as_bytes()[pos - 1].is_ascii_whitespace();
+        if boundary {
+            let at = pos + needle.len();
+            return tag[at..].split('"').next();
+        }
+        from = pos + needle.len();
+    }
+    None
 }
 
-/// `href` resolved against `base` (absolute, root-relative or `../` relative).
+/// `href` resolved against `base` (absolute, protocol-relative, root-relative or `../` relative).
 fn resolve(base: &str, href: &str) -> String {
     if href.starts_with("https://") || href.starts_with("http://") {
         return href.to_string();
+    }
+    let scheme = base.split_once("://").map_or("https", |(s, _)| s);
+    if href.starts_with("//") {
+        return format!("{scheme}:{href}");
     }
     let origin_end = base
         .find("://")
@@ -120,10 +142,14 @@ pub fn releases(html: &str, base: &str) -> Vec<Release> {
         if builds.is_empty() || found.iter().any(|r| r.kb.eq_ignore_ascii_case(kb)) {
             continue;
         }
+        let url = resolve(base, &decode(href));
+        if !url.starts_with("https://support.microsoft.com/") {
+            continue;
+        }
         found.push(Release {
             kb: kb.to_ascii_uppercase(),
             preview: title.trim_end().ends_with("Preview"),
-            url: resolve(base, &decode(href)),
+            url,
             title,
             builds,
         });
@@ -170,15 +196,76 @@ pub fn msu_name(url: &str) -> Option<&str> {
     ok.then_some(name)
 }
 
+fn host_allowed(url: &str, allowed: &[&str]) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('@') {
+        return false;
+    }
+    let host = authority.split(':').next().unwrap_or("").to_ascii_lowercase();
+    allowed.iter().any(|pattern| {
+        if let Some(suffix) = pattern.strip_prefix('.') {
+            host == suffix || host.ends_with(pattern)
+        } else {
+            host == *pattern
+        }
+    })
+}
+
+/// Perform an HTTPS GET with manual redirect validation against `allowed` hosts.
+pub(crate) fn get_https(
+    url: &str,
+    allowed: &[&str],
+    user_agent: Option<&str>,
+    global_secs: u64,
+    read_secs: u64,
+) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let mut current = url.to_string();
+    for _ in 0..=MAX_REDIRECTS {
+        if !host_allowed(&current, allowed) {
+            return Err(format!("refusing unexpected URL {current}"));
+        }
+        let req = ureq::get(&current);
+        let req = match user_agent {
+            Some(ua) => req.header("User-Agent", ua),
+            None => req,
+        };
+        let response = req
+            .config()
+            .https_only(true)
+            .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(global_secs)))
+            .timeout_connect(Some(Duration::from_secs(60)))
+            .timeout_recv_response(Some(Duration::from_secs(120)))
+            .timeout_per_read(Some(Duration::from_secs(read_secs)))
+            .build()
+            .call()
+            .map_err(|e| format!("{current}: {e}"))?;
+        if matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            let loc = response
+                .headers()
+                .get("location")
+                .and_then(|v| v.to_str().ok())
+                .ok_or_else(|| format!("{current}: redirect missing Location header"))?;
+            current = resolve(&current, loc);
+            continue;
+        }
+        return Ok(response);
+    }
+    Err(format!("{url}: too many redirects"))
+}
+
 /// The text of a page, at most a few MB.
 pub fn fetch_page(url: &str) -> Result<String, String> {
-    let mut response = ureq::get(url)
-        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) rdt")
-        .config()
-        .timeout_global(Some(Duration::from_secs(120)))
-        .build()
-        .call()
-        .map_err(|e| format!("{url}: {e}"))?;
+    let mut response = get_https(
+        url,
+        UPDATE_HOSTS,
+        Some("Mozilla/5.0 (Windows NT 10.0; Win64; x64) rdt"),
+        120,
+        60,
+    )?;
     let mut text = String::new();
     response
         .body_mut()
@@ -190,35 +277,59 @@ pub fn fetch_page(url: &str) -> Result<String, String> {
     Ok(text)
 }
 
+fn expected_sha1(name: &str) -> Option<&str> {
+    let stem = name.strip_suffix(".msu").or_else(|| name.strip_suffix(".MSU"))?;
+    let (_, hash) = stem.rsplit_once('_')?;
+    (hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hash)
+}
+
 /// Download `url` to `dest` (through `dest.part`, so a cut download is never taken for a whole one).
 pub fn download(url: &str, dest: &std::path::Path) -> Result<(), String> {
     let fail = |e: &dyn std::fmt::Display| format!("{url}: {e}");
     let part = dest.with_extension("part");
-    let mut response = ureq::get(url)
-        .config()
-        .timeout_global(Some(Duration::from_secs(4 * 60 * 60)))
-        .timeout_connect(Some(Duration::from_secs(60)))
-        .timeout_recv_response(Some(Duration::from_secs(120)))
-        // A stalled transfer fails instead of waiting forever; the .part file is redone on the next run.
-        .timeout_per_read(Some(Duration::from_secs(120)))
-        .build()
-        .call()
-        .map_err(|e| fail(&e))?;
-    let mut file = std::fs::File::create(&part).map_err(|e| fail(&e))?;
-    let mut body = response.body_mut().with_config().limit(u64::MAX).reader();
-    let mut buf = vec![0; 1024 * 1024];
-    loop {
-        rdt_share::progress::check().map_err(|e| fail(&e))?;
-        let n = body.read(&mut buf).map_err(|e| fail(&e))?;
-        if n == 0 {
-            break;
+    let result = (|| {
+        let mut response = get_https(url, MSU_HOSTS, None, 4 * 60 * 60, 120)?;
+        let mut file = std::fs::File::create(&part).map_err(|e| fail(&e))?;
+        let mut body = response.body_mut().with_config().limit(MAX_MSU + 1).reader();
+        let mut buf = vec![0; 1024 * 1024];
+        let mut total = 0u64;
+        let mut header = Vec::with_capacity(8);
+        let mut sha1 = ring::digest::Context::new(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY);
+        loop {
+            rdt_share::progress::check().map_err(|e| fail(&e))?;
+            let n = body.read(&mut buf).map_err(|e| fail(&e))?;
+            if n == 0 {
+                break;
+            }
+            total += n as u64;
+            if total > MAX_MSU {
+                return Err(fail(&"download exceeds 4 GiB limit"));
+            }
+            if header.len() < 8 {
+                let take = (8 - header.len()).min(n);
+                header.extend_from_slice(&buf[..take]);
+            }
+            sha1.update(&buf[..n]);
+            file.write_all(&buf[..n]).map_err(|e| fail(&e))?;
         }
-        file.write_all(&buf[..n]).map_err(|e| fail(&e))?;
+        if !(header.starts_with(b"MSCF") || header.starts_with(b"MSWIM\0\0\0")) {
+            return Err(fail(&"downloaded file is not a CAB/MSU or WIM package"));
+        }
+        if let Some(expected) = dest.file_name().and_then(|n| n.to_str()).and_then(expected_sha1) {
+            let actual: String = sha1.finish().as_ref().iter().map(|b| format!("{b:02x}")).collect();
+            if !actual.eq_ignore_ascii_case(expected) {
+                return Err(fail(&format!("SHA-1 mismatch: expected {expected}, got {actual}")));
+            }
+        }
+        rdt_share::progress::check().map_err(|e| fail(&e))?;
+        file.sync_all().map_err(|e| fail(&e))?;
+        drop(file);
+        std::fs::rename(&part, dest).map_err(|e| fail(&e))
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&part);
     }
-    rdt_share::progress::check().map_err(|e| fail(&e))?;
-    file.sync_all().map_err(|e| fail(&e))?;
-    drop(file);
-    std::fs::rename(&part, dest).map_err(|e| fail(&e))
+    result
 }
 
 #[cfg(test)]
@@ -312,9 +423,17 @@ mod tests {
     fn resolves_relative_links() {
         assert_eq!(resolve(BASE, "/en-us/a"), "https://support.microsoft.com/en-us/a");
         assert_eq!(
+            resolve(BASE, "//support.microsoft.com/en-us/b"),
+            "https://support.microsoft.com/en-us/b"
+        );
+        assert_eq!(
             resolve(BASE, "kb1"),
             "https://support.microsoft.com/en-us/servicing/os/windows-11/2025/07/kb1"
         );
         assert_eq!(resolve(BASE, "https://x/y"), "https://x/y");
+        assert_eq!(attr(r#"data-href="bad" href="good""#, "href"), Some("good"));
+        assert!(!host_allowed("https://evil.com/x", UPDATE_HOSTS));
+        assert!(!host_allowed("https://support.microsoft.com@evil.com/x", UPDATE_HOSTS));
+        assert!(host_allowed("https://support.microsoft.com/x", UPDATE_HOSTS));
     }
 }

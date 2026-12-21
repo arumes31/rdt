@@ -247,19 +247,21 @@ function Invoke-RdtValidate {
     try {
         $disk = Get-CimInstance -ClassName Win32_LogicalDisk -ErrorAction Stop |
             Where-Object { $_.DeviceID -ieq $facts['TargetDrive'] } | Select-Object -First 1
-        if ($disk) { $facts['DriveSizeMB'] = [string][math]::Floor($disk.Size / 1MB) }
+        if ($disk -and $null -ne $disk.FreeSpace) { $facts['DriveSizeMB'] = [string][math]::Floor($disk.FreeSpace / 1MB) }
     }
     catch { Write-Verbose "validate: target disk size lookup failed: $_" }
 
-    $osdPath = Get-RdtVariable $variables 'OSDPACKAGEPATH'
-    if ($osdPath) {
-        $wim = Join-Path $osdPath 'OS.WIM'
-        if (Test-Path -LiteralPath $wim) {
-            try {
-                $facts['ImageWimSizeMB'] = [string][math]::Round((Get-Item -LiteralPath $wim).Length / 1MB)
-            }
-            catch { Write-Verbose "validate: cannot stat ${wim}: $_" }
+    $wim = ''
+    try { $wim = (Find-RdtOsImage -Variables $variables).ImageFile }
+    catch {
+        $osdPath = Get-RdtVariable $variables 'OSDPACKAGEPATH'
+        if ($osdPath) { $wim = Join-Path $osdPath 'OS.WIM' }
+    }
+    if ($wim -and (Test-Path -LiteralPath $wim -PathType Leaf)) {
+        try {
+            $facts['ImageWimSizeMB'] = [string][math]::Round((Get-Item -LiteralPath $wim).Length / 1MB)
         }
+        catch { Write-Verbose "validate: cannot stat ${wim}: $_" }
     }
 
     $plan = Get-RdtValidatePlan -Variables $variables -Facts $facts
@@ -284,10 +286,27 @@ function Test-RdtBiosBlocked {
         if (-not $data.Count) { continue }
         $match = $true
         foreach ($d in $data) {
+            $expected = $d.GetAttribute('VALUE')
             $actual = switch ($d.GetAttribute('NAME')) {
-                'Computer Manufacturer' { $Manufacturer } 'Model' { $Model } 'Date' { $ReleaseDate } default { $null }
+                'Computer Manufacturer' { $Manufacturer }
+                'Model' { $Model }
+                'Date' {
+                    if ($ReleaseDate -match '^(\d{8})\.') {
+                        [datetime]::ParseExact($Matches[1], 'yyyyMMdd', [cultureinfo]::InvariantCulture).ToString('yyyy-MM-dd')
+                    } else { $ReleaseDate }
+                }
+                default { $null }
             }
-            if ($null -ne $actual -and $actual -ne $d.GetAttribute('VALUE')) { $match = $false; break }
+            if ($null -eq $actual) { $match = $false; break }
+            if ($d.GetAttribute('NAME') -eq 'Date' -and $expected -and $actual) {
+                $expDt = [datetime]::MinValue; $actDt = [datetime]::MinValue
+                if ([datetime]::TryParse($expected, [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$expDt) -and
+                    [datetime]::TryParse($actual, [cultureinfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$actDt)) {
+                    if ($actDt.Date -ne $expDt.Date) { $match = $false; break }
+                    continue
+                }
+            }
+            if ($actual -ne $expected) { $match = $false; break }
         }
         if ($match) { $hits += $lookup.GetAttribute('NAME') }
     }

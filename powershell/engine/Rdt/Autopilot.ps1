@@ -9,11 +9,13 @@ function Get-RdtAutopilotDevice {
             Get-CimInstance @p
         })
 
-    $detail = @(& $Cim 'root/cimv2/mdm/dmmap' 'MDM_DevDetail_Ext01' "InstanceID='Ext' AND ParentID='./DevDetail'")[0]
+    $detail = & $Cim 'root/cimv2/mdm/dmmap' 'MDM_DevDetail_Ext01' "InstanceID='Ext' AND ParentID='./DevDetail'" | Select-Object -First 1
     $hash = if ($detail) { [string]$detail.DeviceHardwareData } else { '' }
     if (-not $hash) { throw 'no hardware hash in MDM_DevDetail_Ext01 (full OS with admin rights required)' }
-    $serial = [string]@(& $Cim 'root/cimv2' 'Win32_BIOS' '')[0].SerialNumber
-    $key = try { [string]@(& $Cim 'root/cimv2' 'SoftwareLicensingService' '')[0].OA3xOriginalProductKey } catch { '' }
+    $bios = & $Cim 'root/cimv2' 'Win32_BIOS' '' | Select-Object -First 1
+    $serial = if ($bios) { [string]$bios.SerialNumber } else { '' }
+    $license = try { & $Cim 'root/cimv2' 'SoftwareLicensingService' '' | Select-Object -First 1 } catch { $null }
+    $key = if ($license) { [string]$license.OA3xOriginalProductKey } else { '' }
     [pscustomobject]@{ SerialNumber = $serial.Trim(); ProductKey = $key; HardwareHash = $hash }
 }
 
@@ -81,8 +83,8 @@ function Get-RdtAutopilotGraphPlan {
 
 function Invoke-RdtAutopilotUpload {
     <# Imports the device with app-only auth and polls the import; returns the final state. #>
-    param([Parameter(Mandatory)]$Plan, [scriptblock]$Rest = { param($p) Invoke-RestMethod @p -ErrorAction Stop },
-        [int]$Attempts = 40, [int]$IntervalSeconds = 15, [string]$LogPath)
+    param([Parameter(Mandatory)]$Plan, [scriptblock]$Rest = { param($p) Invoke-RestMethod @p -TimeoutSec 30 -ErrorAction Stop },
+        [int]$Attempts = 20, [int]$IntervalSeconds = 15, [string]$LogPath)
 
     $token = (& $Rest $Plan.Token).access_token
     Add-RdtSecret $token
@@ -91,9 +93,9 @@ function Invoke-RdtAutopilotUpload {
     $created = & $Rest $import
     Write-RdtLog -Message "autopilot: import $($created.id) submitted" -Path $LogPath
     $state = $created.state
-    for ($i = 0; $i -lt $Attempts -and $state.deviceImportStatus -notin 'complete', 'error'; $i++) {
+    for ($i = 0; $i -lt $Attempts -and $state -and $state.deviceImportStatus -notin 'complete', 'error'; $i++) {
         if ($i) { Start-Sleep -Seconds $IntervalSeconds }
-        $state = (& $Rest @{ Method = 'Get'; Uri = "$($Plan.Import.Uri)/$($created.id)"; Headers = $headers }).state
+        $state = (& $Rest @{ Method = 'Get'; Uri = "$($Plan.Import.Uri)/$($created.id)"; Headers = $headers; TimeoutSec = 30 }).state
     }
     $state
 }
@@ -113,9 +115,9 @@ function Get-RdtAutopilotPlan {
         Hash               = (& $v 'AutopilotHash') -ieq 'YES' -and -not $offline
         CsvDir             = if ($root) { Join-Path $root 'Autopilot' } else { '' }
         ProfileSource      = & $resolve (& $v 'AutopilotConfigurationFile')
-        ProfileDestination = "$target\Windows\Provisioning\Autopilot\AutopilotConfigurationFile.json"
+        ProfileDestination = if ($target) { "$target\Windows\Provisioning\Autopilot\AutopilotConfigurationFile.json" } else { '' }
         Package            = $ppkg
-        PackageCommand     = if (-not $ppkg) { @() } elseif ($offline) { @('dism.exe', "/Image:$target\", '/Add-ProvisioningPackage', "/PackagePath:$ppkg") } else { @('dism.exe', '/Online', '/Add-ProvisioningPackage', "/PackagePath:$ppkg") }
+        PackageCommand     = if (-not $ppkg) { @() } elseif ($offline -and $target) { @('dism.exe', "/Image:$target\", '/Add-ProvisioningPackage', "/PackagePath:$ppkg") } elseif ($offline) { @() } else { @('dism.exe', '/Online', '/Add-ProvisioningPackage', "/PackagePath:$ppkg") }
     }
 }
 
@@ -124,7 +126,9 @@ function Invoke-RdtAutopilotProvision {
     param([Parameter(Mandatory)][hashtable]$Context)
 
     $plan = Get-RdtAutopilotPlan $Context.Variables
-    if ($plan.ProfileSource -and (Get-RdtVariable $Context.Variables 'AutopilotProfileDone') -ne 'YES') {
+    if ($plan.ProfileSource -and -not $plan.ProfileDestination) {
+        Write-RdtLog -Message 'autopilot: no target OS disk for profile' -Level WARN -Path $Context.LogPath
+    } elseif ($plan.ProfileSource -and (Get-RdtVariable $Context.Variables 'AutopilotProfileDone') -ne 'YES') {
         Write-RdtLog -Message "autopilot: profile $($plan.ProfileSource) -> $($plan.ProfileDestination)" -Path $Context.LogPath
         if (-not $Context.Simulate) {
             try {
@@ -139,7 +143,9 @@ function Invoke-RdtAutopilotProvision {
             }
         }
     }
-    if ($plan.Package -and (Get-RdtVariable $Context.Variables 'ProvisioningPackageDone') -ne 'YES') {
+    if ($plan.Package -and -not $plan.PackageCommand.Count) {
+        Write-RdtLog -Message 'provisioning package: no target OS disk' -Level WARN -Path $Context.LogPath
+    } elseif ($plan.Package -and (Get-RdtVariable $Context.Variables 'ProvisioningPackageDone') -ne 'YES') {
         $cmd = $plan.PackageCommand
         Write-RdtLog -Message "provisioning package: $($cmd -join ' ')" -Path $Context.LogPath
         if (-not $Context.Simulate) {
@@ -173,9 +179,12 @@ function Invoke-RdtAutopilotHash {
         Write-RdtLog -Message "autopilot: $($_.Exception.Message)" -Level WARN -Path $Context.LogPath
         return 0
     }
-    $name = ($device.SerialNumber -replace '[^\w.-]', '_') + '.csv'
+    $stem = ($device.SerialNumber -replace '[^\w.-]', '_')
+    if (-not $stem) { $stem = "unknown-$(Get-Date -Format 'yyyyMMddHHmmss')" }
+    $name = "$stem.csv"
+    $logDir = if ($Context.LogPath) { Split-Path -Parent $Context.LogPath } else { '' }
     $written = ''
-    foreach ($dir in @($plan.CsvDir, (Split-Path -Parent $Context.LogPath)) | Where-Object { $_ }) {
+    foreach ($dir in @($plan.CsvDir, $logDir) | Where-Object { $_ }) {
         try {
             New-Item -ItemType Directory -Force -Path $dir -ErrorAction Stop | Out-Null
             [IO.File]::WriteAllText((Join-Path $dir $name), $csv, [Text.Encoding]::ASCII)
@@ -189,7 +198,7 @@ function Invoke-RdtAutopilotHash {
         $cert = $null
         $thumb = [string](Get-RdtVariable $vars 'AutopilotCertificateThumbprint')
         if ($thumb -and -not (Get-RdtVariable $vars 'AutopilotClientSecret')) {
-            $cert = @("Cert:\LocalMachine\My\$thumb", "Cert:\CurrentUser\My\$thumb" | Where-Object { Test-Path $_ } | ForEach-Object { Get-Item $_ })[0]
+            $cert = "Cert:\LocalMachine\My\$thumb", "Cert:\CurrentUser\My\$thumb" | Where-Object { Test-Path $_ } | ForEach-Object { Get-Item $_ } | Select-Object -First 1
             if (-not $cert) { throw "certificate $thumb not found in LocalMachine\My or CurrentUser\My" }
         }
         $graph = Get-RdtAutopilotGraphPlan -Variables $vars -Device $device -Certificate $cert

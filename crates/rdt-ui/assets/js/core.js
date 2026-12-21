@@ -11,16 +11,34 @@ const modalRoot = $('#modal');
 const toastRoot = $('#toast');
 
 const state = {
-  token: localStorage.getItem('rdt-token') || '',
+  token: sessionStorage.getItem('rdt-token') || '',
   ui: null,
   apps: [],
   os: [],
-  drivers: [],
-  packages: [],
   sequences: [],
   machines: [],
-  seq: null,
 };
+
+function updateLockButton() {
+  const btn = $('#token-lock');
+  if (btn) btn.hidden = !state.token;
+}
+
+function clearToken() {
+  state.token = '';
+  sessionStorage.removeItem('rdt-token');
+  updateLockButton();
+}
+
+async function withBusy(button, fn) {
+  if (button?.disabled) return;
+  if (button) button.disabled = true;
+  try {
+    return await fn();
+  } finally {
+    if (button) button.disabled = false;
+  }
+}
 
 const escapeHtml = (value) =>
   String(value ?? '').replace(/[&<>"']/g, (character) => ({
@@ -58,6 +76,7 @@ async function api(path, options = {}) {
   });
 
   if (response.status === 401) {
+    clearToken();
     promptToken();
     throw Object.assign(new Error('Authentication required. Enter the server token.'), { status: 401 });
   }
@@ -160,9 +179,13 @@ function promptToken() {
   $('#token-form').addEventListener('submit', (event) => {
     event.preventDefault();
     state.token = $('#token-input').value.trim();
-    if (state.token) localStorage.setItem('rdt-token', state.token);
+    if (state.token) sessionStorage.setItem('rdt-token', state.token);
+    updateLockButton();
     closeModal();
     render();
+    if (!['dashboard', 'task-sequences', 'new-task-sequence'].includes(currentRoute().name)) {
+      api('/api/state').then((data) => { state.ui = data; updateRail(data); }).catch(() => {});
+    }
   });
 }
 
@@ -174,9 +197,17 @@ function updateRail(data) {
   $('#version').textContent = `RDT ${data.version}${data.readOnly ? ' · read-only' : ''}`;
 }
 
+function decodeSegment(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
 function currentRoute() {
   const raw = location.hash.replace(/^#\/?/, '');
-  const parts = raw.split('/').filter(Boolean).map(decodeURIComponent);
+  const parts = raw.split('/').filter(Boolean).map(decodeSegment);
   return { name: parts[0] || 'dashboard', rest: parts.slice(1) };
 }
 

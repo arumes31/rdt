@@ -169,7 +169,8 @@ function Assert-RdtMediaOffVolumes {
         # Also the volume the path starts on: a link or mount folder there to other media is deleted by CleanDrive.
         foreach ($root in (Get-RdtVolumeRoot $path), (Get-RdtVolumeRoot ([IO.Path]::GetPathRoot($path)))) {
             if (-not $root) { throw "Cannot verify which volume holds the deployment media ($path)." }
-            if ($targets -contains $root) { throw "The deployment media ($path) is on a volume this refresh rewrites." }
+            $normRoot = if ($root -match '^[A-Za-z]:\\$' -or $root.EndsWith('}\')) { $root } else { $root.TrimEnd('\') + '\' }
+            if ($targets -contains $normRoot) { throw "The deployment media ($path) is on a volume this refresh rewrites." }
         }
     }
 }
@@ -430,6 +431,8 @@ function Resolve-RdtRefreshBootDrive {
         & diskpart.exe /s $scriptPath *> $null
         if ($LASTEXITCODE -ne 0) { throw "DiskPart could not mount the EFI System Partition on selected disk $($target.Index)." }
     } finally { Remove-Item -LiteralPath $scriptPath -Force -ErrorAction SilentlyContinue }
+    $missing = Wait-RdtVolumes -Drives @($drive) -TimeoutSeconds 30
+    if ($missing) { throw "EFI System Partition drive $drive was not ready after DiskPart." }
     $extent = Get-RdtVolumeExtent -Drive $drive
     if ($null -eq $extent -or $extent.DiskNumber -ne $target.Index -or $extent.StartingOffset -ne $efi[0].Offset) {
         throw "Drive $drive could not be verified as the EFI System Partition on selected disk $($target.Index)."

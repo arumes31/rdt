@@ -31,7 +31,7 @@ fn count_ors(items: &[CondItem]) -> usize {
         .map(|item| match item {
             CondItem::Or(children) => 1 + count_ors(children),
             CondItem::And(children) => count_ors(children),
-            CondItem::Expr(_) => 0,
+            CondItem::Expr(_) | CondItem::Registry(_) => 0,
         })
         .sum()
 }

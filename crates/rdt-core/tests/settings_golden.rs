@@ -1,9 +1,9 @@
-use rdt_core::settings::engine::{self, Engine};
+use rdt_core::settings::engine::Engine;
 use rdt_core::settings::ini::Ini;
 use rdt_core::settings::variable::VariableStore;
 
 fn resolve(text: &str, seed: &[(&str, &str)]) -> VariableStore {
-    let mut eng = Engine::new(Ini::parse(text), engine::builtin_properties());
+    let mut eng = Engine::new(Ini::parse(text));
     for (k, v) in seed {
         eng.env_mut().set(k, *v);
     }

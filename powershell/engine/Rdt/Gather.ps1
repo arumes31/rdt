@@ -53,19 +53,33 @@ function Get-RdtGatherData {
     if (-not $SkipCim -and $IsWindows) {
         try {
             $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
-            if ($cs.Manufacturer) { $data['Make'] = [string]$cs.Manufacturer }
+            if ($cs.Manufacturer) { $data['Make'] = ([string]$cs.Manufacturer).Trim() }
             if ($cs.Model) { $data['Model'] = [string]$cs.Model.Trim() }
             if ($cs.SystemSKUNumber) { $data['SystemSKU'] = [string]$cs.SystemSKUNumber.Trim() }
             if ($null -ne $cs.TotalPhysicalMemory) {
                 $data['Memory'] = [string][math]::Round($cs.TotalPhysicalMemory / 1MB)
             }
             if ($cs.PCSystemType -eq 2) { $data['IsLaptop'] = 'True' }
+            $hint = "$($cs.Manufacturer) $($cs.Model)"
+            $data['IsVM'] = if ($hint -match 'VMware|Virtual|QEMU|innotek|Xen|Hyper-V|VirtualBox|KVM|Bochs') { 'True' } else { 'False' }
         } catch {
             Write-Verbose "gather: Win32_ComputerSystem failed: $_"
         }
         try {
+            $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
+            if ($os.Version) { $data['OSCurrentVersion'] = ([string]$os.Version).Trim() }
+            if ($null -ne $os.ProductType) {
+                $isServer = [int]$os.ProductType -in 2, 3
+                $data['IsServerOS'] = if ($isServer) { 'True' } else { 'False' }
+                $installType = [string](Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name InstallationType -ErrorAction SilentlyContinue)
+                $data['IsServerCoreOS'] = if ($isServer -and $installType -ieq 'Server Core') { 'True' } else { 'False' }
+            }
+        } catch {
+            Write-Verbose "gather: Win32_OperatingSystem failed: $_"
+        }
+        try {
             $bios = Get-CimInstance -ClassName Win32_BIOS -ErrorAction Stop
-            if ($bios.SerialNumber) { $data['SerialNumber'] = [string]$bios.SerialNumber }
+            if ($bios.SerialNumber) { $data['SerialNumber'] = ([string]$bios.SerialNumber).Trim() }
         } catch {
             Write-Verbose "gather: Win32_BIOS failed: $_"
         }
@@ -78,7 +92,7 @@ function Get-RdtGatherData {
         }
         try {
             $product = Get-CimInstance -ClassName Win32_ComputerSystemProduct -ErrorAction Stop
-            if ($product.UUID) { $data['UUID'] = [string]$product.UUID }
+            if ($product.UUID) { $data['UUID'] = ([string]$product.UUID).Trim() }
         } catch {
             Write-Verbose "gather: Win32_ComputerSystemProduct failed: $_"
         }
@@ -110,6 +124,9 @@ function Get-RdtGatherData {
     if (-not $data.Contains('OSVersion')) {
         # ZTIGather reports OSVersion=WinPE inside PE.
         $data['OSVersion'] = if ((Get-RdtCurrentPhase) -eq 'WinPE') { 'WinPE' } else { [Environment]::OSVersion.Version.ToString() }
+    }
+    if (-not $data.Contains('OSCurrentVersion') -and $data['OSVersion'] -ne 'WinPE') {
+        $data['OSCurrentVersion'] = [string]$data['OSVersion']
     }
     $data['Architecture'] = if ($SkipCim) { ConvertTo-RdtArchitecture ([string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture) } else { Get-RdtTargetArchitecture }
 

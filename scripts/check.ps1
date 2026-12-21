@@ -9,15 +9,14 @@ rustfmt --check --config skip_children=true @files
 if ($LASTEXITCODE) { throw 'Run rustfmt on the listed files' }
 cargo clippy --workspace --all-targets --locked -- -D warnings
 if ($LASTEXITCODE) { throw 'Clippy failed' }
-cargo test --workspace --locked
+cargo test --workspace --locked -- --skip powershell_engine_tests_pass
 if ($LASTEXITCODE) { throw 'Workspace tests failed' }
 pwsh -NoProfile -File powershell/engine/tests/Rdt.Tests.ps1
 if ($LASTEXITCODE) { throw 'Engine tests failed' }
 
-$issues = foreach ($dir in 'powershell', 'scripts') {
-    Get-ChildItem $dir -File -Recurse -Include *.ps1,*.psm1 |
-        Where-Object FullName -NotMatch 'node_modules' |
-        ForEach-Object { Invoke-ScriptAnalyzer -Path $_.FullName -Settings ./PSScriptAnalyzerSettings.psd1 }
+$psFiles = @(git ls-files -- '*.ps1' '*.psm1')
+$issues = foreach ($ps in $psFiles) {
+    Invoke-ScriptAnalyzer -Path $ps -Settings ./PSScriptAnalyzerSettings.psd1
 }
 # Existing BitLocker adapter must pass a SecureString to the platform cmdlet.
 $issues = @($issues | Where-Object {

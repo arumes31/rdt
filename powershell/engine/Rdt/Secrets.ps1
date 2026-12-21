@@ -100,8 +100,17 @@ function Save-RdtStateKey {
     $wrappedFile = Join-Path $Dir 'rdt.key.dpapi'
     if (-not $Plain -and (Get-RdtCurrentPhase) -ne 'WinPE') {
         try {
-            if (-not (Test-Path -LiteralPath $wrappedFile)) {
-                [IO.File]::WriteAllBytes($wrappedFile, [Security.Cryptography.ProtectedData]::Protect($key, $null, 'LocalMachine'))
+            $same = $false
+            if (Test-Path -LiteralPath $wrappedFile) {
+                $existing = [Security.Cryptography.ProtectedData]::Unprotect([IO.File]::ReadAllBytes($wrappedFile), $null, 'LocalMachine')
+                $same = $existing.Length -eq $key.Length -and [Convert]::ToHexString($existing) -eq [Convert]::ToHexString($key)
+            }
+            if (-not $same) {
+                $stage = "$wrappedFile.$([guid]::NewGuid()).tmp"
+                try {
+                    [IO.File]::WriteAllBytes($stage, [Security.Cryptography.ProtectedData]::Protect($key, $null, 'LocalMachine'))
+                    [IO.File]::Move($stage, $wrappedFile, $true)
+                } finally { [IO.File]::Delete($stage) }
             }
             Remove-Item -LiteralPath $plainFile -Force -ErrorAction SilentlyContinue
             return
@@ -109,11 +118,22 @@ function Save-RdtStateKey {
             Write-Warning "cannot DPAPI-protect the deployment key: $($_.Exception.Message)"
         }
     }
-    if (-not (Test-Path -LiteralPath $plainFile)) {
-        [IO.File]::WriteAllBytes($plainFile, $key)
-        # Only SYSTEM, Administrators and this process's account (SYSTEM in production) may read it.
-        $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-        & icacls.exe $plainFile /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' "*${me}:F" *> $null
+    $plainSame = $false
+    if (Test-Path -LiteralPath $plainFile) {
+        $existing = [IO.File]::ReadAllBytes($plainFile)
+        $plainSame = $existing.Length -eq $key.Length -and [Convert]::ToHexString($existing) -eq [Convert]::ToHexString($key)
+    }
+    if (-not $plainSame) {
+        $stage = "$plainFile.$([guid]::NewGuid()).tmp"
+        try {
+            [IO.File]::Open($stage, 'CreateNew', 'Write', 'None').Dispose()
+            # Restrict the empty file before writing key bytes so it is never world-readable.
+            $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            & icacls.exe $stage /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' "*${me}:F" *> $null
+            if ($LASTEXITCODE -ne 0) { throw "cannot restrict access to $plainFile (icacls exit $LASTEXITCODE)" }
+            [IO.File]::WriteAllBytes($stage, $key)
+            [IO.File]::Move($stage, $plainFile, $true)
+        } finally { [IO.File]::Delete($stage) }
     }
     Remove-Item -LiteralPath $wrappedFile -Force -ErrorAction SilentlyContinue
 }

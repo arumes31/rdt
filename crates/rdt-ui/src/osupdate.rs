@@ -49,7 +49,7 @@ pub fn targets(share: &Path) -> (Vec<Target>, Vec<String>) {
     let path = share.join("Control").join("OperatingSystems.xml");
     let doc = match ensure_plain(share, Path::new("Control/OperatingSystems.xml"))
         .map_err(|e| e.to_string())
-        .and_then(|_| rdt_share::settings::read_text(&path))
+        .and_then(|_| rdt_share::settings::read_text(&path).map_err(|e| e.to_string()))
         .and_then(|t| crate::xml::parse(&t))
     {
         Ok(doc) => doc,
@@ -103,6 +103,15 @@ pub fn targets(share: &Path) -> (Vec<Target>, Vec<String>) {
             }
         };
         let build_of = |i: &WimImage| i.version.rsplit('.').next().and_then(|b| b.parse::<u32>().ok());
+        if images
+            .iter()
+            .any(|i| i.installation_type.to_ascii_lowercase().starts_with("server"))
+        {
+            notes.push(format!(
+                "{name}: {file} is a Windows Server image (only Windows 11 Client updates are serviced)"
+            ));
+            continue;
+        }
         let first = &images[0];
         let same = images
             .iter()
@@ -212,7 +221,19 @@ fn packages(release: &Release, arch: &str, dir: &Path, source: &Source) -> Resul
             .ok_or_else(|| format!("{}: no package of its own among {}", release.kb, names.join(", ")))
     };
     if let Ok(list) = fs::read_to_string(&done) {
-        return own(list.lines().map(str::to_string).collect());
+        let names: Vec<String> = list
+            .lines()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(String::from)
+            .collect();
+        if !names.is_empty()
+            && names
+                .iter()
+                .all(|n| fs::metadata(dir.join(n)).is_ok_and(|m| m.is_file() && m.len() > 0))
+        {
+            return own(names);
+        }
     }
     let links = update_catalog::msu_links(&(source.page)(&release.url)?, arch);
     if links.is_empty() {
@@ -228,7 +249,8 @@ fn packages(release: &Release, arch: &str, dir: &Path, source: &Source) -> Resul
         }
         names.push(name.to_string());
     }
-    fs::write(&done, names.join("\n")).map_err(|e| format!("{}: {e}", done.display()))?;
+    rdt_share::mutation::write_atomic(&done, names.join("\n").as_bytes())
+        .map_err(|e| format!("{}: {e}", done.display()))?;
     own(names)
 }
 
@@ -248,10 +270,12 @@ fn swap(wim: &Path, serviced: &Path, previous: &Path) -> Result<(), String> {
     if fs::hard_link(wim, &backup).is_err() {
         rdt_share::share::copy_file(wim, &backup).map_err(|e| err(&backup, e))?;
     }
-    rdt_share::share::copy_file(serviced, wim).map_err(|e| err(wim, e))?;
+    let _ = rdt_share::share::make_writable(wim);
+    if fs::rename(serviced, wim).is_err() {
+        rdt_share::share::copy_file(serviced, wim).map_err(|e| err(wim, e))?;
+    }
     rdt_share::progress::checkpoint(wim);
-    #[cfg(windows)]
-    writable(previous);
+    let _ = rdt_share::share::make_writable(previous);
     if let Err(e) = fs::rename(&backup, previous) {
         let _ = staging.keep();
         return Err(format!(
@@ -276,21 +300,18 @@ fn pending_operations(error: &str) -> bool {
     error.contains("0x800f0806") || error.contains("-2146498554")
 }
 
-fn writable(path: &Path) {
-    if let Ok(meta) = fs::metadata(path) {
-        let mut permissions = meta.permissions();
-        #[allow(clippy::permissions_set_readonly_false)]
-        permissions.set_readonly(false);
-        let _ = fs::set_permissions(path, permissions);
-    }
-}
-
 /// Hold `work` for this run: two runs on one folder would discard each other's mounts and downloads. The OS
 /// drops the lock when the process ends, so a crash leaves nothing to clean up.
 fn lock_work(work: &Path) -> Result<fs::File, String> {
     fs::create_dir_all(work).map_err(|e| format!("{}: {e}", work.display()))?;
     let path = work.join(".rdt-os-update.lock");
-    let file = fs::File::create(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     match file.try_lock() {
         Ok(()) => Ok(file),
         Err(fs::TryLockError::WouldBlock) => Err(format!(
@@ -310,6 +331,15 @@ pub fn update(
     source: &Source,
 ) -> Result<Vec<String>, String> {
     let _work = lock_work(work)?;
+    if let Ok(entries) = fs::read_dir(work) {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with("image") && entry.path().is_dir() {
+                let _ = runner.run_cleanup(&discard(dism, &entry.path().join("mount")));
+                let _ = fs::remove_dir_all(entry.path());
+            }
+        }
+    }
     let (targets, mut report) = targets(share);
     if targets.is_empty() {
         return Err(format!(
@@ -389,56 +419,65 @@ fn service(
         let _ = runner.run_cleanup(&discard(dism, &mount));
         fs::remove_dir_all(&dir).map_err(|e| io(&dir, e))?;
     }
-    for folder in [&mount, &dir.join("scratch")] {
-        fs::create_dir_all(folder).map_err(|e| io(folder, e))?;
-    }
-    let relative = target.wim.strip_prefix(share).map_err(|e| e.to_string())?;
-    ensure_plain(share, relative).map_err(|e| e.to_string())?;
-    let source_identity = identity(&target.wim)?;
-    rdt_share::share::copy_file(&target.wim, &copy).map_err(|e| io(&copy, e))?;
-    writable(&copy);
-    let all: Vec<u32> = target.images.iter().map(|i| i.index).collect();
-    let behind: Vec<u32> = target
-        .images
-        .iter()
-        .filter(|i| i.revision < wanted)
-        .map(|i| i.index)
-        .collect();
-    for step in plan(dism, &copy, &mount, &msu, &out, &behind, &all) {
-        if let Err(e) = runner.run(&step) {
-            let error = e.to_string();
-            if step.args.iter().any(|a| a == "/Cleanup-Image") && pending_operations(&error) {
-                println!("  component cleanup skipped: the image has pending operations ({error})");
-                continue;
-            }
-            let _ = runner.run_cleanup(&discard(dism, &mount));
-            return Err(error);
+    let result = (|| {
+        for folder in [&mount, &dir.join("scratch")] {
+            fs::create_dir_all(folder).map_err(|e| io(folder, e))?;
         }
-    }
-    let serviced = wim_images(&out)?;
-    let short = serviced.len() != target.images.len() || serviced.iter().any(|i| i.revision < wanted);
-    if short {
-        let got: Vec<String> = serviced
+        let relative = target.wim.strip_prefix(share).map_err(|e| e.to_string())?;
+        ensure_plain(share, relative).map_err(|e| e.to_string())?;
+        let source_identity = identity(&target.wim)?;
+        rdt_share::share::copy_file(&target.wim, &copy).map_err(|e| io(&copy, e))?;
+        let _ = rdt_share::share::make_writable(&copy);
+        let all: Vec<u32> = target.images.iter().map(|i| i.index).collect();
+        let behind: Vec<u32> = target
+            .images
             .iter()
-            .map(|i| format!("{}.{}", i.version, i.revision))
+            .filter(|i| i.revision < wanted)
+            .map(|i| i.index)
             .collect();
-        return Err(format!(
-            "the serviced image reports {} instead of revision {wanted}; the share keeps the old one",
-            got.join(", ")
-        ));
-    }
-    let previous = Path::new("Servicing").join("Previous").join(relative);
-    // The swap is the only change to the share: hold its write lock only for that.
-    let _lock = rdt_share::mutation::ShareLock::acquire_within(share, std::time::Duration::from_secs(300))
-        .map_err(|e| format!("cannot lock the share: {e}"))?;
-    ensure_plain(share, relative).map_err(|e| e.to_string())?;
-    ensure_plain(share, &previous).map_err(|e| e.to_string())?;
-    if identity(&target.wim)? != source_identity {
-        return Err("the share's image changed while it was serviced; the share keeps it, run again".into());
-    }
-    swap(&target.wim, &out, &share.join(previous))?;
+        for step in plan(dism, &copy, &mount, &msu, &out, &behind, &all) {
+            if let Err(e) = runner.run(&step) {
+                let error = e.to_string();
+                if step.args.iter().any(|a| a == "/Cleanup-Image") && pending_operations(&error) {
+                    println!("  component cleanup skipped: the image has pending operations ({error})");
+                    continue;
+                }
+                let _ = runner.run_cleanup(&discard(dism, &mount));
+                return Err(error);
+            }
+        }
+        let serviced = wim_images(&out)?;
+        let short = serviced.len() != target.images.len() || serviced.iter().any(|i| i.revision < wanted);
+        if short {
+            let got: Vec<String> = serviced
+                .iter()
+                .map(|i| format!("{}.{}", i.version, i.revision))
+                .collect();
+            return Err(format!(
+                "the serviced image reports {} instead of revision {wanted}; the share keeps the old one",
+                got.join(", ")
+            ));
+        }
+        // Stage onto the target's volume before taking ShareLock so publication is a rename.
+        let dest_parent = target.wim.parent().ok_or("missing image parent directory")?;
+        let staging = tempfile::Builder::new()
+            .prefix(".rdt-wim-")
+            .tempdir_in(dest_parent)
+            .map_err(|e| io(dest_parent, e))?;
+        let staged = staging.path().join("serviced.wim");
+        rdt_share::share::copy_file(&out, &staged).map_err(|e| io(&staged, e))?;
+        let previous = Path::new("Servicing").join("Previous").join(relative);
+        let _lock = rdt_share::mutation::ShareLock::acquire_within(share, std::time::Duration::from_secs(300))
+            .map_err(|e| format!("cannot lock the share: {e}"))?;
+        ensure_plain(share, relative).map_err(|e| e.to_string())?;
+        ensure_plain(share, &previous).map_err(|e| e.to_string())?;
+        if identity(&target.wim)? != source_identity {
+            return Err("the share's image changed while it was serviced; the share keeps it, run again".into());
+        }
+        swap(&target.wim, &staged, &share.join(previous))
+    })();
     let _ = fs::remove_dir_all(&dir);
-    Ok(())
+    result
 }
 
 #[cfg(test)]

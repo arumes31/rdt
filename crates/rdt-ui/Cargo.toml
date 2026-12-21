@@ -21,11 +21,6 @@ ring = "0.17"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 ureq = "3"
 tower = { version = "0.5", features = ["util"] }
-http-body-util = "0.1"
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 tempfile = "3"
-
-[dev-dependencies]
-hyper = "1"
-bytes = "1"

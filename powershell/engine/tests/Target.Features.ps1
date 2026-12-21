@@ -178,13 +178,14 @@ foreach ($cleanCase in @(@{ Folder = $true; Error = 'could not delete Q:\Windows
         function Test-RdtMockPath { $true }
         function Get-RdtMockChildItem { param($LiteralPath, [switch]$Directory, [switch]$File, [switch]$Force)
             if ($Directory) { if ($testCase.Folder) { [pscustomobject]@{ FullName = 'Q:\Windows' } } } else { 'Q:\pagefile.sys' } }
-        function Remove-RdtMockItem { [CmdletBinding()] param([Parameter(ValueFromPipeline)]$InputObject, [switch]$Force) process { Write-Error 'file is locked' } }
+        function Remove-RdtMockItem { [CmdletBinding()] param([Parameter(ValueFromPipeline)]$InputObject, [string]$LiteralPath, [switch]$Recurse, [switch]$Force) process { Write-Error 'file is locked' } }
         Set-Alias -Scope Local -Name Test-Path -Value Test-RdtMockPath
         Set-Alias -Scope Local -Name Get-ChildItem -Value Get-RdtMockChildItem
         Set-Alias -Scope Local -Name Remove-Item -Value Remove-RdtMockItem
         function cmd.exe { }
         function takeown.exe { }
-        if (Get-Command cmd.exe, takeown.exe, Test-Path, Get-ChildItem, Remove-Item | Where-Object CommandType -NotIn Function, Alias) {
+        function icacls.exe { }
+        if (Get-Command cmd.exe, takeown.exe, icacls.exe, Test-Path, Get-ChildItem, Remove-Item | Where-Object CommandType -NotIn Function, Alias) {
             throw 'A CleanDrive call is not faked: stopping before it reaches a real volume.'
         }
         try { Clear-RdtTargetDrive -Context @{ Simulate = $false; LogPath = ''; Variables = @{} } -Drive 'Q:\' 6>$null; '' } catch { $_.Exception.Message }
@@ -299,6 +300,7 @@ $uefiRefresh = & $mod {
     function Get-RdtVolumeExtent { param($Drive) [pscustomobject]@{ DiskNumber = 0; StartingOffset = $(if ($Drive -eq 'S:') { 1 } else { 100 }) } }
     function Get-RdtEfiPartitions { param($DiskIndex) if ($DiskIndex -eq 0) { [pscustomobject]@{ Offset = 1; Number = 1 } } }
     function Get-RdtAvailableDrives { 'S:' }
+    function Wait-RdtVolumes { }
     function diskpart.exe { $global:LASTEXITCODE = 0 }
     if (Get-Command diskpart.exe | Where-Object CommandType -NE Function) { throw 'diskpart.exe is not faked: stopping before a real ESP mount.' }
     Resolve-RdtRefreshBootDrive -Variables @{ OSDTargetDiskIndex = '1' } -WindowsDrive 'F:'

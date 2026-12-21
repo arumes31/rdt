@@ -18,7 +18,9 @@ pub const SOURCE_URL: &str = "https://cdn.winget.microsoft.com/cache/source2.msi
 const INDEX: &str = "index.db";
 const META: &str = "source.json";
 const MAX_DOWNLOAD: u64 = 256 * 1024 * 1024;
+const MAX_INDEX: u64 = 512 * 1024 * 1024;
 pub const MAX_RESULTS: usize = 100;
+const WINGET_HOSTS: &[&str] = &[".microsoft.com", ".azureedge.net", ".msedge.net"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -59,12 +61,7 @@ pub fn command_line(id: &str) -> String {
 }
 
 pub(crate) fn download() -> Result<Vec<u8>, String> {
-    let mut response = ureq::get(SOURCE_URL)
-        .config()
-        .timeout_global(Some(std::time::Duration::from_secs(300)))
-        .build()
-        .call()
-        .map_err(|e| format!("download {SOURCE_URL}: {e}"))?;
+    let mut response = crate::update_catalog::get_https(SOURCE_URL, WINGET_HOSTS, None, 300, 60)?;
     let mut bytes = Vec::new();
     response
         .body_mut()
@@ -76,54 +73,112 @@ pub(crate) fn download() -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+fn lock_file(share_root: &Path, exclusive: bool) -> Result<fs::File, String> {
+    let dir = dir(share_root);
+    rdt_share::mutation::ensure_plain(share_root, Path::new("Control/Winget")).map_err(|e| e.to_string())?;
+    if exclusive {
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    rdt_share::mutation::ensure_plain(share_root, Path::new("Control/Winget/index.lock")).map_err(|e| e.to_string())?;
+    let path = dir.join("index.lock");
+    let file = fs::File::options()
+        .read(true)
+        .write(true)
+        .create(exclusive)
+        .truncate(false)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    let locked = if exclusive { file.lock() } else { file.lock_shared() };
+    locked.map_err(|e| e.to_string())?;
+    Ok(file)
+}
+
 /// Extract `Public/index.db` from msix bytes into the cache.
 pub fn install(share_root: &Path, msix: &[u8], source_url: &str) -> Result<CatalogInfo, String> {
     let dir = dir(share_root);
+    rdt_share::mutation::ensure_plain(share_root, Path::new("Control/Winget")).map_err(|e| e.to_string())?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    rdt_share::mutation::ensure_plain(share_root, Path::new("Control/Winget/index.db")).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(Cursor::new(msix)).map_err(|e| format!("source package: {e}"))?;
-    let mut entry = archive
+    let entry = archive
         .by_name("Public/index.db")
         .map_err(|e| format!("source package has no Public/index.db: {e}"))?;
     let tmp = dir.join(format!("index-{}.tmp", uuid::Uuid::new_v4()));
     let result = (|| {
         let mut out = fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+        let copied = io::copy(&mut entry.take(MAX_INDEX + 1), &mut out).map_err(|e| e.to_string())?;
+        if copied > MAX_INDEX {
+            return Err("winget index.db exceeds 512 MiB limit".into());
+        }
+        out.sync_all().map_err(|e| e.to_string())?;
         drop(out);
-        let packages = count(&tmp)?;
-        let info = CatalogInfo {
-            source_url: source_url.to_string(),
-            downloaded: SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0),
-            packages,
-        };
-        let json = serde_json::to_string(&info).map_err(|e| e.to_string())?;
-        record_info(&tmp, &json).map_err(|e| format!("winget metadata: {e}"))?;
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let info = write_info_and_count(&tmp, source_url, now)?;
+        fs::File::options()
+            .write(true)
+            .open(&tmp)
+            .and_then(|f| f.sync_all())
+            .map_err(|e| e.to_string())?;
+        for sidecar in ["-wal", "-shm", "-journal"] {
+            let _ = fs::remove_file(format!("{}{sidecar}", tmp.display()));
+        }
         let _publish = INDEX_LOCK.write().unwrap_or_else(|e| e.into_inner());
-        fs::rename(&tmp, dir.join(INDEX)).map_err(|e| e.to_string())?;
+        let _file_lock = lock_file(share_root, true)?;
+        rdt_share::mutation::ensure_plain(share_root, Path::new("Control/Winget/index.db"))
+            .map_err(|e| e.to_string())?;
+        let dest = dir.join(INDEX);
+        rdt_share::share::make_writable(&dest).map_err(|e| e.to_string())?;
+        fs::rename(&tmp, &dest).map_err(|e| e.to_string())?;
         Ok(info)
     })();
     if result.is_err() {
-        let _ = fs::remove_file(tmp);
+        let _ = fs::remove_file(&tmp);
+        for sidecar in ["-wal", "-shm", "-journal"] {
+            let _ = fs::remove_file(format!("{}{sidecar}", tmp.display()));
+        }
     }
     result
 }
 
-// Commit the metadata in the staged DB so one rename publishes the entire cache.
-fn record_info(path: &Path, json: &str) -> rusqlite::Result<()> {
-    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-    db.pragma_update(None, "trusted_schema", false)?;
-    db.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()))?;
-    db.execute("CREATE TABLE rdt_catalog_info(metadata TEXT NOT NULL)", [])?;
-    db.execute("INSERT INTO rdt_catalog_info VALUES (?1)", [json])?;
-    db.close().map_err(|(_, e)| e)
+// Validate, count packages, and commit metadata in one RW connection before publishing.
+fn write_info_and_count(path: &Path, source_url: &str, downloaded: u64) -> Result<CatalogInfo, String> {
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(|e| format!("winget catalog: {e}"))?;
+    db.pragma_update(None, "trusted_schema", false)
+        .map_err(|e| format!("winget metadata: {e}"))?;
+    db.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()))
+        .map_err(|e| format!("winget metadata: {e}"))?;
+    let packages = db
+        .query_row("SELECT count(*) FROM packages", [], |r| r.get::<_, i64>(0))
+        .map(|n| n as u64)
+        .map_err(|e| format!("winget catalog is not a schema 2 index: {e}"))?;
+    let info = CatalogInfo {
+        source_url: source_url.to_string(),
+        downloaded,
+        packages,
+    };
+    let json = serde_json::to_string(&info).map_err(|e| e.to_string())?;
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS rdt_catalog_info(metadata TEXT NOT NULL)",
+        [],
+    )
+    .map_err(|e| format!("winget metadata: {e}"))?;
+    db.execute("DELETE FROM rdt_catalog_info", [])
+        .map_err(|e| format!("winget metadata: {e}"))?;
+    db.execute("INSERT INTO rdt_catalog_info VALUES (?1)", [json])
+        .map_err(|e| format!("winget metadata: {e}"))?;
+    db.close().map_err(|(_, e)| format!("winget metadata: {e}"))?;
+    Ok(info)
 }
 
 static INDEX_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
 pub fn info(share_root: &Path) -> Option<CatalogInfo> {
     let _reader = INDEX_LOCK.read().unwrap_or_else(|e| e.into_inner());
+    let _file_lock = lock_file(share_root, false).ok();
     let db = index(share_root).ok()?;
     if db.table_exists(None, "rdt_catalog_info").ok()? {
         let json: String = db
@@ -137,17 +192,17 @@ pub fn info(share_root: &Path) -> Option<CatalogInfo> {
 }
 
 fn open(path: &Path) -> Result<Connection, String> {
-    Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| format!("winget catalog: {e}"))
-}
-
-fn count(path: &Path) -> Result<u64, String> {
-    open(path)?
-        .query_row("SELECT count(*) FROM packages", [], |r| r.get::<_, i64>(0))
-        .map(|n| n as u64)
-        .map_err(|e| format!("winget catalog is not a schema 2 index: {e}"))
+    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|e| format!("winget catalog: {e}"))?;
+    db.pragma_update(None, "trusted_schema", false)
+        .map_err(|e| format!("winget catalog: {e}"))?;
+    db.pragma_update(None, "query_only", true)
+        .map_err(|e| format!("winget catalog: {e}"))?;
+    Ok(db)
 }
 
 fn index(share_root: &Path) -> Result<Connection, String> {
+    rdt_share::mutation::ensure_plain(share_root, Path::new("Control/Winget/index.db")).map_err(|e| e.to_string())?;
     let path = dir(share_root).join(INDEX);
     if !path.is_file() {
         return Err("the winget catalog has not been downloaded yet; refresh it first".into());
@@ -184,6 +239,7 @@ pub fn search(share_root: &Path, query: &str, limit: usize) -> Result<Vec<Packag
         .collect();
     let pattern = format!("%{escaped}%");
     let _reader = INDEX_LOCK.read().unwrap_or_else(|e| e.into_inner());
+    let _file_lock = lock_file(share_root, false).ok();
     let conn = index(share_root)?;
     // The catalog indexes publisher first. Collect matching row IDs once instead
     // of rescanning every publisher for each package.
@@ -202,13 +258,23 @@ pub fn search(share_root: &Path, query: &str, limit: usize) -> Result<Vec<Packag
 
 /// Exact, case-insensitive id lookup.
 pub fn find(share_root: &Path, id: &str) -> Result<Option<Package>, String> {
+    Ok(find_many(share_root, &[id.to_string()])?.into_iter().next().flatten())
+}
+
+/// Exact, case-insensitive lookup of multiple ids on one connection.
+pub fn find_many(share_root: &Path, ids: &[String]) -> Result<Vec<Option<Package>>, String> {
     let _reader = INDEX_LOCK.read().unwrap_or_else(|e| e.into_inner());
+    let _file_lock = lock_file(share_root, false).ok();
     let conn = index(share_root)?;
     let mut stmt = conn
         .prepare(&format!("{SELECT} WHERE p.id = ?1 COLLATE NOCASE LIMIT 1"))
         .map_err(|e| e.to_string())?;
-    let mut rows = stmt.query_map([id], row).map_err(|e| e.to_string())?;
-    rows.next().transpose().map_err(|e| e.to_string())
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        let mut rows = stmt.query_map([id.as_str()], row).map_err(|e| e.to_string())?;
+        out.push(rows.next().transpose().map_err(|e| e.to_string())?);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

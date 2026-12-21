@@ -52,7 +52,9 @@ $temp = New-TempDir
 try {
     $oldProgress = $env:RDT_PROGRESS
     try {
-        $env:RDT_PROGRESS = Join-Path $temp 'missing/progress.json'
+        $blocked = Join-Path $temp 'blocked'
+        Write-TestFile $blocked 'x'
+        $env:RDT_PROGRESS = Join-Path $blocked 'progress.json'
         $warningLog = Join-Path $temp 'warnings.log'
         Write-RdtStatus -Message 'starting' -LogPath $warningLog
         Assert-Contains (Get-Content $warningLog -Raw) '[WARN] cannot write startup progress' 'progress failure is logged and nonfatal'
@@ -828,9 +830,11 @@ GoodKey=1
     Assert-True (-not $winpeArgs.Contains('UDIOffline.xml')) 'custom MigFiles suppress the WinPE offline pack'
 
     $encryptVars = @{ UserDataLocation = '\\server\state$'; ForceEncryption = 'YES'; UserDataKey = 'secret' }
-    $encryptArgs = (Get-RdtUserStatePlan -Variables $encryptVars -Mode Capture).Arguments -join ' '
+    $encryptPlan = Get-RdtUserStatePlan -Variables $encryptVars -Mode Capture
+    $encryptArgs = $encryptPlan.Arguments -join ' '
     Assert-Contains $encryptArgs '/encrypt' 'ForceEncryption adds /encrypt'
-    Assert-Contains $encryptArgs '/key:secret' 'ForceEncryption adds the key'
+    Assert-True (-not $encryptArgs.Contains('secret')) 'ForceEncryption keeps the key off the command line'
+    Assert-Equal 'secret' $encryptPlan.EncryptionKey 'ForceEncryption passes the key via EncryptionKey for keyfile handling'
 
     # ------------------------------------------------------------------
     Write-Host "`n-- Wipe disk plans (ZTIWipeDisk) --"
@@ -1841,7 +1845,7 @@ exit $Code
     Assert-True $psPlan.Exists 'ScriptName resolves through deployment share scripts'
     Assert-Equal $psScript $psPlan.ScriptPath 'resolved script path points at share Scripts'
     $psArgs = $psPlan.ArgumentList -join '|'
-    Assert-Contains $psArgs '-NoProfile|-File' 'plan uses PS7 -NoProfile -File'
+    Assert-Contains $psArgs '-NoProfile|-ExecutionPolicy|Bypass|-File' 'plan uses PS7 -NoProfile -ExecutionPolicy Bypass -File'
     Assert-Contains $psArgs 'Jane Doe' 'quoted Parameters value is parsed as one argument'
     Assert-Contains $psArgs '-Count|2' 'Parameters tokens are split'
     Assert-Equal 'pwsh' $psPlan.Program 'planner uses supplied PowerShell host'
@@ -2884,13 +2888,14 @@ Remove-Item -LiteralPath $vuLog -ErrorAction SilentlyContinue
 # Network share connection plan (Bootstrap.ini DeployRoot + credentials)
 $p = Get-RdtNetUsePlan -Root '\\srv\Deploy$\Sub' -Settings @{ UserID = 'svc'; UserDomain = 'LAB'; UserPassword = 's3cret' }
 Assert-Equal '\\srv\Deploy$' $p.Share 'net use targets the share, not a subfolder'
-Assert-Equal 'use|\\srv\Deploy$|s3cret|/user:LAB\svc|/persistent:no' ($p.Arguments -join '|') 'net use arguments carry domain user and password'
+Assert-Equal 'LAB\svc' $p.User 'net use qualifies domain user'
+Assert-True ($null -eq $p.PSObject.Properties['Arguments']) 'net use plan omits plaintext password arguments'
 Assert-True (-not $p.Display.Contains('s3cret')) 'the display form masks the password'
 Assert-Equal 'srv' $p.Server 'the server is named for the error hint'
 Assert-True ($p.Attempts -gt 1) 'the connection is retried'
 $p = Get-RdtNetUsePlan -Root '\\srv\Deploy' -Settings @{ UserID = 'svc@lab.local'; UserDomain = 'LAB' }
-Assert-Equal 'use|\\srv\Deploy|/user:svc@lab.local|/persistent:no' ($p.Arguments -join '|') 'a UPN user keeps its form and no password is passed'
-Assert-Equal 'use|\\srv\Deploy|/persistent:no' ((Get-RdtNetUsePlan -Root '\\srv\Deploy' -Settings @{}).Arguments -join '|') 'no UserID connects as the current user'
+Assert-Equal 'svc@lab.local' $p.User 'a UPN user keeps its form'
+Assert-Equal '' (Get-RdtNetUsePlan -Root '\\srv\Deploy' -Settings @{}).User 'no UserID connects as the current user'
 Assert-True ($null -eq (Get-RdtNetUsePlan -Root 'D:\Deploy' -Settings @{})) 'a local root needs no connection'
 
 foreach ($suite in Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.Features.ps1' -File) {

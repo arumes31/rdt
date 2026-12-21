@@ -45,6 +45,10 @@ function Get-RdtUserStatePlan {
             break
         }
     }
+    if (-not $statePath -and $userDataLocation -ieq 'AUTO') {
+        $baseDrive = (Get-RdtVariable $Variables 'OSDisk' $env:SystemDrive).TrimEnd('\')
+        if ($baseDrive) { $statePath = "$baseDrive\MININT\SMSOSD\StateStore" }
+    }
     if (-not $statePath) {
         $udShare = Get-RdtVariable $Variables 'UDShare'
         if ($udShare) {
@@ -96,32 +100,33 @@ function Get-RdtUserStatePlan {
         $arguments.Add($arg.Value.Replace('"', ''))
     }
     foreach ($mig in $migFiles) {
-        $migPath = if ($usmtPath) { Join-Path $usmtPath $mig } else { $mig }
+        $migPath = if ([IO.Path]::IsPathRooted($mig) -or -not $usmtPath) { $mig } else { Join-Path $usmtPath $mig }
         [void]$arguments.Add("/i:$migPath")
     }
     if ($configFile) {
-        $configPath = if ($usmtPath) { Join-Path $usmtPath $configFile } else { $configFile }
+        $configPath = if ([IO.Path]::IsPathRooted($configFile) -or -not $usmtPath) { $configFile } else { Join-Path $usmtPath $configFile }
         [void]$arguments.Add("/config:$configPath")
     }
     $profiles = Get-RdtVariable $Variables 'UDProfiles'
     foreach ($user in (@($profiles -split ',') | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
         [void]$arguments.Add("/ui:$user")
     }
+    $encryptionKey = ''
     if ((Get-RdtVariable $Variables 'ForceEncryption') -ieq 'YES') {
-        $key = Get-RdtVariable $Variables 'UserDataKey'
-        if ([string]::IsNullOrWhiteSpace($key)) { throw 'ForceEncryption requires UserDataKey' }
+        $encryptionKey = Get-RdtVariable $Variables 'UserDataKey'
+        if ([string]::IsNullOrWhiteSpace($encryptionKey)) { throw 'ForceEncryption requires UserDataKey' }
         $arguments.Add($(if ($isRestore) { '/decrypt' } else { '/encrypt' }))
-        $arguments.Add("/key:$key")
     }
 
     [pscustomobject]@{
-        Mode       = $Mode
-        Skipped    = $false
-        SkipReason = ''
-        Program    = if ($isRestore) { 'loadstate.exe' } else { 'scanstate.exe' }
-        StatePath  = $statePath
-        UsmtPath   = $usmtPath
-        Arguments  = @($arguments)
+        Mode          = $Mode
+        Skipped       = $false
+        SkipReason    = ''
+        Program       = if ($isRestore) { 'loadstate.exe' } else { 'scanstate.exe' }
+        StatePath     = $statePath
+        UsmtPath      = $usmtPath
+        Arguments     = @($arguments)
+        EncryptionKey = $encryptionKey
     }
 }
 
@@ -164,7 +169,10 @@ function Invoke-RdtUserState {
 
     if (-not $plan.StatePath -or -not (Test-Path -LiteralPath $plan.StatePath)) {
         if ($Mode -eq 'Restore') {
-            if (-not $plan.StatePath) { return 0 }
+            if (-not $plan.StatePath) {
+                Write-RdtLog -Message 'user state: no state store path configured for restore' -Level WARN -Path $Context.LogPath
+                return 0
+            }
             Write-RdtLog -Message "user state: expected store unavailable at '$($plan.StatePath)'" -Path $Context.LogPath -Level ERROR
             return 1
         }
@@ -184,8 +192,26 @@ function Invoke-RdtUserState {
         return 1
     }
 
+    $runArgs = @($plan.Arguments | Where-Object {
+        if ($_ -like '/config:*') {
+            $cfg = $_.Substring(8)
+            if (-not (Get-RdtVariable $Context.Variables 'USMTConfigFile') -and -not (Test-Path -LiteralPath $cfg)) { return $false }
+        }
+        $true
+    })
+    $keyFile = ''
     try {
-        & $tool @($plan.Arguments) 2>&1 | ForEach-Object {
+        if ($plan.EncryptionKey) {
+            Add-RdtSecret $plan.EncryptionKey
+            $keyFile = Join-Path ([IO.Path]::GetTempPath()) ('rdt-usmt-key-' + [guid]::NewGuid().ToString('N') + '.txt')
+            [IO.File]::Open($keyFile, 'CreateNew', 'Write', 'None').Dispose()
+            $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+            & icacls.exe $keyFile /inheritance:r /grant:r '*S-1-5-18:F' '*S-1-5-32-544:F' "*${me}:F" *> $null
+            if ($LASTEXITCODE -ne 0) { throw "cannot restrict access to USMT key file (icacls exit $LASTEXITCODE)" }
+            [IO.File]::WriteAllText($keyFile, $plan.EncryptionKey, [Text.UTF8Encoding]::new($false))
+            $runArgs += "/keyfile:$keyFile"
+        }
+        & $tool @runArgs 2>&1 | ForEach-Object {
             if ("$_") { Write-RdtLog -Message "[user state] $_" -Path $Context.LogPath }
         }
         $exit = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
@@ -193,6 +219,9 @@ function Invoke-RdtUserState {
     catch {
         Write-RdtLog -Message "user state: $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
         return 1
+    }
+    finally {
+        if ($keyFile -and (Test-Path -LiteralPath $keyFile)) { Remove-Item -LiteralPath $keyFile -Force -ErrorAction SilentlyContinue }
     }
 
     # USMT exit code 3 means /c skipped errors (USMT_WOULD_HAVE_FAILED); still success.

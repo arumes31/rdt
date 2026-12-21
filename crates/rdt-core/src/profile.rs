@@ -66,13 +66,14 @@ impl Profile {
     /// and a single `<selectionProfile>` root.
     pub fn parse_all(xml: &str) -> Result<Vec<Profile>, ProfileError> {
         let mut reader = Reader::from_str(xml);
-        reader.config_mut().trim_text(true);
+        reader.config_mut().trim_text(false);
 
         let mut profiles = Vec::new();
         let mut current: Option<Profile> = None;
         let mut profile_depth = 0usize;
         // Direct child element whose text we are capturing.
         let mut field = String::new();
+        let mut field_text = String::new();
         // While inside `<Definition>`, accumulate its (unescaped) inner XML.
         let mut in_definition = false;
         let mut definition = String::new();
@@ -108,43 +109,51 @@ impl Profile {
                         current = Some(p);
                         profile_depth = depth;
                         field.clear();
+                        field_text.clear();
                         in_definition = false;
                         definition.clear();
                     } else if current.is_some() && depth == profile_depth + 1 {
                         in_definition = name.as_ref() == "Definition";
                         field = name.as_ref().to_ascii_lowercase();
+                        field_text.clear();
                         definition.clear();
                     }
                 }
                 Event::Text(t) => {
-                    if let (Some(p), true) = (current.as_mut(), depth == profile_depth + 1) {
+                    if current.is_some() && depth == profile_depth + 1 {
                         if in_definition {
-                            // Text events are raw source; entities arrive as
-                            // separate GeneralRef events, so keep the escaped
-                            // form and unescape once the element closes.
+                            // Keep escaped form so entity unescape at close restores inner XML.
                             definition.push_str(t.as_ref());
                         } else {
-                            let text = unescape_text(&t)?;
-                            match field.as_str() {
-                                "name" => p.name.push_str(&text),
-                                "comments" => p.comments.push_str(&text),
-                                "readonly" => p.read_only = text.eq_ignore_ascii_case("true"),
-                                _ => {}
-                            }
+                            field_text.push_str(&unescape_text(&t)?);
                         }
                     }
                 }
                 Event::CData(t) => {
-                    if in_definition {
-                        // CDATA is literal text: escape it so the unescape at the close restores it.
-                        definition.push_str(&quick_xml::escape::escape(&*t.into_inner()));
+                    if current.is_some() && depth == profile_depth + 1 {
+                        let inner = t.into_inner();
+                        if in_definition {
+                            definition.push_str(&quick_xml::escape::escape(&*inner));
+                        } else {
+                            field_text.push_str(&inner);
+                        }
                     }
                 }
                 Event::GeneralRef(r) => {
-                    if in_definition {
-                        definition.push('&');
-                        definition.push_str(r.as_ref());
-                        definition.push(';');
+                    if current.is_some() && depth == profile_depth + 1 {
+                        if in_definition {
+                            definition.push('&');
+                            definition.push_str(r.as_ref());
+                            definition.push(';');
+                        } else if let Some(ch) = r.resolve_char_ref().map_err(|e| ProfileError::Msg(e.to_string()))? {
+                            field_text.push(ch);
+                        } else if let Some(decoded) = quick_xml::escape::resolve_xml_entity(r.as_ref()) {
+                            field_text.push_str(decoded);
+                        } else {
+                            field_text.push('&');
+                            field_text.push_str(r.as_ref());
+                            field_text.push(';');
+                        }
                     }
                 }
                 Event::End(el) => {
@@ -161,7 +170,17 @@ impl Profile {
                             profiles.push(p);
                         }
                     } else if !field.is_empty() && depth == profile_depth + 1 {
+                        if let Some(p) = current.as_mut() {
+                            let trimmed = field_text.trim();
+                            match field.as_str() {
+                                "name" => p.name = trimmed.to_string(),
+                                "comments" => p.comments = trimmed.to_string(),
+                                "readonly" => p.read_only = trimmed.eq_ignore_ascii_case("true"),
+                                _ => {}
+                            }
+                        }
                         field.clear();
+                        field_text.clear();
                     }
                     depth = depth.saturating_sub(1);
                 }
@@ -197,7 +216,11 @@ impl Profile {
 }
 
 fn normalize(path: &str) -> String {
-    path.replace('/', "\\").trim_end_matches('\\').to_lowercase()
+    let mut s = path.replace('/', "\\");
+    while let Some(rest) = s.strip_prefix(".\\").or_else(|| s.strip_prefix('\\')) {
+        s = rest.to_string();
+    }
+    s.trim_end_matches('\\').to_lowercase()
 }
 
 /// Parse a single `<selectionProfile>` element's `Definition` into entries.
@@ -222,10 +245,13 @@ pub fn parse_definition(definition: &str) -> Result<Vec<Entry>, ProfileError> {
                     }
                 }
                 if let Some(path) = path {
-                    entries.push(Entry {
-                        include,
-                        path: normalize(&path),
-                    });
+                    let normalized = normalize(&path);
+                    if !normalized.is_empty() {
+                        entries.push(Entry {
+                            include,
+                            path: normalized,
+                        });
+                    }
                 }
             }
             Event::Eof => break,
@@ -289,11 +315,18 @@ mod tests {
 
     #[test]
     fn reads_a_definition_written_as_cdata() {
-        let xml = r#"<selectionProfiles><selectionProfile guid="{1}" enable="True"><Name>C</Name>
-<Definition><![CDATA[<SelectionProfile><Include path="Apps\R&amp;D" /></SelectionProfile>]]></Definition>
+        let xml = r#"<selectionProfiles><selectionProfile guid="{1}" enable="True"><Name>R &amp; D</Name><Comments><![CDATA[Lab]]></Comments>
+<Definition>&lt;SelectionProfile&gt;&lt;Include path=".\Apps\R &amp;amp; D" /&gt;&lt;Include path="" /&gt;&lt;/SelectionProfile&gt;</Definition>
 </selectionProfile></selectionProfiles>"#;
         let profiles = Profile::parse_all(xml).unwrap();
-        assert!(profiles[0].is_included("Apps\\R&D\\Tool"), "{:?}", profiles[0].entries);
+        assert_eq!(profiles[0].name, "R & D");
+        assert_eq!(profiles[0].comments, "Lab");
+        assert_eq!(profiles[0].entries.len(), 1);
+        assert!(
+            profiles[0].is_included(r".\Apps\R & D\Tool"),
+            "{:?}",
+            profiles[0].entries
+        );
         assert!(!profiles[0].is_included("Apps"));
     }
 

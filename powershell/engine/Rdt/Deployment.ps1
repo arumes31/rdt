@@ -52,9 +52,9 @@ function Send-RdtMonitorEvent {
 
     if ($Context.Simulate) { return }
     $token = Get-RdtVariable $Context.Variables 'EventToken'
-    $service = Get-RdtEventService -Variables $Context.Variables -LogPath $Context.LogPath
-    if (-not $service) { return }
     if ($token) {
+        $service = Get-RdtEventService -Variables $Context.Variables -LogPath $Context.LogPath
+        if (-not $service) { return }
         $fields = Get-RdtMonitorFields -Variables $Context.Variables -MessageId $MessageId -Severity $Severity -Message $Message -StepName $StepName -CurrentStep $Context.StepNumber -TotalSteps $Context.TotalSteps
         foreach ($key in @($fields.Keys)) { $fields[$key] = [string]$fields[$key] }
         try {
@@ -64,7 +64,7 @@ function Send-RdtMonitorEvent {
     }
     $uri = Get-RdtMonitorUri -Variables $Context.Variables -MessageId $MessageId -Severity $Severity -Message $Message `
         -StepName $StepName -CurrentStep $Context.StepNumber -TotalSteps $Context.TotalSteps
-    if (-not $uri -or $Context.Simulate) { return }
+    if (-not $uri) { return }
     try { Invoke-WebRequest -Uri $uri -MaximumRedirection 0 -UseBasicParsing -TimeoutSec 5 -ErrorAction Stop | Out-Null }
     catch { Write-RdtLog -Message "monitoring: $($_.Exception.Message)" -Level WARN -Path $Context.LogPath }
 }
@@ -86,19 +86,16 @@ function Get-RdtNetUsePlan {
     if ($user -and -not $user.Contains('\') -and -not $user.Contains('@') -and $Settings.ContainsKey('UserDomain') -and $Settings['UserDomain']) {
         $user = "$($Settings['UserDomain'])\$user"
     }
-    $password = if ($Settings.ContainsKey('UserPassword')) { [string]$Settings['UserPassword'] } else { '' }
-    $netArgs = @('use', $unc)
     $display = @('use', $unc)
     if ($user) {
-        if ($password) { $netArgs += $password; $display += '********' }
-        $netArgs += "/user:$user"; $display += "/user:$user"
+        if ($Settings.ContainsKey('UserPassword') -and $Settings['UserPassword']) { $display += '********' }
+        $display += "/user:$user"
     }
-    $netArgs += '/persistent:no'; $display += '/persistent:no'
+    $display += '/persistent:no'
     [pscustomobject]@{
         Server = $unc.TrimStart('\').Split('\')[0]
         Share = $unc
         User = $user
-        Arguments = $netArgs
         Display = "net $($display -join ' ')"
         # Retry while WinPE's network and the server come up: 12 tries, ~2 minutes.
         Attempts = 12
@@ -112,8 +109,14 @@ function Write-RdtStatus {
     param([string]$Message, [string]$State = 'running', [string]$LogPath)
     if (-not $env:RDT_PROGRESS) { return }
     try {
-        [ordered]@{ TaskSequence = ''; ComputerName = $env:COMPUTERNAME; Phase = Get-RdtCurrentPhase; State = $State; Message = $Message; LogPath = $LogPath; Current = -1; Steps = @() } |
-            ConvertTo-Json | Set-Content -LiteralPath $env:RDT_PROGRESS -Encoding utf8 -ErrorAction Stop
+        $dir = Split-Path -Parent $env:RDT_PROGRESS
+        if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        $tmp = "$($env:RDT_PROGRESS).$([guid]::NewGuid().ToString('N')).tmp"
+        $json = [ordered]@{ TaskSequence = ''; ComputerName = $env:COMPUTERNAME; Phase = Get-RdtCurrentPhase; State = $State; Message = (Hide-RdtSecrets $Message); LogPath = $LogPath; Current = -1; Steps = @() } | ConvertTo-Json
+        try {
+            [IO.File]::WriteAllText($tmp, $json, [Text.UTF8Encoding]::new($false))
+            [IO.File]::Move($tmp, $env:RDT_PROGRESS, $true)
+        } finally { if (Test-Path -LiteralPath $tmp) { [IO.File]::Delete($tmp) } }
     } catch {
         Write-RdtLog -Level WARN -Path $LogPath -Message "cannot write startup progress: $($_.Exception.Message)"
     }
@@ -126,14 +129,14 @@ function Wait-RdtNetwork {
         which would also run X:\Unattend.xml's legacy LiteTouch.wsf), then
         wait for a routable IPv4 address.
     #>
-    param([int]$TimeoutSeconds = 120, [switch]$Reinitialize)
+    param([int]$TimeoutSeconds = 120, [switch]$Reinitialize, [string]$LogPath)
 
     if ((Get-RdtCurrentPhase) -ne 'WinPE') { return $true }
     if ($Reinitialize -or -not $script:RdtNetworkStarted) {
         $wpeutil = Join-Path $env:SystemRoot 'System32\wpeutil.exe'
         if (Test-Path -LiteralPath $wpeutil) {
-            Write-RdtLog -Message 'network: wpeutil InitializeNetwork'
-            Write-RdtStatus 'Starting the network'
+            Write-RdtLog -Message 'network: wpeutil InitializeNetwork' -Path $LogPath
+            Write-RdtStatus 'Starting the network' -LogPath $LogPath
             & $wpeutil InitializeNetwork | Out-Null
         }
         $script:RdtNetworkStarted = $true
@@ -143,17 +146,17 @@ function Wait-RdtNetwork {
         $ips = @(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=TRUE' -ErrorAction SilentlyContinue |
             ForEach-Object { $_.IPAddress } | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' -and $_ -notmatch '^(169\.254|127)\.' })
         if ($ips.Count) {
-            Write-RdtLog -Message "network: up ($($ips -join ', '))"
+            Write-RdtLog -Message "network: up ($($ips -join ', '))" -Path $LogPath
             return $true
         }
         Start-Sleep -Seconds 3
     } while ((Get-Date) -lt $deadline)
-    Write-RdtLog -Message "network: no IPv4 address after $TimeoutSeconds s (missing NIC driver in the boot image?)" -Level WARN
+    Write-RdtLog -Message "network: no IPv4 address after $TimeoutSeconds s (missing NIC driver in the boot image?)" -Level WARN -Path $LogPath
     return $false
 }
 
 function Import-RdtWinPENetworkDriver {
-    param([string]$Path)
+    param([string]$Path, [string]$LogPath)
 
     if (-not $Path -or $Path.StartsWith('\\')) { throw 'WinPENetworkDriverPath must point to a local INF or folder' }
     $item = Get-Item -LiteralPath $Path -ErrorAction Stop
@@ -162,10 +165,10 @@ function Import-RdtWinPENetworkDriver {
     if (-not $drivers) { throw "no network driver INF found at $Path" }
     $loaded = $false
     foreach ($driver in $drivers) {
-        Write-RdtLog -Message "network: loading $($driver.FullName)"
+        Write-RdtLog -Message "network: loading $($driver.FullName)" -Path $LogPath
         & drvload.exe $driver.FullName | Out-Null
         if ($LASTEXITCODE -eq 0) { $loaded = $true }
-        else { Write-RdtLog -Message "network: drvload exited $LASTEXITCODE for $($driver.Name)" -Level WARN }
+        else { Write-RdtLog -Message "network: drvload exited $LASTEXITCODE for $($driver.Name)" -Level WARN -Path $LogPath }
     }
     if (-not $loaded) { throw "no network driver loaded from $Path" }
 }
@@ -207,15 +210,15 @@ public static int Connect(string share, string user, string password) {
 }
 
 function Connect-RdtDeployRoot {
-    param([string]$Root, $Settings = @{})
+    param([string]$Root, $Settings = @{}, [string]$LogPath)
 
     $plan = Get-RdtNetUsePlan -Root $Root -Settings $Settings
     if (-not $plan) { return }
     $driver = Get-RdtVariable $Settings 'WinPENetworkDriverPath'
-    $online = Wait-RdtNetwork -TimeoutSeconds $(if ($driver) { 12 } else { 120 })
+    $online = Wait-RdtNetwork -TimeoutSeconds $(if ($driver) { 12 } else { 120 }) -LogPath $LogPath
     if (-not $online -and $driver) {
-        Import-RdtWinPENetworkDriver -Path $driver
-        $online = Wait-RdtNetwork -Reinitialize
+        Import-RdtWinPENetworkDriver -Path $driver -LogPath $LogPath
+        $online = Wait-RdtNetwork -Reinitialize -LogPath $LogPath
     }
     if (-not $online) { throw 'network initialization: no IPv4 address. Check the WinPE network driver and DHCP.' }
 
@@ -224,16 +227,16 @@ function Connect-RdtDeployRoot {
     $code = 0
     for ($i = 1; $i -le $plan.Attempts; $i++) {
         if (-not $resolved) {
-            Write-RdtStatus "Resolving $($plan.Server)"
-            Write-RdtLog -Message "DNS: resolving $($plan.Server)"
+            Write-RdtStatus "Resolving $($plan.Server)" -LogPath $LogPath
+            Write-RdtLog -Message "DNS: resolving $($plan.Server)" -Path $LogPath
             try {
                 $addresses = [Net.Dns]::GetHostAddresses($plan.Server)
                 $resolved = $addresses.Count -gt 0
-            } catch { Write-RdtLog -Message "DNS: $($_.Exception.Message)" -Level WARN }
+            } catch { Write-RdtLog -Message "DNS: $($_.Exception.Message)" -Level WARN -Path $LogPath }
         }
         if ($resolved) {
-            Write-RdtStatus "Connecting to $($plan.Share) over SMB"
-            Write-RdtLog -Message "SMB: connecting to $($plan.Share) (attempt $i/$($plan.Attempts))"
+            Write-RdtStatus "Connecting to $($plan.Share) over SMB" -LogPath $LogPath
+            Write-RdtLog -Message "SMB: connecting to $($plan.Share) (attempt $i/$($plan.Attempts))" -Path $LogPath
             if (Test-RdtDeployControlRead -Path $controlFile) { return }
             $code = Invoke-RdtSmbConnection -Share $plan.Share -User $plan.User -Settings $Settings
             if ($code -eq 0) { return }
@@ -244,7 +247,7 @@ function Connect-RdtDeployRoot {
             if ($code -in 5, 65, 86, 1244, 1317, 1326, 1327, 1328, 1329, 1330, 1331, 1385, 1793, 1907, 1909) {
                 throw "SMB authentication or access denied for $($plan.Share) (Windows error $code). Check the Bootstrap.ini account, password and share permissions."
             }
-            Write-RdtLog -Message "SMB: connection to $($plan.Share) unavailable (Windows error $code)" -Level WARN
+            Write-RdtLog -Message "SMB: connection to $($plan.Share) unavailable (Windows error $code)" -Level WARN -Path $LogPath
         }
         if ($i -lt $plan.Attempts) { Start-Sleep -Seconds $plan.DelaySeconds }
     }
@@ -397,16 +400,17 @@ function Start-RdtDeployment {
         $beside = Join-Path (Split-Path -Parent $controlRoot) 'Scripts\Bootstrap.ini'
         if ((Test-Path -LiteralPath $beside) -and -not (Find-RdtMediaRoot)) { $bootstrapPath = $beside }
     }
+    $startupLog = if ($LogPath) { $LogPath } elseif ($env:SystemDrive -eq 'X:') { 'X:\MININT\SMSOSD\OSDLOGS\RDT.log' } else { Join-Path $env:TEMP 'RDT\rdt.log' }
     if ($bootstrapPath -and (Test-Path -LiteralPath $bootstrapPath)) {
         $bootstrap = Resolve-RdtSettings -Simulate:$Simulate -Ini (Read-RdtIni $bootstrapPath) `
-            -IncludeEnvironment `
             -ScriptRoot (Join-Path (Split-Path -Parent $controlRoot) 'Scripts')
         if ($bootstrap.ContainsKey('DeployRoot') -and $bootstrap['DeployRoot']) {
             $deployRoot = [string]$bootstrap['DeployRoot']
         }
     }
+    if ($deployRoot -and $deployRoot -notmatch '^[A-Za-z]:\\$') { $deployRoot = $deployRoot.TrimEnd('\') }
     if ($deployRoot) {
-        if (-not $Simulate) { Connect-RdtDeployRoot -Root $deployRoot -Settings $(if ($bootstrap) { $bootstrap } else { @{} }) }
+        if (-not $Simulate) { Connect-RdtDeployRoot -Root $deployRoot -Settings $(if ($bootstrap) { $bootstrap } else { @{} }) -LogPath $startupLog }
         $candidate = Join-Path $deployRoot 'Control'
         if (Test-Path -LiteralPath $candidate) { $controlRoot = $candidate }
     }
@@ -467,7 +471,7 @@ function Start-RdtDeployment {
     $vars = $gather
     $customPath = if ($controlRoot) { Join-Path $controlRoot 'CustomSettings.ini' } else { '' }
     if ($customPath -and (Test-Path -LiteralPath $customPath)) {
-        $vars = Resolve-RdtSettings -Simulate:$Simulate -Ini (Read-RdtIni $customPath) -Variables $gather -IncludeEnvironment `
+        $vars = Resolve-RdtSettings -Simulate:$Simulate -Ini (Read-RdtIni $customPath) -Variables $gather `
         -ScriptRoot $gather['SCRIPTROOT']
     }
 
@@ -501,7 +505,12 @@ function Start-RdtDeployment {
     # The state stays local when the rules move the log: their LOGPATH can be one share folder for every PC.
     $stateDir = Split-Path -Parent $(if ($LogPath) { $LogPath } else { $localLog })
     if (-not $LogPath -and $vars.ContainsKey('LOGPATH') -and $vars['LOGPATH']) {
-        $LogPath = Join-Path $vars['LOGPATH'] 'RDT.log'
+        $configuredLogDir = [string]$vars['LOGPATH']
+        if ($configuredLogDir.StartsWith('\\')) {
+            $pc = (Get-RdtVariable $vars 'OSDComputerName' $env:COMPUTERNAME) -replace '[^\w.-]', '_'
+            if ($pc) { $configuredLogDir = Join-Path $configuredLogDir $pc }
+        }
+        $LogPath = Join-Path $configuredLogDir 'RDT.log'
     }
     if (-not $LogPath) { $LogPath = $localLog }
     $vars['LOGPATH'] = Split-Path -Parent $LogPath
@@ -532,6 +541,7 @@ function Start-RdtDeployment {
         # A retry resumes from the copy its saved state names; only a fresh start copies the share's sequence.
         $savedSequence = (Read-RdtCheckpoint $statePath)?.TaskSequence
         if ($savedSequence -ne $runSequence -or -not (Test-Path -LiteralPath $runSequence -PathType Leaf)) {
+            if (-not (Test-Path -LiteralPath $stateDir)) { New-Item -ItemType Directory -Path $stateDir -Force | Out-Null }
             Copy-Item -LiteralPath $TaskSequencePath -Destination $runSequence -Force -ErrorAction Stop
         }
         # The finish removes exactly these, also after restarts: LOGPATH can change, and other files in the folder are not ours.
@@ -747,10 +757,10 @@ try {
 
 function Register-RdtCleanup {
     <# Runs Get-RdtCleanupScript as SYSTEM in 20 seconds, and at every start until the RDT folder is gone. #>
-    param([Parameter(Mandatory)][string]$TargetRoot, [string]$DeploymentId)
+    param([Parameter(Mandatory)][string]$TargetRoot, [string]$DeploymentId, [switch]$RemoveBootstrap)
     try {
         # A desktop exists once a user has signed in: then the first-logon command is done.
-        $signedIn = [bool](Get-Process -Name explorer -ErrorAction SilentlyContinue)
+        $signedIn = $RemoveBootstrap -or [bool](Get-Process -Name explorer -ErrorAction SilentlyContinue)
         $script = Get-RdtCleanupScript -TargetRoot $TargetRoot -RemoveBootstrap:$signedIn -DeploymentId $DeploymentId
         $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
         $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
@@ -772,7 +782,8 @@ function Complete-RdtDeployment {
         in %WINDIR%\Temp\DeploymentLogs. Returns the kept log path, or ''.
     #>
     param([Parameter(Mandatory)][string]$LogPath, $Variables = @{}, [string]$TargetRoot = $env:SystemDrive, [switch]$Deferred)
-    if ($TargetRoot.TrimEnd('\') -eq $env:SystemDrive.TrimEnd('\')) {
+    $isHostOs = $TargetRoot.TrimEnd('\') -ieq $env:SystemDrive.TrimEnd('\')
+    if ($isHostOs) {
         Remove-RdtTemporaryAccounts -Variables $Variables -LogPath $LogPath
     }
     $kept = Join-Path $env:windir 'Temp\DeploymentLogs'
@@ -786,15 +797,18 @@ function Complete-RdtDeployment {
     Remove-RdtStateSecrets -Dirs @($logDir, (Get-RdtHandoffPaths -TargetRoot $TargetRoot).StateDir)
     Remove-Item -LiteralPath "$($TargetRoot.TrimEnd('\'))\MININT" -Recurse -Force -ErrorAction SilentlyContinue
     Clear-RdtUnattendSecrets -TargetRoot $TargetRoot
-    # LTICleanup: the deployment's autologon (and its plain-text password) ends here.
-    $winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
-    Set-ItemProperty -Path $winlogon -Name AutoAdminLogon -Value '0' -ErrorAction SilentlyContinue
-    Remove-ItemProperty -Path $winlogon -Name DefaultPassword, AutoLogonCount -ErrorAction SilentlyContinue
-    # Finishing during setup beats the answer file's first-logon LTIBootstrap.vbs: leave one that only removes itself.
-    # An answer file without that command (Autopilot) never runs it: then it goes now, so the cleanup can finish.
+    # LTICleanup: the deployment's autologon (and its plain-text password) ends here (host OS only).
+    if ($isHostOs) {
+        $winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+        Set-ItemProperty -Path $winlogon -Name AutoAdminLogon -Value '0' -ErrorAction SilentlyContinue
+        Remove-ItemProperty -Path $winlogon -Name DefaultPassword, AutoLogonCount -ErrorAction SilentlyContinue
+    }
+    # Finishing during setup before first logon leaves a self-deleting LTIBootstrap.vbs;
+    # past phase 2 (multi-reboot FullOS) first logon already ran, so remove it now.
+    $pastFirstBoot = (Get-RdtPhaseNumber $Variables) -gt 2
     $bootstrap = "$($TargetRoot.TrimEnd('\'))\LTIBootstrap.vbs"
     $unattend = "$($TargetRoot.TrimEnd('\'))\Windows\Panther\Unattend.xml"
-    if ((Test-Path -LiteralPath $unattend) -and (Select-String -LiteralPath $unattend -Pattern '<(\w+:)?CommandLine>[^<]*LTIBootstrap' -Quiet)) {
+    if (-not $pastFirstBoot -and (Test-Path -LiteralPath $unattend) -and (Select-String -LiteralPath $unattend -Pattern '<(\w+:)?CommandLine>[^<]*LTIBootstrap' -Quiet)) {
         Set-Content -LiteralPath $bootstrap -Encoding ascii -Value 'CreateObject("Scripting.FileSystemObject").DeleteFile WScript.ScriptFullName' -ErrorAction SilentlyContinue
     } else { Remove-Item -LiteralPath $bootstrap -Force -ErrorAction SilentlyContinue }
     # -Deferred: the caller sends the finish summary first, then calls Start-RdtFinalCleanup.
@@ -806,7 +820,7 @@ function Start-RdtFinalCleanup {
     <# The end of the cleanup: the task that removes the RDT folder, scripts and tasks, then FinishAction. #>
     param($Variables = @{}, [string]$TargetRoot = $env:SystemDrive)
     $finish = Get-RdtFinishCommand -FinishAction ([string](Get-RdtVariable $Variables 'FinishAction'))
-    Register-RdtCleanup -TargetRoot $TargetRoot -DeploymentId (Get-RdtVariable $Variables 'LTIGUID')
+    Register-RdtCleanup -TargetRoot $TargetRoot -DeploymentId (Get-RdtVariable $Variables 'LTIGUID') -RemoveBootstrap:((Get-RdtPhaseNumber $Variables) -gt 2)
     if ($finish) { & shutdown.exe @finish }
 }
 
@@ -851,6 +865,7 @@ function Resume-RdtDeployment {
     # Refresh WinPE half: the handoff volume is the old OS volume, whatever letter PE gave it.
     if ($resolvedPhase -eq 'WinPE' -and $stateFull -match '\\RDT\\state\\') { $overrides['OSDisk'] = Split-Path -Qualifier $stateFull }
 
+    $explicitLog = [bool]$LogPath
     if (-not $LogPath) {
         # Local, like the MININT\SMSOSD\OSDLOGS: the share may be read-only media.
         $LogPath = "$($targetRoot.TrimEnd('\'))\MININT\SMSOSD\OSDLOGS\RDT.log"
@@ -864,18 +879,40 @@ function Resume-RdtDeployment {
     }
 
     $deployRoot = [string]$state.DeployRoot
+    $isMedia = [string]$state.Variables.PSObject.Properties['DeploymentMethod']?.Value -ieq 'MEDIA'
+    if ($isMedia -and (-not $deployRoot -or -not (Test-Path -LiteralPath (Join-Path $deployRoot 'Control\CustomSettings.ini')))) {
+        $shifted = Find-RdtMediaRoot
+        if ($shifted) {
+            $deployRoot = $shifted
+            $overrides['DEPLOYROOT'] = $shifted
+            $overrides['DEPLOYSHARE'] = $shifted
+            $overrides['SCRIPTROOT'] = Join-Path $shifted 'Scripts'
+            $overrides['ENGINEROOT'] = Join-Path $shifted 'Engine'
+            $overrides['TOOLROOT'] = Join-Path $shifted 'Tools'
+            $overrides['ResourceRoot'] = $shifted
+        }
+    }
     if ($deployRoot -and -not $Simulate) {
         $settings = @{}
         foreach ($prop in $state.Variables.PSObject.Properties) { $settings[$prop.Name] = [string]$prop.Value }
-        Connect-RdtDeployRoot -Root $deployRoot -Settings $settings
+        Connect-RdtDeployRoot -Root $deployRoot -Settings $settings -LogPath $LogPath
     }
     if (-not (Test-Path -LiteralPath $state.TaskSequence)) {
         throw "task sequence not found: $($state.TaskSequence)"
     }
 
-    # The state carries the start's log folder (X:\MININT\... after WinPE): this phase writes, and later cleans up, here.
+    # Preserve a remote SMB LOGPATH across reboots; otherwise stay local so WinPE's X: is never carried over.
+    $savedLogDir = [string]$state.Variables.PSObject.Properties['LOGPATH']?.Value
+    if (-not $explicitLog -and $savedLogDir -and $savedLogDir.StartsWith('\\')) {
+        $LogPath = Join-Path $savedLogDir 'RDT.log'
+    }
     $overrides['LOGPATH'] = Split-Path -Parent $LogPath
     Write-RdtLog -Message "resuming task sequence '$($state.TaskSequence)' in phase $resolvedPhase" -Path $LogPath
+    if ($resolvedPhase -eq 'WinPE' -and -not $Simulate) {
+        $clockVars = @{}
+        foreach ($prop in $state.Variables.PSObject.Properties) { $clockVars[$prop.Name] = [string]$prop.Value }
+        Sync-RdtClock -Variables $clockVars -LogPath $LogPath
+    }
     # Only the running Windows' own deployment, like Complete-RdtPhase's task handling.
     $resumeTask = $resolvedPhase -eq 'FullOS' -and -not $Simulate -and $targetRoot.TrimEnd('\') -ieq $env:SystemDrive
     if ($resumeTask) { Register-RdtResumeTask -TargetRoot $targetRoot -StatePath $stateFull -DeployRoot $deployRoot -LogPath $LogPath }
@@ -883,8 +920,13 @@ function Resume-RdtDeployment {
         $result = Invoke-RdtTaskSequence -MarkRestart:($resumeTask -or (Get-RdtCurrentPhase) -eq 'WinPE') -Path $state.TaskSequence -Variables @{} -LogPath $LogPath `
             -StatePath $StatePath -Phase $resolvedPhase -Overrides $overrides -Simulate:$Simulate -SimulateReboots:$Simulate -ResumeState $state
     } catch {
-        # Stopped: no later start continues it. Before a requested restart the task stays: that restart resumes.
-        if ($resumeTask -and -not (Test-RdtRestartPending)) { & schtasks.exe /Delete /TN 'RDT\Resume' /F *> $null }
+        # Stopped: no later start continues it (and secrets are already shredded). Before a requested restart the task stays.
+        if (-not (Test-RdtRestartPending)) {
+            if ($resumeTask) { & schtasks.exe /Delete /TN 'RDT\Resume' /F *> $null }
+            if (-not $Simulate -and (Test-Path -LiteralPath $StatePath -PathType Leaf)) {
+                Move-Item -LiteralPath $StatePath -Destination (Join-Path (Split-Path -Parent $StatePath) 'handoff.failed.json') -Force -ErrorAction SilentlyContinue
+            }
+        }
         throw
     }
     $handoff = Complete-RdtPhase -Result $result -Phase $resolvedPhase -TaskSequence $state.TaskSequence `

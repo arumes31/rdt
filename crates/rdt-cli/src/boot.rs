@@ -34,34 +34,40 @@ pub(super) fn boot_wim(
             return ExitCode::FAILURE;
         }
     };
-    let Some(adk) = Adk::discover(platform) else {
-        eprintln!("rdt: Windows ADK not found; install the Deployment Tools or set RDT_ADK_ROOT");
-        return ExitCode::FAILURE;
-    };
-
     let share = Path::new(share);
-    let scratch = match scratch {
+    let source_lock = match ShareLock::acquire_source(share) {
+        Ok(lock) => lock,
+        Err(e) => {
+            eprintln!("rdt: cannot lock deployment share: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let scratch_val = match scratch {
         Some(value) => match value.parse::<u32>() {
-            Ok(n) => n,
+            Ok(n) => Some(n),
             Err(_) => {
                 eprintln!("rdt: --scratch must be a number of megabytes");
                 return ExitCode::FAILURE;
             }
         },
-        None => read_scratch_space(share, platform),
+        None => match read_scratch_space(share, platform) {
+            Ok(n) => Some(n),
+            Err(e) => {
+                eprintln!("rdt: {e}");
+                return ExitCode::FAILURE;
+            }
+        },
     };
     let drivers: Vec<PathBuf> = drivers.iter().map(PathBuf::from).collect();
-    let scratch_dir = match scratch_dir(work) {
-        Ok(d) => d,
-        Err(code) => return code,
-    };
-    let work = scratch_dir.path().to_path_buf();
-    let plan = plan_litertouch_wim(&adk, &work, Path::new(out), &drivers, Some(scratch));
     let engine_dir = engine.map(PathBuf::from).or_else(|| {
         let dir = share.join("Engine");
         dir.is_dir().then_some(dir)
     });
     let powershell_dir = powershell.map(PathBuf::from);
+    if powershell_dir.is_some() && engine_dir.is_none() {
+        eprintln!("rdt: --powershell requires --engine or an Engine folder in the share");
+        return ExitCode::FAILURE;
+    }
     let content = MountContent {
         deploy_dir: share,
         templates: Path::new(templates),
@@ -69,13 +75,24 @@ pub(super) fn boot_wim(
         engine_dir: engine_dir.as_deref(),
         powershell_dir: powershell_dir.as_deref(),
     };
+    let scratch_dir = match scratch_dir(work) {
+        Ok(d) => d,
+        Err(code) => return code,
+    };
+    let work = scratch_dir.path().to_path_buf();
 
     if let Some(base) = base {
+        if scratch.is_some() {
+            eprintln!("rdt: --scratch applies to rdt boot base; drop --base to change scratch space");
+            return ExitCode::FAILURE;
+        }
         if !drivers.is_empty() {
             eprintln!("rdt: --driver needs the DISM build; drop --base to inject drivers");
             return ExitCode::FAILURE;
         }
-        return match build_wim_in_docker(Path::new(base), Path::new(out), &work, content, &ProcessRunner) {
+        let result = build_wim_in_docker(Path::new(base), Path::new(out), &work, content, &ProcessRunner);
+        drop(source_lock);
+        return match result {
             Ok(()) => {
                 progress::checkpoint(Path::new(out));
                 println!("boot image built: {out} (from {base} with wimlib in Docker, no elevation)");
@@ -88,7 +105,15 @@ pub(super) fn boot_wim(
         };
     }
 
-    match execute_plan(&plan, Some(content), &ProcessRunner) {
+    let Some(adk) = Adk::discover(platform) else {
+        eprintln!("rdt: Windows ADK not found; install the Deployment Tools or set RDT_ADK_ROOT");
+        return ExitCode::FAILURE;
+    };
+    let scratch = scratch_val.unwrap_or(32);
+    let plan = plan_litertouch_wim(&adk, &work, Path::new(out), &drivers, Some(scratch));
+    let result = execute_plan(&plan, Some(content), &ProcessRunner);
+    drop(source_lock);
+    match result {
         Ok(()) => {
             progress::checkpoint(&plan.dest_wim);
             println!(
@@ -107,13 +132,15 @@ pub(super) fn boot_wim(
     }
 }
 
-pub(super) fn read_scratch_space(share: &Path, platform: Platform) -> u32 {
+pub(super) fn read_scratch_space(share: &Path, platform: Platform) -> Result<u32, String> {
     let path = share.join("Control").join("Settings.xml");
-    rdt_share::settings::read_text(&path)
-        .ok()
-        .and_then(|xml| rdt_share::settings::parse_settings(&xml).ok())
-        .map(|s| s.boot(platform).scratch_space)
-        .unwrap_or(32)
+    match rdt_share::settings::read_text(&path) {
+        Ok(xml) => rdt_share::settings::parse_settings(&xml)
+            .map(|s| s.boot(platform).scratch_space)
+            .map_err(|e| format!("invalid {}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(32),
+        Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+    }
 }
 
 pub(super) fn boot_stage(media: &str, wim: &str, platform: &str) -> ExitCode {
@@ -243,10 +270,21 @@ pub(super) fn boot_iso(
     };
     let content = media.join("Content");
 
-    let settings = rdt_share::settings::read_text(&content.join("Deploy/Control/Settings.xml"))
-        .ok()
-        .and_then(|xml| rdt_share::settings::parse_settings(&xml).ok());
-    let uefi = settings.as_ref().map(|s| s.boot(platform).support_uefi).unwrap_or(true);
+    let settings_path = content.join("Deploy/Control/Settings.xml");
+    let uefi = match rdt_share::settings::read_text(&settings_path) {
+        Ok(xml) => match rdt_share::settings::parse_settings(&xml) {
+            Ok(s) => s.boot(platform).support_uefi,
+            Err(e) => {
+                eprintln!("rdt: invalid {}: {e}", settings_path.display());
+                return ExitCode::FAILURE;
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(e) => {
+            eprintln!("rdt: cannot read {}: {e}", settings_path.display());
+            return ExitCode::FAILURE;
+        }
+    };
 
     if let Err(e) = rdt_share::boot::verify_boot_stage(&content, uefi) {
         eprintln!("rdt: {e}. Run rdt boot stage first");
@@ -257,10 +295,32 @@ pub(super) fn boot_iso(
         eprintln!("rdt: Windows ADK not found; install the Deployment Tools or set RDT_ADK_ROOT");
         return ExitCode::FAILURE;
     };
-    let invocation = plan_iso(&adk, &content, Path::new(out), uefi, !no_prompt, ca);
-    match ProcessRunner.run(&invocation) {
+    let out_path = Path::new(out);
+    let parent = out_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let stage = match std::fs::create_dir_all(parent)
+        .and_then(|_| tempfile::Builder::new().prefix(".rdt-iso-").tempdir_in(parent))
+    {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("rdt: ISO staging failed: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let staged_iso = stage.path().join("image.iso");
+    let invocation = plan_iso(&adk, &content, &staged_iso, uefi, !no_prompt, ca);
+    let result = ProcessRunner
+        .run(&invocation)
+        .and_then(|()| progress::check())
+        .and_then(|()| {
+            rdt_share::share::make_writable(out_path)?;
+            std::fs::rename(&staged_iso, out_path)
+        });
+    match result {
         Ok(()) => {
-            progress::checkpoint(Path::new(out));
+            progress::checkpoint(out_path);
             println!("ISO built: {out} ({} boot)", if uefi { "UEFI+BIOS" } else { "BIOS" });
             ExitCode::SUCCESS
         }

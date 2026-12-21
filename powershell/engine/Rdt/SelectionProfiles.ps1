@@ -29,8 +29,8 @@ function Select-RdtProfileItems {
         if ($node) {
             [xml]$definition = [string]$node.SelectSingleNode('Definition')?.InnerText
             $rules = @(foreach ($rule in @(${definition}?.SelectNodes('/*/*'))) {
-                $folder = $rule.GetAttribute('path').Replace('/', '\').TrimEnd('\')
-                if ($folder -and $rule.LocalName -in 'Include', 'Exclude') { [pscustomobject]@{ Path = $folder; Include = $rule.LocalName -eq 'Include' } }
+                $folder = ($rule.GetAttribute('path').Replace('/', '\') -replace '^\.\\', '').Trim('\')
+                if ($rule.LocalName -in 'Include', 'Exclude') { [pscustomobject]@{ Path = $folder; Include = $rule.LocalName -eq 'Include' } }
             })
         }
     }
@@ -41,11 +41,10 @@ function Select-RdtProfileItems {
         return
     }
     foreach ($item in $Items) {
-        $source = ([string]$item.SelectSingleNode('Source')?.InnerText).Replace('/', '\').TrimEnd('\')
-        if ($source.StartsWith('.\')) { $source = $source.Substring(2) }
+        $source = (([string]$item.SelectSingleNode('Source')?.InnerText).Replace('/', '\') -replace '^\.\\', '').Trim('\')
         $included = $false
         foreach ($rule in $rules) {
-            if ($source -ieq $rule.Path -or $source.StartsWith("$($rule.Path)\", 'OrdinalIgnoreCase')) { $included = $rule.Include }
+            if (-not $rule.Path -or $rule.Path -eq '.' -or $source -ieq $rule.Path -or $source.StartsWith("$($rule.Path)\", 'OrdinalIgnoreCase')) { $included = $rule.Include }
         }
         if ($included) { $item }
     }

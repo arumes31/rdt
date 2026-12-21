@@ -34,7 +34,7 @@ async function viewDashboard() {
     <div class="cards">
       ${cards
         .map(
-          ([label, value, meta, href]) => `<a class="card" href="${href}" style="color:inherit;text-decoration:none">
+          ([label, value, meta, href]) => `<a class="card card-link" href="${href}">
             <div class="value">${value}</div><div class="label">${escapeHtml(label)}</div><div class="meta">${escapeHtml(meta)}</div>
           </a>`,
         )

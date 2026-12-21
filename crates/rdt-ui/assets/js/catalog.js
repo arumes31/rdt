@@ -62,7 +62,7 @@ async function osImportForm() {
         <div class="field span-2"><label for="os-folder">Folder</label><input id="os-folder" name="folder" required value="${escapeHtml(folderOf(sources.isos[0]?.name || ''))}"><span class="hint">Folder under Operating Systems\\ in the share.</span></div>
       </div>
       <div id="os-import-result"></div>
-      <div class="modal-foot" style="padding-left:0;padding-right:0;background:none;border:0">
+      <div class="modal-foot plain">
         <button class="btn" type="button" data-action="close-modal">Cancel</button>
         <button class="btn btn-primary" type="submit" id="os-import-go">Import</button>
       </div>
@@ -175,7 +175,7 @@ function osForm() {
         <div class="field"><label for="os-image-name">Image name</label><input id="os-image-name" name="imageName" placeholder="Windows 11 Enterprise"></div>
         <div class="field span-2"><label for="os-description">Description</label><input id="os-description" name="description"></div>
       </div>
-      <div class="modal-foot" style="padding-left:0;padding-right:0;background:none;border:0">
+      <div class="modal-foot plain">
         <button class="btn" type="button" data-action="close-modal">Cancel</button>
         <button class="btn btn-primary" type="submit">Register</button>
       </div>
@@ -194,20 +194,21 @@ function osForm() {
       imageIndex: form.imageIndex.value.trim(),
       imageName: form.imageName.value.trim(),
     };
-    try {
-      await api('/api/operating-systems', { method: 'POST', body: payload });
-      toast('Operating system registered');
-      closeModal();
-      render();
-    } catch (error) {
-      toast(error.message, 'error');
-    }
+    await withBusy(form.querySelector('button[type="submit"]'), async () => {
+      try {
+        await api('/api/operating-systems', { method: 'POST', body: payload });
+        toast('Operating system registered');
+        closeModal();
+        render();
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
   });
 }
 
 async function viewDrivers() {
   const drivers = await api('/api/drivers');
-  state.drivers = drivers;
   setPage(
     'Drivers',
     `${drivers.length} driver folder(s) in Control\\Drivers.xml`,
@@ -247,7 +248,7 @@ function driverForm() {
     `<form id="driver-form">
       <div class="field"><label for="driver-name">Name</label><input id="driver-name" name="name" required placeholder="Dell Latitude 7440"></div>
       <div class="field"><label for="driver-folder">Driver folder</label><input id="driver-folder" name="folder" required placeholder="Out-of-Box Drivers\\Dell\\Latitude 7440"><span class="hint">Path relative to the share root. The folder must already exist.</span></div>
-      <div class="modal-foot" style="padding-left:0;padding-right:0;background:none;border:0">
+      <div class="modal-foot plain">
         <button class="btn" type="button" data-action="close-modal">Cancel</button>
         <button class="btn btn-primary" type="submit">Register</button>
 
@@ -259,23 +260,24 @@ function driverForm() {
   $('#driver-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    try {
-      await api('/api/drivers', {
-        method: 'POST',
-        body: { name: form.name.value.trim(), folder: form.folder.value.trim() },
-      });
-      toast('Driver registered');
-      closeModal();
-      render();
-    } catch (error) {
-      toast(error.message, 'error');
-    }
+    await withBusy(form.querySelector('button[type="submit"]'), async () => {
+      try {
+        await api('/api/drivers', {
+          method: 'POST',
+          body: { name: form.name.value.trim(), folder: form.folder.value.trim() },
+        });
+        toast('Driver registered');
+        closeModal();
+        render();
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
   });
 }
 
 async function viewPackages() {
   const packages = await api('/api/packages');
-  state.packages = packages;
   setPage(
     'Updates & Packages',
     `${packages.length} package(s) in Control\\Packages.xml`,
@@ -322,7 +324,7 @@ function packageForm() {
         <div class="field"><label for="pkg-version">Version</label><input id="pkg-version" name="version"></div>
         <div class="field"><label for="pkg-language">Language</label><input id="pkg-language" name="language" placeholder="en-us"></div>
       </div>
-      <div class="modal-foot" style="padding-left:0;padding-right:0;background:none;border:0">
+      <div class="modal-foot plain">
         <button class="btn" type="button" data-action="close-modal">Cancel</button>
         <button class="btn btn-primary" type="submit">Register</button>
       </div>
@@ -333,22 +335,24 @@ function packageForm() {
   $('#package-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    try {
-      await api('/api/packages', {
-        method: 'POST',
-        body: {
-          name: form.name.value.trim(),
-          folder: form.folder.value.trim(),
-          packageType: form.packageType.value.trim(),
-          version: form.version.value.trim(),
-          language: form.language.value.trim(),
-        },
-      });
-      toast('Package registered');
-      closeModal();
-      render();
-    } catch (error) {
-      toast(error.message, 'error');
-    }
+    await withBusy(form.querySelector('button[type="submit"]'), async () => {
+      try {
+        await api('/api/packages', {
+          method: 'POST',
+          body: {
+            name: form.name.value.trim(),
+            folder: form.folder.value.trim(),
+            packageType: form.packageType.value.trim(),
+            version: form.version.value.trim(),
+            language: form.language.value.trim(),
+          },
+        });
+        toast('Package registered');
+        closeModal();
+        render();
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
   });
 }

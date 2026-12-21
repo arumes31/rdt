@@ -9,7 +9,6 @@ use std::path::Path as FsPath;
 
 use axum::body::Body;
 use axum::http::{Method, Request};
-use http_body_util::BodyExt;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -64,7 +63,9 @@ pub fn serve_stdio(share: &FsPath) -> Result<(), String> {
         ShareLock::acquire_within(share.root(), BUSY_TIMEOUT).map_err(|error| error.to_string())?;
     }
     // Local stdio: the client already runs as this user, so no bearer token.
-    let app = router(AppState::new(share, None, read_only));
+    let mut state = AppState::new(share, None, read_only);
+    state.finish_days = crate::finish::retention_days(std::env::var("RDT_FINISH_RETENTION_DAYS").ok().as_deref());
+    let app = router(state);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -160,14 +161,18 @@ async fn call(app: &Router, params: &Value, read_only: Option<bool>) -> Value {
                 Some(value) => value,
                 None => router_read_only(app).await,
             };
-            return build(&args, read_only);
+            return build(&args, read_only).await;
         }
         "rdt_api" => {
             let path = arg("path");
             if !path.starts_with("/api/") {
                 return text("path must start with /api/".into(), true);
             }
-            (arg("method").to_ascii_uppercase(), path, args.get("body").cloned())
+            (
+                arg("method").to_ascii_uppercase(),
+                path,
+                args.get("body").filter(|b| !b.is_null()).cloned(),
+            )
         }
         _ => {
             let mut p = path.to_string();
@@ -196,11 +201,8 @@ async fn call(app: &Router, params: &Value, read_only: Option<bool>) -> Value {
     match app.clone().oneshot(request).await {
         Ok(response) => {
             let status = response.status();
-            let bytes = response
-                .into_body()
-                .collect()
+            let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
                 .await
-                .map(|b| b.to_bytes())
                 .unwrap_or_default();
             let body = String::from_utf8_lossy(&bytes).into_owned();
             text(
@@ -227,26 +229,28 @@ async fn router_read_only(app: &Router) -> bool {
         .oneshot(Request::builder().uri("/api/state").body(Body::empty()).unwrap())
         .await
         .expect("Axum router is infallible");
-    let Ok(body) = response.into_body().collect().await else {
+    let Ok(body) = axum::body::to_bytes(response.into_body(), 1024 * 1024).await else {
         return true;
     };
-    serde_json::from_slice::<Value>(&body.to_bytes())
+    serde_json::from_slice::<Value>(&body)
         .ok()
         .and_then(|state| state.get("readOnly").and_then(Value::as_bool))
         .unwrap_or(true)
 }
 
-fn build(args: &Value, read_only: bool) -> Value {
-    let Some(args): Option<Vec<&str>> = args
+const MAX_BUILD_OUTPUT: usize = 1024 * 1024;
+
+async fn build(args: &Value, read_only: bool) -> Value {
+    let Some(args): Option<Vec<String>> = args
         .get("args")
         .and_then(Value::as_array)
-        .and_then(|args| args.iter().map(Value::as_str).collect())
+        .and_then(|args| args.iter().map(|v| v.as_str().map(str::to_string)).collect())
     else {
         return text("args must be an array of strings".into(), true);
     };
     // Only build commands: never `serve`/`mcp`/`pxe serve`, which would block forever.
     if !matches!(
-        args.first().copied(),
+        args.first().map(String::as_str),
         Some("share" | "media" | "boot" | "drivers" | "settings")
     ) {
         return text(
@@ -254,28 +258,63 @@ fn build(args: &Value, read_only: bool) -> Value {
             true,
         );
     }
-    if read_only && !matches!(args.as_slice(), ["settings", "resolve", _]) {
+    if read_only
+        && !matches!(
+            args.iter().map(String::as_str).collect::<Vec<_>>().as_slice(),
+            ["settings", "resolve", _]
+        )
+    {
         return text("the share is mounted read-only (RDT_READ_ONLY)".into(), true);
     }
     let exe = match std::env::current_exe() {
         Ok(e) => e,
         Err(e) => return text(e.to_string(), true),
     };
-    match std::process::Command::new(exe)
-        .args(&args)
-        .stdin(std::process::Stdio::null())
-        .output()
-    {
-        Ok(out) => {
-            let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
-            s.push_str(&String::from_utf8_lossy(&out.stderr));
-            text(
-                format!("exit {}\n{s}", out.status.code().unwrap_or(-1)),
-                !out.status.success(),
-            )
-        }
-        Err(e) => text(e.to_string(), true),
-    }
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let mut child = match std::process::Command::new(exe)
+            .args(&args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+        {
+            Ok(c) => c,
+            Err(e) => return text(e.to_string(), true),
+        };
+        let drain = |mut pipe: Box<dyn Read + Send>| {
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 8192];
+            while let Ok(n) = pipe.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                let room = MAX_BUILD_OUTPUT.saturating_sub(buf.len());
+                buf.extend_from_slice(&chunk[..n.min(room)]);
+            }
+            buf
+        };
+        let stdout = child
+            .stdout
+            .take()
+            .map(|p| std::thread::spawn(move || drain(Box::new(p))));
+        let stderr = child
+            .stderr
+            .take()
+            .map(|p| std::thread::spawn(move || drain(Box::new(p))));
+        let status = match child.wait() {
+            Ok(s) => s,
+            Err(e) => return text(e.to_string(), true),
+        };
+        let mut out = stdout.and_then(|h| h.join().ok()).unwrap_or_default();
+        let err = stderr.and_then(|h| h.join().ok()).unwrap_or_default();
+        let room = MAX_BUILD_OUTPUT.saturating_sub(out.len());
+        out.extend_from_slice(&err[..err.len().min(room)]);
+        let s = String::from_utf8_lossy(&out);
+        text(format!("exit {}\n{s}", status.code().unwrap_or(-1)), !status.success())
+    })
+    .await
+    .unwrap_or_else(|e| text(e.to_string(), true))
 }
 
 #[cfg(test)]

@@ -5,7 +5,9 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 from xml.etree import ElementTree
 
+root = Path.cwd().resolve()
 tracked = set(subprocess.check_output(["git", "ls-files"], text=True).splitlines())
+tracked_dirs = {part for name in tracked for part in [str(p) for p in Path(name).parents if str(p) != "."]}
 errors = []
 for name in sorted(tracked):
     path = Path(name)
@@ -17,9 +19,14 @@ for name in sorted(tracked):
             url = urlsplit("".join(parts).removeprefix("<").removesuffix(">"))
             if url.scheme or url.netloc or not url.path:
                 continue
-            target = (path.parent / unquote(url.path)).resolve().relative_to(Path.cwd())
-            if target.as_posix() not in tracked and not target.is_dir():
-                errors.append(f"{name} links to missing file {target}")
+            try:
+                target = (path.parent / unquote(url.path)).resolve().relative_to(root)
+            except ValueError:
+                errors.append(f"{name} links outside repository: {url.path}")
+                continue
+            posix = target.as_posix()
+            if posix not in tracked and posix not in tracked_dirs:
+                errors.append(f"{name} links to missing file {posix}")
     if name.startswith(".github/assets/") or name == ".github/social-preview.png":
         if path.stat().st_size >= 1_000_000:
             errors.append(f"{name} exceeds the 1 MB limit")

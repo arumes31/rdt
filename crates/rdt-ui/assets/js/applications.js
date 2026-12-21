@@ -74,11 +74,16 @@ async function loadWingetInfo() {
   }
 }
 
+let wingetSearchCtl;
+
 async function searchWinget(query) {
   const results = $('#winget-results');
   if (!results) return;
+  wingetSearchCtl?.abort();
+  const ctl = wingetSearchCtl = new AbortController();
   try {
-    const hits = await api(`/api/winget/search?q=${enc(query)}`);
+    const hits = await api(`/api/winget/search?q=${enc(query)}`, { signal: ctl.signal });
+    if (ctl.signal.aborted) return;
     const known = new Set(
       (state.apps || [])
         .filter((app) => (app.comments || '').startsWith('winget:'))
@@ -102,6 +107,7 @@ async function searchWinget(query) {
       </table></div>`
       : '<p class="muted">No packages match.</p>';
   } catch (error) {
+    if (ctl.signal.aborted || error.name === 'AbortError') return;
     results.innerHTML = banner('error', error.message);
   }
 }
@@ -130,7 +136,7 @@ function profileForm(profile) {
         ${choices.length ? choices.map((app) => `<label class="check"><input type="checkbox" name="member" value="${escapeHtml(app.guid)}" ${members.has(app.guid.toLowerCase()) ? 'checked' : ''}><span>${escapeHtml(app.name)}</span></label>`).join('') : '<span class="hint">Register applications first.</span>'}
       </fieldset>
       <span class="hint">The technician picks one profile in the deployment wizard and can add single applications on top.</span>
-      <div class="modal-foot" style="padding-left:0;padding-right:0;background:none;border:0">
+      <div class="modal-foot plain">
         ${profile ? '<button class="btn btn-danger" type="button" data-action="app-delete" data-guid="' + escapeHtml(profile.guid) + '">Delete</button>' : ''}
         <button class="btn" type="button" data-action="close-modal">Cancel</button>
         <button class="btn btn-primary" type="submit">${profile ? 'Save' : 'Create'}</button>
@@ -148,15 +154,17 @@ function profileForm(profile) {
     }
     // An edit keeps what the form does not show (version, platforms, ...).
     const payload = { ...(profile || {}), name: form.name.value.trim(), dependencies };
-    try {
-      if (profile) await api(`/api/applications/${enc(profile.guid)}`, { method: 'PUT', body: payload });
-      else await api('/api/applications', { method: 'POST', body: payload });
-      toast('Customer profile saved');
-      closeModal();
-      render();
-    } catch (error) {
-      toast(error.message, 'error');
-    }
+    await withBusy(form.querySelector('button[type="submit"]'), async () => {
+      try {
+        if (profile) await api(`/api/applications/${enc(profile.guid)}`, { method: 'PUT', body: payload });
+        else await api('/api/applications', { method: 'POST', body: payload });
+        toast('Customer profile saved');
+        closeModal();
+        render();
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
   });
 }
 
@@ -198,7 +206,7 @@ function appForm(app) {
         <label class="check"><input type="checkbox" name="platform" value="x64" ${platforms.has('x64') ? 'checked' : ''}><span>x64</span></label>
       </fieldset>
       <label class="check"><input type="checkbox" name="reboot" ${value.reboot ? 'checked' : ''}><span>Requests a reboot after installation</span></label>
-      <div class="modal-foot" style="padding-left:0;padding-right:0;background:none;border:0">
+      <div class="modal-foot plain">
         ${isNew ? '' : '<button class="btn btn-danger" type="button" data-action="app-delete" data-guid="' + escapeHtml(app.guid) + '">Delete</button>'}
         <button class="btn" type="button" data-action="close-modal">Cancel</button>
         <button class="btn btn-primary" type="submit">${isNew ? 'Create' : 'Save'}</button>
@@ -225,14 +233,16 @@ function appForm(app) {
       dependencies: isNew ? [] : app.dependencies || [],
     };
     if (!payload.platforms.length) return toast('Select at least one platform.', 'error');
-    try {
-      if (isNew) await api('/api/applications', { method: 'POST', body: payload });
-      else await api(`/api/applications/${enc(app.guid)}`, { method: 'PUT', body: payload });
-      toast('Application saved');
-      closeModal();
-      render();
-    } catch (error) {
-      toast(error.message, 'error');
-    }
+    await withBusy(form.querySelector('button[type="submit"]'), async () => {
+      try {
+        if (isNew) await api('/api/applications', { method: 'POST', body: payload });
+        else await api(`/api/applications/${enc(app.guid)}`, { method: 'PUT', body: payload });
+        toast('Application saved');
+        closeModal();
+        render();
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
   });
 }
