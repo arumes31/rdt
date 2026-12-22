@@ -1442,6 +1442,19 @@ Set-Content -LiteralPath '$postApplyMarker' -Value 'ran'
     $firstElement = @($cfgDoc2.DocumentElement.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })[0]
     Assert-Equal 'servicing' $firstElement.LocalName 'servicing is the first element child'
 
+    $legacyMergeXml = @'
+<unattend xmlns="urn:schemas-microsoft-com:unattend">
+  <cpi:offlineImage xmlns:cpi="urn:schemas-microsoft-com:cpi" cpi:source="wim:c:/images/install.wim#Windows" />
+</unattend>
+'@
+    $legacyMerge = Get-RdtConfigurePlan -Variables @{} -MappingsXml '<mappings />' `
+        -UnattendXml $legacyMergeXml -MergeXml $legacyMergeXml
+    $legacyMergeDoc = [xml]$legacyMerge.Xml
+    $offlineImageNodes = $legacyMergeDoc.GetElementsByTagName('offlineImage', 'urn:schemas-microsoft-com:cpi')
+    Assert-Equal 1 $offlineImageNodes.Count 'merge preserves Windows SIM metadata without duplicating it'
+    Assert-Equal 'wim:c:/images/install.wim#Windows' `
+        $offlineImageNodes[0].GetAttribute('source', 'urn:schemas-microsoft-com:cpi') 'merge preserves the source attribute'
+
     $osdXml = @'
 <unattend xmlns="urn:schemas-microsoft-com:unattend">
   <settings pass="oobeSystem">
@@ -2481,6 +2494,19 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     Assert-Equal '{C}' ($q.Queue -join ',') 'a step with ApplicationGUID installs only that application'
     $q = & $mod { param($c) Get-RdtApplicationQueue -Variables @{ ApplicationProfile = '{BUNDLE}'; Applications001 = '{A}' } -Catalog $c } $catalog
     Assert-Equal '{C},{BUNDLE},{B},{A}' ($q.Queue -join ',') 'the customer profile installs before the additional applications'
+
+    $mdtPlatformCatalog = [xml]@'
+<applications>
+  <application guid="{X86}"><SupportedPlatform>All x86 Windows 7 and Newer</SupportedPlatform></application>
+  <application guid="{X64}"><SupportedPlatform>All x64 Windows 7 and Newer</SupportedPlatform></application>
+</applications>
+'@
+    foreach ($architecture in 'x86', 'x64') {
+        $variables = @{ Architecture = $architecture; Applications001 = '{X86}'; Applications002 = '{X64}' }
+        $q = & $mod { param($v, $c) Get-RdtApplicationQueue -Variables $v -Catalog $c } $variables $mdtPlatformCatalog
+        Assert-Equal ('{' + $architecture.ToUpperInvariant() + '}') ($q.Queue -join ',') 'MDT platform labels select the matching architecture'
+        Assert-Equal 1 $q.Skipped.Count 'MDT platform labels still exclude the other architecture'
+    }
 
     Write-Host "`n-- Windows Update rounds --"
     $wuLog = Join-Path $temp 'wu.log'
