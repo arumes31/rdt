@@ -23,8 +23,8 @@ const ERR_NOT_FOUND: u16 = 1;
 const ERR_ACCESS_VIOLATION: u16 = 2;
 const ERR_ILLEGAL_OP: u16 = 4;
 
-/// Minimum negotiated block size (RFC 2348 default).
-pub const MIN_BLKSIZE: u32 = 512;
+/// Minimum negotiated block size (RFC 2348 minimum).
+pub const MIN_BLKSIZE: u32 = 8;
 /// Maximum negotiated block size (fits comfortably inside jumbo/reassembled UDP).
 pub const MAX_BLKSIZE: u32 = 16384;
 /// Default block size when the client sends no `blksize` option.
@@ -95,6 +95,50 @@ pub fn resolve_path(root: &Path, requested: &str) -> io::Result<PathBuf> {
     Ok(current)
 }
 
+fn open_resolved(root: &Path, requested: &str) -> io::Result<(File, u64)> {
+    let path = resolve_path(root, requested)?;
+    let leaf_meta = fs::symlink_metadata(&path)?;
+    if crate::mutation::is_link(&leaf_meta) || !leaf_meta.is_file() {
+        return Err(io::Error::new(io::ErrorKind::PermissionDenied, "unsafe TFTP path"));
+    }
+    let canon = fs::canonicalize(&path)?;
+    if !canon.starts_with(root) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "TFTP path escapes root",
+        ));
+    }
+    let file = File::open(&path)?;
+    let opened_meta = file.metadata()?;
+    if !opened_meta.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "TFTP target is not a file",
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened_meta.dev() != leaf_meta.dev() || opened_meta.ino() != leaf_meta.ino() {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "TFTP target changed during open",
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let after_meta = fs::symlink_metadata(&path)?;
+        if crate::mutation::is_link(&after_meta) || !fs::canonicalize(&path)?.starts_with(root) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "TFTP target changed during open",
+            ));
+        }
+    }
+    Ok((file, opened_meta.len()))
+}
+
 /// Parse an incoming TFTP RRQ packet (rejecting WRQ and non-octet transfers).
 pub fn parse_rrq(pkt: &[u8]) -> Result<Rrq, TftpError> {
     if pkt.len() < 4 {
@@ -130,7 +174,9 @@ pub fn parse_rrq(pkt: &[u8]) -> Result<Rrq, TftpError> {
         let Ok(val) = std::str::from_utf8(v) else { continue };
         if key.eq_ignore_ascii_case("blksize") {
             if let Ok(n) = val.parse::<u32>() {
-                rrq.blksize = Some(n.clamp(MIN_BLKSIZE, MAX_BLKSIZE));
+                if n >= MIN_BLKSIZE {
+                    rrq.blksize = Some(n.min(MAX_BLKSIZE));
+                }
             }
         } else if key.eq_ignore_ascii_case("tsize") {
             rrq.tsize = true;
@@ -286,8 +332,8 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
             return;
         }
     };
-    let path = match resolve_path(root, &rrq.filename) {
-        Ok(p) => p,
+    let (mut file, file_len) = match open_resolved(root, &rrq.filename) {
+        Ok(v) => v,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let _ = sock.send(&encode_error(ERR_NOT_FOUND, "file not found"));
             return;
@@ -297,15 +343,6 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
             return;
         }
     };
-    let Ok(mut file) = File::open(&path) else {
-        let _ = sock.send(&encode_error(ERR_NOT_FOUND, "file not found"));
-        return;
-    };
-    let Ok(meta) = file.metadata() else {
-        let _ = sock.send(&encode_error(ERR_NOT_DEFINED, "stat failed"));
-        return;
-    };
-    let file_len = meta.len();
     let blksize = rrq.blksize.unwrap_or(DEFAULT_BLKSIZE);
     let windowsize = rrq.windowsize.unwrap_or(1);
     let timeout = Duration::from_secs(rrq.timeout.unwrap_or(DEFAULT_TIMEOUT_SECS));
@@ -405,7 +442,7 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
                 }
                 let _ = sock.set_nonblocking(false);
                 break;
-            } else if ack_u16 == prev_u16 {
+            } else if windowsize > 1 && ack_u16 == prev_u16 {
                 dup_acks = dup_acks.saturating_add(1);
                 if dup_acks >= windowsize {
                     timed_out = true;
@@ -518,6 +555,11 @@ mod tests {
         assert_eq!(r.blksize, Some(MAX_BLKSIZE));
         assert!(r.tsize);
         assert_eq!(r.windowsize, Some(MAX_WINDOWSIZE));
+
+        let small = build_rrq("a", &[("blksize", "256")]);
+        assert_eq!(parse_rrq(&small).unwrap().blksize, Some(256));
+        let tiny = build_rrq("a", &[("blksize", "4")]);
+        assert_eq!(parse_rrq(&tiny).unwrap().blksize, None);
 
         let wrq = [0, 2, b'a', 0, b'o', b'c', b't', b'e', b't', 0];
         assert_eq!(parse_rrq(&wrq).unwrap_err().code, ERR_ACCESS_VIOLATION);

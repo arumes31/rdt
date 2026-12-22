@@ -246,7 +246,7 @@ pub fn patch_tftp_options(bcd: &[u8], blocksize: u64, windowsize: u64) -> io::Re
     let mut existing = find_subkeys(&buf, elems_off)?;
     let security_off = read_u32(&buf, HIVE_HEADER_LEN + elems_off as usize + 4 + 44).unwrap_or(NONE);
     let mut tail: Option<HiveTail> = None;
-    let mut added = false;
+    let mut added = 0u32;
 
     for (elem_id, value) in [(ELEM_TFTP_BLOCKSIZE, blocksize), (ELEM_TFTP_WINDOWSIZE, windowsize)] {
         let data = value.to_le_bytes();
@@ -256,11 +256,11 @@ pub fn patch_tftp_options(bcd: &[u8], blocksize: u64, windowsize: u64) -> io::Re
             let t = tail.get_or_insert_with(|| HiveTail::new(orig_hbins));
             let nk_off = t.add_element_nk(elems_off, security_off, elem_id, &data)?;
             existing.push((elem_id.to_string(), nk_off));
-            added = true;
+            added += 1;
         }
     }
 
-    if added {
+    if added > 0 {
         existing.sort_by(|a, b| a.0.cmp(&b.0));
         let t = tail.get_or_insert_with(|| HiveTail::new(orig_hbins));
         let mut lh = vec![0u8; 4 + 8 * existing.len()];
@@ -279,6 +279,14 @@ pub fn patch_tftp_options(bcd: &[u8], blocksize: u64, windowsize: u64) -> io::Re
         let cur_max = read_u32(&buf, pb + 52).unwrap_or(0);
         if cur_max < max_name * 2 {
             write_u32(&mut buf, pb + 52, max_name * 2);
+        }
+        if security_off != NONE {
+            let sp = HIVE_HEADER_LEN + security_off as usize + 4;
+            if buf.get(sp..sp + 2) == Some(b"sk") {
+                if let Some(rc) = read_u32(&buf, sp + 12) {
+                    write_u32(&mut buf, sp + 12, rc.saturating_add(added));
+                }
+            }
         }
     }
 
@@ -407,5 +415,40 @@ mod tests {
         assert_eq!(read_u32(&again, 0x1FC).unwrap(), regf_checksum(&again));
         assert_eq!(read_elem_u64(&again, ELEM_TFTP_BLOCKSIZE), 8192);
         assert_eq!(read_elem_u64(&again, ELEM_TFTP_WINDOWSIZE), 8);
+    }
+
+    #[test]
+    fn increments_sk_refcount_for_added_keys() {
+        let mut hdr = vec![0u8; HIVE_HEADER_LEN];
+        hdr[0..4].copy_from_slice(b"regf");
+        write_u32(&mut hdr, 0x04, 1);
+        write_u32(&mut hdr, 0x08, 1);
+        let mut tail = HiveTail::new(0);
+
+        let mut sk = vec![0u8; 20];
+        sk[0..2].copy_from_slice(b"sk");
+        write_u32(&mut sk, 12, 3);
+        let sk_off = tail.alloc(&sk).unwrap();
+
+        let root_nk = make_key(&mut tail, NONE, "ROOT");
+        let objects_nk = make_key(&mut tail, root_nk, "Objects");
+        let ramdisk_nk = make_key(&mut tail, objects_nk, RAMDISK_OPTIONS_GUID);
+        let elems_nk = make_key(&mut tail, ramdisk_nk, "Elements");
+        let elems_base = 32 + (elems_nk as usize - 32) + 4;
+        write_u32(&mut tail.hbin, elems_base + 44, sk_off);
+        attach_children(&mut tail, ramdisk_nk, &[("Elements", elems_nk)]);
+        attach_children(&mut tail, objects_nk, &[(RAMDISK_OPTIONS_GUID, ramdisk_nk)]);
+        attach_children(&mut tail, root_nk, &[("Objects", objects_nk)]);
+        write_u32(&mut hdr, 0x24, root_nk);
+
+        let raw = tail.finish(hdr);
+        let sp = HIVE_HEADER_LEN + sk_off as usize + 4;
+        assert_eq!(read_u32(&raw, sp + 12).unwrap(), 3);
+
+        let patched = patch_tftp_options(&raw, 4096, 16).unwrap().unwrap();
+        assert_eq!(read_u32(&patched, sp + 12).unwrap(), 5);
+
+        let again = patch_tftp_options(&patched, 8192, 8).unwrap().unwrap();
+        assert_eq!(read_u32(&again, sp + 12).unwrap(), 5);
     }
 }
