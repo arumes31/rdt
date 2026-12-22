@@ -1,13 +1,15 @@
 //! Network boot (PXE) of the LiteTouch boot image without WDS.
 //!
-//! A TFTP/HTTP root is staged from a media tree's boot files and served by
-//! dnsmasq in proxyDHCP mode (next to the existing DHCP server) inside a
-//! Docker container on a Linux host with host networking.
+//! A TFTP/HTTP root is staged from a media tree's boot files. DHCP/proxyDHCP
+//! (and optional HTTP for `--ipxe`) run in dnsmasq/busybox inside a Docker
+//! container on a Linux host with host networking, while [`crate::pxe_tftp`]
+//! serves TFTP natively with RFC 7440 `windowsize` support.
 //!
 //! Two boot paths:
 //! - signed (default): the firmware loads Microsoft's signed `bootmgfw.efi`
 //!   over TFTP, which reads `\Boot\BCD`, `boot.sdi` and the boot WIM over TFTP
-//!   itself. Works with Secure Boot on; TFTP makes the WIM transfer slow.
+//!   itself. Works with Secure Boot on; the staged BCD tunes
+//!   `ramdisktftpblocksize` and `ramdisktftpwindowsize` via [`crate::pxe_bcd`].
 //! - iPXE: the firmware loads `snponly.efi`, which fetches `wimboot` and the
 //!   boot files over HTTP. Fast, but iPXE/wimboot are not Microsoft-signed,
 //!   so Secure Boot must be off.
@@ -19,7 +21,7 @@ use std::path::Path;
 /// Docker image tag `rdt pxe serve` builds and runs.
 pub const IMAGE: &str = "rdt-pxe";
 
-/// Dockerfile of the server image: dnsmasq (proxyDHCP + TFTP), iPXE's EFI
+/// Dockerfile of the server image: dnsmasq (proxyDHCP), iPXE's EFI
 /// binaries, wimboot and busybox httpd.
 pub const DOCKERFILE: &str = r#"FROM debian:trixie-slim
 RUN apt-get update && apt-get install -y --no-install-recommends dnsmasq ipxe busybox ca-certificates curl \
@@ -31,12 +33,14 @@ CMD ["/bin/sh", "-c", "cp /usr/lib/ipxe/snponly.efi /usr/lib/ipxe/ipxe.efi /usr/
 "#;
 
 /// Copy the boot files of a media `Content` tree (after `rdt boot stage`) and
-/// the boot WIM into `root`, all lower-case because dnsmasq's `tftp-lowercase`
-/// folds the mixed-case, backslashed names bootmgr asks for.
+/// the boot WIM into `root`, all lower-case so [`crate::pxe_tftp`] resolves
+/// the mixed-case, backslashed names bootmgr asks for.
 pub fn stage_root(content: &Path, boot_wim: &Path, root: &Path) -> io::Result<u64> {
     let files: [(&Path, String); 4] = [
         (&content.join("EFI/Boot/bootx64.efi"), "bootmgfw.efi".into()),
-        (&content.join("Boot/BCD"), "boot/bcd".into()),
+        // UEFI bootmgfw.efi reads \Boot\BCD over TFTP and requires winload.efi;
+        // Boot/BCD targets BIOS winload.exe and fails with 0xc0000225 under UEFI.
+        (&content.join("EFI/Microsoft/Boot/BCD"), "boot/bcd".into()),
         (&content.join("Boot/boot.sdi"), "boot/boot.sdi".into()),
         (boot_wim, "sources/boot.wim".into()),
     ];
@@ -65,6 +69,17 @@ pub fn stage_root(content: &Path, boot_wim: &Path, root: &Path) -> io::Result<u6
         fs::create_dir_all(dest.parent().unwrap_or(root))?;
         crate::share::copy_file(src, &dest)?;
         count += 1;
+    }
+    // Patch the staged UEFI BCD (never the source media tree) so bootmgfw.efi
+    // negotiates larger blocks and RFC 7440 windowing against pxe_tftp.
+    let staged_bcd = root.join("boot/bcd");
+    let raw_bcd = fs::read(&staged_bcd)?;
+    if let Some(patched) = crate::pxe_bcd::patch_tftp_options(
+        &raw_bcd,
+        crate::pxe_bcd::DEFAULT_TFTP_BLOCKSIZE,
+        crate::pxe_bcd::DEFAULT_TFTP_WINDOWSIZE,
+    )? {
+        crate::mutation::write_atomic(&staged_bcd, &patched)?;
     }
     // Optional, but a network-booted bootmgr asks for its fonts, resources
     // (bootres.dll) and messages under \EFI\Microsoft\Boot and \<lang>\.
@@ -152,10 +167,14 @@ pub fn validate_target(server: &str, interface: Option<&str>) -> io::Result<()> 
     Ok(())
 }
 
-/// dnsmasq configuration: proxyDHCP for `server`'s subnet, TFTP, and the
-/// boot file per path. `interface` limits it to one NIC.
+/// dnsmasq configuration: proxyDHCP for `server`'s subnet and the boot file per
+/// path (TFTP is served separately by [`crate::pxe_tftp`]). `interface` limits
+/// it to one NIC.
 pub fn dnsmasq_conf(server: &str, interface: Option<&str>, ipxe: bool) -> String {
-    let mut c = String::from("port=0\nlog-dhcp\nenable-tftp\ntftp-root=/srv/pxe\ntftp-lowercase\n");
+    // dhcp-no-override keeps dnsmasq from overloading the BOOTP `file`/`sname`
+    // header fields for DHCP options; Microsoft's bootmgfw.efi reads the boot
+    // filename from the BOOTP header and fails with 0xc0000225 if it is empty.
+    let mut c = String::from("port=0\nlog-dhcp\ndhcp-no-override\n");
     if let Some(i) = interface {
         c.push_str(&format!("interface={i}\nbind-interfaces\n"));
     }
@@ -165,12 +184,17 @@ pub fn dnsmasq_conf(server: &str, interface: Option<&str>, ipxe: bool) -> String
     if ipxe {
         // iPXE asks again with user class iPXE: hand it the HTTP script. Proxy
         // mode answers only from pxe-service (dhcp-boot is not used there).
+        // Emit both BC_EFI (arch 7, used by EDK2/OpenVMM/Hyper-V) and x86-64_EFI (arch 9).
         c.push_str("dhcp-userclass=set:ipxe,iPXE\n");
-        c.push_str(&format!(
-            "pxe-service=tag:ipxe,x86-64_EFI,\"RDT\",http://{server}/boot.ipxe\npxe-service=tag:!ipxe,x86-64_EFI,\"RDT (iPXE)\",snponly.efi\n"
-        ));
+        for kind in ["BC_EFI", "x86-64_EFI"] {
+            c.push_str(&format!(
+                "pxe-service=tag:ipxe,{kind},\"RDT\",http://{server}/boot.ipxe\npxe-service=tag:!ipxe,{kind},\"RDT (iPXE)\",snponly.efi\n"
+            ));
+        }
     } else {
-        c.push_str("pxe-service=x86-64_EFI,\"RDT\",bootmgfw.efi\n");
+        for kind in ["BC_EFI", "x86-64_EFI"] {
+            c.push_str(&format!("pxe-service={kind},\"RDT\",bootmgfw.efi\n"));
+        }
     }
     c
 }
@@ -236,16 +260,20 @@ mod tests {
     fn signed_path_serves_bootmgfw_by_proxy_dhcp() {
         let c = dnsmasq_conf("10.0.0.5", Some("eth0"), false);
         assert!(c.contains("dhcp-range=10.0.0.5,proxy"));
+        assert!(c.contains("pxe-service=BC_EFI,\"RDT\",bootmgfw.efi"));
         assert!(c.contains("pxe-service=x86-64_EFI,\"RDT\",bootmgfw.efi"));
         assert!(c.contains("interface=eth0"));
-        assert!(c.contains("tftp-lowercase"));
+        assert!(!c.contains("enable-tftp"));
+        assert!(c.contains("dhcp-no-override"));
         assert!(!c.contains("ipxe"));
     }
 
     #[test]
     fn ipxe_path_breaks_the_loop_by_user_class() {
         let c = dnsmasq_conf("10.0.0.5", None, true);
+        assert!(c.contains("pxe-service=tag:ipxe,BC_EFI,\"RDT\",http://10.0.0.5/boot.ipxe"));
         assert!(c.contains("pxe-service=tag:ipxe,x86-64_EFI,\"RDT\",http://10.0.0.5/boot.ipxe"));
+        assert!(c.contains("tag:!ipxe,BC_EFI"));
         assert!(c.contains("tag:!ipxe,x86-64_EFI"));
         assert!(!c.contains("interface="));
         let s = ipxe_script("10.0.0.5");
@@ -260,21 +288,22 @@ mod tests {
         let root = tmp.path().join("root");
         let wim = tmp.path().join("LiteTouchPE_x64.wim");
         assert!(stage_root(&content, &wim, &root).is_err());
-        for f in [
-            "EFI/Boot/bootx64.efi",
-            "EFI/Boot/en-US/bootx64.efi.mui",
-            "EFI/Microsoft/Boot/Fonts/SEGMONO_BOOT.TTF",
-            "Boot/BCD",
-            "Boot/boot.sdi",
+        for (f, body) in [
+            ("EFI/Boot/bootx64.efi", "efi"),
+            ("EFI/Boot/en-US/bootx64.efi.mui", "mui"),
+            ("EFI/Microsoft/Boot/BCD", "uefi-bcd"),
+            ("EFI/Microsoft/Boot/Fonts/SEGMONO_BOOT.TTF", "font"),
+            ("Boot/BCD", "bios-bcd"),
+            ("Boot/boot.sdi", "sdi"),
         ] {
             let p = content.join(f);
             fs::create_dir_all(p.parent().unwrap()).unwrap();
-            fs::write(p, f).unwrap();
+            fs::write(p, body).unwrap();
         }
         fs::write(&wim, "wim").unwrap();
-        assert_eq!(stage_root(&content, &wim, &root).unwrap(), 6);
+        assert_eq!(stage_root(&content, &wim, &root).unwrap(), 7);
         assert!(root.join("bootmgfw.efi").is_file());
-        assert!(root.join("boot/bcd").is_file());
+        assert_eq!(fs::read_to_string(root.join("boot/bcd")).unwrap(), "uefi-bcd");
         assert!(root.join("efi/microsoft/boot/fonts/segmono_boot.ttf").is_file());
         assert!(root.join("en-us/bootmgfw.efi.mui").is_file());
         assert_eq!(fs::read_to_string(root.join("sources/boot.wim")).unwrap(), "wim");

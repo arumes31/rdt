@@ -71,7 +71,8 @@ your existing DHCP server, in Docker:
 rdt pxe serve /srv/media /srv/pxe --boot-wim /srv/media/LiteTouchPE_x64.wim \
     --server 10.0.0.5 --interface eth0            # signed path, Secure Boot on
 rdt pxe serve ... --ipxe                          # iPXE + wimboot over HTTP, Secure Boot off
-rdt pxe serve ... --no-run                        # stage only; print docker build/run
+rdt pxe serve ... --no-run                        # stage only; print TFTP and docker commands
+rdt pxe tftp /srv/pxe --bind 10.0.0.5:69          # standalone read-only RFC 7440 TFTP server
 ```
 
 - **Linux Docker host on the clients' network only.** proxyDHCP answers broadcasts, so the
@@ -79,10 +80,18 @@ rdt pxe serve ... --no-run                        # stage only; print docker bui
   a VM that never sees those broadcasts; there, stage with `--no-run` and run the printed
   commands on a Linux machine (or VM) bridged to the client network.
 - **Signed path (default, Secure Boot on).** The firmware TFTP-loads the signed
-  `bootmgfw.efi` (the media's `EFI\Boot\bootx64.efi`), which reads `\Boot\BCD`, `boot.sdi`
-  and `\sources\boot.wim` over TFTP. All names are stored lower-case and dnsmasq's
-  `tftp-lowercase` folds bootmgr's mixed-case, backslashed requests. TFTP is lock-step in
-  dnsmasq (no `windowsize`), so a 600 MB boot image takes minutes (about 1 MB/s measured).
+  `bootmgfw.efi` (the media's `EFI\Boot\bootx64.efi`), which reads `\Boot\BCD` (staged from
+  `EFI\Microsoft\Boot\BCD` for `winload.efi`), `boot.sdi`
+  and `\sources\boot.wim` over TFTP. `dnsmasq.conf` sets `dhcp-no-override` so the boot
+  filename stays in the BOOTP header (required by `bootmgfw.efi`, which otherwise stops with
+  `0xc0000225`), and advertises both `BC_EFI` (arch 7) and `x86-64_EFI` (arch 9).
+  All names are stored lower-case, and `rdt pxe serve` runs a native read-only Rust TFTP
+  server (`rdt pxe tftp`) on UDP 69 alongside the `dnsmasq` proxyDHCP container. It folds
+  bootmgr's mixed-case, backslashed requests and implements RFC 2347/2348/2349 options plus
+  RFC 7440 `windowsize`. The staged BCD (never the source media) is patched with
+  `ramdisktftpblocksize=4096` and `ramdisktftpwindowsize=16`, transferring a 635 MB
+  `boot.wim` in 37.4 s (16.2 MB/s measured with Secure Boot on, versus ~1.25 MB/s with
+  dnsmasq's lock-step TFTP).
 - **iPXE path (`--ipxe`).** The firmware loads `snponly.efi`; iPXE fetches `wimboot`,
   `bootmgfw.efi`, BCD, `boot.sdi` and `boot.wim` over HTTP (busybox httpd in the same
   container). Much faster, but iPXE and wimboot are unsigned for Secure Boot: turn Secure Boot
