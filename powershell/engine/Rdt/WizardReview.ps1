@@ -57,7 +57,7 @@ function Get-RdtWizardReviewLines {
             continue
         }
         if ($name -eq 'Applications') {
-            $ids = @(if ($Answers.ContainsKey($name)) { $Answers[$name] } else { Get-RdtListVariable $Variables $name }) | Where-Object { $_ }
+            $ids = @(@(if ($Answers.ContainsKey($name)) { $Answers[$name] } else { Get-RdtListVariable $Variables $name }) | Where-Object { $_ })
             if ($ids.Count) {
                 $names = [System.Collections.Generic.List[string]]::new()
                 $totalSec = 0

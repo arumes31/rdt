@@ -293,8 +293,8 @@ function Get-RdtWizardChoices {
             $tsName = [string]$node.SelectSingleNode('Name')?.InnerText
             $isDisabled = $node.GetAttribute('enable') -eq 'False'
             $isHidden = $node.GetAttribute('hide') -eq 'True'
-            $tsFile = Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $id
             try {
+                $tsFile = Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $id
                 $sequence = Import-RdtTaskSequence -Path $tsFile
                 $os = Get-RdtTaskSequenceOs -DeployRoot $DeployRoot -Id $id -Sequence $sequence -OsCatalog $osDoc
                 $label = if ($os.Name) { "$($os.Name)  -  $tsName ($id)" } else { "$id  $tsName" }
@@ -530,8 +530,10 @@ function Set-RdtWizardAnswers {
         $problems += 'Cannot join a domain and capture an image in the same deployment.'
     }
     if ($doCapture -ieq 'YES') {
-        $share = if ($Answers.ContainsKey('BackupShare')) { ([string]$Answers['BackupShare']).Trim() } else { Get-RdtVariable $Variables 'BackupShare' }
-        $file = if ($Answers.ContainsKey('BackupFile')) { ([string]$Answers['BackupFile']).Trim() } else { Get-RdtVariable $Variables 'BackupFile' }
+        $shareAns = if ($Answers.ContainsKey('BackupShare')) { ([string]$Answers['BackupShare']).Trim() } else { '' }
+        $share = if ($shareAns) { $shareAns } else { Get-RdtVariable $Variables 'BackupShare' }
+        $fileAns = if ($Answers.ContainsKey('BackupFile')) { ([string]$Answers['BackupFile']).Trim() } else { '' }
+        $file = if ($fileAns) { $fileAns } else { Get-RdtVariable $Variables 'BackupFile' }
         if (-not $share -and -not ($file -and [IO.Path]::IsPathRooted($file))) {
             $problems += 'Capture requires a BackupShare or a rooted BackupFile.'
         }
@@ -558,7 +560,9 @@ function Set-RdtWizardAnswers {
         if ($f.Name -eq 'BdeInstall' -and $a) { $Variables['BdeInstallSuppress'] = 'NO' }
     }
     if ($Answers.ContainsKey('ImageIndex') -and ([string]$Answers['ImageIndex']).Trim()) {
-        $Variables['ImageIndex'] = ([string]$Answers['ImageIndex']).Trim()
+        $imgIdx = ([string]$Answers['ImageIndex']).Trim()
+        $Variables['ImageIndex'] = $imgIdx
+        $Variables['RdtWizardImageIndex'] = $imgIdx
     }
     return @()
 }

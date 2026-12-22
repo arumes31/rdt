@@ -107,7 +107,8 @@ function Add-RdtWizardChoiceList {
 
     $editionLabel = $null
     $editionBox = $null
-    $editionValues = @{ List = @(); Selected = '' }
+    $editionValues = @{ List = @(); Selected = ''; Active = $false; ByTs = @{}; LastTs = ''; Syncing = $false }
+    $getVar = ${function:Get-RdtVariable}
     if ($Field.Name -eq 'TaskSequenceID') {
         $editionLabel = [Windows.Forms.Label]@{ Name = 'edition-label'; Text = 'IMAGE EDITION'; AutoSize = $true; ForeColor = Get-RdtUiColor Muted; Margin = '0,10,0,4'; Visible = $false }
         $editionBox = [Windows.Forms.ComboBox]@{ Width = 640; DropDownStyle = 'DropDownList'; Visible = $false }
@@ -115,38 +116,56 @@ function Add-RdtWizardChoiceList {
         $editionBox.Add_SelectedIndexChanged({
                 if ($editionBox.SelectedIndex -ge 0 -and $editionBox.SelectedIndex -lt $editionValues.List.Count) {
                     $editionValues.Selected = [string]$editionValues.List[$editionBox.SelectedIndex]
+                    if (-not $editionValues.Syncing -and $editionValues.LastTs) {
+                        $editionValues.ByTs[$editionValues.LastTs] = $editionValues.Selected
+                    }
                 }
             }.GetNewClosure())
         if ($null -ne $Read) {
-            $Read['ImageIndex'] = { if ($editionBox.Visible -and $editionValues.Selected) { $editionValues.Selected } else { '' } }.GetNewClosure()
+            $Read['ImageIndex'] = { if ($editionValues.Active -and $editionValues.Selected) { $editionValues.Selected } else { '' } }.GetNewClosure()
         }
     }
 
     $syncEditions = {
         param($item)
         if (-not $editionBox) { return }
-        if ($item -and $item.Editions.Count -gt 1) {
-            $editionBox.BeginUpdate()
-            $editionBox.Items.Clear()
-            $editionValues.List = @()
-            $want = if ($Variables -and (Get-RdtVariable $Variables 'ImageIndex')) { [string](Get-RdtVariable $Variables 'ImageIndex') } else { $item.ImageIndex }
-            $hit = 0
-            for ($i = 0; $i -lt $item.Editions.Count; $i++) {
-                $ed = $item.Editions[$i]
-                $editionValues.List += [string]$ed.Index
-                [void]$editionBox.Items.Add("$($ed.Index) $([char]0x00B7) $($ed.Name)")
-                if ([string]$ed.Index -eq $want) { $hit = $i }
+        $tsId = if ($item) { [string]$item.Value } else { '' }
+        $editionValues.LastTs = $tsId
+        $editionValues.Syncing = $true
+        try {
+            if ($item -and $item.Editions.Count -gt 1) {
+                $editionValues.Active = $true
+                $editionBox.BeginUpdate()
+                $editionBox.Items.Clear()
+                $editionValues.List = @()
+                $want = if ($tsId -and $editionValues.ByTs.ContainsKey($tsId)) {
+                    [string]$editionValues.ByTs[$tsId]
+                } elseif ($Variables -and (& $getVar $Variables 'ImageIndex')) {
+                    [string](& $getVar $Variables 'ImageIndex')
+                } else {
+                    [string]$item.ImageIndex
+                }
+                $hit = 0
+                for ($i = 0; $i -lt $item.Editions.Count; $i++) {
+                    $ed = $item.Editions[$i]
+                    $editionValues.List += [string]$ed.Index
+                    [void]$editionBox.Items.Add("$($ed.Index) $([char]0x00B7) $($ed.Name)")
+                    if ([string]$ed.Index -eq $want) { $hit = $i }
+                }
+                $editionBox.SelectedIndex = $hit
+                $editionValues.Selected = [string]$editionValues.List[$hit]
+                $editionBox.EndUpdate()
+                $editionLabel.Visible = $true
+                $editionBox.Visible = $true
+            } else {
+                $editionValues.Active = $false
+                $editionLabel.Visible = $false
+                $editionBox.Visible = $false
+                $editionValues.List = @()
+                $editionValues.Selected = if ($item) { [string]$item.ImageIndex } else { '' }
             }
-            $editionBox.SelectedIndex = $hit
-            $editionValues.Selected = [string]$editionValues.List[$hit]
-            $editionBox.EndUpdate()
-            $editionLabel.Visible = $true
-            $editionBox.Visible = $true
-        } else {
-            $editionLabel.Visible = $false
-            $editionBox.Visible = $false
-            $editionValues.List = @()
-            $editionValues.Selected = if ($item) { [string]$item.ImageIndex } else { '' }
+        } finally {
+            $editionValues.Syncing = $false
         }
     }.GetNewClosure()
 

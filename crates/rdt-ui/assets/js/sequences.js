@@ -97,6 +97,7 @@ function applicationChoices(apps, saved, inputName = 'applications') {
 
 function syncAppOrder(list) {
   if (!list) return;
+  const active = list.contains(document.activeElement) ? document.activeElement : null;
   const checked = [];
   const unchecked = [];
   for (const row of $$('.app-order-row', list)) {
@@ -120,6 +121,9 @@ function syncAppOrder(list) {
     if (num) num.textContent = '';
     $$('[data-action="app-move"]', row).forEach((btn) => { btn.disabled = true; });
   });
+  if (active && !active.disabled && list.contains(active)) {
+    active.focus({ preventScroll: true });
+  }
 }
 
 function moveAppRow(button, dir) {
@@ -133,7 +137,10 @@ function moveAppRow(button, dir) {
   if (dir < 0) list.insertBefore(row, checked[target]);
   else list.insertBefore(row, checked[target].nextSibling);
   syncAppOrder(list);
-  button.focus();
+  const targetFocus = !button.disabled
+    ? button
+    : ($('[data-action="app-move"]:not(:disabled)', row) || $('input[type="checkbox"]', row));
+  targetFocus?.focus({ preventScroll: true });
 }
 
 function missingOption(value, choices) {

@@ -25,10 +25,11 @@ function Get-RdtWizardCatalog {
     <# What the apps page offers to add: enabled, not required, not chosen yet, not already in the customer profile, matching the search. #>
     param([object[]]$Items, [object]$Checked, [string[]]$InProfile, [string]$Search)
     # InProfile holds application IDs: two applications may share a name, and the profile preview text carries markers.
-    $chosen = if ($Checked -is [Collections.Generic.HashSet[string]]) { $Checked } else {
-        $set = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-        foreach ($id in @($Checked | Where-Object { $_ })) { [void]$set.Add([string]$id) }
-        $set
+    if ($Checked -is [Collections.Generic.HashSet[string]]) {
+        $chosen = $Checked
+    } else {
+        $chosen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($id in @($Checked | Where-Object { $_ })) { [void]$chosen.Add([string]$id) }
     }
     @($Items | Where-Object {
             $_.Enabled -and -not $_.Mandatory -and -not $chosen.Contains($_.Value) -and $_.Value -notin $InProfile -and
@@ -70,9 +71,9 @@ function Show-RdtWizardForm {
     $networkOf = { & $netFormat -Status @(& $netRead) }.GetNewClosure()
     $logoPath = Join-Path $PSScriptRoot 'logo.png'
     $logo = if (Test-Path -LiteralPath $logoPath) { [Drawing.Image]::FromFile($logoPath) }
-    $ink = Get-RdtUiColor Ink; $muted = Get-RdtUiColor Muted; $accent = Get-RdtUiColor Accent; $field = Get-RdtUiColor Field; $paper = Get-RdtUiColor Paper
+    $ink = Get-RdtUiColor Ink; $muted = Get-RdtUiColor Muted; $accent = Get-RdtUiColor Accent; $fieldColor = Get-RdtUiColor Field; $paper = Get-RdtUiColor Paper
     $warn = Get-RdtUiColor Warn; $danger = Get-RdtUiColor Danger
-    $colors = @{ Ink = $ink; Muted = $muted; Accent = $accent; Field = $field; Paper = $paper; Warn = $warn; Danger = $danger }
+    $colors = @{ Ink = $ink; Muted = $muted; Accent = $accent; Field = $fieldColor; Paper = $paper; Warn = $warn; Danger = $danger }
     $regular = Get-RdtUiFontFamily
     $font = { param($size, $style = 'Regular') [Drawing.Font]::new($(if ($style -eq 'Regular') { $regular } else { 'Segoe UI' }), [float]$size, [Drawing.FontStyle]$style) }.GetNewClosure()
     $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
@@ -90,7 +91,7 @@ function Show-RdtWizardForm {
     $style = { param($control)
         if ($control -is [Windows.Forms.CheckBox]) { $control.ForeColor = $muted; return }
         if ($control -is [Windows.Forms.Label] -and $control.Name -eq 'edition-label') { return }
-        $control.BackColor = $field; $control.ForeColor = $ink
+        $control.BackColor = $fieldColor; $control.ForeColor = $ink
         if ($control -is [Windows.Forms.TextBox]) { $control.BorderStyle = 'FixedSingle' }
         if ($control -is [Windows.Forms.ListBox]) { $control.BorderStyle = 'None'; Set-RdtUiList -Control $control } }
     $caption = { param($text) [Windows.Forms.Label]@{ Text = $text.ToUpperInvariant(); AutoSize = $true; ForeColor = $muted; Font = (& $font 8.5 'Bold'); Margin = '0,14,0,4' } }

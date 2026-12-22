@@ -40,7 +40,7 @@ function Format-RdtAppDetails {
 
 function Move-RdtOrderedListItem {
     <# Move the entry at $Index by $Delta (-1 up, +1 down), returning the resulting index. #>
-    param([Parameter(Mandatory)][Collections.Generic.List[string]]$List, [int]$Index, [int]$Delta)
+    param([Parameter(Mandatory)][AllowEmptyCollection()][Collections.Generic.List[string]]$List, [int]$Index, [int]$Delta)
     if ($List.Count -lt 2 -or $Index -lt 0 -or $Index -ge $List.Count) { return $Index }
     $target = [Math]::Max(0, [Math]::Min($List.Count - 1, $Index + $Delta))
     if ($target -eq $Index) { return $Index }
@@ -52,7 +52,7 @@ function Move-RdtOrderedListItem {
 
 function Sync-RdtWizardAppOrder {
     <# Drop any manually selected app already delivered by the active customer profile, returning removed IDs. #>
-    param([Parameter(Mandatory)][Collections.Generic.List[string]]$Order, [string[]]$ProfileIds = @())
+    param([Parameter(Mandatory)][AllowEmptyCollection()][Collections.Generic.List[string]]$Order, [string[]]$ProfileIds = @())
     $inProfile = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($id in @($ProfileIds | Where-Object { $_ })) { [void]$inProfile.Add([string]$id) }
     $removed = [Collections.Generic.List[string]]::new()
@@ -118,7 +118,7 @@ function Add-RdtWizardAppsPage {
     $search = [Windows.Forms.TextBox]@{ Dock = 'Fill'; PlaceholderText = 'Search applications'; Name = "search-$($Field.Name)"; Font = (& $Font 11) }
     $hygiene = [Windows.Forms.Label]@{ Dock = 'Fill'; ForeColor = $Colors.Warn; Font = (& $Font 8.5); Text = '' }
     $catalog = [Windows.Forms.ListBox]@{ Dock = 'Fill'; IntegralHeight = $false; DisplayMember = 'Text'; SelectionMode = 'MultiExtended'; Font = (& $Font 10.5); Margin = '3,6,3,3' }
-    $pc = [Windows.Forms.ListBox]@{ Dock = 'Fill'; IntegralHeight = $false; DisplayMember = 'Display'; SelectionMode = 'Single'; Font = (& $Font 10.5); Margin = '3,6,3,3' }
+    $pc = [Windows.Forms.ListBox]@{ Dock = 'Fill'; IntegralHeight = $false; DisplayMember = 'Display'; SelectionMode = 'One'; Font = (& $Font 10.5); Margin = '3,6,3,3' }
     $detailsBox = [Windows.Forms.TextBox]@{
         Dock = 'Fill'; Multiline = $true; ReadOnly = $true; ScrollBars = 'Vertical'; WordWrap = $true
         BackColor = $Colors.Paper; ForeColor = $Colors.Ink; BorderStyle = 'FixedSingle'
@@ -140,15 +140,19 @@ function Add-RdtWizardAppsPage {
     $brings = $State.Profile
     $bringsIds = $State.ProfileIds
     $summary = @{ Count = 0; Seconds = 0; Names = @() }
+    $fmtDetails = ${function:Format-RdtAppDetails}
+    $fmtEstimate = ${function:Format-RdtAppEstimate}
+    $syncOrder = ${function:Sync-RdtWizardAppOrder}
+    $moveItem = ${function:Move-RdtOrderedListItem}
 
     $showItemDetails = {
         param($obj)
         if ($obj -and $obj.PSObject.Properties['Meta'] -and $obj.Meta) {
-            $detailsBox.Text = Format-RdtAppDetails $obj.Meta
+            $detailsBox.Text = & $fmtDetails $obj.Meta
         } elseif ($obj -and $obj.Value -and $byId.ContainsKey($obj.Value)) {
-            $detailsBox.Text = Format-RdtAppDetails $byId[$obj.Value]
+            $detailsBox.Text = & $fmtDetails $byId[$obj.Value]
         } else {
-            $detailsBox.Text = Format-RdtAppDetails $null
+            $detailsBox.Text = & $fmtDetails $null
         }
     }.GetNewClosure()
 
@@ -156,7 +160,7 @@ function Add-RdtWizardAppsPage {
         param([string]$KeepSelectedId = '')
         $profileIds = @(& $bringsIds | Where-Object { $_ })
         $profileNames = @(& $brings | Where-Object { $_ })
-        $dropped = @(Sync-RdtWizardAppOrder -Order $order -ProfileIds $profileIds)
+        $dropped = @(& $syncOrder -Order $order -ProfileIds $profileIds)
         if ($dropped.Count) {
             $hygiene.Text = "Dropped $($dropped.Count) app(s) already included in the selected customer profile."
         }
@@ -174,10 +178,12 @@ function Add-RdtWizardAppsPage {
         $pc.BeginUpdate(); $pc.Items.Clear()
         $totalSec = 0
         $allNames = [System.Collections.Generic.List[string]]::new()
+        $seenDisplay = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $reselect = -1
         for ($idx = 0; $idx -lt $order.Count; $idx++) {
             $id = $order[$idx]
             if (-not $byId.ContainsKey($id)) { continue }
+            [void]$seenDisplay.Add($id)
             $meta = $byId[$id]
             $totalSec += $meta.EstimatedSeconds
             $allNames.Add($meta.Label)
@@ -197,13 +203,16 @@ function Add-RdtWizardAppsPage {
         }
         for ($p = 0; $p -lt $profileIds.Count; $p++) {
             $pidStr = [string]$profileIds[$p]
+            if ((-not $pidStr) -or (-not $seenDisplay.Add($pidStr))) { continue }
             $pName = if ($p -lt $profileNames.Count) { [string]$profileNames[$p] } elseif ($byId.ContainsKey($pidStr)) { $byId[$pidStr].Label } else { $pidStr }
             $meta = if ($byId.ContainsKey($pidStr)) { $byId[$pidStr] } else { $null }
             if ($meta) { $totalSec += $meta.EstimatedSeconds }
             $allNames.Add($pName)
-            [void]$pc.Items.Add([pscustomobject]@{ Value = $pidStr; Display = $pName; Text = $pName; Meta = $meta; Tag = 'in profile'; Disabled = $true; Editable = $false })
+            $tag = if ($meta -and $meta.Mandatory) { 'required' } else { 'in profile' }
+            [void]$pc.Items.Add([pscustomobject]@{ Value = $pidStr; Display = $pName; Text = $pName; Meta = $meta; Tag = $tag; Disabled = $true; Editable = $false })
         }
         foreach ($m in @($items | Where-Object Mandatory)) {
+            if (-not $seenDisplay.Add($m.Value)) { continue }
             $totalSec += $m.EstimatedSeconds
             $allNames.Add($m.Label)
             [void]$pc.Items.Add([pscustomobject]@{ Value = $m.Value; Display = $m.Text; Text = $m.Text; Meta = $m; Tag = 'required'; Disabled = $true; Editable = $false })
@@ -214,7 +223,7 @@ function Add-RdtWizardAppsPage {
         $summary.Count = $pc.Items.Count
         $summary.Seconds = $totalSec
         $summary.Names = @($allNames)
-        $estText = Format-RdtAppEstimate -Seconds $totalSec -Count $pc.Items.Count
+        $estText = & $fmtEstimate -Seconds $totalSec -Count $pc.Items.Count
         $pcHead.Text = if ($estText) { "This PC  $([char]0x00B7)  $estText" } else { "This PC  $([char]0x00B7)  0 apps" }
         $hasSel = ($pc.SelectedItem -and $pc.SelectedItem.Editable)
         $moveUp.Enabled = $hasSel -and $pc.SelectedIndex -gt 0
@@ -253,7 +262,7 @@ function Add-RdtWizardAppsPage {
         $sel = $pc.SelectedItem
         if (-not ($sel -and $sel.Editable)) { return }
         $idx = $pc.SelectedIndex
-        $null = Move-RdtOrderedListItem -List $order -Index $idx -Delta $delta
+        $null = & $moveItem -List $order -Index $idx -Delta $delta
         & $refresh -KeepSelectedId $sel.Value
     }.GetNewClosure()
 

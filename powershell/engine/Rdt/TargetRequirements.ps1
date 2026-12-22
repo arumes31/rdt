@@ -231,16 +231,19 @@ function Get-RdtTaskSequenceTargetStatus {
     }
 
     $sbState = $SecureBoot
-    if ($null -eq $sbState -and $IsWindows) {
+    if (-not $PSBoundParameters.ContainsKey('SecureBoot') -and $IsWindows) {
         try { $sbState = [bool](Confirm-SecureBootUEFI -ErrorAction Stop) }
         catch { Write-Verbose "Secure Boot status unavailable: $($_.Exception.Message)" }
     }
     $sbRequired = (Test-RdtYes $base 'RequireSecureBoot') -or ((Get-RdtVariable $base 'SecureBootCA') -eq '2023')
-    $sbOk = -not ($sbRequired -and $sbState -eq $false)
+    $sbOk = (-not $sbRequired) -or ($sbState -eq $true)
     $sbDetail = if ($sbState -eq $true) { 'Enabled' }
         elseif ($sbState -eq $false) { if ($sbRequired) { 'Disabled (required by this task sequence)' } else { 'Disabled' } }
-        else { 'Unavailable' }
-    if (-not $sbOk) { $reasons.Add('Secure Boot is disabled, but this task sequence requires it.') }
+        else { if ($sbRequired) { 'Unavailable / unsupported (required by this task sequence)' } else { 'Unavailable' } }
+    if (-not $sbOk) {
+        if ($sbState -eq $false) { $reasons.Add('Secure Boot is disabled, but this task sequence requires it.') }
+        else { $reasons.Add('Secure Boot status is unavailable or unsupported, but this task sequence requires it.') }
+    }
     $checks.Add([pscustomobject]@{ Name = 'Secure Boot'; Ok = $sbOk; Detail = $sbDetail })
 
     $memMb = 0

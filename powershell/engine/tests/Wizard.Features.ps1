@@ -232,6 +232,80 @@ try {
         } finally { $form.Dispose() }
     } @{ DeploymentType = 'NEWCOMPUTER'; DEPLOYROOT = $extShare } $extPanes $onClick $all
     Assert-Equal ';Yes, cancel|None;Cancel' $cancelKb 'Esc clears filter first and Cancel asks confirmation before discarding answers'
+
+    # Required Secure Boot with unknown/unsupported status fails; optional Secure Boot with unknown status passes.
+    $sbReqUnknown = & $wizardModule { param($ts) Get-RdtTaskSequenceTargetStatus -Variables @{ Memory = '16384' } -TaskSequencePath $ts -TpmVersion '2.0' -SecureBoot $null } $reqTs
+    $sbReqCheck = $sbReqUnknown.Checks | Where-Object Name -EQ 'Secure Boot' | Select-Object -First 1
+    Assert-True (-not $sbReqCheck.Ok) 'required Secure Boot with unavailable status fails'
+    Assert-Contains ($sbReqUnknown.Reasons -join ' ') 'unavailable' 'required Secure Boot unavailable reason mentions unavailable'
+    $optTs = Join-Path $wizardTemp 'opt-ts.xml'
+    Write-TestFile $optTs '<sequence></sequence>'
+    $sbOptUnknown = & $wizardModule { param($ts) Get-RdtTaskSequenceTargetStatus -Variables @{} -TaskSequencePath $ts -SecureBoot $null } $optTs
+    $sbOptCheck = $sbOptUnknown.Checks | Where-Object Name -EQ 'Secure Boot' | Select-Object -First 1
+    Assert-True $sbOptCheck.Ok 'optional Secure Boot with unavailable status passes'
+
+    # Get-RdtWizardCatalog handles empty and 1-element HashSet[string] without pipeline unrolling.
+    $catSetRes = & $wizardModule {
+        $items = @(
+            [pscustomobject]@{ Value = '{a}'; Text = 'App A'; Mandatory = $false; Enabled = $true }
+            [pscustomobject]@{ Value = '{b}'; Text = 'App B'; Mandatory = $false; Enabled = $true }
+        )
+        $emptySet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $oneSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        [void]$oneSet.Add('{a}')
+        $r0 = @(Get-RdtWizardCatalog -Items $items -Checked $emptySet -InProfile @() -Search '').Value -join ','
+        $r1 = @(Get-RdtWizardCatalog -Items $items -Checked $oneSet -InProfile @() -Search '').Value -join ','
+        "$r0|$r1"
+    }
+    Assert-Equal '{a},{b}|{b}' $catSetRes 'Get-RdtWizardCatalog handles empty and single-item HashSet'
+
+    # Sync-RdtWizardAppOrder accepts an empty List[string].
+    $emptyOrderRes = & $wizardModule {
+        $empty = [Collections.Generic.List[string]]::new()
+        @(Sync-RdtWizardAppOrder -Order $empty -ProfileIds @('{x}')).Count
+    }
+    Assert-Equal 0 $emptyOrderRes 'Sync-RdtWizardAppOrder accepts an empty list'
+
+    # Capture validation retains existing BackupShare when answer is empty.
+    $capVars = @{ DoCapture = 'YES'; BackupShare = '\\srv\cap'; BackupFile = 'gold.wim' }
+    $capProblems = @(& $wizardModule { param($v) Set-RdtWizardAnswers -Variables $v -Panes @() -Answers @{ BackupShare = '' } } $capVars)
+    Assert-True ($capProblems.Count -eq 0 -and $capVars['BackupShare'] -eq '\\srv\cap') 'empty BackupShare answer retains existing capture share'
+
+    # Explicit ImageIndex wins over catalog default in Find-RdtOsImage and survives globalVarList/defaultVarList.
+    $imgShare = Join-Path $wizardTemp 'imgshare'
+    Write-TestFile (Join-Path $imgShare 'Control\OperatingSystems.xml') '<oss><os guid="{os-ed}"><ImageFile>.\OS\install.wim</ImageFile><ImageIndex>1</ImageIndex></os></oss>'
+    $edVars = @{ DEPLOYROOT = $imgShare; OSGUID = '{os-ed}' }
+    $edProblems = @(& $wizardModule { param($v) Set-RdtWizardAnswers -Variables $v -Panes @() -Answers @{ ImageIndex = '2' } } $edVars)
+    Assert-True ($edProblems.Count -eq 0 -and $edVars['ImageIndex'] -eq '2' -and $edVars['RdtWizardImageIndex'] -eq '2') 'Set-RdtWizardAnswers records explicit ImageIndex'
+    $foundEd = & $wizardModule { param($v) Find-RdtOsImage -Variables $v } $edVars
+    Assert-Equal '2' $foundEd.ImageIndex 'explicit ImageIndex wins over catalog default'
+    $edTs = Join-Path $wizardTemp 'ed-ts.xml'
+    Write-TestFile $edTs '<sequence><globalVarList><variable name="ImageIndex">1</variable></globalVarList><step name="Noop" type="BDD_Noop" disable="true" /></sequence>'
+    $edLog = Join-Path $wizardTemp 'ed.log'
+    $edState = Join-Path $wizardTemp 'ed-state.json'
+    [void](Invoke-RdtTaskSequence -Path $edTs -Variables $edVars -LogPath $edLog -StatePath $edState)
+    Assert-Equal '2' $edVars['ImageIndex'] 'explicit ImageIndex survives sequence globalVarList'
+
+    # WinForms edition selection survives navigating to Review (which hides Windows page) and Deploy.
+    $edChoices = @([pscustomobject]@{
+            Value = 'ED'; Label = 'Windows 11 Multi'; Capture = $false; DisabledReason = ''
+            Languages = @(); Checks = @(); Details = @(); ImageFile = $wimPath; ImageIndex = '1'; Editions = $wimEds
+        })
+    $edFormVars = @{ DeploymentType = 'NEWCOMPUTER'; OSDComputerName = 'EDPC01' }
+    $edPanes = @(Get-RdtWizardPanes -Variables $edFormVars -TaskSequences $edChoices)
+    $edDeployRes = & $wizardModule { param($v, $p, $click, $all)
+        $form = Show-RdtWizardForm -Variables $v -Panes $p -PassThru
+        try {
+            $controls = @(& $all $form)
+            $combo = $controls | Where-Object { $_ -is [Windows.Forms.ComboBox] -and $_.Items.Count -eq 2 } | Select-Object -First 1
+            $combo.SelectedIndex = 1
+            $nextBtn = $controls | Where-Object { $_ -is [Windows.Forms.Button] -and $_.Text -eq 'Next' } | Select-Object -First 1
+            for ($i = 0; $i -lt 10 -and $nextBtn.Text -eq 'Next'; $i++) { [void]$click.Invoke($nextBtn, @([EventArgs]::Empty)) }
+            [void]$click.Invoke($nextBtn, @([EventArgs]::Empty))
+            "$($form.DialogResult)|$($v['ImageIndex'])|$($v['RdtWizardImageIndex'])"
+        } finally { $form.Dispose() }
+    } $edFormVars $edPanes $onClick $all
+    Assert-Equal 'OK|2|2' $edDeployRes 'selected edition persists through Review page hiding Windows page to Deploy'
 } finally {
     Remove-Item -LiteralPath $wizardTemp -Recurse -Force -ErrorAction SilentlyContinue
 }
