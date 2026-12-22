@@ -40,10 +40,12 @@ mod boot;
 mod drivers;
 mod os;
 mod pxe;
+mod site;
 
 use boot::*;
 use drivers::*;
 use pxe::*;
+use site::*;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -87,9 +89,22 @@ fn parse_args<'a>(args: &'a [String]) -> Result<ParsedArgs<'a>, String> {
         "--interface",
         "--bind-dhcp",
         "--bind-proxy",
+        "--domain",
+        "--share-name",
+        "--smb-user",
+        "--share-dir",
+        "--preserve",
     ];
-    const SWITCHES: &[&str] = &["--no-prompt", "--ipxe", "--no-run", "--docker"];
-    const REPEATABLE: &[&str] = &["--driver"];
+    const SWITCHES: &[&str] = &[
+        "--no-prompt",
+        "--ipxe",
+        "--no-run",
+        "--docker",
+        "--force",
+        "--delete",
+        "--dry-run",
+    ];
+    const REPEATABLE: &[&str] = &["--driver", "--preserve"];
     let mut pos = Vec::new();
     let mut flags: std::collections::BTreeMap<&'static str, Vec<&'a str>> = std::collections::BTreeMap::new();
     let mut i = 0;
@@ -146,10 +161,14 @@ fn main() -> ExitCode {
         .get("--driver")
         .map(|v| v.iter().map(|s| s.to_string()).collect())
         .unwrap_or_default();
+    let preserve: Vec<String> = flags
+        .get("--preserve")
+        .map(|v| v.iter().map(|s| s.to_string()).collect())
+        .unwrap_or_default();
 
     let reports_progress = matches!(
         pos.first().copied(),
-        Some("share" | "media" | "boot" | "drivers" | "os" | "pxe")
+        Some("share" | "media" | "boot" | "drivers" | "os" | "pxe" | "site")
     );
     if reports_progress {
         if let Err(error) = ctrlc::set_handler(progress::interrupt) {
@@ -161,6 +180,15 @@ fn main() -> ExitCode {
     let allowed: &[&str] = match pos.as_slice() {
         ["settings", "resolve", _] => &[],
         ["share", "update", _] => &["--templates", "--engine"],
+        ["share", "sync", _, _] => &["--delete", "--dry-run", "--preserve"],
+        ["site", "init", _] => &[
+            "--server",
+            "--domain",
+            "--share-name",
+            "--smb-user",
+            "--share-dir",
+            "--force",
+        ],
         ["media", "update", _, _] => &["--profile"],
         ["boot", "wim", _, _] => &[
             "--templates",
@@ -204,6 +232,16 @@ fn main() -> ExitCode {
     let status = match pos.as_slice() {
         ["settings", "resolve", path] => resolve(path),
         ["share", "update", share] => share_update(share, one("--templates"), one("--engine")),
+        ["share", "sync", source, dest] => share_sync(source, dest, has("--delete"), has("--dry-run"), &preserve),
+        ["site", "init", site_dir] => site_init(
+            site_dir,
+            one("--server"),
+            one("--domain"),
+            one("--share-name").unwrap_or(rdt_share::site::DEFAULT_SHARE_NAME),
+            one("--smb-user").unwrap_or(rdt_share::site::DEFAULT_SMB_USER),
+            one("--share-dir"),
+            has("--force"),
+        ),
         ["media", "update", share, media] => media_update(share, media, profile),
         ["boot", "wim", share, out] => boot_wim(
             share,
@@ -261,6 +299,8 @@ fn main() -> ExitCode {
             println!("usage:");
             println!("  rdt settings resolve <file.ini>");
             println!("  rdt share update <share-dir> --templates <template directory> [--engine <dir>]");
+            println!("  rdt share sync <source-share> <dest-share> [--delete] [--dry-run] [--preserve <rel>]...");
+            println!("  rdt site init <site-dir> --server <ip|host> [--domain <fqdn>] [--share-name <name>] [--smb-user <user>] [--share-dir <dir>] [--force]");
             println!("  rdt media update <share-dir> <media-dir> [--profile <name>]");
             println!("  rdt boot base <base.wim> [--platform x86|x64] [--scratch <MB>]   (elevated, once per ADK)");
             println!("  rdt boot wim <share-dir> <out.wim> --templates <dir> [--platform x86|x64] [--driver <dir>]... [--base <base.wim>]");
