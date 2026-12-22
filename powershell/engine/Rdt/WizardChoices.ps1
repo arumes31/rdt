@@ -1,4 +1,4 @@
-# Disk and profile choices used by both variants of the deployment wizard.
+﻿# Disk and profile choices used by both variants of the deployment wizard.
 
 function Get-RdtProfileApplicationNames {
     <# The applications a profile installs, in install order: their preview text, or with -Ids their application IDs. #>
@@ -42,50 +42,197 @@ function Get-RdtWizardDiskTargets {
     [pscustomobject]@{ Choices = $choices; Notice = $notice }
 }
 
+function Format-RdtRequirementChecks {
+    <# Render target requirement checks as ✓/✗ lines, appending any extra reason not already covered. #>
+    param([object[]]$Checks = @(), [string[]]$Reasons = @())
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $covered = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($c in @($Checks | Where-Object { $_ })) {
+        $mark = if ($c.Ok) { [char]0x2713 } else { [char]0x2717 }
+        $detail = [string]$c.Detail
+        $lines.Add("$mark $($c.Name): $detail")
+        if ($detail) { [void]$covered.Add($detail) }
+    }
+    foreach ($r in @($Reasons | Where-Object { $_ })) {
+        if (-not $covered.Contains([string]$r)) { $lines.Add("$([char]0x2717) $r") }
+    }
+    return @($lines)
+}
+
 function Add-RdtWizardChoiceList {
-    param($Flow, $Field)
-    $items = @($Field.Choices | ForEach-Object {
-            [pscustomobject]@{ Value = $_.Value; Name = $_.Label; Text = Get-RdtWizardChoiceText $_
-                Disabled = [bool]$_.PSObject.Properties['DisabledReason']?.Value; Details = @($_.PSObject.Properties['Details']?.Value)
-                Default = [bool]$_.PSObject.Properties['Default']?.Value }
-        })
+    param($Flow, $Field, [hashtable]$Read, $Variables)
+    $toItem = {
+        param($c, [bool]$forceDisabled)
+        $reason = [string]$c.PSObject.Properties['DisabledReason']?.Value
+        $details = @($c.PSObject.Properties['Details']?.Value | Where-Object { $_ })
+        $checks = @($c.PSObject.Properties['Checks']?.Value | Where-Object { $_ })
+        if (-not $details.Count -and $checks.Count) {
+            $details = @(Format-RdtRequirementChecks -Checks $checks -Reasons $(if ($reason) { @($reason) } else { @() }))
+        }
+        [pscustomobject]@{
+            Value      = [string]$c.Value
+            Name       = [string]$c.Label
+            Text       = Get-RdtWizardChoiceText $c
+            Disabled   = ($forceDisabled -or [bool]$reason)
+            Reason     = $reason
+            Details    = $details
+            Default    = [bool]$c.PSObject.Properties['Default']?.Value
+            Editions   = @($c.PSObject.Properties['Editions']?.Value | Where-Object { $_ })
+            ImageIndex = [string]($c.PSObject.Properties['ImageIndex']?.Value ?? '1')
+        }
+    }
+    $items = @($Field.Choices | ForEach-Object { & $toItem $_ $false })
+    $disabledItems = @($Field.PSObject.Properties['DisabledChoices']?.Value | Where-Object { $_ } | ForEach-Object { & $toItem $_ $true })
+
+    $filter = [Windows.Forms.TextBox]@{ Width = 640; PlaceholderText = 'Type to filter...'; Name = "filter-$($Field.Name)" }
+    $Flow.Controls.Add($filter)
+
+    $showDisabledBox = $null
+    if ($disabledItems.Count) {
+        $showDisabledBox = [Windows.Forms.CheckBox]@{
+            Text      = "Show disabled ($($disabledItems.Count))"
+            AutoSize  = $true
+            ForeColor = Get-RdtUiColor Muted
+            Margin    = '3,4,3,4'
+        }
+        $Flow.Controls.Add($showDisabledBox)
+    }
+
     # The wizard draws the list (Set-RdtUiList): disabled choices grey, the selection as a tinted row.
     $list = [Windows.Forms.ListBox]@{ Width = 640; Height = 160; IntegralHeight = $false; DisplayMember = 'Text' }
     $details = [Windows.Forms.Label]@{ Width = 640; AutoSize = $false; Padding = '12,8,12,8'; Margin = '3,8,3,3'; Visible = $false }
     # The details grow with their text, so nothing is cut off and no scroll bar shows.
-    $fitDetails = { $details.Height = [Windows.Forms.TextRenderer]::MeasureText($details.Text, $details.Font, [Drawing.Size]::new($details.Width - 24, 0), [Windows.Forms.TextFormatFlags]::WordBreak).Height + 18 }.GetNewClosure()
+    $fitDetails = { $details.Height = [Windows.Forms.TextRenderer]::MeasureText($details.Text, $details.Font, [Drawing.Size]::new([Math]::Max(80, $details.Width - 24), 0), [Windows.Forms.TextFormatFlags]::WordBreak).Height + 18 }.GetNewClosure()
     $details.Add_TextChanged($fitDetails); $details.Add_SizeChanged({ if ($details.Visible) { & $fitDetails } }.GetNewClosure())
-    $selected = @{ Value = $Field.Current }
+
+    $editionLabel = $null
+    $editionBox = $null
+    $editionValues = @{ List = @(); Selected = ''; Active = $false; ByTs = @{}; LastTs = ''; Syncing = $false }
+    $getVar = ${function:Get-RdtVariable}
+    if ($Field.Name -eq 'TaskSequenceID') {
+        $editionLabel = [Windows.Forms.Label]@{ Name = 'edition-label'; Text = 'IMAGE EDITION'; AutoSize = $true; ForeColor = Get-RdtUiColor Muted; Margin = '0,10,0,4'; Visible = $false }
+        $editionBox = [Windows.Forms.ComboBox]@{ Width = 640; DropDownStyle = 'DropDownList'; Visible = $false }
+        Set-RdtUiCombo -Box $editionBox
+        $editionBox.Add_SelectedIndexChanged({
+                if ($editionBox.SelectedIndex -ge 0 -and $editionBox.SelectedIndex -lt $editionValues.List.Count) {
+                    $editionValues.Selected = [string]$editionValues.List[$editionBox.SelectedIndex]
+                    if (-not $editionValues.Syncing -and $editionValues.LastTs) {
+                        $editionValues.ByTs[$editionValues.LastTs] = $editionValues.Selected
+                    }
+                }
+            }.GetNewClosure())
+        if ($null -ne $Read) {
+            $Read['ImageIndex'] = { if ($editionValues.Active -and $editionValues.Selected) { $editionValues.Selected } else { '' } }.GetNewClosure()
+        }
+    }
+
+    $syncEditions = {
+        param($item)
+        if (-not $editionBox) { return }
+        $tsId = if ($item) { [string]$item.Value } else { '' }
+        $editionValues.LastTs = $tsId
+        $editionValues.Syncing = $true
+        try {
+            if ($item -and $item.Editions.Count -gt 1) {
+                $editionValues.Active = $true
+                $editionBox.BeginUpdate()
+                $editionBox.Items.Clear()
+                $editionValues.List = @()
+                $want = if ($tsId -and $editionValues.ByTs.ContainsKey($tsId)) {
+                    [string]$editionValues.ByTs[$tsId]
+                } elseif ($Variables -and (& $getVar $Variables 'ImageIndex')) {
+                    [string](& $getVar $Variables 'ImageIndex')
+                } else {
+                    [string]$item.ImageIndex
+                }
+                $hit = 0
+                for ($i = 0; $i -lt $item.Editions.Count; $i++) {
+                    $ed = $item.Editions[$i]
+                    $editionValues.List += [string]$ed.Index
+                    [void]$editionBox.Items.Add("$($ed.Index) $([char]0x00B7) $($ed.Name)")
+                    if ([string]$ed.Index -eq $want) { $hit = $i }
+                }
+                $editionBox.SelectedIndex = $hit
+                $editionValues.Selected = [string]$editionValues.List[$hit]
+                $editionBox.EndUpdate()
+                $editionLabel.Visible = $true
+                $editionBox.Visible = $true
+            } else {
+                $editionValues.Active = $false
+                $editionLabel.Visible = $false
+                $editionBox.Visible = $false
+                $editionValues.List = @()
+                $editionValues.Selected = if ($item) { [string]$item.ImageIndex } else { '' }
+            }
+        } finally {
+            $editionValues.Syncing = $false
+        }
+    }.GetNewClosure()
+
+    $selected = @{ Value = [string]$Field.Current }
     $needsExplicitChoice = $Field.Name -eq 'OSDTargetDiskIndex' -and @($items | Where-Object { -not $_.Disabled }).Count -gt 1
     $list.Add_SelectedIndexChanged({
             $item = $list.SelectedItem
-            if (-not $item) { $details.Visible = $false; return }
+            if (-not $item) {
+                $details.Visible = $false
+                & $syncEditions $null
+                return
+            }
             if (-not $item.Disabled) { $selected.Value = $item.Value }
-            $details.Text = if ($item.Disabled) { $item.Text } else { $item.Details -join "`r`n" }
+            $lines = [System.Collections.Generic.List[string]]::new()
+            if ($item.Details.Count) {
+                foreach ($dl in $item.Details) { $lines.Add([string]$dl) }
+            } elseif ($item.Disabled -and $item.Text) {
+                $lines.Add([string]$item.Text)
+            }
+            if ($item.Disabled -and $item.Reason -and -not ($lines | Where-Object { $_ -like "*$($item.Reason)*" })) {
+                $lines.Insert(0, "$([char]0x2717) $($item.Reason)")
+            }
+            $details.Text = $lines -join "`r`n"
             $details.Visible = [bool]$details.Text
+            & $syncEditions $item
         }.GetNewClosure())
-    $fill = { param($filter)
+
+    $fill = { param($text)
+        $pool = @($items)
+        if ($showDisabledBox -and $showDisabledBox.Checked) { $pool += @($disabledItems) }
         $list.BeginUpdate()
         $list.Items.Clear()
-        foreach ($item in $items) {
-            if (-not $filter -or $item.Name.IndexOf($filter, [StringComparison]::CurrentCultureIgnoreCase) -ge 0) { [void]$list.Items.Add($item) }
+        foreach ($item in $pool) {
+            if (-not $text -or $item.Text.IndexOf($text, [StringComparison]::CurrentCultureIgnoreCase) -ge 0) { [void]$list.Items.Add($item) }
         }
         $selectedIndex = -1
         for ($i = 0; $i -lt $list.Items.Count; $i++) {
             if ($list.Items[$i].Disabled) { continue }
             if ($list.Items[$i].Value -eq $selected.Value) { $selectedIndex = $i; break }
-            if ($selectedIndex -eq -1 -and -not $filter -and ($list.Items[$i].Default -or -not $needsExplicitChoice)) { $selectedIndex = $i }
+            if ($selectedIndex -eq -1 -and -not $text -and ($list.Items[$i].Default -or -not $needsExplicitChoice)) { $selectedIndex = $i }
         }
         $list.SelectedIndex = $selectedIndex
         $list.EndUpdate()
     }.GetNewClosure()
-    if ($Field.Name -eq 'ApplicationProfile') {
-        $filter = [Windows.Forms.TextBox]@{ Width = 640; PlaceholderText = 'Search customer profiles' }
-        $filter.Add_TextChanged({ & $fill $filter.Text }.GetNewClosure())
-        $Flow.Controls.Add($filter)
+
+    $filter.Add_TextChanged({ & $fill $filter.Text }.GetNewClosure())
+    $list.Add_KeyPress({
+            param($s, $e)
+            if ($e.KeyChar -eq [char]8) {
+                if ($filter.Text.Length -gt 0) { $filter.Text = $filter.Text.Substring(0, $filter.Text.Length - 1) }
+                $e.Handled = $true
+            } elseif (-not [char]::IsControl($e.KeyChar)) {
+                $filter.Text += $e.KeyChar
+                $filter.SelectionStart = $filter.Text.Length
+                $e.Handled = $true
+            }
+        }.GetNewClosure())
+    if ($showDisabledBox) {
+        $showDisabledBox.Add_CheckedChanged({ & $fill $filter.Text }.GetNewClosure())
     }
+
     $Flow.Controls.Add($list)
     $Flow.Controls.Add($details)
+    if ($editionLabel) {
+        $Flow.Controls.Add($editionLabel)
+        $Flow.Controls.Add($editionBox)
+    }
     & $fill ''
     return { if ($list.SelectedItem -and $list.SelectedItem.Disabled) { $list.SelectedItem.Value } else { $selected.Value } }.GetNewClosure()
 }

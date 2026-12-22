@@ -79,6 +79,17 @@ try {
   assert.equal(request.description, 'Only this changes');
   assert.equal(request.osGuid, os.guid);
   assert.deepEqual(request.applications, order);
+  // Reorder checked applications in the Admin UI and verify persistence across reload.
+  await page.locator('#ts-apps .app-order-row[data-checked="1"]').nth(1).locator('[data-action="app-move"][data-dir="-1"]').click();
+  const reordered = page.waitForResponse(r => r.url().endsWith('/api/task-sequences/new') && r.request().method() === 'PUT');
+  await page.click('#sequence-form [type="submit"]');
+  assert.equal((await reordered).status(), 200);
+  await page.reload();
+  await page.locator('#ts-apps .app-order-row[data-checked="1"]').first().waitFor();
+  assert.deepEqual(
+    await page.locator('#ts-apps input[name="applications"]:checked').evaluateAll(els => els.map(el => el.value)),
+    [a.guid, b.guid],
+  );
   await page.goto(url + '/#/applications');
   const opener = page.locator('[data-action="app-new"]');
   await opener.click();

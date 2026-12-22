@@ -125,7 +125,8 @@ function isProfile(app) {
 }
 
 function profileForm(profile) {
-  const members = new Set((profile ? profile.dependencies : []).map((guid) => guid.toLowerCase()));
+  const saved = profile ? profile.dependencies : [];
+  const members = new Set(saved.map((guid) => guid.toLowerCase()));
   // Other profiles are not offered, but one that is already a member stays, or saving would drop it.
   const choices = state.apps.filter((app) => !isProfile(app) || members.has(app.guid.toLowerCase()));
   openModal(
@@ -133,7 +134,7 @@ function profileForm(profile) {
     `<form id="profile-form">
       <div class="field"><label for="profile-name">Name</label><input id="profile-name" name="name" required value="${escapeHtml(profile ? profile.name : '')}" placeholder="Contoso office"></div>
       <fieldset><legend>Applications in this profile</legend>
-        ${choices.length ? choices.map((app) => `<label class="check"><input type="checkbox" name="member" value="${escapeHtml(app.guid)}" ${members.has(app.guid.toLowerCase()) ? 'checked' : ''}><span>${escapeHtml(app.name)}</span></label>`).join('') : '<span class="hint">Register applications first.</span>'}
+        ${choices.length ? `<div class="app-order-list" id="profile-apps">${applicationChoices(choices, saved, 'member')}</div>` : '<span class="hint">Register applications first.</span>'}
       </fieldset>
       <span class="hint">The technician picks one profile in the deployment wizard and can add single applications on top.</span>
       <div class="modal-foot plain">
@@ -144,6 +145,7 @@ function profileForm(profile) {
     </form>`,
     true,
   );
+  syncAppOrder($('#profile-apps'));
   $('#profile-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const form = event.currentTarget;

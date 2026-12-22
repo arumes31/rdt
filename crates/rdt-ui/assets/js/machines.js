@@ -87,7 +87,7 @@ function machineForm(machine) {
       ),
     )
     .join('');
-  const appChecks = applicationChoices(state.apps, value.applications);
+  const appChecks = applicationChoices(state.apps, value.applications, 'applications');
 
   openModal(
     isNew ? 'New machine' : `Edit ${machineVar(value, 'OSDComputerName') || value.description || 'machine'}`,
@@ -112,7 +112,7 @@ function machineForm(machine) {
       </fieldset>
       <fieldset><legend>Applications</legend>
         <input type="text" id="m-app-filter" aria-label="Filter applications" placeholder="Filter applications">
-        <div class="check-grid" id="m-apps">${appChecks}</div>
+        <div class="app-order-list" id="m-apps">${appChecks}</div>
       </fieldset>
       <fieldset><legend>Other variables</legend>
         <div id="m-vars">${extra.map((v) => machineVarRow(v.name, v.value)).join('')}</div>
@@ -127,10 +127,12 @@ function machineForm(machine) {
     true,
   );
 
+  syncAppOrder($('#m-apps'));
+
   $('#m-app-filter').addEventListener('input', (event) => {
     const needle = event.target.value.trim().toLowerCase();
-    $$('#m-apps .check').forEach((label) => {
-      label.hidden = needle !== '' && !label.textContent.toLowerCase().includes(needle);
+    $$('#m-apps .app-order-row').forEach((row) => {
+      row.hidden = needle !== '' && !row.textContent.toLowerCase().includes(needle);
     });
   });
 

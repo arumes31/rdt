@@ -52,6 +52,77 @@ function Find-RdtOsImage {
     [pscustomobject]@{ ImageFile = $image; ImageIndex = $index }
 }
 
+function ConvertFrom-RdtDismImageInfo {
+    <# Parse `dism.exe /English /Get-ImageInfo` output into edition entries (Index, Name, Description). #>
+    param([string[]]$Lines)
+    $editions = [System.Collections.Generic.List[object]]::new()
+    $cur = $null
+    foreach ($line in @($Lines)) {
+        if ($line -match '^\s*Index\s*:\s*(\d+)\s*$') {
+            if ($cur) { $editions.Add([pscustomobject]$cur) }
+            $cur = [ordered]@{ Index = $Matches[1]; Name = ''; Description = '' }
+        } elseif ($cur -and $line -match '^\s*Name\s*:\s*(.+?)\s*$') {
+            $cur.Name = $Matches[1]
+        } elseif ($cur -and $line -match '^\s*Description\s*:\s*(.+?)\s*$') {
+            $cur.Description = $Matches[1]
+        }
+    }
+    if ($cur) { $editions.Add([pscustomobject]$cur) }
+    return @($editions)
+}
+
+function Get-RdtWimImageEditions {
+    <# List editions in a WIM/ESD image (cached per path): reads WIM header XML directly, falling back to DISM. #>
+    param([string]$Path, [hashtable]$Cache)
+    if (-not $Path) { return @() }
+    if ($Cache -and $Cache.ContainsKey($Path)) { return @($Cache[$Path]) }
+    $editions = [System.Collections.Generic.List[object]]::new()
+    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+        try {
+            $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+            try {
+                $hdr = [byte[]]::new(96)
+                if ($fs.Read($hdr, 0, 96) -eq 96 -and [Text.Encoding]::ASCII.GetString($hdr, 0, 8) -eq "MSWIM`0`0`0") {
+                    $xmlSize = [BitConverter]::ToUInt64($hdr, 72) -band 0x00FFFFFFFFFFFFFFul
+                    $xmlOff = [BitConverter]::ToUInt64($hdr, 80)
+                    if ($xmlSize -ge 2 -and $xmlSize -le 16MB) {
+                        $null = $fs.Seek([int64]$xmlOff, [IO.SeekOrigin]::Begin)
+                        $raw = [byte[]]::new([int]$xmlSize)
+                        $read = 0
+                        while ($read -lt $raw.Length) {
+                            $n = $fs.Read($raw, $read, $raw.Length - $read)
+                            if ($n -le 0) { break }
+                            $read += $n
+                        }
+                        if ($read -eq $raw.Length) {
+                            [xml]$doc = [Text.Encoding]::Unicode.GetString($raw).TrimStart([char]0xFEFF)
+                            foreach ($node in @($doc.SelectNodes('/WIM/IMAGE'))) {
+                                $idx = $node.GetAttribute('INDEX')
+                                if (-not $idx) { continue }
+                                $display = [string]$node.SelectSingleNode('DISPLAYNAME')?.InnerText
+                                $name = if ($display) { $display } else { [string]$node.SelectSingleNode('NAME')?.InnerText }
+                                $desc = [string]$node.SelectSingleNode('DESCRIPTION')?.InnerText
+                                $editions.Add([pscustomobject]@{ Index = $idx; Name = $name; Description = $desc })
+                            }
+                        }
+                    }
+                }
+            } finally { $fs.Dispose() }
+        } catch { Write-Verbose "WIM header read failed for ${Path}: $($_.Exception.Message)" }
+        if (-not $editions.Count -and $IsWindows -and (Get-Command dism.exe -ErrorAction SilentlyContinue)) {
+            try {
+                $output = @(& dism.exe /English /Get-ImageInfo "/ImageFile:$Path" 2>&1)
+                if ($LASTEXITCODE -eq 0) {
+                    foreach ($ed in @(ConvertFrom-RdtDismImageInfo -Lines $output)) { $editions.Add($ed) }
+                }
+            } catch { Write-Verbose "DISM Get-ImageInfo failed for ${Path}: $($_.Exception.Message)" }
+        }
+    }
+    $result = @($editions)
+    if ($null -ne $Cache) { $Cache[$Path] = $result }
+    return $result
+}
+
 function Get-RdtApplyImagePlan {
     <#
         DISM /Apply-Image plan plus the boot-sector/BCD commands the legacy format's
