@@ -30,9 +30,12 @@ function Update-RdtFinishRecord {
     if (-not $Key) { return }
     if (-not $Context.ContainsKey('StepStarted')) { $Context.StepStarted = @{} }
     if ($Status -eq 'running') { $Context.StepStarted[$Key] = [Environment]::TickCount64; return }
-    if ($Status -notin 'done', 'failed' -or -not $Context.StepStarted.ContainsKey($Key)) { return }
+    if ($Status -notin 'done', 'failed', 'rebooting' -or -not $Context.StepStarted.ContainsKey($Key)) { return }
     $map = ConvertFrom-RdtStepSeconds (Get-RdtVariable $Context.Variables 'RdtStepSeconds')
-    $map[$Key] = [int](([Environment]::TickCount64 - $Context.StepStarted[$Key]) / 1000)
+    $elapsed = [int](([Environment]::TickCount64 - $Context.StepStarted[$Key]) / 1000)
+    $prev = if ($map.Contains($Key)) { [int]$map[$Key] } else { 0 }
+    $map[$Key] = $prev + $elapsed
+    [void]$Context.StepStarted.Remove($Key)
     $Context.Variables['RdtStepSeconds'] = @($map.Keys | ForEach-Object { "$_=$($map[$_])" }) -join ' '
 }
 
@@ -66,6 +69,7 @@ function New-RdtFinishSummary {
         Started         = Get-RdtVariable $v 'RdtStarted'
         Finished        = $Finished.ToUniversalTime().ToString('u')
         ActiveSeconds   = [int](Get-RdtVariable $v 'RdtActiveSeconds' '0')
+        TimingBreakdown = (Format-RdtTimingBreakdown -Steps $Steps -StepSeconds $seconds)
         Warnings        = [regex]::Matches($LogText, '(?m)^\S+ \S+ \[WARN\]').Count
         Errors          = [regex]::Matches($LogText, '(?m)^\S+ \S+ \[ERROR\]').Count
         Steps           = @(foreach ($s in $Steps) {
@@ -171,6 +175,9 @@ function Send-RdtFinishSummary {
         $steps = if ($Context.ContainsKey('ProgressSteps')) { @($Context.ProgressSteps) } else { @() }
         $summary = New-RdtFinishSummary -Variables $v -Steps $steps -Succeeded:$Succeeded -ExitCode $Context.ExitCode -Message $Message `
             -LogText $log -OperatingSystem $os -ProfileName $bundle -Network @(Get-RdtNetworkStatus)
+        if ($summary.TimingBreakdown) {
+            Write-RdtLog -Message "timing breakdown: $($summary.TimingBreakdown)" -Path $Context.LogPath
+        }
         # Counted on the whole log above; only its tail is sent.
         if ($log.Length -gt 2MB) { $log = $log.Substring($log.Length - 2MB) }
         $body = [Text.Encoding]::UTF8.GetBytes((@{ summary = $summary; log = $log } | ConvertTo-Json -Depth 6 -Compress))

@@ -71,6 +71,37 @@ function ConvertFrom-RdtDismImageInfo {
     return @($editions)
 }
 
+function Get-RdtWimXmlDocument {
+    <# Read the embedded UTF-16 XML metadata straight from a WIM/ESD header without invoking DISM. #>
+    param([string]$Path)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    try {
+        $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+        try {
+            $hdr = [byte[]]::new(96)
+            if ($fs.Read($hdr, 0, 96) -ne 96 -or [Text.Encoding]::ASCII.GetString($hdr, 0, 8) -ne "MSWIM`0`0`0") {
+                return $null
+            }
+            $xmlSize = [BitConverter]::ToUInt64($hdr, 72) -band 0x00FFFFFFFFFFFFFFul
+            $xmlOff = [BitConverter]::ToUInt64($hdr, 80)
+            if ($xmlSize -lt 2 -or $xmlSize -gt 16MB) { return $null }
+            $null = $fs.Seek([int64]$xmlOff, [IO.SeekOrigin]::Begin)
+            $raw = [byte[]]::new([int]$xmlSize)
+            $read = 0
+            while ($read -lt $raw.Length) {
+                $n = $fs.Read($raw, $read, $raw.Length - $read)
+                if ($n -le 0) { break }
+                $read += $n
+            }
+            if ($read -ne $raw.Length) { return $null }
+            return [xml]([Text.Encoding]::Unicode.GetString($raw).TrimStart([char]0xFEFF))
+        } finally { $fs.Dispose() }
+    } catch {
+        Write-Verbose "WIM header read failed for ${Path}: $($_.Exception.Message)"
+        return $null
+    }
+}
+
 function Get-RdtWimImageEditions {
     <# List editions in a WIM/ESD image (cached per path): reads WIM header XML directly, falling back to DISM. #>
     param([string]$Path, [hashtable]$Cache)
@@ -78,37 +109,17 @@ function Get-RdtWimImageEditions {
     if ($Cache -and $Cache.ContainsKey($Path)) { return @($Cache[$Path]) }
     $editions = [System.Collections.Generic.List[object]]::new()
     if (Test-Path -LiteralPath $Path -PathType Leaf) {
-        try {
-            $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
-            try {
-                $hdr = [byte[]]::new(96)
-                if ($fs.Read($hdr, 0, 96) -eq 96 -and [Text.Encoding]::ASCII.GetString($hdr, 0, 8) -eq "MSWIM`0`0`0") {
-                    $xmlSize = [BitConverter]::ToUInt64($hdr, 72) -band 0x00FFFFFFFFFFFFFFul
-                    $xmlOff = [BitConverter]::ToUInt64($hdr, 80)
-                    if ($xmlSize -ge 2 -and $xmlSize -le 16MB) {
-                        $null = $fs.Seek([int64]$xmlOff, [IO.SeekOrigin]::Begin)
-                        $raw = [byte[]]::new([int]$xmlSize)
-                        $read = 0
-                        while ($read -lt $raw.Length) {
-                            $n = $fs.Read($raw, $read, $raw.Length - $read)
-                            if ($n -le 0) { break }
-                            $read += $n
-                        }
-                        if ($read -eq $raw.Length) {
-                            [xml]$doc = [Text.Encoding]::Unicode.GetString($raw).TrimStart([char]0xFEFF)
-                            foreach ($node in @($doc.SelectNodes('/WIM/IMAGE'))) {
-                                $idx = $node.GetAttribute('INDEX')
-                                if (-not $idx) { continue }
-                                $display = [string]$node.SelectSingleNode('DISPLAYNAME')?.InnerText
-                                $name = if ($display) { $display } else { [string]$node.SelectSingleNode('NAME')?.InnerText }
-                                $desc = [string]$node.SelectSingleNode('DESCRIPTION')?.InnerText
-                                $editions.Add([pscustomobject]@{ Index = $idx; Name = $name; Description = $desc })
-                            }
-                        }
-                    }
-                }
-            } finally { $fs.Dispose() }
-        } catch { Write-Verbose "WIM header read failed for ${Path}: $($_.Exception.Message)" }
+        $doc = Get-RdtWimXmlDocument -Path $Path
+        if ($doc) {
+            foreach ($node in @($doc.SelectNodes('/WIM/IMAGE'))) {
+                $idx = $node.GetAttribute('INDEX')
+                if (-not $idx) { continue }
+                $display = [string]$node.SelectSingleNode('DISPLAYNAME')?.InnerText
+                $name = if ($display) { $display } else { [string]$node.SelectSingleNode('NAME')?.InnerText }
+                $desc = [string]$node.SelectSingleNode('DESCRIPTION')?.InnerText
+                $editions.Add([pscustomobject]@{ Index = $idx; Name = $name; Description = $desc })
+            }
+        }
         if (-not $editions.Count -and $IsWindows -and (Get-Command dism.exe -ErrorAction SilentlyContinue)) {
             try {
                 $output = @(& dism.exe /English /Get-ImageInfo "/ImageFile:$Path" 2>&1)

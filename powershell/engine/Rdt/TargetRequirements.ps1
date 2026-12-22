@@ -32,6 +32,14 @@ function Test-RdtTpmRequirement {
 
 function Get-RdtWimImageArchitecture {
     param([string]$Path, [int]$Index)
+    $doc = Get-RdtWimXmlDocument -Path $Path
+    if ($doc) {
+        $rawArch = [string]$doc.SelectSingleNode("/WIM/IMAGE[@INDEX='$Index']/WINDOWS/ARCH")?.InnerText
+        if ($rawArch) {
+            $arch = ConvertTo-RdtArchitecture $rawArch
+            if ($arch) { return $arch }
+        }
+    }
     $output = @(& dism.exe /English /Get-ImageInfo "/ImageFile:$Path" "/Index:$Index" 2>&1)
     if ($LASTEXITCODE -ne 0) { throw "DISM could not read image index $Index (exit $LASTEXITCODE)." }
     foreach ($line in $output) {

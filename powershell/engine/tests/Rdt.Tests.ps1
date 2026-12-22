@@ -2434,15 +2434,19 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     $upd = @{ DEPLOYROOT = $updShare; OSDisk = $updOs; OSVersion = 'WinPE'; PackageSelectionProfile = 'Security only' }
     $run = & $patches $upd 0
     $callText = $run.Calls -join '|'
-    Assert-Equal '0|2' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: the .msu/.cab files of the profile packages are added'
-    Assert-Contains $callText "/Image:$updOs\ /Add-Package /PackagePath:$updShare\Packages\Security\Old\kb0.cab /ScratchDir:$updOs\Windows\Temp" 'offline updates: DISM services the OSDisk the apply step wrote'
+    Assert-Equal '0|1' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: profile package files are batched into one DISM call'
+    Assert-Contains $callText "/Image:$updOs\ /Add-Package" 'offline updates: DISM services the OSDisk the apply step wrote'
+    Assert-Contains $callText "/PackagePath:$updShare\Packages\Security\Old\kb0.cab" 'offline updates: batch includes first package file'
+    Assert-Contains $callText "/PackagePath:$updShare\Packages\Security\kb1.msu" 'offline updates: batch includes second package file'
+    Assert-Contains $callText "/ScratchDir:$updOs\Windows\Temp" 'offline updates: batch keeps scratch dir'
     Assert-True (-not $callText.Contains('lp.cab')) 'offline updates: a package outside the profile folders is left out'
     $run = & $patches @{ DEPLOYROOT = $updShare; ImageMountPoint = $updOs; PackageSelectionProfile = 'All Packages' } 0
-    Assert-Equal "0|3" "$($run.Exit)|$($run.Calls.Count)" 'offline updates: All Packages and the ImageMountPoint fallback'
+    Assert-Equal '0|1' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: All Packages and the ImageMountPoint fallback batch together'
+    Assert-Contains ($run.Calls -join '|') 'lp.cab' 'offline updates: All Packages includes lp.cab'
     $run = & $patches $upd 5
     Assert-Equal '5|1' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: a failing dism.exe fails the step'
     $run = & $patches $upd 3010
-    Assert-Equal '3010|2' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: a restart request does not skip the remaining files'
+    Assert-Equal '3010|1' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: 3010 is returned for batched install'
     $upd.OSVersion = 'Win11'
     $run = & $patches $upd 0
     Assert-Equal '1|0' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: never DISM /Image the running Windows'

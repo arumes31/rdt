@@ -47,6 +47,9 @@ function Request-RdtPhaseReboot {
     $Context.RebootRequired = $true
     $Context.Stop = $true
     $vars['RdtRebootPending'] = 'YES'
+    if ($Context.ContainsKey('StepStarted')) {
+        foreach ($k in @($Context.StepStarted.Keys)) { Update-RdtFinishRecord -Context $Context -Key $k -Status rebooting }
+    }
     if (-not $Context.Simulate) {
         # A retry may open this checkpoint before the launcher has installed the handoff.
         if ($Context.MarkRestart) { Set-RdtRestartPending }
@@ -78,7 +81,7 @@ function Invoke-RdtSequencePhases {
         $stalled = if ($completed -eq $Context.Completed.Count) { $stalled + 1 } else { 0 }
         if ($stalled -ge 8) { throw 'Simulation stopped after eight reboots without a completed step' }
         $boundary = $Context.Reboots[$Context.Reboots.Count - 1]
-        Write-RdtProgress -Context $Context -State rebooting -RebootSeconds $(if ($Context.Phase -eq 'WinPE') { 5 } else { 10 })
+        Write-RdtProgress -Context $Context -State rebooting -RebootSeconds $(if ($Context.Phase -eq 'WinPE') { 5 } else { 3 })
         $Context.Phase = $boundary.NextPhase
         Enter-RdtResumedPhase -Variables $vars -Phase $Context.Phase -NextNumber $boundary.NextPhaseNumber
         $Context.Stop = $false

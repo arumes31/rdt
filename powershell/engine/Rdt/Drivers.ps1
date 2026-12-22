@@ -400,8 +400,11 @@ function Invoke-RdtInjectDrivers {
         return 0
     }
     $commands = @(if ($plan.Offline) {
-        foreach ($source in $plan.Sources) {
-            , @('dism.exe', "/Image:$target\", '/Add-Driver', "/Driver:$source", '/Recurse', "/ScratchDir:$target\Windows\Temp")
+        for ($i = 0; $i -lt $plan.Sources.Count; $i += 20) {
+            $end = [Math]::Min($i + 19, $plan.Sources.Count - 1)
+            $batch = @($plan.Sources[$i..$end])
+            $argsList = @('dism.exe', "/Image:$target\", '/Add-Driver') + @($batch | ForEach-Object { "/Driver:$_" }) + @('/Recurse', "/ScratchDir:$target\Windows\Temp")
+            , $argsList
         }
     } else {
         foreach ($source in $plan.Sources) { , @('pnputil.exe', '/add-driver', "$source\*.inf", '/subdirs', '/install') }

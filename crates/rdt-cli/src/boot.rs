@@ -2,6 +2,13 @@
 
 use super::*;
 
+fn default_scratch_space(platform: Platform) -> u32 {
+    match platform {
+        Platform::X64 => 128,
+        Platform::X86 => 32,
+    }
+}
+
 pub(super) fn parse_platform(value: &str) -> Result<Platform, String> {
     match value.to_ascii_lowercase().as_str() {
         "x64" | "amd64" => Ok(Platform::X64),
@@ -109,7 +116,7 @@ pub(super) fn boot_wim(
         eprintln!("rdt: Windows ADK not found; install the Deployment Tools or set RDT_ADK_ROOT");
         return ExitCode::FAILURE;
     };
-    let scratch = scratch_val.unwrap_or(32);
+    let scratch = scratch_val.unwrap_or_else(|| default_scratch_space(platform));
     let plan = plan_litertouch_wim(&adk, &work, Path::new(out), &drivers, Some(scratch));
     let result = execute_plan(&plan, Some(content), &ProcessRunner);
     drop(source_lock);
@@ -138,7 +145,7 @@ pub(super) fn read_scratch_space(share: &Path, platform: Platform) -> Result<u32
         Ok(xml) => rdt_share::settings::parse_settings(&xml)
             .map(|s| s.boot(platform).scratch_space)
             .map_err(|e| format!("invalid {}: {e}", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(32),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(default_scratch_space(platform)),
         Err(e) => Err(format!("cannot read {}: {e}", path.display())),
     }
 }
