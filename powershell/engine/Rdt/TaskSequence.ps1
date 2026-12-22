@@ -281,8 +281,13 @@ function Invoke-RdtNativeStep {
             if ($verifyTarget) {
                 try {
                     $freshDrive = [string](Get-RdtVariable $Context.Variables 'RdtFreshlyPartitionedDrive')
+                    $hasUnexpected = $false
+                    if ($freshDrive -and ($freshDrive.TrimEnd('\') -ieq $plan.Destination.TrimEnd('\'))) {
+                        $hasUnexpected = [bool](@(Get-ChildItem -LiteralPath $plan.Destination -Force -ErrorAction SilentlyContinue |
+                                Where-Object Name -NE 'System Volume Information').Count)
+                    }
                     $skipClean = ((Get-RdtVariable $Context.Variables 'DeploymentType') -ieq 'NEWCOMPUTER') -and
-                        $freshDrive -and ($freshDrive.TrimEnd('\') -ieq $plan.Destination.TrimEnd('\'))
+                        $freshDrive -and ($freshDrive.TrimEnd('\') -ieq $plan.Destination.TrimEnd('\')) -and -not $hasUnexpected
                     Assert-RdtImageTarget -Variables $Context.Variables -Plan $plan
                     if (-not $skipClean) {
                         Clear-RdtTargetDrive -Context $Context -Drive $plan.Destination
@@ -803,6 +808,10 @@ function Invoke-RdtTaskSequence {
                 Remove-RdtStateSecrets -Dirs $secretDirs
             }
             catch { Write-RdtLog -Message "cannot remove the state key: $($_.Exception.Message)" -Level WARN -Path $LogPath }
+            if (-not $context.RebootRequired) {
+                Remove-RdtDefenderStagingExclusions -Variables $vars -LogPath $LogPath
+                Restore-RdtPowerPlan -Variables $vars -LogPath $LogPath
+            }
         }
         # Only after the key is gone: the summary needs nothing but the variables already decrypted in memory.
         Send-RdtFinishSummary -Context $context -Message $stopped.Exception.Message
@@ -816,6 +825,10 @@ function Invoke-RdtTaskSequence {
         else { Write-RdtProgress -Context $context -State succeeded }
     }
     if ($context.ExitCode -ne 0) {
+        if (-not $Simulate -and -not $context.RebootRequired) {
+            Remove-RdtDefenderStagingExclusions -Variables $vars -LogPath $LogPath
+            Restore-RdtPowerPlan -Variables $vars -LogPath $LogPath
+        }
         Send-RdtMonitorEvent -Context $context -MessageId 41014 -Severity 3 -Message "Deployment failed, exit $($context.ExitCode)"
         Send-RdtFinishSummary -Context $context -Message "Deployment failed, exit $($context.ExitCode)"
     } elseif (-not $context.RebootRequired) {

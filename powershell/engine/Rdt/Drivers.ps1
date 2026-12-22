@@ -399,31 +399,51 @@ function Invoke-RdtInjectDrivers {
         Write-RdtLog -Message "inject drivers: no applied OS on '$target' yet, skipped" -Path $Context.LogPath
         return 0
     }
-    $commands = @(if ($plan.Offline) {
+    $batches = @(if ($plan.Offline) {
         for ($i = 0; $i -lt $plan.Sources.Count; $i += 20) {
             $end = [Math]::Min($i + 19, $plan.Sources.Count - 1)
             $batch = @($plan.Sources[$i..$end])
             $argsList = @('dism.exe', "/Image:$target\", '/Add-Driver') + @($batch | ForEach-Object { "/Driver:$_" }) + @('/Recurse', "/ScratchDir:$target\Windows\Temp")
-            , $argsList
+            [pscustomobject]@{ Sources = $batch; Command = $argsList }
         }
     } else {
-        foreach ($source in $plan.Sources) { , @('pnputil.exe', '/add-driver', "$source\*.inf", '/subdirs', '/install') }
+        foreach ($source in $plan.Sources) {
+            [pscustomobject]@{ Sources = @($source); Command = @('pnputil.exe', '/add-driver', "$source\*.inf", '/subdirs', '/install') }
+        }
     })
 
-    foreach ($command in $commands) {
-        Write-RdtLog -Message "inject drivers: $($command -join ' ')" -Path $Context.LogPath
-        if ($Context.Simulate) { continue }
+    $runOne = {
+        param([string[]]$cmd)
+        Write-RdtLog -Message "inject drivers: $($cmd -join ' ')" -Path $Context.LogPath
+        if ($Context.Simulate) { return 0 }
         try {
-            $output = & $command[0] @($command[1..($command.Count - 1)]) 2>&1
+            $output = & $cmd[0] @($cmd[1..($cmd.Count - 1)]) 2>&1
             $code = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
         } catch {
-            Write-RdtLog -Message "inject drivers: cannot run $($command[0]): $($_.Exception.Message)" -Level WARN -Path $Context.LogPath
-            continue
+            Write-RdtLog -Message "inject drivers: cannot run $($cmd[0]): $($_.Exception.Message)" -Level WARN -Path $Context.LogPath
+            return -1
         }
         foreach ($line in @($output)) { if ("$line".Trim()) { Write-RdtLog -Message "[inject drivers] $line" -Path $Context.LogPath } }
+        return $code
+    }
+
+    foreach ($entry in $batches) {
+        $command = $entry.Command
+        $code = & $runOne $command
+        if ($code -eq -1) { continue }
         if ($code -eq 3010 -and -not $plan.Offline) { $Context.Variables['SMSTSRebootRequested'] = 'true' }
         elseif ($code -notin 0, 3010 -and -not ($command[0] -eq 'pnputil.exe' -and $code -eq 259)) {
-            Write-RdtLog -Message "inject drivers: $($command[0]) exited $code; some drivers were not added" -Level WARN -Path $Context.LogPath
+            if ($plan.Offline -and $entry.Sources.Count -gt 1) {
+                Write-RdtLog -Message "inject drivers: batch exited $code; retrying $($entry.Sources.Count) source(s) individually" -Level WARN -Path $Context.LogPath
+                foreach ($src in $entry.Sources) {
+                    $singleCode = & $runOne @('dism.exe', "/Image:$target\", '/Add-Driver', "/Driver:$src", '/Recurse', "/ScratchDir:$target\Windows\Temp")
+                    if ($singleCode -notin -1, 0, 3010) {
+                        Write-RdtLog -Message "inject drivers: dism.exe exited $singleCode for $src; driver skipped" -Level WARN -Path $Context.LogPath
+                    }
+                }
+            } else {
+                Write-RdtLog -Message "inject drivers: $($command[0]) exited $code; some drivers were not added" -Level WARN -Path $Context.LogPath
+            }
         }
     }
     return 0

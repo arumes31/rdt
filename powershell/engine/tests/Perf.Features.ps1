@@ -40,6 +40,17 @@ try {
     Assert-Contains ($drvRun.Calls[0]) 'Net' 'batched driver command includes first folder'
     Assert-Contains ($drvRun.Calls[0]) 'Chipset' 'batched driver command includes second folder'
 
+    $drvFallback = & $perfModule { param($s, $o)
+        $calls = [System.Collections.Generic.List[string]]::new()
+        function dism.exe {
+            $calls.Add((@($args | ForEach-Object { $_ }) -join ' '))
+            $global:LASTEXITCODE = if ($calls.Count -eq 1) { 2 } else { 0 }
+        }
+        $rc = Invoke-RdtInjectDrivers -Context @{ Variables = @{ DEPLOYROOT = $s; OSDisk = $o; OSVersion = 'WinPE'; DriverInjectionMode = 'ALL' }; LogPath = ''; Simulate = $false }
+        [pscustomobject]@{ Exit = $rc; Calls = @($calls) }
+    } $drvShare $drvOs
+    Assert-Equal '0|3' "$($drvFallback.Exit)|$($drvFallback.Calls.Count)" 'failed offline driver batch retries each source individually'
+
     # Batched offline updates split at 16 files and preserve 3010 across chunks.
     $updShare = Join-Path $perfTemp 'updshare'
     $updDir = Join-Path $updShare 'Packages\Bulk'
@@ -78,6 +89,7 @@ try {
     }
     Assert-Contains $cleanup "Remove-MpPreference -ExclusionPath @('C:\RDT', 'C:\MININT')" 'cleanup script removes tracked Defender exclusions'
     Assert-Contains $cleanup 'powercfg.exe /setactive 381b4222-f694-41f0-9685-ff5bb260df2e' 'cleanup script restores saved power scheme'
+    Assert-True ($cleanup.IndexOf('exit 0') -lt $cleanup.IndexOf('Remove-MpPreference')) 'cleanup script checks ownership before restoring settings'
 
     # RdtStepSeconds accumulates across retries/reboots and Format-RdtTimingBreakdown summarizes buckets.
     $retryRes = & $perfModule {
@@ -98,31 +110,36 @@ try {
         $steps = @(
             [ordered]@{ Key = '1'; Name = 'Format and Partition Disk'; Group = 'Preinstall' }
             [ordered]@{ Key = '2'; Name = 'Install Operating System'; Group = 'Install' }
-            [ordered]@{ Key = '3'; Name = 'Inject Drivers'; Group = 'Postinstall' }
-            [ordered]@{ Key = '4'; Name = 'Install Applications'; Group = 'State Restore' }
+            [ordered]@{ Key = '3'; Name = 'Apply Drivers'; Group = 'Postinstall' }
+            [ordered]@{ Key = '4'; Name = 'Apply Windows Updates'; Group = 'State Restore' }
+            [ordered]@{ Key = '5'; Name = 'Install Applications'; Group = 'State Restore' }
         )
-        Format-RdtTimingBreakdown -Steps $steps -StepSeconds '1=3 2=62 3=14 4=45'
+        Format-RdtTimingBreakdown -Steps $steps -StepSeconds '1=3 2=62 3=14 4=20 5=45'
     }
-    Assert-Equal 'Partition: 3s | Image Apply: 1m 2s | Drivers: 14s | Post-OS / Apps: 45s (Total: 2m 4s)' $breakdown 'timing breakdown formats ordered phase buckets'
+    Assert-Equal 'Partition: 3s | Image Apply: 1m 2s | Drivers: 14s | Updates: 20s | Post-OS / Apps: 45s (Total: 2m 24s)' $breakdown 'timing breakdown classifies Apply Drivers and Apply Windows Updates accurately'
 
-    # Apply skips redundant Clear-RdtTargetDrive when NEWCOMPUTER just partitioned the destination drive.
+    # Apply skips redundant Clear-RdtTargetDrive only when freshly partitioned NEWCOMPUTER destination is empty.
     $freshLog = Join-Path $perfTemp 'fresh.log'
-    $freshVars = @{ DeploymentType = 'NEWCOMPUTER'; OSDisk = 'E:'; OSVersion = 'WinPE'; ImageFile = $wimPath; ImageIndex = '1'; RdtFreshlyPartitionedDrive = 'E:' }
-    $freshRes = & $perfModule { param($v, $l)
-        $counts = @{ Cleared = 0; Asserted = 0 }
-        function Get-RdtInstallImageIssues { [pscustomobject]@{ ArchitectureMismatch = $false; Reasons = @() } }
-        function Assert-RdtImageTarget { $counts.Asserted++ }
-        function Clear-RdtTargetDrive { $counts.Cleared++ }
-        function Invoke-RdtCommandPlan { 0 }
-        function Set-RdtOfflineFirstLogonOptimization { Write-Verbose 'skip offline hive in test' }
-        function Get-RdtOemCommands { @() }
-        function Invoke-RdtAutopilotProvision { 0 }
-        function Invoke-RdtHook { $true }
-        $ctx = @{ Variables = $v; LogPath = $l; Phase = 'WinPE'; Simulate = $false }
-        $rc = Invoke-RdtNativeStep -Handler 'apply' -Context $ctx
-        "$rc|$($counts.Asserted)|$($counts.Cleared)|$($v['RdtFreshlyPartitionedDrive'])"
-    } $freshVars $freshLog
-    Assert-Equal '0|1|0|' $freshRes 'freshly partitioned NEWCOMPUTER skips redundant Clear-RdtTargetDrive and second assert'
+    $freshRes = & $perfModule { param($w, $l)
+        $runCase = { param([object[]]$entries)
+            $v = @{ DeploymentType = 'NEWCOMPUTER'; OSDisk = 'E:'; OSVersion = 'WinPE'; ImageFile = $w; ImageIndex = '1'; RdtFreshlyPartitionedDrive = 'E:' }
+            $counts = @{ Cleared = 0; Asserted = 0 }
+            function Get-RdtInstallImageIssues { [pscustomobject]@{ ArchitectureMismatch = $false; Reasons = @() } }
+            function Assert-RdtImageTarget { $counts.Asserted++ }
+            function Clear-RdtTargetDrive { $counts.Cleared++ }
+            function Get-ChildItem { $entries }
+            function Invoke-RdtCommandPlan { 0 }
+            function Set-RdtOfflineFirstLogonOptimization { Write-Verbose 'skip offline hive in test' }
+            function Get-RdtOemCommands { @() }
+            function Invoke-RdtAutopilotProvision { 0 }
+            function Invoke-RdtHook { $true }
+            $ctx = @{ Variables = $v; LogPath = $l; Phase = 'WinPE'; Simulate = $false }
+            $rc = Invoke-RdtNativeStep -Handler 'apply' -Context $ctx
+            "$rc|$($counts.Asserted)|$($counts.Cleared)|$($v['RdtFreshlyPartitionedDrive'])"
+        }
+        "{0};{1}" -f (& $runCase @()), (& $runCase @([pscustomobject]@{ Name = 'sentinel.dll' }))
+    } $wimPath $freshLog
+    Assert-Equal '0|1|0|;0|2|1|' $freshRes 'freshly partitioned NEWCOMPUTER skips Clear-RdtTargetDrive when empty and clears when dirty'
 } finally {
     Remove-Item -LiteralPath $perfTemp -Recurse -Force -ErrorAction SilentlyContinue
 }

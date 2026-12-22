@@ -729,12 +729,12 @@ function Get-RdtCleanupScript {
     $restoreBlock = if ($restoreLines.Count) { ($restoreLines -join "`r`n") + "`r`n" } else { '' }
     @"
 `$ErrorActionPreference = 'SilentlyContinue'
-$restoreBlock`$owner = (Get-Content -LiteralPath '$root\RDT\state\handoff.json' -Raw | ConvertFrom-Json).Variables.LTIGUID
+`$owner = (Get-Content -LiteralPath '$root\RDT\state\handoff.json' -Raw | ConvertFrom-Json).Variables.LTIGUID
 if ((Test-Path -LiteralPath '$root\RDT\state\handoff.json') -and `$owner -ne '$($DeploymentId -replace "'", "''")') {
     Unregister-ScheduledTask -TaskPath '\' -TaskName 'RDT Cleanup' -Confirm:`$false
     exit 0
 }
-foreach (`$try in 1..12) {
+${restoreBlock}foreach (`$try in 1..12) {
     Remove-Item -LiteralPath '$root\RDT' -Recurse -Force
     if (-not (Test-Path -LiteralPath '$root\RDT')) { break }
     Start-Sleep -Seconds 5

@@ -42,13 +42,12 @@ function Restore-RdtPowerPlan {
         & powercfg.exe /setactive $target *> $null
         if ($LASTEXITCODE -eq 0) {
             Write-RdtLog -Message "power: restored scheme $target" -Path $LogPath
+            $Variables['RdtHighPerformanceApplied'] = ''
         } else {
             Write-RdtLog -Message "power: could not restore scheme $target (exit $LASTEXITCODE)" -Level WARN -Path $LogPath
         }
     } catch {
         Write-RdtLog -Message "power: restore skipped: $($_.Exception.Message)" -Level WARN -Path $LogPath
-    } finally {
-        $Variables['RdtHighPerformanceApplied'] = ''
     }
 }
 
@@ -106,12 +105,11 @@ function Remove-RdtDefenderStagingExclusions {
     try {
         if (Get-Command Remove-MpPreference -ErrorAction SilentlyContinue) {
             Remove-MpPreference -ExclusionPath $paths -ErrorAction Stop
+            $Variables['RdtDefenderAddedExclusions'] = ''
             Write-RdtLog -Message "defender: removed temporary staging exclusions ($($paths -join ', '))" -Path $LogPath
         }
     } catch {
         Write-RdtLog -Message "defender: could not remove staging exclusions: $($_.Exception.Message)" -Level WARN -Path $LogPath
-    } finally {
-        $Variables['RdtDefenderAddedExclusions'] = ''
     }
 }
 
@@ -167,9 +165,9 @@ function Format-RdtTimingBreakdown {
         $name = [string]$s['Name']
         $group = [string]$s['Group']
         $bucket = if ($name -match 'partition|format|diskpart|wipe') { 'Partition' }
-            elseif ($name -match 'install operating system|apply|capture') { 'Image Apply' }
             elseif ($name -match 'driver') { 'Drivers' }
             elseif ($name -match 'update|patch') { 'Updates' }
+            elseif ($name -match 'install operating system|apply|capture') { 'Image Apply' }
             elseif ($name -match 'application|configure|domain|bitlocker|tattoo|powershell|role|language|vendor|clean up' -or $group -match 'State Restore') { 'Post-OS / Apps' }
             elseif ($name -match 'gather|validate|bios|pre-flight' -or $group -match 'Initialization|Validation') { 'Pre-flight' }
             else { 'Other' }
