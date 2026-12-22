@@ -416,3 +416,14 @@ legend { font-size: 12px; font-weight: 600; padding: 0 4px; color: var(--text); 
 .meter span { display: block; height: 100%; background: currentColor; transition: width 0.4s; }
 .event-log { margin: 6px 0 0; padding-left: 18px; max-height: 220px; overflow: auto; font-size: 13px; }
 .finish-list { margin-top: 16px; }
+.small { font-size: 12px; }
+.subhead { font-size: 13px; margin: 12px 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.ops-grid { margin-top: 18px; }
+.model-queue { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.model-queue li { display: flex; align-items: center; gap: 8px; }
+.model-queue li .btn { margin-left: auto; }
+.kpi-strip { margin-bottom: 12px; }
+.history-controls input { flex: 1; min-width: 220px; }
+.ini-section { border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; margin-bottom: 10px; }
+.ini-section legend { display: flex; align-items: center; gap: 6px; padding: 0 4px; }
+.ini-comment { margin: 4px 0; white-space: pre-wrap; }

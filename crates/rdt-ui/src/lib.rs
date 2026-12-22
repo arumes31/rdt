@@ -5,12 +5,14 @@
 //! keep working. Run it with `rdt serve <share>`.
 
 mod api;
+mod audit;
 mod finish;
 mod finish_page;
 pub mod inf;
 pub mod mcp;
 pub mod model;
 pub mod monitor;
+mod ops;
 pub mod osimport;
 pub mod osupdate;
 mod server;
@@ -63,6 +65,7 @@ pub struct AppState {
     pub share: Arc<Share>,
     pub monitor: Arc<monitor::Monitor>,
     token: Option<String>,
+    tech_token: Option<String>,
     event_token: Option<String>,
     legacy_events: bool,
     finish_days: u64,
@@ -72,6 +75,8 @@ pub struct AppState {
     write_lock: Arc<tokio::sync::Mutex<()>>,
     /// Serializes `Logs\Deployments\` uploads and hourly purge independently of control writes.
     finish_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes `Logs\audit.jsonl` appends and rotation.
+    audit_lock: Arc<tokio::sync::Mutex<()>>,
     finish_cache: Arc<std::sync::Mutex<FinishCache>>,
     // At most one large MSIX download per share, independent of control file edits.
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
@@ -84,6 +89,7 @@ impl AppState {
             share: Arc::new(share),
             monitor: Arc::new(monitor::Monitor::default()),
             token,
+            tech_token: None,
             event_token: None,
             legacy_events: true,
             finish_days: finish::MAX_RETENTION_DAYS,
@@ -91,16 +97,24 @@ impl AppState {
             read_only,
             write_lock: Arc::default(),
             finish_lock: Arc::default(),
+            audit_lock: Arc::default(),
             finish_cache: Arc::default(),
             refresh_lock: Arc::default(),
         }
+    }
+
+    /// Configure an optional scoped technician bearer token (`RDT_TECH_TOKEN`).
+    pub fn with_tech_token(mut self, token: Option<String>) -> Self {
+        self.tech_token = token.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        self
     }
 
     pub fn from_env(share: Share) -> Self {
         let read_only = std::env::var("RDT_READ_ONLY")
             .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
             .unwrap_or(false);
-        let mut state = AppState::new(share, std::env::var("RDT_TOKEN").ok(), read_only);
+        let mut state = AppState::new(share, std::env::var("RDT_TOKEN").ok(), read_only)
+            .with_tech_token(std::env::var("RDT_TECH_TOKEN").ok());
         state.event_token = std::env::var("RDT_EVENT_TOKEN")
             .ok()
             .map(|s| s.trim().to_owned())
@@ -229,17 +243,29 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/drivers/{guid}", axum::routing::delete(delete_driver))
         .route("/packages", get(list_packages).post(create_package))
         .route("/packages/{guid}", axum::routing::delete(delete_package))
+        .route("/machines/export.csv", get(ops::export_machines_csv))
+        .route("/machines/import", axum::routing::post(ops::import_machines_csv))
         .route("/machines", get(list_machines).post(create_machine))
         .route(
             "/machines/{guid}",
             get(get_machine).put(update_machine).delete(delete_machine),
         )
+        .route("/autopilot", get(ops::list_autopilot))
+        .route("/autopilot/all.csv", get(ops::download_autopilot_all))
+        .route("/autopilot/{file}", get(ops::download_autopilot_file))
+        .route("/ops/status", get(ops::status))
+        .route("/ops/models", axum::routing::post(ops::add_model))
+        .route("/ops/models/remove", axum::routing::post(ops::remove_model))
+        .route("/settings/simulate", axum::routing::post(ops::simulate_settings))
         .route("/settings/{file}", get(get_settings).put(put_settings))
         .route("/monitoring", get(list_monitoring))
         .route("/monitoring/{id}", axum::routing::delete(delete_monitoring))
         .route("/finish", get(finish::list))
         .route("/finish/{id}", get(finish::admin_view))
+        .route("/audit", get(audit::list))
         .fallback(api_fallback)
+        // `audit::middleware` runs inside `require_token` so `Role` is set and 401/403 are blocked first.
+        .layer(middleware::from_fn_with_state(state.clone(), audit::middleware))
         .layer(middleware::from_fn_with_state(state.clone(), require_token));
 
     Router::new()
@@ -339,15 +365,23 @@ fn is_loopback_host(host: &str) -> bool {
     name.eq_ignore_ascii_case("localhost") || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
-async fn require_token(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    if let Some(expected) = &state.token {
+async fn require_token(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
+    let role = if state.token.is_some() || state.tech_token.is_some() {
         let provided = request
             .headers()
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.strip_prefix("Bearer "))
             .map(str::trim);
-        if !provided.is_some_and(|p| finish::same(p, expected)) {
+        if let Some(p) = provided {
+            if state.token.as_deref().is_some_and(|exp| finish::same(p, exp)) {
+                audit::Role::Admin
+            } else if state.tech_token.as_deref().is_some_and(|exp| finish::same(p, exp)) {
+                audit::Role::Technician
+            } else {
+                return ApiError::new(StatusCode::UNAUTHORIZED, "authentication required").into_response();
+            }
+        } else {
             return ApiError::new(StatusCode::UNAUTHORIZED, "authentication required").into_response();
         }
     } else {
@@ -376,7 +410,12 @@ async fn require_token(State(state): State<AppState>, request: Request, next: Ne
                 }
             }
         }
+        audit::Role::Admin
+    };
+    if role == audit::Role::Technician && !audit::technician_allowed(request.method(), request.uri().path()) {
+        return ApiError::new(StatusCode::FORBIDDEN, "admin token required").into_response();
     }
+    request.extensions_mut().insert(role);
     next.run(request).await
 }
 
@@ -394,7 +433,10 @@ async fn security_headers(request: Request, next: Next) -> Response {
     response
 }
 
-async fn get_state(State(state): State<AppState>) -> Result<Json<StateDto>, ApiError> {
+async fn get_state(
+    State(state): State<AppState>,
+    axum::Extension(role): axum::Extension<audit::Role>,
+) -> Result<Json<StateDto>, ApiError> {
     tokio::task::spawn_blocking(move || {
         let share = &state.share;
         let systems = share.operating_systems()?;
@@ -417,6 +459,7 @@ async fn get_state(State(state): State<AppState>) -> Result<Json<StateDto>, ApiE
             share: share.display_root(),
             ok,
             read_only: state.read_only,
+            role: role.as_str(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             counts,
             checks,

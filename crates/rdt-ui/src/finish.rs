@@ -311,11 +311,47 @@ pub(crate) async fn list(State(state): State<AppState>) -> Json<Vec<Value>> {
                     Some((cached_mtime, entry)) if *cached_mtime == mtime => entry.clone()?,
                     _ => {
                         let entry = read(&share, &id).map(|s| {
-                            let field = |name: &str| s.summary.get(name).and_then(Value::as_str).unwrap_or("").to_owned();
+                            let field =
+                                |name: &str| s.summary.get(name).and_then(Value::as_str).unwrap_or("").to_owned();
+                            let num = |name: &str| {
+                                s.summary.get(name).and_then(|v| {
+                                    v.as_u64()
+                                        .or_else(|| v.as_str().and_then(|t| t.trim().parse::<u64>().ok()))
+                                })
+                            };
+                            let steps = s.summary.get("Steps").and_then(Value::as_array);
+                            let step_sum: u64 = steps
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|st| st.get("Seconds").and_then(Value::as_u64))
+                                .sum();
+                            let active_seconds = num("ActiveSeconds").filter(|&n| n > 0).unwrap_or(step_sum);
+                            let top_step = steps
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|st| {
+                                    let sec = st.get("Seconds").and_then(Value::as_u64).filter(|&n| n > 0)?;
+                                    let name = st.get("Name").and_then(Value::as_str).unwrap_or("");
+                                    Some((sec, name.to_owned()))
+                                })
+                                .max_by_key(|(sec, _)| *sec)
+                                .map(|(seconds, name)| json!({ "name": name, "seconds": seconds }));
                             (
                                 s.received,
-                                json!({ "id": id, "received": s.received, "uniqueId": field("UniqueId"),
-                                    "computerName": field("ComputerName"), "taskSequence": field("TaskSequence"), "result": field("Result") }),
+                                json!({
+                                    "id": id,
+                                    "received": s.received,
+                                    "uniqueId": field("UniqueId"),
+                                    "computerName": field("ComputerName"),
+                                    "taskSequence": field("TaskSequence"),
+                                    "operatingSystem": field("OperatingSystem"),
+                                    "result": field("Result"),
+                                    "activeSeconds": active_seconds,
+                                    "timingBreakdown": field("TimingBreakdown"),
+                                    "warnings": num("Warnings").unwrap_or(0),
+                                    "errors": num("Errors").unwrap_or(0),
+                                    "topStep": top_step,
+                                }),
                             )
                         });
                         guard.insert(id, (mtime, entry.clone()));
@@ -456,6 +492,11 @@ mod tests {
         )
         .await;
         assert!(list.contains(id) && list.contains("\"uniqueId\":\"{0F}\"") && !list.contains("keyHash"));
+        let parsed: Vec<Value> = serde_json::from_str(&list).unwrap();
+        assert_eq!(parsed[0]["activeSeconds"], 75);
+        assert_eq!(parsed[0]["topStep"]["seconds"], 75);
+        assert_eq!(parsed[0]["warnings"], 0);
+        assert_eq!(parsed[0]["errors"], 0);
         let status = app
             .clone()
             .oneshot(admin(format!("/api/finish/{id}"), "reporter"))
