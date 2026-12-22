@@ -14,6 +14,7 @@ pub mod mutation;
 pub mod progress;
 pub mod pxe;
 pub mod pxe_bcd;
+pub mod pxe_dhcp;
 pub mod pxe_tftp;
 pub mod settings;
 pub mod share;

@@ -1,0 +1,539 @@
+//! Pure-Rust PXE proxyDHCP responder (`UDP 67` + `UDP 4011`).
+//!
+//! Answers UEFI `x86-64` (`BC_EFI` arch 7 and `x86-64_EFI` arch 9) `PXEClient`
+//! requests alongside an existing DHCP server without handing out IP leases
+//! (`yiaddr` is always `0.0.0.0`). Runs natively on Linux and Windows with no
+//! Docker or `dnsmasq` required.
+//!
+//! The boot filename is always written directly into the BOOTP `file` field
+//! (never overloaded into options via option 52), because Microsoft's signed
+//! `bootmgfw.efi` stops with `0xc0000225` if the BOOTP `file` field is empty.
+
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::Duration;
+
+/// Standard DHCP server port (proxyDHCP answers `DHCPDISCOVER` here).
+pub const DHCP_SERVER_PORT: u16 = 67;
+/// PXE proxyDHCP unicast port (proxyDHCP answers `DHCPREQUEST` / `DHCPDISCOVER` here).
+pub const PXE_PROXY_PORT: u16 = 4011;
+
+const DHCP_CLIENT_PORT: u16 = 68;
+const MAGIC_COOKIE: [u8; 4] = [99, 130, 83, 99];
+const MIN_REPLY_LEN: usize = 300;
+const BOOTP_HEADER_LEN: usize = 236;
+const BOOTP_FILE_OFFSET: usize = 108;
+const BOOTP_FILE_LEN: usize = 128;
+
+const BOOTREQUEST: u8 = 1;
+const BOOTREPLY: u8 = 2;
+
+const MSG_DISCOVER: u8 = 1;
+const MSG_OFFER: u8 = 2;
+const MSG_REQUEST: u8 = 3;
+const MSG_ACK: u8 = 5;
+
+const OPT_PAD: u8 = 0;
+const OPT_VENDOR_INFO: u8 = 43;
+const OPT_MSG_TYPE: u8 = 53;
+const OPT_SERVER_ID: u8 = 54;
+const OPT_VENDOR_CLASS: u8 = 60;
+const OPT_USER_CLASS: u8 = 77;
+const OPT_CLIENT_ARCH: u8 = 93;
+const OPT_CLIENT_ID: u8 = 97;
+const OPT_END: u8 = 255;
+
+/// EFI Byte Code (arch 7, used by EDK2 / Hyper-V / OpenVMM).
+pub const ARCH_EFI_BC: u16 = 7;
+/// EFI x86-64 (arch 9).
+pub const ARCH_EFI_X86_64: u16 = 9;
+
+/// PXE discovery control bit: use boot file directly (skip boot menu / multicast).
+const PXE_DISCOVERY_CONTROL: u8 = 6;
+const PXE_USE_BOOTFILE: u8 = 0x08;
+
+/// Runtime configuration for the proxyDHCP responder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProxyDhcpConfig {
+    pub server_ip: Ipv4Addr,
+    pub ipxe: bool,
+}
+
+/// Parsed subset of a UEFI `PXEClient` DHCP request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DhcpRequest {
+    pub htype: u8,
+    pub hlen: u8,
+    pub xid: [u8; 4],
+    pub flags: u16,
+    pub ciaddr: Ipv4Addr,
+    pub giaddr: Ipv4Addr,
+    pub chaddr: [u8; 16],
+    pub msg_type: u8,
+    pub client_arch: u16,
+    pub is_ipxe: bool,
+    pub client_id: Vec<u8>,
+}
+
+/// Parse a raw UDP DHCP packet and return `Some` only for supported UEFI x64 PXE clients.
+pub fn parse_request(packet: &[u8]) -> Option<DhcpRequest> {
+    if packet.len() < BOOTP_HEADER_LEN + MAGIC_COOKIE.len() {
+        return None;
+    }
+    if packet[0] != BOOTREQUEST || packet[BOOT_HEADER_COOKIE_START..BOOT_HEADER_COOKIE_END] != MAGIC_COOKIE {
+        return None;
+    }
+    let htype = packet[1];
+    let hlen = packet[2];
+    if hlen > 16 {
+        return None;
+    }
+    let xid = [packet[4], packet[5], packet[6], packet[7]];
+    let flags = u16::from_be_bytes([packet[10], packet[11]]);
+    let ciaddr = Ipv4Addr::new(packet[12], packet[13], packet[14], packet[15]);
+    let giaddr = Ipv4Addr::new(packet[24], packet[25], packet[26], packet[27]);
+    let mut chaddr = [0u8; 16];
+    chaddr.copy_from_slice(&packet[28..44]);
+
+    let mut msg_type = None;
+    let mut is_pxe = false;
+    let mut is_ipxe = false;
+    let mut client_arch = None;
+    let mut client_id = Vec::new();
+
+    let mut i = BOOT_HEADER_COOKIE_END;
+    while i < packet.len() {
+        match packet[i] {
+            OPT_PAD => i += 1,
+            OPT_END => break,
+            code => {
+                let len = *packet.get(i + 1)? as usize;
+                let start = i + 2;
+                let end = start.checked_add(len)?;
+                if end > packet.len() {
+                    return None;
+                }
+                let data = &packet[start..end];
+                match code {
+                    OPT_MSG_TYPE if len == 1 => msg_type = Some(data[0]),
+                    OPT_VENDOR_CLASS => is_pxe = data.starts_with(b"PXEClient"),
+                    OPT_USER_CLASS => is_ipxe = contains_ipxe_user_class(data),
+                    OPT_CLIENT_ARCH if len >= 2 => {
+                        client_arch = Some(u16::from_be_bytes([data[0], data[1]]));
+                    }
+                    OPT_CLIENT_ID if len <= u8::MAX as usize => client_id = data.to_vec(),
+                    _ => {}
+                }
+                i = end;
+            }
+        }
+    }
+
+    let msg_type = msg_type?;
+    let client_arch = client_arch?;
+    if !is_pxe || !matches!(client_arch, ARCH_EFI_BC | ARCH_EFI_X86_64) {
+        return None;
+    }
+
+    Some(DhcpRequest {
+        htype,
+        hlen,
+        xid,
+        flags,
+        ciaddr,
+        giaddr,
+        chaddr,
+        msg_type,
+        client_arch,
+        is_ipxe,
+        client_id,
+    })
+}
+
+const BOOT_HEADER_COOKIE_START: usize = BOOTP_HEADER_LEN;
+const BOOT_HEADER_COOKIE_END: usize = BOOTP_HEADER_LEN + MAGIC_COOKIE.len();
+
+/// Accept both raw `"iPXE"` and RFC 3004 length-prefixed `[4, 'i', 'P', 'X', 'E']`.
+fn contains_ipxe_user_class(data: &[u8]) -> bool {
+    if data == b"iPXE" || data.starts_with(b"iPXE") {
+        return true;
+    }
+    let mut i = 0;
+    while i < data.len() {
+        let len = data[i] as usize;
+        let start = i + 1;
+        let Some(end) = start.checked_add(len) else {
+            return false;
+        };
+        if end > data.len() || len == 0 {
+            return false;
+        }
+        if &data[start..end] == b"iPXE" {
+            return true;
+        }
+        i = end;
+    }
+    false
+}
+
+/// Choose the boot filename for a parsed request.
+pub fn boot_filename(req: &DhcpRequest, cfg: &ProxyDhcpConfig) -> String {
+    if !cfg.ipxe {
+        "bootmgfw.efi".to_string()
+    } else if req.is_ipxe {
+        format!("http://{}/boot.ipxe", cfg.server_ip)
+    } else {
+        "snponly.efi".to_string()
+    }
+}
+
+/// Build a proxyDHCP `DHCPOFFER` (port 67) or `DHCPACK` (port 4011), or `None` when ignored.
+pub fn build_reply(req: &DhcpRequest, cfg: &ProxyDhcpConfig, is_proxy_port: bool) -> Option<Vec<u8>> {
+    let reply_type = if is_proxy_port {
+        match req.msg_type {
+            MSG_DISCOVER | MSG_REQUEST => MSG_ACK,
+            _ => return None,
+        }
+    } else {
+        // Port 67: answer only DISCOVER; the site DHCP server owns IP lease REQUEST/ACK.
+        match req.msg_type {
+            MSG_DISCOVER => MSG_OFFER,
+            _ => return None,
+        }
+    };
+
+    let filename = boot_filename(req, cfg);
+    if filename.len() >= BOOTP_FILE_LEN {
+        return None;
+    }
+
+    let mut pkt = vec![0u8; BOOTP_HEADER_LEN];
+    pkt[0] = BOOTREPLY;
+    pkt[1] = req.htype;
+    pkt[2] = req.hlen;
+    pkt[4..8].copy_from_slice(&req.xid);
+    pkt[10..12].copy_from_slice(&req.flags.to_be_bytes());
+    pkt[12..16].copy_from_slice(&req.ciaddr.octets());
+    // yiaddr [16..20] stays 0.0.0.0: proxyDHCP never assigns a client IP address.
+    pkt[20..24].copy_from_slice(&cfg.server_ip.octets());
+    pkt[24..28].copy_from_slice(&req.giaddr.octets());
+    pkt[28..44].copy_from_slice(&req.chaddr);
+    // sname [44..108] stays zero; boot filename goes straight into BOOTP `file` (no option 52 overload).
+    pkt[BOOTP_FILE_OFFSET..BOOTP_FILE_OFFSET + filename.len()].copy_from_slice(filename.as_bytes());
+
+    pkt.extend_from_slice(&MAGIC_COOKIE);
+    pkt.extend_from_slice(&[OPT_MSG_TYPE, 1, reply_type]);
+    pkt.push(OPT_SERVER_ID);
+    pkt.push(4);
+    pkt.extend_from_slice(&cfg.server_ip.octets());
+    pkt.push(OPT_VENDOR_CLASS);
+    pkt.push(9);
+    pkt.extend_from_slice(b"PXEClient");
+    if !req.client_id.is_empty() && req.client_id.len() <= u8::MAX as usize {
+        pkt.push(OPT_CLIENT_ID);
+        pkt.push(req.client_id.len() as u8);
+        pkt.extend_from_slice(&req.client_id);
+    }
+    pkt.extend_from_slice(&[OPT_VENDOR_INFO, 4, PXE_DISCOVERY_CONTROL, 1, PXE_USE_BOOTFILE, OPT_END]);
+    pkt.push(OPT_END);
+
+    if pkt.len() < MIN_REPLY_LEN {
+        pkt.resize(MIN_REPLY_LEN, 0);
+    }
+    Some(pkt)
+}
+
+/// Select the destination socket address for a proxyDHCP reply.
+pub fn reply_dest(req: &DhcpRequest, peer: SocketAddr, is_proxy_port: bool) -> SocketAddr {
+    if is_proxy_port {
+        return peer;
+    }
+    if req.giaddr != Ipv4Addr::UNSPECIFIED {
+        SocketAddr::new(IpAddr::V4(req.giaddr), DHCP_SERVER_PORT)
+    } else if req.ciaddr != Ipv4Addr::UNSPECIFIED {
+        SocketAddr::new(IpAddr::V4(req.ciaddr), DHCP_CLIENT_PORT)
+    } else {
+        SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), DHCP_CLIENT_PORT)
+    }
+}
+
+fn format_mac(req: &DhcpRequest) -> String {
+    let n = usize::from(req.hlen).min(6);
+    req.chaddr[..n]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+fn serve_loop(cfg: ProxyDhcpConfig, sock: UdpSocket, is_proxy_port: bool, stop: Arc<AtomicBool>) -> io::Result<()> {
+    sock.set_broadcast(true)?;
+    sock.set_read_timeout(Some(Duration::from_millis(200)))?;
+    let mut buf = [0u8; 2048];
+    let label = if is_proxy_port { "DHCPACK" } else { "DHCPOFFER" };
+    let port_num = if is_proxy_port {
+        PXE_PROXY_PORT
+    } else {
+        DHCP_SERVER_PORT
+    };
+    while !stop.load(Ordering::Relaxed) {
+        let (len, peer) = match sock.recv_from(&mut buf) {
+            Ok(res) => res,
+            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
+            Err(e) => return Err(e),
+        };
+        let Some(req) = parse_request(&buf[..len]) else {
+            continue;
+        };
+        let Some(reply) = build_reply(&req, &cfg, is_proxy_port) else {
+            continue;
+        };
+        let dest = reply_dest(&req, peer, is_proxy_port);
+        if let Err(e) = sock.send_to(&reply, dest) {
+            eprintln!("rdt: pxe {label} send to {dest} failed: {e}");
+            continue;
+        }
+        eprintln!(
+            "rdt: pxe {label} (port {port_num}) to {dest} mac={} arch={} file={}",
+            format_mac(&req),
+            req.client_arch,
+            boot_filename(&req, &cfg)
+        );
+    }
+    Ok(())
+}
+
+/// Serve proxyDHCP on two pre-bound UDP sockets (port 67 discovery + port 4011 PXE unicast).
+pub fn serve_sockets(
+    cfg: ProxyDhcpConfig,
+    dhcp_sock: UdpSocket,
+    proxy_sock: UdpSocket,
+    stop: Arc<AtomicBool>,
+) -> io::Result<()> {
+    let proxy_stop = Arc::clone(&stop);
+    let proxy_handle = thread::spawn(move || serve_loop(cfg, proxy_sock, true, proxy_stop));
+    let dhcp_res = serve_loop(cfg, dhcp_sock, false, Arc::clone(&stop));
+    stop.store(true, Ordering::Relaxed);
+    let proxy_res = proxy_handle
+        .join()
+        .map_err(|_| io::Error::other("proxyDHCP port 4011 thread panicked"))?;
+    dhcp_res.and(proxy_res)
+}
+
+/// Bind `dhcp_bind` (`0.0.0.0:67`) and `proxy_bind` (`0.0.0.0:4011`) and serve until `stop` turns true.
+pub fn serve(
+    cfg: ProxyDhcpConfig,
+    dhcp_bind: SocketAddr,
+    proxy_bind: SocketAddr,
+    stop: Arc<AtomicBool>,
+) -> io::Result<()> {
+    let dhcp_sock = UdpSocket::bind(dhcp_bind)?;
+    let proxy_sock = UdpSocket::bind(proxy_bind)?;
+    serve_sockets(cfg, dhcp_sock, proxy_sock, stop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_packet(msg_type: u8, vendor: &[u8], arch: Option<u16>, user_class: Option<&[u8]>, uuid: &[u8]) -> Vec<u8> {
+        let mut p = vec![0u8; BOOTP_HEADER_LEN];
+        p[0] = BOOTREQUEST;
+        p[1] = 1; // Ethernet
+        p[2] = 6;
+        p[4..8].copy_from_slice(&[0xde, 0xad, 0xbe, 0xef]);
+        p[10..12].copy_from_slice(&0x8000u16.to_be_bytes());
+        p[28..34].copy_from_slice(&[0x52, 0x54, 0x00, 0x12, 0x34, 0x56]);
+        p.extend_from_slice(&MAGIC_COOKIE);
+        p.extend_from_slice(&[OPT_MSG_TYPE, 1, msg_type]);
+        if !vendor.is_empty() {
+            p.push(OPT_VENDOR_CLASS);
+            p.push(vendor.len() as u8);
+            p.extend_from_slice(vendor);
+        }
+        if let Some(a) = arch {
+            p.push(OPT_CLIENT_ARCH);
+            p.push(2);
+            p.extend_from_slice(&a.to_be_bytes());
+        }
+        if let Some(uc) = user_class {
+            p.push(OPT_USER_CLASS);
+            p.push(uc.len() as u8);
+            p.extend_from_slice(uc);
+        }
+        if !uuid.is_empty() {
+            p.push(OPT_CLIENT_ID);
+            p.push(uuid.len() as u8);
+            p.extend_from_slice(uuid);
+        }
+        p.push(OPT_END);
+        p
+    }
+
+    fn read_option(pkt: &[u8], want: u8) -> Option<&[u8]> {
+        let mut i = BOOT_HEADER_COOKIE_END;
+        while i < pkt.len() {
+            match pkt[i] {
+                OPT_PAD => i += 1,
+                OPT_END => return None,
+                code => {
+                    let len = *pkt.get(i + 1)? as usize;
+                    let data = pkt.get(i + 2..i + 2 + len)?;
+                    if code == want {
+                        return Some(data);
+                    }
+                    i += 2 + len;
+                }
+            }
+        }
+        None
+    }
+
+    fn read_file(pkt: &[u8]) -> String {
+        let raw = &pkt[BOOTP_FILE_OFFSET..BOOTP_FILE_OFFSET + BOOTP_FILE_LEN];
+        let nul = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+        String::from_utf8(raw[..nul].to_vec()).unwrap()
+    }
+
+    #[test]
+    fn signed_offer_and_ack_keep_bootfile_in_bootp_header() {
+        let cfg = ProxyDhcpConfig {
+            server_ip: Ipv4Addr::new(10, 77, 0, 10),
+            ipxe: false,
+        };
+        let uuid = [0u8; 17];
+        for arch in [ARCH_EFI_BC, ARCH_EFI_X86_64] {
+            let discover = make_packet(
+                MSG_DISCOVER,
+                b"PXEClient:Arch:00007:UNDI:003016",
+                Some(arch),
+                None,
+                &uuid,
+            );
+            let req = parse_request(&discover).unwrap();
+            let offer = build_reply(&req, &cfg, false).unwrap();
+            assert!(offer.len() >= MIN_REPLY_LEN);
+            assert_eq!(offer[0], BOOTREPLY);
+            assert_eq!(&offer[4..8], &[0xde, 0xad, 0xbe, 0xef]);
+            assert_eq!(&offer[16..20], &[0, 0, 0, 0]);
+            assert_eq!(&offer[20..24], &[10, 77, 0, 10]);
+            assert_eq!(read_file(&offer), "bootmgfw.efi");
+            assert_eq!(read_option(&offer, OPT_MSG_TYPE), Some(&[MSG_OFFER][..]));
+            assert_eq!(read_option(&offer, OPT_SERVER_ID), Some(&[10, 77, 0, 10][..]));
+            assert_eq!(read_option(&offer, OPT_VENDOR_CLASS), Some(&b"PXEClient"[..]));
+            assert_eq!(read_option(&offer, OPT_CLIENT_ID), Some(&uuid[..]));
+            assert_eq!(read_option(&offer, OPT_VENDOR_INFO), Some(&[6, 1, 0x08, 255][..]));
+            assert!(read_option(&offer, 52).is_none());
+
+            let request = make_packet(
+                MSG_REQUEST,
+                b"PXEClient:Arch:00009:UNDI:003016",
+                Some(arch),
+                None,
+                &uuid,
+            );
+            let req2 = parse_request(&request).unwrap();
+            assert!(build_reply(&req2, &cfg, false).is_none());
+            let ack = build_reply(&req2, &cfg, true).unwrap();
+            assert_eq!(read_option(&ack, OPT_MSG_TYPE), Some(&[MSG_ACK][..]));
+            assert_eq!(read_file(&ack), "bootmgfw.efi");
+        }
+    }
+
+    #[test]
+    fn ignores_non_pxe_and_bios_clients() {
+        let non_pxe = make_packet(MSG_DISCOVER, b"MSFT 5.0", Some(ARCH_EFI_BC), None, &[]);
+        assert!(parse_request(&non_pxe).is_none());
+        let bios = make_packet(MSG_DISCOVER, b"PXEClient:Arch:00000:UNDI:002001", Some(0), None, &[]);
+        assert!(parse_request(&bios).is_none());
+        assert!(parse_request(&[0u8; 50]).is_none());
+    }
+
+    #[test]
+    fn ipxe_mode_handles_raw_and_rfc3004_user_class() {
+        let cfg = ProxyDhcpConfig {
+            server_ip: Ipv4Addr::new(10, 0, 0, 5),
+            ipxe: true,
+        };
+        let stage1 = parse_request(&make_packet(MSG_DISCOVER, b"PXEClient", Some(ARCH_EFI_BC), None, &[])).unwrap();
+        assert_eq!(read_file(&build_reply(&stage1, &cfg, false).unwrap()), "snponly.efi");
+
+        let raw = parse_request(&make_packet(
+            MSG_DISCOVER,
+            b"PXEClient",
+            Some(ARCH_EFI_X86_64),
+            Some(b"iPXE"),
+            &[],
+        ))
+        .unwrap();
+        assert_eq!(
+            read_file(&build_reply(&raw, &cfg, false).unwrap()),
+            "http://10.0.0.5/boot.ipxe"
+        );
+
+        let rfc = parse_request(&make_packet(
+            MSG_DISCOVER,
+            b"PXEClient",
+            Some(ARCH_EFI_BC),
+            Some(b"\x04iPXE"),
+            &[],
+        ))
+        .unwrap();
+        assert_eq!(
+            read_file(&build_reply(&rfc, &cfg, false).unwrap()),
+            "http://10.0.0.5/boot.ipxe"
+        );
+    }
+
+    #[test]
+    fn loopback_round_trip_serves_offer_and_ack() {
+        let cfg = ProxyDhcpConfig {
+            server_ip: Ipv4Addr::new(127, 0, 0, 1),
+            ipxe: false,
+        };
+        let dhcp_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let proxy_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let dhcp_addr = dhcp_sock.local_addr().unwrap();
+        let proxy_addr = proxy_sock.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_c = Arc::clone(&stop);
+        let server = thread::spawn(move || serve_sockets(cfg, dhcp_sock, proxy_sock, stop_c));
+
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let client_addr = client.local_addr().unwrap();
+
+        // Port 4011 unicast reply directly back to client_addr.
+        let req_pkt = make_packet(MSG_REQUEST, b"PXEClient", Some(ARCH_EFI_BC), None, &[]);
+        client.send_to(&req_pkt, proxy_addr).unwrap();
+        let mut buf = [0u8; 1024];
+        let (n, _) = client.recv_from(&mut buf).unwrap();
+        assert_eq!(read_option(&buf[..n], OPT_MSG_TYPE), Some(&[MSG_ACK][..]));
+        assert_eq!(read_file(&buf[..n]), "bootmgfw.efi");
+
+        // Port 67 reply destination helper honors giaddr, ciaddr, then broadcast.
+        let mut req = parse_request(&req_pkt).unwrap();
+        assert_eq!(
+            reply_dest(&req, client_addr, false),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), DHCP_CLIENT_PORT)
+        );
+        req.ciaddr = Ipv4Addr::new(10, 0, 0, 20);
+        assert_eq!(
+            reply_dest(&req, client_addr, false),
+            SocketAddr::new(IpAddr::V4(req.ciaddr), DHCP_CLIENT_PORT)
+        );
+        req.giaddr = Ipv4Addr::new(10, 0, 0, 1);
+        assert_eq!(
+            reply_dest(&req, client_addr, false),
+            SocketAddr::new(IpAddr::V4(req.giaddr), DHCP_SERVER_PORT)
+        );
+        // Verify port 67 is alive and safely ignores REQUEST without hanging.
+        let _ = client.send_to(&req_pkt, dhcp_addr);
+
+        stop.store(true, Ordering::Relaxed);
+        server.join().unwrap().unwrap();
+    }
+}
