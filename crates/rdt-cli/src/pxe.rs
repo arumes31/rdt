@@ -192,22 +192,49 @@ pub(super) fn pxe_serve(
             Ok(s) => s,
             Err(code) => return code,
         };
+        if let Some(nic) = interface {
+            for (label, sock) in [("proxyDHCP port 67", &dhcp_sock), ("proxyDHCP port 4011", &proxy_sock)] {
+                match rdt_share::pxe_dhcp::bind_to_interface(sock, nic) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::Unsupported => {
+                        eprintln!("rdt: warning: --interface {nic} is not supported on this OS; using routing table for {server_ip}");
+                        break;
+                    }
+                    Err(e) => {
+                        eprintln!("rdt: cannot bind {label} to interface '{nic}': {e}");
+                        return ExitCode::FAILURE;
+                    }
+                }
+            }
+        }
         let (stop, watcher) = spawn_stop_watcher();
         let tftp_root = root_path.to_path_buf();
         let tftp_stop = std::sync::Arc::clone(&stop);
         let tftp_thread = std::thread::spawn(move || {
-            if let Err(e) = rdt_share::pxe_tftp::serve_socket(&tftp_root, tftp_sock, tftp_stop) {
-                eprintln!("rdt: tftp server failed on {tftp_bind}: {e}");
+            let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                rdt_share::pxe_tftp::serve_socket(&tftp_root, tftp_sock, std::sync::Arc::clone(&tftp_stop))
+            }));
+            // Stop proxyDHCP immediately if the TFTP worker exits or panics.
+            tftp_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            match res {
+                Ok(inner) => inner,
+                Err(_) => Err(std::io::Error::other("TFTP thread panicked")),
             }
         });
         eprintln!("rdt: serving TFTP (RFC 7440) from {root} on {tftp_bind}");
         eprintln!("rdt: serving native proxyDHCP (signed bootmgr) for {server_ip} on {dhcp_bind} and {proxy_bind}");
         let cfg = rdt_share::pxe_dhcp::ProxyDhcpConfig { server_ip, ipxe: false };
-        let res = rdt_share::pxe_dhcp::serve_sockets(cfg, dhcp_sock, proxy_sock, std::sync::Arc::clone(&stop));
+        let dhcp_res = rdt_share::pxe_dhcp::serve_sockets(cfg, dhcp_sock, proxy_sock, std::sync::Arc::clone(&stop));
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        let _ = tftp_thread.join();
+        let tftp_res = tftp_thread
+            .join()
+            .unwrap_or_else(|_| Err(std::io::Error::other("TFTP thread panicked")));
         let _ = watcher.join();
-        return match res {
+        if let Err(e) = tftp_res {
+            eprintln!("rdt: tftp server failed on {tftp_bind}: {e}");
+            return ExitCode::FAILURE;
+        }
+        return match dhcp_res {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
                 eprintln!("rdt: proxyDHCP server failed: {e}");

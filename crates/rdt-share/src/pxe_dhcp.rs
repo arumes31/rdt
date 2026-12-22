@@ -43,6 +43,7 @@ const OPT_SERVER_ID: u8 = 54;
 const OPT_VENDOR_CLASS: u8 = 60;
 const OPT_USER_CLASS: u8 = 77;
 const OPT_CLIENT_ARCH: u8 = 93;
+const OPT_CLIENT_NDI: u8 = 94;
 const OPT_CLIENT_ID: u8 = 97;
 const OPT_END: u8 = 255;
 
@@ -74,6 +75,7 @@ pub struct DhcpRequest {
     pub chaddr: [u8; 16],
     pub msg_type: u8,
     pub client_arch: u16,
+    pub client_ndi: [u8; 3],
     pub is_ipxe: bool,
     pub client_id: Vec<u8>,
 }
@@ -102,6 +104,7 @@ pub fn parse_request(packet: &[u8]) -> Option<DhcpRequest> {
     let mut is_pxe = false;
     let mut is_ipxe = false;
     let mut client_arch = None;
+    let mut client_ndi = [1u8, 2, 1];
     let mut client_id = Vec::new();
 
     let mut i = BOOT_HEADER_COOKIE_END;
@@ -121,9 +124,20 @@ pub fn parse_request(packet: &[u8]) -> Option<DhcpRequest> {
                     OPT_MSG_TYPE if len == 1 => msg_type = Some(data[0]),
                     OPT_VENDOR_CLASS => is_pxe = data.starts_with(b"PXEClient"),
                     OPT_USER_CLASS => is_ipxe = contains_ipxe_user_class(data),
-                    OPT_CLIENT_ARCH if len >= 2 => {
-                        client_arch = Some(u16::from_be_bytes([data[0], data[1]]));
+                    OPT_CLIENT_ARCH => {
+                        if len == 0 || !len.is_multiple_of(2) {
+                            return None;
+                        }
+                        // RFC 4578 allows multiple architecture values; pick the first supported UEFI x64 entry.
+                        for pair in data.as_chunks::<2>().0 {
+                            let arch = u16::from_be_bytes(*pair);
+                            if matches!(arch, ARCH_EFI_BC | ARCH_EFI_X86_64) {
+                                client_arch = Some(arch);
+                                break;
+                            }
+                        }
                     }
+                    OPT_CLIENT_NDI if len == 3 => client_ndi = [data[0], data[1], data[2]],
                     OPT_CLIENT_ID if len <= u8::MAX as usize => client_id = data.to_vec(),
                     _ => {}
                 }
@@ -148,6 +162,7 @@ pub fn parse_request(packet: &[u8]) -> Option<DhcpRequest> {
         chaddr,
         msg_type,
         client_arch,
+        client_ndi,
         is_ipxe,
         client_id,
     })
@@ -237,6 +252,15 @@ pub fn build_reply(req: &DhcpRequest, cfg: &ProxyDhcpConfig, is_proxy_port: bool
         pkt.push(req.client_id.len() as u8);
         pkt.extend_from_slice(&req.client_id);
     }
+    pkt.extend_from_slice(&[OPT_CLIENT_ARCH, 2]);
+    pkt.extend_from_slice(&req.client_arch.to_be_bytes());
+    pkt.extend_from_slice(&[
+        OPT_CLIENT_NDI,
+        3,
+        req.client_ndi[0],
+        req.client_ndi[1],
+        req.client_ndi[2],
+    ]);
     pkt.extend_from_slice(&[OPT_VENDOR_INFO, 4, PXE_DISCOVERY_CONTROL, 1, PXE_USE_BOOTFILE, OPT_END]);
     pkt.push(OPT_END);
 
@@ -269,10 +293,66 @@ fn format_mac(req: &DhcpRequest) -> String {
         .join(":")
 }
 
+/// Pin a UDP socket to one network interface on Linux (`SO_BINDTODEVICE`) so
+/// broadcast discovery replies leave the client NIC even when the default route
+/// points elsewhere. Returns `Unsupported` on non-Linux targets (callers warn).
+pub fn bind_to_interface(sock: &UdpSocket, interface: &str) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::CString;
+        use std::os::unix::io::AsRawFd;
+        const SOL_SOCKET: i32 = 1;
+        const SO_BINDTODEVICE: i32 = 25;
+        extern "C" {
+            fn setsockopt(fd: i32, level: i32, optname: i32, optval: *const std::ffi::c_void, optlen: u32) -> i32;
+        }
+        let name = CString::new(interface)
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in interface name"))?;
+        let bytes = name.as_bytes_with_nul();
+        // SAFETY: `fd` is owned by `sock`, `bytes` is a live NUL-terminated buffer for the duration of the call.
+        let rc = unsafe {
+            setsockopt(
+                sock.as_raw_fd(),
+                SOL_SOCKET,
+                SO_BINDTODEVICE,
+                bytes.as_ptr().cast(),
+                bytes.len() as u32,
+            )
+        };
+        if rc != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (sock, interface);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "interface binding is only supported on Linux",
+        ))
+    }
+}
+
+fn is_oversized_datagram(err: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        err.raw_os_error() == Some(10040) // WSAEMSGSIZE
+    }
+    #[cfg(target_os = "linux")]
+    {
+        err.raw_os_error() == Some(90) // EMSGSIZE
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        err.raw_os_error() == Some(40) // EMSGSIZE (BSD/macOS)
+    }
+}
+
 fn serve_loop(cfg: ProxyDhcpConfig, sock: UdpSocket, is_proxy_port: bool, stop: Arc<AtomicBool>) -> io::Result<()> {
     sock.set_broadcast(true)?;
     sock.set_read_timeout(Some(Duration::from_millis(200)))?;
-    let mut buf = [0u8; 2048];
+    let mut buf = [0u8; 4096];
     let label = if is_proxy_port { "DHCPACK" } else { "DHCPOFFER" };
     let port_num = if is_proxy_port {
         PXE_PROXY_PORT
@@ -283,6 +363,8 @@ fn serve_loop(cfg: ProxyDhcpConfig, sock: UdpSocket, is_proxy_port: bool, stop: 
         let (len, peer) = match sock.recv_from(&mut buf) {
             Ok(res) => res,
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
+            // Windows WSAEMSGSIZE (10040) / POSIX EMSGSIZE: drop oversized datagram and keep serving.
+            Err(e) if is_oversized_datagram(&e) => continue,
             Err(e) => return Err(e),
         };
         let Some(req) = parse_request(&buf[..len]) else {
@@ -307,6 +389,7 @@ fn serve_loop(cfg: ProxyDhcpConfig, sock: UdpSocket, is_proxy_port: bool, stop: 
 }
 
 /// Serve proxyDHCP on two pre-bound UDP sockets (port 67 discovery + port 4011 PXE unicast).
+/// If either socket worker exits with an error or panics, `stop` is signaled so the peer stops too.
 pub fn serve_sockets(
     cfg: ProxyDhcpConfig,
     dhcp_sock: UdpSocket,
@@ -314,7 +397,17 @@ pub fn serve_sockets(
     stop: Arc<AtomicBool>,
 ) -> io::Result<()> {
     let proxy_stop = Arc::clone(&stop);
-    let proxy_handle = thread::spawn(move || serve_loop(cfg, proxy_sock, true, proxy_stop));
+    let proxy_handle = thread::spawn(move || {
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            serve_loop(cfg, proxy_sock, true, Arc::clone(&proxy_stop))
+        }));
+        // Always wake the port-67 loop when the port-4011 worker stops.
+        proxy_stop.store(true, Ordering::Relaxed);
+        match res {
+            Ok(inner) => inner,
+            Err(_) => Err(io::Error::other("proxyDHCP port 4011 thread panicked")),
+        }
+    });
     let dhcp_res = serve_loop(cfg, dhcp_sock, false, Arc::clone(&stop));
     stop.store(true, Ordering::Relaxed);
     let proxy_res = proxy_handle
@@ -425,6 +518,8 @@ mod tests {
             assert_eq!(read_option(&offer, OPT_SERVER_ID), Some(&[10, 77, 0, 10][..]));
             assert_eq!(read_option(&offer, OPT_VENDOR_CLASS), Some(&b"PXEClient"[..]));
             assert_eq!(read_option(&offer, OPT_CLIENT_ID), Some(&uuid[..]));
+            assert_eq!(read_option(&offer, OPT_CLIENT_ARCH), Some(&arch.to_be_bytes()[..]));
+            assert_eq!(read_option(&offer, OPT_CLIENT_NDI), Some(&[1u8, 2, 1][..]));
             assert_eq!(read_option(&offer, OPT_VENDOR_INFO), Some(&[6, 1, 0x08, 255][..]));
             assert!(read_option(&offer, 52).is_none());
 
@@ -439,8 +534,28 @@ mod tests {
             assert!(build_reply(&req2, &cfg, false).is_none());
             let ack = build_reply(&req2, &cfg, true).unwrap();
             assert_eq!(read_option(&ack, OPT_MSG_TYPE), Some(&[MSG_ACK][..]));
+            assert_eq!(read_option(&ack, OPT_CLIENT_ARCH), Some(&arch.to_be_bytes()[..]));
+            assert_eq!(read_option(&ack, OPT_CLIENT_NDI), Some(&[1u8, 2, 1][..]));
             assert_eq!(read_file(&ack), "bootmgfw.efi");
         }
+
+        // RFC 4578: option 93 may list multiple architectures; reject odd-length lists.
+        let mut multi = make_packet(MSG_DISCOVER, b"PXEClient", None, None, &[]);
+        multi.pop(); // remove OPT_END
+        multi.extend_from_slice(&[OPT_CLIENT_ARCH, 4, 0, 6, 0, 9, OPT_END]);
+        assert_eq!(parse_request(&multi).unwrap().client_arch, ARCH_EFI_X86_64);
+        let mut odd = make_packet(MSG_DISCOVER, b"PXEClient", None, None, &[]);
+        odd.pop();
+        odd.extend_from_slice(&[OPT_CLIENT_ARCH, 3, 0, 9, 1, OPT_END]);
+        assert!(parse_request(&odd).is_none());
+        let msgsize = if cfg!(windows) {
+            10040
+        } else if cfg!(target_os = "linux") {
+            90
+        } else {
+            40
+        };
+        assert!(is_oversized_datagram(&io::Error::from_raw_os_error(msgsize)));
     }
 
     #[test]
