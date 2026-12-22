@@ -64,21 +64,30 @@ deployment. The vendor pack below is always added whole (DISM picks).
 ### Network boot (PXE) and network shares
 
 No WDS needed. `rdt pxe serve` stages a TFTP/HTTP root from a media tree whose boot
-files were staged (`rdt boot stage`) and runs dnsmasq as a **proxyDHCP** server next to
-your existing DHCP server, in Docker:
+files were staged (`rdt boot stage`) and serves **signed UEFI PXE (Secure Boot on) natively
+in pure Rust** — no Docker or `dnsmasq` required on either Linux or Windows:
 
 ```sh
 rdt pxe serve /srv/media /srv/pxe --boot-wim /srv/media/LiteTouchPE_x64.wim \
-    --server 10.0.0.5 --interface eth0            # signed path, Secure Boot on
-rdt pxe serve ... --ipxe                          # iPXE + wimboot over HTTP, Secure Boot off
-rdt pxe serve ... --no-run                        # stage only; print TFTP and docker commands
+    --server 10.0.0.5                              # signed path, native Rust proxyDHCP + TFTP (Secure Boot on)
+rdt pxe serve ... --docker                        # legacy dnsmasq proxyDHCP in Docker (Linux host only)
+rdt pxe serve ... --ipxe                          # iPXE + wimboot over HTTP in Docker (Secure Boot off)
+rdt pxe serve ... --no-run                        # stage only; print TFTP and proxyDHCP/docker commands
 rdt pxe tftp /srv/pxe --bind 10.0.0.5:69          # standalone read-only RFC 7440 TFTP server
+rdt pxe dhcp --server 10.0.0.5                    # standalone pure-Rust proxyDHCP responder (UDP 67 + 4011)
 ```
 
-- **Linux Docker host on the clients' network only.** proxyDHCP answers broadcasts, so the
-  container runs with `--network host`. Docker Desktop on Windows/macOS runs containers in
-  a VM that never sees those broadcasts; there, stage with `--no-run` and run the printed
-  commands on a Linux machine (or VM) bridged to the client network.
+- **Native signed path (default, Linux and Windows, Secure Boot on).** `rdt pxe serve`
+  binds a zero-dependency Rust proxyDHCP responder (`UDP 67` + `UDP 4011`) alongside the
+  native read-only RFC 7440 TFTP server (`UDP 69`). No IP leases are handed out (`yiaddr`
+  is always `0.0.0.0`), the boot filename is written directly into the BOOTP `file` field
+  (no option 52 overload, avoiding `0xc0000225` in `bootmgfw.efi`), and both `BC_EFI`
+  (arch 7) and `x86-64_EFI` (arch 9) are answered.
+- **Docker path (`--docker` or `--ipxe`, Linux Docker host on the clients' network only).**
+  proxyDHCP answers broadcasts, so the container runs with `--network host`. Docker Desktop
+  on Windows/macOS runs containers in a VM that never sees those broadcasts; use the native
+  mode above on Windows, or stage with `--no-run` and run on a Linux host bridged to the
+  client network.
 - **Signed path (default, Secure Boot on).** The firmware TFTP-loads the signed
   `bootmgfw.efi` (the media's `EFI\Boot\bootx64.efi`), which reads `\Boot\BCD` (staged from
   `EFI\Microsoft\Boot\BCD` for `winload.efi`), `boot.sdi`

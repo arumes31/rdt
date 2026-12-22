@@ -39,9 +39,11 @@
 mod boot;
 mod drivers;
 mod os;
+mod pxe;
 
 use boot::*;
 use drivers::*;
+use pxe::*;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -83,8 +85,10 @@ fn parse_args<'a>(args: &'a [String]) -> Result<ParsedArgs<'a>, String> {
         "--boot-wim",
         "--server",
         "--interface",
+        "--bind-dhcp",
+        "--bind-proxy",
     ];
-    const SWITCHES: &[&str] = &["--no-prompt", "--ipxe", "--no-run"];
+    const SWITCHES: &[&str] = &["--no-prompt", "--ipxe", "--no-run", "--docker"];
     const REPEATABLE: &[&str] = &["--driver"];
     let mut pos = Vec::new();
     let mut flags: std::collections::BTreeMap<&'static str, Vec<&'a str>> = std::collections::BTreeMap::new();
@@ -174,8 +178,16 @@ fn main() -> ExitCode {
         ["drivers", "sync", _] => &["--os", "--release", "--work"],
         ["drivers", "lenovo" | "dell" | "hp", _, _] => &["--os", "--release", "--work", "--catalog"],
         ["os", "update", _] => &["--work"],
-        ["pxe", "serve", _, _] => &["--boot-wim", "--server", "--interface", "--ipxe", "--no-run"],
+        ["pxe", "serve", _, _] => &[
+            "--boot-wim",
+            "--server",
+            "--interface",
+            "--ipxe",
+            "--no-run",
+            "--docker",
+        ],
         ["pxe", "tftp", _] => &["--bind"],
+        ["pxe", "dhcp"] => &["--server", "--bind-dhcp", "--bind-proxy", "--ipxe"],
         ["serve", _] => &["--bind"],
         ["mcp", _] => &[],
         _ => &[],
@@ -232,8 +244,10 @@ fn main() -> ExitCode {
             one("--interface"),
             has("--ipxe"),
             has("--no-run"),
+            has("--docker"),
         ),
         ["pxe", "tftp", root] => pxe_tftp(root, one("--bind")),
+        ["pxe", "dhcp"] => pxe_dhcp(one("--server"), one("--bind-dhcp"), one("--bind-proxy"), has("--ipxe")),
         ["serve", share] => ui_serve(share, one("--bind")),
         ["mcp", share] => match rdt_ui::mcp::serve_stdio(Path::new(share)) {
             Ok(()) => ExitCode::SUCCESS,
@@ -261,8 +275,9 @@ fn main() -> ExitCode {
             );
             println!("  rdt drivers hp <share-dir> <baseboard-product> [--os win11|win10] [--release 24H2] [--catalog <HPClientDriverPackCatalog.xml>]");
             println!("  rdt os update <share-dir> [--work <dir>]   (elevated: newest cumulative update into every Windows image)");
-            println!("  rdt pxe serve <media-dir> <pxe-root> --boot-wim <wim> --server <ip> [--interface <nic>] [--ipxe] [--no-run]   (Linux Docker host)");
+            println!("  rdt pxe serve <media-dir> <pxe-root> --boot-wim <wim> --server <ip> [--interface <nic>] [--ipxe] [--docker] [--no-run]");
             println!("  rdt pxe tftp <pxe-root> [--bind 0.0.0.0:69]   (read-only RFC 7440 TFTP server)");
+            println!("  rdt pxe dhcp --server <ip> [--bind-dhcp 0.0.0.0:67] [--bind-proxy 0.0.0.0:4011] [--ipxe]   (native proxyDHCP responder)");
             println!("  rdt serve <share-dir> [--bind 127.0.0.1:8080]");
             println!("  rdt mcp <share-dir>   (MCP server on stdio: create/update/build task sequences)");
             ExitCode::SUCCESS
@@ -415,225 +430,6 @@ fn write_lock(root: &Path) -> Result<ShareLock, ExitCode> {
         eprintln!("rdt: cannot lock deployment share: {error}");
         ExitCode::FAILURE
     })
-}
-
-/// Stage boot files into a media content tree so `rdt boot iso` can build a
-/// bootable ISO: the ADK WinPE `Media` tree plus the boot image as
-/// `sources\boot.wim` (what ADK `MakeWinPEMedia` produces).
-/// Run the read-only native Rust RFC 7440 TFTP server until Ctrl+C.
-fn pxe_tftp(root: &str, bind: Option<&str>) -> ExitCode {
-    let addr_text = bind.unwrap_or("0.0.0.0:69");
-    let addr: std::net::SocketAddr = match addr_text.parse() {
-        Ok(a) => a,
-        Err(e) => {
-            eprintln!("rdt: invalid --bind address '{addr_text}': {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let stop_watcher = std::sync::Arc::clone(&stop);
-    let watcher = std::thread::spawn(move || {
-        while !stop_watcher.load(std::sync::atomic::Ordering::Relaxed) {
-            if progress::interrupted() {
-                stop_watcher.store(true, std::sync::atomic::Ordering::Relaxed);
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-    });
-    eprintln!("rdt: serving TFTP (RFC 7440) from {root} on {addr}");
-    let res = rdt_share::pxe_tftp::serve(Path::new(root), addr, std::sync::Arc::clone(&stop));
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    let _ = watcher.join();
-    match res {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-            eprintln!("rdt: cannot bind {addr}: {e} (port 69 requires root or CAP_NET_BIND_SERVICE)");
-            ExitCode::FAILURE
-        }
-        Err(e) => {
-            eprintln!("rdt: tftp server failed on {addr}: {e}");
-            ExitCode::FAILURE
-        }
-    }
-}
-
-/// Stage a PXE root from a media tree and run native TFTP plus the dnsmasq/HTTP container.
-fn pxe_serve(
-    media: &str,
-    root: &str,
-    boot_wim: Option<&str>,
-    server: Option<&str>,
-    interface: Option<&str>,
-    ipxe: bool,
-    no_run: bool,
-) -> ExitCode {
-    let (Some(boot_wim), Some(server)) = (boot_wim, server) else {
-        eprintln!("rdt: pxe serve needs --boot-wim <wim> and --server <this host's IP on the client network>");
-        return ExitCode::FAILURE;
-    };
-    let Ok(server_ip) = server.parse::<std::net::Ipv4Addr>() else {
-        eprintln!("rdt: --server must be an IPv4 address");
-        return ExitCode::FAILURE;
-    };
-    if let Some(nic) = interface {
-        if nic.is_empty()
-            || nic.len() > 15
-            || !nic
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
-        {
-            eprintln!("rdt: --interface must be a single interface name");
-            return ExitCode::FAILURE;
-        }
-    }
-    let media = Path::new(media);
-    let _media_lock = match lock_complete_media(media, true) {
-        Ok(lock) => lock,
-        Err(error) => {
-            eprintln!("rdt: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let root_path = Path::new(root);
-    let staged = rdt_share::pxe::stage_root(&media.join("Content"), Path::new(boot_wim), root_path)
-        .and_then(|n| rdt_share::pxe::write_config(root_path, server, interface, ipxe).map(|_| n));
-    drop(_media_lock);
-    match staged {
-        Ok(n) => {
-            progress::checkpoint(root_path);
-            println!(
-                "pxe root staged: {root} ({n} file(s), {} path)",
-                if ipxe { "iPXE" } else { "signed bootmgr" }
-            );
-        }
-        Err(e) => {
-            eprintln!("rdt: {e}");
-            return ExitCode::FAILURE;
-        }
-    }
-    let abs = std::fs::canonicalize(root_path).unwrap_or_else(|_| root_path.to_path_buf());
-    // Docker rejects Windows' verbatim \\?\ prefix in volume paths.
-    let raw = abs.to_string_lossy();
-    let abs = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else {
-        raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
-    };
-    let run = rdt_share::pxe::docker_run_args(&abs);
-    let tftp_bind = std::net::SocketAddr::new(std::net::IpAddr::V4(server_ip), 69);
-    if no_run {
-        println!(
-            "docker build -t {} - <<'EOF'\n{}EOF",
-            rdt_share::pxe::IMAGE,
-            rdt_share::pxe::DOCKERFILE
-        );
-        let quoted: Vec<String> = run
-            .iter()
-            .map(|a| {
-                if a.chars().any(char::is_whitespace) {
-                    format!("'{}'", a.replace('\'', "'\\''"))
-                } else {
-                    a.clone()
-                }
-            })
-            .collect();
-        println!("rdt pxe tftp '{}' --bind {tftp_bind} &", root.replace('\'', "'\\''"));
-        println!("docker {}", quoted.join(" "));
-        return ExitCode::SUCCESS;
-    }
-    if cfg!(windows) {
-        eprintln!("rdt: warning: Docker Desktop's VM does not see the clients' DHCP broadcasts; run this on a Linux Docker host on the client network");
-    }
-    if progress::interrupted() {
-        return ExitCode::from(130);
-    }
-    let built = std::process::Command::new("docker")
-        .args(["build", "-t", rdt_share::pxe::IMAGE, "-"])
-        .stdin(std::process::Stdio::piped())
-        .spawn()
-        .and_then(|mut child| {
-            use std::io::Write;
-            child
-                .stdin
-                .take()
-                .expect("piped stdin")
-                .write_all(rdt_share::pxe::DOCKERFILE.as_bytes())?;
-            wait_or_stop(child, progress::interrupted, || {})
-        });
-    if progress::interrupted() {
-        return ExitCode::from(130);
-    }
-    if !matches!(built, Ok(Some(s)) if s.success()) {
-        eprintln!("rdt: docker build of {} failed", rdt_share::pxe::IMAGE);
-        return ExitCode::FAILURE;
-    }
-    // Start native RFC 7440 TFTP before dnsmasq so clients always find UDP 69 ready.
-    let tftp_sock = match std::net::UdpSocket::bind(tftp_bind) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
-            eprintln!("rdt: cannot bind TFTP on {tftp_bind}: {e} (port 69 requires root or CAP_NET_BIND_SERVICE)");
-            return ExitCode::FAILURE;
-        }
-        Err(e) => {
-            eprintln!("rdt: cannot bind TFTP on {tftp_bind}: {e}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let tftp_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let tftp_root = root_path.to_path_buf();
-    let tftp_stop_c = std::sync::Arc::clone(&tftp_stop);
-    let tftp_thread = std::thread::spawn(move || {
-        if let Err(e) = rdt_share::pxe_tftp::serve_socket(&tftp_root, tftp_sock, tftp_stop_c) {
-            eprintln!("rdt: tftp server failed on {tftp_bind}: {e}");
-        }
-    });
-    eprintln!("rdt: serving TFTP (RFC 7440) from {root} on {tftp_bind}");
-    // The id of the container this run created: another run's container may hold the name. The folder is
-    // private: in a shared temp folder another user could plant the id of a container for this run to stop.
-    let cid_dir = match tempfile::Builder::new().prefix("rdt-pxe-").tempdir() {
-        Ok(dir) => dir,
-        Err(error) => {
-            tftp_stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            let _ = tftp_thread.join();
-            eprintln!("rdt: cannot create a temporary folder: {error}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let cidfile = cid_dir.path().join("container.cid");
-    let served = std::process::Command::new("docker")
-        .args(&run[..1])
-        .arg("--cidfile")
-        .arg(&cidfile)
-        .args(&run[1..])
-        .spawn()
-        .and_then(|child| {
-            wait_or_stop(child, progress::interrupted, || {
-                // Killing the docker client leaves the container running. Once the client is reaped,
-                // a container it never recorded was never started.
-                let Some(id) = std::fs::read_to_string(&cidfile).ok().filter(|id| !id.trim().is_empty()) else {
-                    return;
-                };
-                let id = id.trim();
-                // rm, not stop: a container created but never started keeps the name rdt-pxe, and --rm only removes a
-                // started one. With --rm it may already be gone: Ctrl+C reaches it through the client too.
-                let removed = std::process::Command::new("docker").args(["rm", "-f", id]).output();
-                let gone = |out: &std::process::Output| {
-                    let error = String::from_utf8_lossy(&out.stderr);
-                    error.contains("No such container") || error.contains("already in progress")
-                };
-                if !matches!(&removed, Ok(out) if out.status.success() || gone(out)) {
-                    eprintln!("rdt: PXE container {id} may still be serving DHCP and boot files; remove it with: docker rm -f {id}");
-                }
-            })
-        });
-    tftp_stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    let _ = tftp_thread.join();
-    let _ = std::fs::remove_file(&cidfile);
-    match served {
-        Ok(Some(s)) if s.success() => ExitCode::SUCCESS,
-        _ => ExitCode::FAILURE,
-    }
 }
 
 /// Wait for `child`; once `cancelled` turns true, kill and reap the child, then run `stop`.
