@@ -462,3 +462,23 @@ Tenant prerequisites for the direct upload:
 5. Set `AutopilotTenantId` (tenant GUID or `contoso.onmicrosoft.com`) and `AutopilotClientId` (application ID).
 
 The engine masks the secret and the access token in the log as `********` and clears `AutopilotClientSecret` after the upload. The secret still sits in plain text in `CustomSettings.ini`, so anyone who can read the share can read it, and until the upload it is also in the deployment state on the target disk. Use a certificate or the CSV import where that matters. The hash capture and the profile copy were tested with mocked WMI and Graph. A real import needs a tenant.
+
+### Multi-site deployment and share sync
+
+Provision a turnkey branch or new-location server in one command:
+
+```sh
+rdt site init /srv/rdt-site --server 10.20.0.5
+rdt site init /srv/rdt-site --server 10.20.0.5 --domain deploy.branch.example --share-dir /srv/deploy
+```
+
+This creates the share skeleton (including `Logs\Deployments`), generates random secrets in mode-`0600` `.env` (`RDT_TOKEN`, `RDT_EVENT_TOKEN`, `RDT_SMB_PASSWORD`), writes `docker-compose.site.yml` (RDT web UI behind Caddy HTTPS plus read-only Samba `Deploy$`), `Caddyfile` (`tls internal` for IP-only sites, automatic ACME when `--domain` is set), a reference native `smb.conf`, and matching starter `Control\Bootstrap.ini` and `Control\CustomSettings.ini` (`EventService=https://<host>` with the same `EventToken`). Re-running preserves existing files unless `--force` is passed.
+
+Keep branch shares aligned with an HQ share without overwriting site-local rules:
+
+```sh
+rdt share sync /srv/hq-deploy /srv/branch-deploy --dry-run
+rdt share sync /srv/hq-deploy /srv/branch-deploy --delete --preserve SiteAssets
+```
+
+`rdt share sync` copies content files first and then publishes all `Control\` updates and deletions in a single atomic journaled transaction. `Control\Bootstrap.ini`, `Control\CustomSettings.ini`, and `Control\Settings.xml` are seeded if missing and preserved once present; `.rdt-state`, `Logs`, and `Captures` are never copied or deleted. Add `--preserve <rel>` (repeatable) to keep additional site-local files or folders.

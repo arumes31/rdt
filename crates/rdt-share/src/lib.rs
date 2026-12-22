@@ -18,3 +18,5 @@ pub mod pxe_dhcp;
 pub mod pxe_tftp;
 pub mod settings;
 pub mod share;
+pub mod site;
+pub mod sync;
