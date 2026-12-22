@@ -120,14 +120,18 @@ try {
 
     # Apply skips redundant Clear-RdtTargetDrive only when freshly partitioned NEWCOMPUTER destination is empty.
     $freshLog = Join-Path $perfTemp 'fresh.log'
-    $freshRes = & $perfModule { param($w, $l)
-        $runCase = { param([object[]]$entries)
-            $v = @{ DeploymentType = 'NEWCOMPUTER'; OSDisk = 'E:'; OSVersion = 'WinPE'; ImageFile = $w; ImageIndex = '1'; RdtFreshlyPartitionedDrive = 'E:' }
+    $emptyDest = Join-Path $perfTemp 'empty-dest'
+    $dirtyDest = Join-Path $perfTemp 'dirty-dest'
+    New-Item -ItemType Directory -Force -Path $emptyDest, $dirtyDest | Out-Null
+    Write-TestFile (Join-Path $dirtyDest 'sentinel.dll') 'x'
+    $freshRes = & $perfModule { param($w, $l, $empty, $dirty)
+        $runCase = { param([string]$dest)
+            $v = @{ DeploymentType = 'NEWCOMPUTER'; OSDisk = $dest; OSVersion = 'WinPE'; ImageFile = $w; ImageIndex = '1'; RdtFreshlyPartitionedDrive = $dest }
             $counts = @{ Cleared = 0; Asserted = 0 }
             function Get-RdtInstallImageIssues { [pscustomobject]@{ ArchitectureMismatch = $false; Reasons = @() } }
+            function Get-RdtApplyImagePlan { [pscustomobject]@{ ImageFile = $w; ImageIndex = '1'; Destination = $dest; BootDrive = ''; Commands = @(); AnswerFile = ''; Unattend = ''; BootManagerCheck = '' } }
             function Assert-RdtImageTarget { $counts.Asserted++ }
             function Clear-RdtTargetDrive { $counts.Cleared++ }
-            function Get-ChildItem { $entries }
             function Invoke-RdtCommandPlan { 0 }
             function Set-RdtOfflineFirstLogonOptimization { Write-Verbose 'skip offline hive in test' }
             function Get-RdtOemCommands { @() }
@@ -137,8 +141,8 @@ try {
             $rc = Invoke-RdtNativeStep -Handler 'apply' -Context $ctx
             "$rc|$($counts.Asserted)|$($counts.Cleared)|$($v['RdtFreshlyPartitionedDrive'])"
         }
-        "{0};{1}" -f (& $runCase @()), (& $runCase @([pscustomobject]@{ Name = 'sentinel.dll' }))
-    } $wimPath $freshLog
+        "{0};{1}" -f (& $runCase $empty), (& $runCase $dirty)
+    } $wimPath $freshLog $emptyDest $dirtyDest
     Assert-Equal '0|1|0|;0|2|1|' $freshRes 'freshly partitioned NEWCOMPUTER skips Clear-RdtTargetDrive when empty and clears when dirty'
 } finally {
     Remove-Item -LiteralPath $perfTemp -Recurse -Force -ErrorAction SilentlyContinue
