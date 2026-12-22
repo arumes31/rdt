@@ -49,22 +49,26 @@ function Invoke-RdtInstallUpdatesOffline {
         return 1
     }
     try {
-        $commands = @(foreach ($package in $packageList) {
+        $allFiles = @(foreach ($package in $packageList) {
             $source = [string]$package.SelectSingleNode('Source')?.InnerText
             if (-not $source) { throw 'Package has no source folder' }
             $full = [IO.Path]::GetFullPath((Join-Path $shareRoot $source))
             if (-not (Test-Path -LiteralPath $full -PathType Container)) { throw "Missing package folder $full" }
             $files = @(Get-ChildItem -LiteralPath $full -Recurse -File -ErrorAction Stop | Where-Object Extension -in '.msu', '.cab' | Sort-Object FullName)
             if (-not $files.Count) { throw "No CAB or MSU in $full" }
-            foreach ($file in $files) {
-                New-RdtCommand 'dism.exe' @("/Image:$target\", '/Add-Package', "/PackagePath:$($file.FullName)", "/ScratchDir:$target\Windows\Temp") "adding $($file.Name)"
-            }
+            $files
+        })
+        $commands = @(for ($i = 0; $i -lt $allFiles.Count; $i += 16) {
+            $end = [Math]::Min($i + 15, $allFiles.Count - 1)
+            $chunk = @($allFiles[$i..$end])
+            $pkgArgs = @("/Image:$target\", '/Add-Package') + @($chunk | ForEach-Object { "/PackagePath:$($_.FullName)" }) + @("/ScratchDir:$target\Windows\Temp")
+            New-RdtCommand 'dism.exe' $pkgArgs "adding $($chunk.Count) package file(s)"
         })
     } catch {
         Write-RdtLog -Message "install offline updates: $_" -Level ERROR -Path $Context.LogPath
         return 1
     }
-    Write-RdtLog -Message "install offline updates: servicing $target with $($commands.Count) file(s) of $($packageList.Count) package(s)" -Path $Context.LogPath
+    Write-RdtLog -Message "install offline updates: servicing $target with $($allFiles.Count) file(s) of $($packageList.Count) package(s) in $($commands.Count) batch(es)" -Path $Context.LogPath
     # 3010 (restart needed) must not skip the files after it: the step reports it once all are added.
     $result = 0
     foreach ($command in $commands) {

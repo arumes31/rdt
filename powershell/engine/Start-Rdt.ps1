@@ -152,7 +152,7 @@ try {
     if ($result.RebootRequired) {
         # WinPE restarts when winpeshl's app exits; the full OS must be told to.
         if (-not $Simulate -and (Get-RdtCurrentPhase) -eq 'FullOS') {
-            & shutdown.exe /r /t 10 /c 'RDT deployment restart'
+            & shutdown.exe /r /t 3 /c 'RDT deployment restart'
             if ($LASTEXITCODE) { throw "Restart failed (shutdown exit $LASTEXITCODE)" }
         }
         exit 3010

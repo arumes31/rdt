@@ -1,0 +1,149 @@
+# Tests for PR 5 deployment-speed optimizations and phase-by-phase timing breakdown.
+Write-Host "`n-- Performance optimizations and timing breakdown --"
+$perfModule = Get-Module Rdt
+$perfTemp = New-TempDir
+try {
+    # Native WIM XML reader and architecture extraction without invoking DISM.
+    $wimPath = Join-Path $perfTemp 'arch.wim'
+    $wimXml = [Text.Encoding]::Unicode.GetBytes('<WIM><IMAGE INDEX="1"><NAME>Win11 x64</NAME><WINDOWS><ARCH>9</ARCH></WINDOWS></IMAGE><IMAGE INDEX="2"><NAME>Win11 ARM64</NAME><WINDOWS><ARCH>12</ARCH></WINDOWS></IMAGE></WIM>')
+    $wimBytes = [byte[]]::new(208 + $wimXml.Length)
+    [Text.Encoding]::ASCII.GetBytes("MSWIM`0`0`0").CopyTo($wimBytes, 0)
+    [BitConverter]::GetBytes([uint64]$wimXml.Length -bor ([uint64]2 -shl 56)).CopyTo($wimBytes, 72)
+    [BitConverter]::GetBytes([uint64]208).CopyTo($wimBytes, 80)
+    $wimXml.CopyTo($wimBytes, 208)
+    [IO.File]::WriteAllBytes($wimPath, $wimBytes)
+
+    $archRes = & $perfModule { param($p)
+        function dism.exe { throw 'dism.exe must not be called when WIM XML has ARCH' }
+        $doc = Get-RdtWimXmlDocument -Path $p
+        "$([bool]$doc)|$(Get-RdtWimImageArchitecture -Path $p -Index 1)|$(Get-RdtWimImageArchitecture -Path $p -Index 2)"
+    } $wimPath
+    Assert-Equal 'True|x64|arm64' $archRes 'native WIM XML reader resolves x64 and arm64 without DISM'
+
+    # Batched DISM driver injection (2 folders -> 1 DISM call with multiple /Driver: arguments).
+    $drvShare = Join-Path $perfTemp 'drvshare'
+    $drvOs = Join-Path $perfTemp 'drvos'
+    New-Item -ItemType Directory -Force -Path (Join-Path $drvShare 'Out-of-Box Drivers\Net'), (Join-Path $drvShare 'Out-of-Box Drivers\Chipset'), (Join-Path $drvOs 'Windows\System32') | Out-Null
+    Write-TestFile (Join-Path $drvShare 'Control\Drivers.xml') @'
+<drivers>
+  <driver guid="{d1}" enable="True"><Name>Net</Name><Source>.\Out-of-Box Drivers\Net</Source></driver>
+  <driver guid="{d2}" enable="True"><Name>Chipset</Name><Source>.\Out-of-Box Drivers\Chipset</Source></driver>
+</drivers>
+'@
+    $drvRun = & $perfModule { param($s, $o)
+        $calls = [System.Collections.Generic.List[string]]::new()
+        function dism.exe { $calls.Add((@($args | ForEach-Object { $_ }) -join ' ')); $global:LASTEXITCODE = 0 }
+        $rc = Invoke-RdtInjectDrivers -Context @{ Variables = @{ DEPLOYROOT = $s; OSDisk = $o; OSVersion = 'WinPE'; DriverInjectionMode = 'ALL' }; LogPath = ''; Simulate = $false }
+        [pscustomobject]@{ Exit = $rc; Calls = @($calls) }
+    } $drvShare $drvOs
+    Assert-Equal '0|1' "$($drvRun.Exit)|$($drvRun.Calls.Count)" 'offline driver injection batches multiple folders into one DISM call'
+    Assert-Contains ($drvRun.Calls[0]) 'Net' 'batched driver command includes first folder'
+    Assert-Contains ($drvRun.Calls[0]) 'Chipset' 'batched driver command includes second folder'
+
+    $drvFallback = & $perfModule { param($s, $o)
+        $calls = [System.Collections.Generic.List[string]]::new()
+        function dism.exe {
+            $calls.Add((@($args | ForEach-Object { $_ }) -join ' '))
+            $global:LASTEXITCODE = if ($calls.Count -eq 1) { 2 } else { 0 }
+        }
+        $rc = Invoke-RdtInjectDrivers -Context @{ Variables = @{ DEPLOYROOT = $s; OSDisk = $o; OSVersion = 'WinPE'; DriverInjectionMode = 'ALL' }; LogPath = ''; Simulate = $false }
+        [pscustomobject]@{ Exit = $rc; Calls = @($calls) }
+    } $drvShare $drvOs
+    Assert-Equal '0|3' "$($drvFallback.Exit)|$($drvFallback.Calls.Count)" 'failed offline driver batch retries each source individually'
+
+    # Batched offline updates split at 16 files and preserve 3010 across chunks.
+    $updShare = Join-Path $perfTemp 'updshare'
+    $updDir = Join-Path $updShare 'Packages\Bulk'
+    $updOs = Join-Path $perfTemp 'updos'
+    New-Item -ItemType Directory -Force -Path $updDir, (Join-Path $updOs 'Windows\System32') | Out-Null
+    for ($k = 1; $k -le 17; $k++) {
+        Write-TestFile (Join-Path $updDir ('kb{0:d2}.cab' -f $k)) 'x'
+    }
+    Write-TestFile (Join-Path $updShare 'Control\Packages.xml') '<packages><package guid="{b1}" enable="True"><Name>Bulk</Name><Source>Packages\Bulk</Source></package></packages>'
+    $updRun = & $perfModule { param($s, $o)
+        $calls = [System.Collections.Generic.List[string]]::new()
+        function dism.exe {
+            $calls.Add((@($args | ForEach-Object { $_ }) -join ' '))
+            $global:LASTEXITCODE = if ($calls.Count -eq 1) { 3010 } else { 0 }
+        }
+        $rc = Invoke-RdtInstallUpdatesOffline -Context @{ Variables = @{ DEPLOYROOT = $s; OSDisk = $o; OSVersion = 'WinPE' }; LogPath = ''; Simulate = $false } 6>$null
+        [pscustomobject]@{ Exit = $rc; Calls = @($calls) }
+    } $updShare $updOs
+    Assert-Equal '3010|2' "$($updRun.Exit)|$($updRun.Calls.Count)" '17 offline updates split into 2 DISM batches and 3010 on batch 1 still runs batch 2'
+
+    # Defender staging paths, opt-outs, and cleanup script restoration lines.
+    $paths = @(& $perfModule { Get-RdtDefenderStagingPaths -SystemDrive 'C:\' -TempPath 'C:\Users\Admin\AppData\Local\Temp\' })
+    Assert-Contains ($paths -join '|') 'C:\RDT' 'Defender staging paths include RDT'
+    Assert-Contains ($paths -join '|') 'C:\MININT' 'Defender staging paths include MININT'
+    Assert-Contains ($paths -join '|') 'C:\Users\Admin\AppData\Local\Temp' 'Defender staging paths include system-drive TEMP'
+    $optVars = @{ HighPerformancePowerPlan = 'NO'; DefenderStagingExclusions = 'NO' }
+    & $perfModule { param($v)
+        Set-RdtHighPerformancePowerPlan -Variables $v
+        Set-RdtDefenderStagingExclusions -Variables $v
+    } $optVars
+    Assert-True (-not $optVars.ContainsKey('RdtHighPerformanceApplied')) 'HighPerformancePowerPlan=NO skips power change'
+    Assert-True (-not $optVars.ContainsKey('RdtDefenderAddedExclusions')) 'DefenderStagingExclusions=NO skips Defender exclusions'
+
+    $cleanup = & $perfModule {
+        Get-RdtCleanupScript -TargetRoot 'C:' -DefenderExclusions @('C:\RDT', 'C:\MININT') -PowerScheme '381b4222-f694-41f0-9685-ff5bb260df2e'
+    }
+    Assert-Contains $cleanup "Remove-MpPreference -ExclusionPath @('C:\RDT', 'C:\MININT')" 'cleanup script removes tracked Defender exclusions'
+    Assert-Contains $cleanup 'powercfg.exe /setactive 381b4222-f694-41f0-9685-ff5bb260df2e' 'cleanup script restores saved power scheme'
+    Assert-True ($cleanup.IndexOf('exit 0') -lt $cleanup.IndexOf('Remove-MpPreference')) 'cleanup script checks ownership before restoring settings'
+
+    # RdtStepSeconds accumulates across retries/reboots and Format-RdtTimingBreakdown summarizes buckets.
+    $retryRes = & $perfModule {
+        $ctx = @{ Variables = @{}; StepStarted = @{} }
+        Update-RdtFinishRecord -Context $ctx -Key '1' -Status 'running'
+        $ctx.StepStarted['1'] = [Environment]::TickCount64 - 5000
+        Update-RdtFinishRecord -Context $ctx -Key '1' -Status 'rebooting'
+        $ctx.StepStarted['1'] = [Environment]::TickCount64 - 3000
+        Update-RdtFinishRecord -Context $ctx -Key '1' -Status 'done'
+        # Second call without running again must not double-count.
+        Update-RdtFinishRecord -Context $ctx -Key '1' -Status 'done'
+        [string]$ctx.Variables['RdtStepSeconds']
+    }
+    $retrySec = [int](($retryRes -split '=', 2)[1])
+    Assert-True ($retrySec -ge 7 -and $retrySec -le 12) "RdtStepSeconds accumulates across reboot retry (got $retryRes)"
+
+    $breakdown = & $perfModule {
+        $steps = @(
+            [ordered]@{ Key = '1'; Name = 'Format and Partition Disk'; Group = 'Preinstall' }
+            [ordered]@{ Key = '2'; Name = 'Install Operating System'; Group = 'Install' }
+            [ordered]@{ Key = '3'; Name = 'Apply Drivers'; Group = 'Postinstall' }
+            [ordered]@{ Key = '4'; Name = 'Apply Windows Updates'; Group = 'State Restore' }
+            [ordered]@{ Key = '5'; Name = 'Install Applications'; Group = 'State Restore' }
+        )
+        Format-RdtTimingBreakdown -Steps $steps -StepSeconds '1=3 2=62 3=14 4=20 5=45'
+    }
+    Assert-Equal 'Partition: 3s | Image Apply: 1m 2s | Drivers: 14s | Updates: 20s | Post-OS / Apps: 45s (Total: 2m 24s)' $breakdown 'timing breakdown classifies Apply Drivers and Apply Windows Updates accurately'
+
+    # Apply skips redundant Clear-RdtTargetDrive only when freshly partitioned NEWCOMPUTER destination is empty.
+    $freshLog = Join-Path $perfTemp 'fresh.log'
+    $emptyDest = Join-Path $perfTemp 'empty-dest'
+    $dirtyDest = Join-Path $perfTemp 'dirty-dest'
+    New-Item -ItemType Directory -Force -Path $emptyDest, $dirtyDest | Out-Null
+    Write-TestFile (Join-Path $dirtyDest 'sentinel.dll') 'x'
+    $freshRes = & $perfModule { param($w, $l, $empty, $dirty)
+        $runCase = { param([string]$dest)
+            $v = @{ DeploymentType = 'NEWCOMPUTER'; OSDisk = $dest; OSVersion = 'WinPE'; ImageFile = $w; ImageIndex = '1'; RdtFreshlyPartitionedDrive = $dest }
+            $counts = @{ Cleared = 0; Asserted = 0 }
+            function Get-RdtInstallImageIssues { [pscustomobject]@{ ArchitectureMismatch = $false; Reasons = @() } }
+            function Get-RdtApplyImagePlan { [pscustomobject]@{ ImageFile = $w; ImageIndex = '1'; Destination = $dest; BootDrive = ''; Commands = @(); AnswerFile = ''; Unattend = ''; BootManagerCheck = '' } }
+            function Assert-RdtImageTarget { $counts.Asserted++ }
+            function Clear-RdtTargetDrive { $counts.Cleared++ }
+            function Invoke-RdtCommandPlan { 0 }
+            function Set-RdtOfflineFirstLogonOptimization { Write-Verbose 'skip offline hive in test' }
+            function Get-RdtOemCommands { @() }
+            function Invoke-RdtAutopilotProvision { 0 }
+            function Invoke-RdtHook { $true }
+            $ctx = @{ Variables = $v; LogPath = $l; Phase = 'WinPE'; Simulate = $false }
+            $rc = Invoke-RdtNativeStep -Handler 'apply' -Context $ctx
+            "$rc|$($counts.Asserted)|$($counts.Cleared)|$($v['RdtFreshlyPartitionedDrive'])"
+        }
+        "{0};{1}" -f (& $runCase $empty), (& $runCase $dirty)
+    } $wimPath $freshLog $emptyDest $dirtyDest
+    Assert-Equal '0|1|0|;0|2|1|' $freshRes 'freshly partitioned NEWCOMPUTER skips Clear-RdtTargetDrive when empty and clears when dirty'
+} finally {
+    Remove-Item -LiteralPath $perfTemp -Recurse -Force -ErrorAction SilentlyContinue
+}

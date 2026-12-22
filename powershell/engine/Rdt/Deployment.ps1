@@ -143,13 +143,19 @@ function Wait-RdtNetwork {
     }
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     do {
-        $ips = @(Get-CimInstance Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=TRUE' -ErrorAction SilentlyContinue |
-            ForEach-Object { $_.IPAddress } | Where-Object { $_ -match '^\d+\.\d+\.\d+\.\d+$' -and $_ -notmatch '^(169\.254|127)\.' })
+        $ips = @(foreach ($nic in [Net.NetworkInformation.NetworkInterface]::GetAllNetworkInterfaces()) {
+                if ($nic.OperationalStatus -ne 'Up' -or $nic.NetworkInterfaceType -eq 'Loopback') { continue }
+                foreach ($ua in $nic.GetIPProperties().UnicastAddresses) {
+                    if ($ua.Address.AddressFamily -ne [Net.Sockets.AddressFamily]::InterNetwork) { continue }
+                    $ip = $ua.Address.ToString()
+                    if ($ip -notmatch '^(169\.254|127)\.') { $ip }
+                }
+            })
         if ($ips.Count) {
             Write-RdtLog -Message "network: up ($($ips -join ', '))" -Path $LogPath
             return $true
         }
-        Start-Sleep -Seconds 3
+        Start-Sleep -Milliseconds 500
     } while ((Get-Date) -lt $deadline)
     Write-RdtLog -Message "network: no IPv4 address after $TimeoutSeconds s (missing NIC driver in the boot image?)" -Level WARN -Path $LogPath
     return $false
@@ -237,7 +243,7 @@ function Connect-RdtDeployRoot {
         if ($resolved) {
             Write-RdtStatus "Connecting to $($plan.Share) over SMB" -LogPath $LogPath
             Write-RdtLog -Message "SMB: connecting to $($plan.Share) (attempt $i/$($plan.Attempts))" -Path $LogPath
-            if (Test-RdtDeployControlRead -Path $controlFile) { return }
+            if (-not $plan.User -and (Test-RdtDeployControlRead -Path $controlFile)) { return }
             $code = Invoke-RdtSmbConnection -Share $plan.Share -User $plan.User -Settings $Settings
             if ($code -eq 0) { return }
             if ($code -eq 1219) {
@@ -707,10 +713,20 @@ function Get-RdtCleanupScript {
         A handoff of another deployment (not -DeploymentId, its LTIGUID) makes
         the task remove only itself: the RDT folder and tasks are then not ours.
     #>
-    param([Parameter(Mandatory)][string]$TargetRoot, [switch]$RemoveBootstrap, [string]$DeploymentId)
+    param([Parameter(Mandatory)][string]$TargetRoot, [switch]$RemoveBootstrap, [string]$DeploymentId,
+        [string[]]$DefenderExclusions = @(), [string]$PowerScheme = '')
     $root = $TargetRoot.TrimEnd('\')
     $files = @("$root\Windows\Setup\Scripts\SetupComplete.cmd"; if ($RemoveBootstrap) { "$root\LTIBootstrap.vbs" })
     $panther = "'$root\Windows\Panther\Unattend.xml', '$root\Windows\Panther\unattend\unattend.xml'"
+    $restoreLines = [System.Collections.Generic.List[string]]::new()
+    $cleanExcl = @($DefenderExclusions | Where-Object { $_ } | ForEach-Object { "'" + ([string]$_ -replace "'", "''") + "'" })
+    if ($cleanExcl.Count) {
+        $restoreLines.Add("try { if (Get-Command Remove-MpPreference -ErrorAction SilentlyContinue) { Remove-MpPreference -ExclusionPath @($($cleanExcl -join ', ')) -ErrorAction SilentlyContinue } } catch { Write-Warning `$_.Exception.Message }")
+    }
+    if ($PowerScheme -and $PowerScheme -match '\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z') {
+        $restoreLines.Add("& powercfg.exe /setactive $PowerScheme *> `$null")
+    }
+    $restoreBlock = if ($restoreLines.Count) { ($restoreLines -join "`r`n") + "`r`n" } else { '' }
     @"
 `$ErrorActionPreference = 'SilentlyContinue'
 `$owner = (Get-Content -LiteralPath '$root\RDT\state\handoff.json' -Raw | ConvertFrom-Json).Variables.LTIGUID
@@ -718,7 +734,7 @@ if ((Test-Path -LiteralPath '$root\RDT\state\handoff.json') -and `$owner -ne '$(
     Unregister-ScheduledTask -TaskPath '\' -TaskName 'RDT Cleanup' -Confirm:`$false
     exit 0
 }
-foreach (`$try in 1..12) {
+${restoreBlock}foreach (`$try in 1..12) {
     Remove-Item -LiteralPath '$root\RDT' -Recurse -Force
     if (-not (Test-Path -LiteralPath '$root\RDT')) { break }
     Start-Sleep -Seconds 5
@@ -757,11 +773,13 @@ try {
 
 function Register-RdtCleanup {
     <# Runs Get-RdtCleanupScript as SYSTEM in 20 seconds, and at every start until the RDT folder is gone. #>
-    param([Parameter(Mandatory)][string]$TargetRoot, [string]$DeploymentId, [switch]$RemoveBootstrap)
+    param([Parameter(Mandatory)][string]$TargetRoot, [string]$DeploymentId, [switch]$RemoveBootstrap,
+        [string[]]$DefenderExclusions = @(), [string]$PowerScheme = '')
     try {
         # A desktop exists once a user has signed in: then the first-logon command is done.
         $signedIn = $RemoveBootstrap -or [bool](Get-Process -Name explorer -ErrorAction SilentlyContinue)
-        $script = Get-RdtCleanupScript -TargetRoot $TargetRoot -RemoveBootstrap:$signedIn -DeploymentId $DeploymentId
+        $script = Get-RdtCleanupScript -TargetRoot $TargetRoot -RemoveBootstrap:$signedIn -DeploymentId $DeploymentId `
+            -DefenderExclusions $DefenderExclusions -PowerScheme $PowerScheme
         $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
         $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
         $trigger = @((New-ScheduledTaskTrigger -Once -At (Get-Date).AddSeconds(20)), (New-ScheduledTaskTrigger -AtStartup))
@@ -785,6 +803,8 @@ function Complete-RdtDeployment {
     $isHostOs = $TargetRoot.TrimEnd('\') -ieq $env:SystemDrive.TrimEnd('\')
     if ($isHostOs) {
         Remove-RdtTemporaryAccounts -Variables $Variables -LogPath $LogPath
+        Remove-RdtDefenderStagingExclusions -Variables $Variables -LogPath $LogPath
+        Restore-RdtPowerPlan -Variables $Variables -LogPath $LogPath
     }
     $kept = Join-Path $env:windir 'Temp\DeploymentLogs'
     $keep = Test-RdtYes $Variables 'KeepDeploymentLogs'
@@ -820,7 +840,10 @@ function Start-RdtFinalCleanup {
     <# The end of the cleanup: the task that removes the RDT folder, scripts and tasks, then FinishAction. #>
     param($Variables = @{}, [string]$TargetRoot = $env:SystemDrive)
     $finish = Get-RdtFinishCommand -FinishAction ([string](Get-RdtVariable $Variables 'FinishAction'))
-    Register-RdtCleanup -TargetRoot $TargetRoot -DeploymentId (Get-RdtVariable $Variables 'LTIGUID') -RemoveBootstrap:((Get-RdtPhaseNumber $Variables) -gt 2)
+    $excl = @(([string](Get-RdtVariable $Variables 'RdtDefenderAddedExclusions')) -split '\|' | Where-Object { $_ })
+    $scheme = [string](Get-RdtVariable $Variables 'RdtPreviousPowerScheme')
+    Register-RdtCleanup -TargetRoot $TargetRoot -DeploymentId (Get-RdtVariable $Variables 'LTIGUID') -RemoveBootstrap:((Get-RdtPhaseNumber $Variables) -gt 2) `
+        -DefenderExclusions $excl -PowerScheme $scheme
     if ($finish) { & shutdown.exe @finish }
 }
 
@@ -922,7 +945,13 @@ function Resume-RdtDeployment {
     } catch {
         # Stopped: no later start continues it (and secrets are already shredded). Before a requested restart the task stays.
         if (-not (Test-RdtRestartPending)) {
-            if ($resumeTask) { & schtasks.exe /Delete /TN 'RDT\Resume' /F *> $null }
+            if ($resumeTask) {
+                $cleanupVars = @{}
+                foreach ($prop in $state.Variables.PSObject.Properties) { $cleanupVars[$prop.Name] = [string]$prop.Value }
+                Remove-RdtDefenderStagingExclusions -Variables $cleanupVars -LogPath $LogPath
+                Restore-RdtPowerPlan -Variables $cleanupVars -LogPath $LogPath
+                & schtasks.exe /Delete /TN 'RDT\Resume' /F *> $null
+            }
             if (-not $Simulate -and (Test-Path -LiteralPath $StatePath -PathType Leaf)) {
                 Move-Item -LiteralPath $StatePath -Destination (Join-Path (Split-Path -Parent $StatePath) 'handoff.failed.json') -Force -ErrorAction SilentlyContinue
             }

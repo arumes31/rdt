@@ -280,9 +280,20 @@ function Invoke-RdtNativeStep {
             }
             if ($verifyTarget) {
                 try {
+                    $freshDrive = [string](Get-RdtVariable $Context.Variables 'RdtFreshlyPartitionedDrive')
+                    $hasUnexpected = $false
+                    if ($freshDrive -and ($freshDrive.TrimEnd('\') -ieq $plan.Destination.TrimEnd('\'))) {
+                        $hasUnexpected = [bool](@(Get-ChildItem -LiteralPath $plan.Destination -Force -ErrorAction SilentlyContinue |
+                                Where-Object Name -NE 'System Volume Information').Count)
+                    }
+                    $skipClean = ((Get-RdtVariable $Context.Variables 'DeploymentType') -ieq 'NEWCOMPUTER') -and
+                        $freshDrive -and ($freshDrive.TrimEnd('\') -ieq $plan.Destination.TrimEnd('\')) -and -not $hasUnexpected
                     Assert-RdtImageTarget -Variables $Context.Variables -Plan $plan
-                    Clear-RdtTargetDrive -Context $Context -Drive $plan.Destination
-                    Assert-RdtImageTarget -Variables $Context.Variables -Plan $plan
+                    if (-not $skipClean) {
+                        Clear-RdtTargetDrive -Context $Context -Drive $plan.Destination
+                        Assert-RdtImageTarget -Variables $Context.Variables -Plan $plan
+                    }
+                    $Context.Variables['RdtFreshlyPartitionedDrive'] = ''
                 } catch {
                     Write-RdtLog -Message "apply image: $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
                     throw
@@ -335,6 +346,9 @@ function Invoke-RdtNativeStep {
                 # The image replaced whatever a Configure step before it provisioned: do it for the new Windows.
                 $Context.Variables['AutopilotProfileDone'] = ''; $Context.Variables['ProvisioningPackageDone'] = ''
                 $null = Invoke-RdtAutopilotProvision -Context $Context
+            }
+            if ($exit -eq 0 -and $winPEPlan) {
+                Set-RdtOfflineFirstLogonOptimization -TargetRoot $plan.Destination -Variables $Context.Variables -LogPath $Context.LogPath -Simulate:$Context.Simulate
             }
             if (-not $Context.Simulate) { [void](Invoke-RdtHook -Name Apply -Phase After -Variables $Context.Variables -ScriptRoot $hookRoot) }
             return $exit
@@ -776,6 +790,10 @@ function Invoke-RdtTaskSequence {
                 $vars['RdtValidatedTpmVersion'] = Get-RdtVariable $vars 'MinimumTpmVersion'
             }
         }
+        Set-RdtHighPerformancePowerPlan -Variables $vars -LogPath $LogPath -Simulate:$Simulate
+        if ($Phase -eq 'FullOS') {
+            Set-RdtDefenderStagingExclusions -Variables $vars -LogPath $LogPath -Simulate:$Simulate
+        }
         Invoke-RdtSequencePhases -Nodes $rootChildren -Context $context -SimulateReboots:($Simulate -and $SimulateReboots)
     } catch {
         $stopped = $_
@@ -790,6 +808,10 @@ function Invoke-RdtTaskSequence {
                 Remove-RdtStateSecrets -Dirs $secretDirs
             }
             catch { Write-RdtLog -Message "cannot remove the state key: $($_.Exception.Message)" -Level WARN -Path $LogPath }
+            if (-not $context.RebootRequired) {
+                Remove-RdtDefenderStagingExclusions -Variables $vars -LogPath $LogPath
+                Restore-RdtPowerPlan -Variables $vars -LogPath $LogPath
+            }
         }
         # Only after the key is gone: the summary needs nothing but the variables already decrypted in memory.
         Send-RdtFinishSummary -Context $context -Message $stopped.Exception.Message
@@ -799,10 +821,14 @@ function Invoke-RdtTaskSequence {
     if ($context.ExitCode -eq 0) {
         # A finish that cleans up (Start-Rdt sets RDT_CLEANUP) ends on that step: "complete" must not show before it.
         if (-not $context.RebootRequired -and $env:RDT_CLEANUP -eq '1') { Add-RdtCleanupStep -Context $context }
-        elseif ($context.RebootRequired) { Write-RdtProgress -Context $context -State rebooting -RebootSeconds $(if ($context.Phase -eq 'WinPE') { 5 } else { 10 }) }
+        elseif ($context.RebootRequired) { Write-RdtProgress -Context $context -State rebooting -RebootSeconds $(if ($context.Phase -eq 'WinPE') { 5 } else { 3 }) }
         else { Write-RdtProgress -Context $context -State succeeded }
     }
     if ($context.ExitCode -ne 0) {
+        if (-not $Simulate -and -not $context.RebootRequired) {
+            Remove-RdtDefenderStagingExclusions -Variables $vars -LogPath $LogPath
+            Restore-RdtPowerPlan -Variables $vars -LogPath $LogPath
+        }
         Send-RdtMonitorEvent -Context $context -MessageId 41014 -Severity 3 -Message "Deployment failed, exit $($context.ExitCode)"
         Send-RdtFinishSummary -Context $context -Message "Deployment failed, exit $($context.ExitCode)"
     } elseif (-not $context.RebootRequired) {

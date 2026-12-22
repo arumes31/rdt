@@ -411,6 +411,7 @@ function Invoke-RdtPartitionDisk {
     if (-not $Context.Simulate -and $plan.AssignedVariables.Contains('OSDisk')) {
         $variables['RdtOSDiskIndex'] = [string]$target.Index
         $variables['RdtOSDiskIdentity'] = [string]$target.PSObject.Properties['Identity']?.Value
+        $variables['RdtFreshlyPartitionedDrive'] = [string]$plan.AssignedVariables['OSDisk']
     }
     $variables['OSDPartitionStyle'] = $plan.PartitionStyle
     foreach ($name in $plan.AssignedVariables.Keys) {

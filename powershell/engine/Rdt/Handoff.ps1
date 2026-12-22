@@ -481,7 +481,16 @@ function Start-RdtPhaseHandoff {
     }
     $localPwsh = Join-Path $rdtDir 'PowerShell'
     if ($PSHOME -like 'X:*' -and -not (Test-Path -LiteralPath $localPwsh)) {
-        Copy-Item -LiteralPath $PSHOME -Destination $localPwsh -Recurse
+        $copied = $false
+        if (Get-Command robocopy.exe -ErrorAction SilentlyContinue) {
+            & robocopy.exe $PSHOME $localPwsh /E /MT:16 /R:2 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP *> $null
+            if ($LASTEXITCODE -lt 8) { $copied = $true }
+        }
+        if (-not $copied) {
+            New-Item -ItemType Directory -Path $localPwsh -Force -ErrorAction Stop | Out-Null
+            Get-ChildItem -LiteralPath $PSHOME -Force -ErrorAction Stop |
+                Copy-Item -Destination $localPwsh -Recurse -Force -ErrorAction Stop
+        }
     }
     if (-not $Launcher -and (Test-Path -LiteralPath (Join-Path $localPwsh 'pwsh.exe'))) {
         $Launcher = Join-Path $localPwsh 'pwsh.exe'

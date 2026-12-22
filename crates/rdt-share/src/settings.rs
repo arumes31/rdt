@@ -55,7 +55,10 @@ impl BootSettings {
         let p = platform.as_str();
         BootSettings {
             use_boot_wim: true,
-            scratch_space: 32,
+            scratch_space: match platform {
+                Platform::X64 => 128,
+                Platform::X86 => 32,
+            },
             include_all_drivers: false,
             include_network_drivers: true,
             include_mass_storage_drivers: true,
@@ -283,6 +286,7 @@ mod tests {
         assert!(s.skip_wim_split);
         assert!(s.support_x86 && s.support_x64);
         assert_eq!(s.boot_x86.scratch_space, 32);
+        assert_eq!(BootSettings::defaults(Platform::X64).scratch_space, 128);
         assert!(s.boot_x64.include_network_drivers);
         assert!(s.boot_x64.include_mass_storage_drivers);
         assert!(!s.boot_x64.include_video_drivers);
