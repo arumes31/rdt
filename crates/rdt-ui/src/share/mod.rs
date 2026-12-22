@@ -277,9 +277,9 @@ pub enum SettingFile {
 
 impl SettingFile {
     pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "customsettings" => Some(SettingFile::CustomSettings),
-            "bootstrap" => Some(SettingFile::Bootstrap),
+        match name.to_ascii_lowercase().as_str() {
+            "customsettings" | "customsettings.ini" => Some(SettingFile::CustomSettings),
+            "bootstrap" | "bootstrap.ini" => Some(SettingFile::Bootstrap),
             _ => None,
         }
     }
