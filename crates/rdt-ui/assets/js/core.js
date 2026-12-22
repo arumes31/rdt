@@ -12,6 +12,7 @@ const toastRoot = $('#toast');
 
 const state = {
   token: sessionStorage.getItem('rdt-token') || '',
+  role: 'admin',
   ui: null,
   apps: [],
   os: [],
@@ -194,7 +195,40 @@ function updateRail(data) {
   const name = $('#share-name');
   name.textContent = parts.length ? parts[parts.length - 1] : data.share;
   name.title = data.share;
-  $('#version').textContent = `RDT ${data.version}${data.readOnly ? ' · read-only' : ''}`;
+  state.role = data.role || 'admin';
+  const roleTag = state.role === 'technician' ? ' · technician' : '';
+  $('#version').textContent = `RDT ${data.version}${data.readOnly ? ' · read-only' : ''}${roleTag}`;
+  const settingsLink = $('a[data-nav="settings"]');
+  if (settingsLink) settingsLink.hidden = state.role === 'technician';
+}
+
+async function downloadText(apiPath, filename) {
+  const headers = state.token ? { Authorization: `Bearer ${state.token}` } : {};
+  const response = await fetch(apiPath, { headers });
+  if (response.status === 401) {
+    clearToken();
+    promptToken();
+    return;
+  }
+  if (!response.ok) {
+    let message = `${response.status} ${response.statusText}`;
+    try {
+      const data = await response.json();
+      if (data?.error) message = data.error;
+    } catch {
+      /* non-JSON body */
+    }
+    throw new Error(message);
+  }
+  const blob = await response.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function decodeSegment(value) {

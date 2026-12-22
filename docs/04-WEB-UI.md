@@ -95,6 +95,20 @@ inside the retention window; uploads never purge, the hourly purge makes room.
 - `GET /finish/{id}?k={key}` is the finish page. It needs no API token, only the key; the server keeps just the
   key's SHA-256. A wrong key, an unknown id and an expired summary all answer 404. The page is read-only, sent with
   `Cache-Control: no-store`, and escapes every value from the client.
-- `GET /api/finish` lists the newest 500 kept summaries (API token). `GET /api/finish/{id}` returns the same page (API token).
+- `GET /api/finish` lists the newest 500 kept summaries (API token), including `operatingSystem`, `activeSeconds`, `timingBreakdown`, `warnings`, `errors`, and `topStep`. `GET /api/finish/{id}` returns the same page (API token).
 
 Summaries are deleted after `RDT_FINISH_RETENTION_DAYS` days (default and maximum 14), at start and every hour.
+
+## Operations, rules simulator, machines CSV, and Autopilot
+
+- `GET /api/ops/status` — Driver pack completeness (`DriverPacks\<Make>\<Key>\DriverPack.txt`), `DriverPacks\Models.txt` queue, OS image timestamps and `Servicing\Previous` backup count, `Boot\*.wim`/`*.iso` files, and Autopilot CSV count.
+- `POST /api/ops/models` and `POST /api/ops/models/remove` — Add or remove a `<make> <key>` entry in `DriverPacks\Models.txt`.
+- `POST /api/settings/simulate` — Evaluate candidate `CustomSettings.ini` content against submitted hardware facts (never reading host env); secrets are redacted from resolved values and trace output.
+- `GET /api/machines/export.csv` and `POST /api/machines/import` — Bulk RFC 4180 CSV export/import for `Control\Machines.xml` (optional `updateExisting` matches by serial number, UUID, or MAC).
+- `GET /api/autopilot`, `GET /api/autopilot/{file}`, and `GET /api/autopilot/all.csv` — List and download captured Autopilot hash CSV files (single or merged Intune import CSV).
+
+## Technician role and audit trail
+
+Set `RDT_TECH_TOKEN` alongside `RDT_TOKEN` to issue a scoped technician bearer token (`GET /api/state` returns `"role": "technician"`). Technicians may read inventory, monitoring, finish history, operations status, and Autopilot CSVs, manage pre-staged machines (including CSV import/export), queue/remove `DriverPacks\Models.txt` entries, and dismiss monitoring rows. Settings (including simulation), task-sequence/application/OS edits, and the audit log require the admin `RDT_TOKEN` (`403` otherwise). Non-loopback binds still require `RDT_TOKEN`.
+
+- `GET /api/audit` (admin only) returns up to 200 recent state-changing API calls from `Logs\audit.jsonl` (rotated at 2 MiB; records time, role, method, path, and status only—never headers, tokens, or bodies).

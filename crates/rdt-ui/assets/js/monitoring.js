@@ -5,6 +5,7 @@ let monitorGeneration = 0;
 let finishSummaries = [];
 let finishByUid = new Map();
 const monitorOptions = { filter: 'all', order: 'computer', minutes: 10 };
+const historyOptions = { query: '', result: 'all' };
 
 function setFinishSummaries(list) {
   finishSummaries = list;
@@ -75,13 +76,91 @@ function finishButton(id) {
   return `<button type="button" class="btn btn-sm" data-action="finish-view" data-id="${escapeHtml(id)}">Summary</button>`;
 }
 
+function filteredHistory() {
+  const needle = historyOptions.query.trim().toLowerCase();
+  return finishSummaries.filter((s) => {
+    if (historyOptions.result === 'success' && s.result !== 'Success') return false;
+    if (historyOptions.result === 'failed' && s.result === 'Success') return false;
+    if (historyOptions.result === 'issues' && !(s.warnings > 0 || s.errors > 0)) return false;
+    if (!needle) return true;
+    return [s.computerName, s.taskSequence, s.operatingSystem, s.timingBreakdown]
+      .some((v) => String(v || '').toLowerCase().includes(needle));
+  });
+}
+
 function finishTable() {
   if (!finishSummaries.length) return '';
-  return `<div class="panel finish-list"><div class="panel-head"><h2>Deployment summaries</h2><span class="muted">Kept on the share for the retention window</span></div><div class="table-wrap"><table>
-    <thead><tr><th>Computer</th><th>Task sequence</th><th>Result</th><th>Received</th><th></th></tr></thead>
-    <tbody>${finishSummaries.map(s => `<tr><td><strong>${escapeHtml(s.computerName || '—')}</strong></td><td>${escapeHtml(s.taskSequence || '—')}</td>
-      <td>${s.result === 'Success' ? badge('Success', 'ok') : badge('Failed', 'error')}</td>
-      <td>${escapeHtml(new Date(s.received * 1000).toLocaleString())}</td><td>${finishButton(s.id)}</td></tr>`).join('')}</tbody></table></div></div>`;
+  const total = finishSummaries.length;
+  const okCount = finishSummaries.filter((s) => s.result === 'Success').length;
+  const rate = Math.round((okCount / total) * 100);
+  const timed = finishSummaries.filter((s) => Number(s.activeSeconds) > 0);
+  const avgSec = timed.length ? Math.round(timed.reduce((sum, s) => sum + Number(s.activeSeconds), 0) / timed.length) : 0;
+  const totalWarn = finishSummaries.reduce((sum, s) => sum + Number(s.warnings || 0), 0);
+  const totalErr = finishSummaries.reduce((sum, s) => sum + Number(s.errors || 0), 0);
+  const rows = filteredHistory();
+  return `<div class="panel finish-list">
+    <div class="panel-head"><h2>Deployment history &amp; timing</h2><span class="muted">Kept on the share for the retention window</span></div>
+    <div class="panel-body">
+      <div class="cards kpi-strip">
+        <div class="card"><div class="value">${total}</div><div class="label">Kept runs</div></div>
+        <div class="card"><div class="value">${rate}%</div><div class="label">Success rate</div><div class="meta">${okCount} of ${total}</div></div>
+        <div class="card"><div class="value">${timed.length ? stepDuration(avgSec) : '—'}</div><div class="label">Avg duration</div></div>
+        <div class="card"><div class="value">${totalWarn} / ${totalErr}</div><div class="label">Warnings / Errors</div></div>
+      </div>
+      <div class="inline-actions history-controls">
+        <input type="text" id="history-search" aria-label="Filter deployment history" placeholder="Filter computer, sequence or OS" value="${escapeHtml(historyOptions.query)}">
+        <select id="history-result" aria-label="Filter history result">
+          <option value="all" ${historyOptions.result === 'all' ? 'selected' : ''}>All results</option>
+          <option value="success" ${historyOptions.result === 'success' ? 'selected' : ''}>Success</option>
+          <option value="failed" ${historyOptions.result === 'failed' ? 'selected' : ''}>Failed</option>
+          <option value="issues" ${historyOptions.result === 'issues' ? 'selected' : ''}>With warnings/errors</option>
+        </select>
+      </div>
+    </div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Computer</th><th>Task sequence</th><th>Result</th><th>Duration · timing</th><th>Issues</th><th>Received</th><th></th></tr></thead>
+      <tbody>${rows.length ? rows.map((s) => {
+        const dur = Number(s.activeSeconds) > 0 ? stepDuration(Number(s.activeSeconds)) : '—';
+        const timing = s.timingBreakdown
+          ? `<div class="muted small">${escapeHtml(s.timingBreakdown)}</div>`
+          : (s.topStep?.name ? `<div class="muted small">Slowest: ${escapeHtml(s.topStep.name)} (${stepDuration(s.topStep.seconds)})</div>` : '');
+        const issues = [
+          s.errors ? badge(`${s.errors} error(s)`, 'error') : '',
+          s.warnings ? badge(`${s.warnings} warning(s)`, 'warn') : '',
+        ].filter(Boolean).join(' ') || '<span class="muted">—</span>';
+        return `<tr>
+          <td><strong>${escapeHtml(s.computerName || '—')}</strong>${s.operatingSystem ? `<div class="muted small">${escapeHtml(s.operatingSystem)}</div>` : ''}</td>
+          <td>${escapeHtml(s.taskSequence || '—')}</td>
+          <td>${s.result === 'Success' ? badge('Success', 'ok') : badge('Failed', 'error')}</td>
+          <td><span class="mono">${dur}</span>${timing}</td>
+          <td>${issues}</td>
+          <td>${escapeHtml(new Date(s.received * 1000).toLocaleString())}</td>
+          <td>${finishButton(s.id)}</td>
+        </tr>`;
+      }).join('') : '<tr><td colspan="7" class="muted">No history entries match the current filter.</td></tr>'}</tbody>
+    </table></div></div>`;
+}
+
+function wireHistoryControls() {
+  const search = $('#history-search');
+  const result = $('#history-result');
+  if (search) {
+    search.addEventListener('input', () => {
+      historyOptions.query = search.value;
+      const pos = search.selectionStart;
+      $('#finish-list').innerHTML = finishTable();
+      wireHistoryControls();
+      const next = $('#history-search');
+      if (next) { next.focus(); if (pos !== null) next.setSelectionRange(pos, pos); }
+    });
+  }
+  if (result) {
+    result.addEventListener('change', () => {
+      historyOptions.result = result.value;
+      $('#finish-list').innerHTML = finishTable();
+      wireHistoryControls();
+    });
+  }
 }
 
 function renderEventLog(events) {
@@ -200,9 +279,13 @@ async function viewMonitoring() {
       if (ended !== finished || ++polls % (waiting ? 5 : 20) === 0) {
         const summaries = await api('/api/finish', {signal: AbortSignal.timeout(15000)});
         if (!active()) return;
+        const prevSig = JSON.stringify(finishSummaries);
         setFinishSummaries(summaries);
         finished = ended;
-        $('#finish-list').innerHTML = finishTable();
+        if (JSON.stringify(finishSummaries) !== prevSig || !$('#finish-list').innerHTML) {
+          $('#finish-list').innerHTML = finishTable();
+          wireHistoryControls();
+        }
       }
       failures = 0;
       $('#monitor-error').replaceChildren();

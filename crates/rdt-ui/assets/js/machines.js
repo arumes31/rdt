@@ -19,10 +19,11 @@ const machineVar = (machine, name) =>
   (machine.variables.find((v) => v.name.toLowerCase() === name.toLowerCase()) || { value: '' }).value;
 
 async function viewMachines() {
-  const [machines, sequences, applications] = await Promise.all([
+  const [machines, sequences, applications, autopilot] = await Promise.all([
     api('/api/machines'),
     api('/api/task-sequences'),
     api('/api/applications'),
+    api('/api/autopilot').catch(() => []),
   ]);
   state.machines = machines;
   state.sequences = sequences;
@@ -30,8 +31,30 @@ async function viewMachines() {
   setPage(
     'Machines',
     `${machines.length} pre-staged machine(s) in Control\\Machines.xml`,
-    `<button class="btn btn-primary" data-action="machine-new">New machine</button>`,
+    `<button class="btn" type="button" data-action="machine-import">Import CSV</button>
+     <button class="btn" type="button" data-action="machine-export">Export CSV</button>
+     <button class="btn btn-primary" data-action="machine-new">New machine</button>`,
   );
+
+  const autopilotHtml = `
+    <div class="panel mt">
+      <div class="panel-head">
+        <h2>Autopilot hashes</h2>
+        <div class="inline-actions">
+          ${autopilot.length ? '<button type="button" class="btn btn-sm btn-primary" data-action="autopilot-download-all">Download all (Intune CSV)</button>' : ''}
+          ${badge(`${autopilot.length} file(s)`)}
+        </div>
+      </div>
+      ${autopilot.length ? `<div class="table-wrap"><table>
+        <thead><tr><th>File</th><th>Size</th><th>Modified</th><th class="right"></th></tr></thead>
+        <tbody>${autopilot.map((f) => `<tr>
+          <td class="mono">${escapeHtml(f.name)}</td>
+          <td class="mono">${escapeHtml(String(f.sizeBytes))} B</td>
+          <td>${escapeHtml(f.modified ? new Date(f.modified * 1000).toLocaleString() : '—')}</td>
+          <td class="right"><button type="button" class="btn btn-sm" data-action="autopilot-download" data-file="${escapeHtml(f.name)}">Download</button></td>
+        </tr>`).join('')}</tbody>
+      </table></div>` : '<div class="panel-body"><p class="muted">No Autopilot hash CSV files captured under Autopilot\\ yet.</p></div>'}
+    </div>`;
 
   if (!machines.length) {
     view.innerHTML = emptyState(
@@ -39,7 +62,7 @@ async function viewMachines() {
       'Pre-stage a PC by serial number, UUID or MAC address. When it deploys, its record supplies the computer name, task sequence, applications and other settings.',
       '#/machines',
       'New machine',
-    );
+    ) + autopilotHtml;
     view.querySelector('a.btn').setAttribute('data-action', 'machine-new');
     return;
   }
@@ -63,7 +86,55 @@ async function viewMachines() {
         </tr>`;
       })
       .join('')}</tbody>
-  </table></div></div>`;
+  </table></div></div>${autopilotHtml}`;
+}
+
+function machineImportModal() {
+  openModal(
+    'Import machines from CSV',
+    `<form id="machine-import-form">
+      <p class="hint">Columns: ComputerName, Description, SerialNumber, UUID, AssetTag, MacAddresses, TaskSequenceID, JoinDomain, MachineObjectOU, TimeZoneName, Applications. Extra columns become machine variables.</p>
+      <div class="field"><label for="imp-file">Choose CSV file</label><input type="file" id="imp-file" accept=".csv,text/csv"></div>
+      <div class="field"><label for="imp-csv">CSV content</label><textarea id="imp-csv" class="code" rows="8" placeholder="ComputerName,SerialNumber,MacAddresses,TaskSequenceID"></textarea></div>
+      <label class="check"><input type="checkbox" id="imp-update"> Update existing matching records (by serial, UUID or MAC)</label>
+      <div id="imp-result" class="mt"></div>
+      <div class="modal-foot plain">
+        <button class="btn" type="button" data-action="close-modal">Close</button>
+        <button class="btn btn-primary" type="submit">Import</button>
+      </div>
+    </form>`,
+    true,
+  );
+  $('#imp-file').addEventListener('change', async (event) => {
+    const file = event.target.files?.[0];
+    if (file) $('#imp-csv').value = await file.text();
+  });
+  $('#machine-import-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const csv = $('#imp-csv').value;
+    if (!csv.trim()) return toast('Provide CSV content to import.', 'error');
+    await withBusy(event.currentTarget.querySelector('button[type="submit"]'), async () => {
+      try {
+        const res = await api('/api/machines/import', {
+          method: 'POST',
+          body: { csv, updateExisting: $('#imp-update').checked },
+        });
+        const errs = (res.errors || []).length
+          ? `<ul class="checks mt">${res.errors.map((e) => `<li>${badge('Error', 'error')}<span>${escapeHtml(e)}</span></li>`).join('')}</ul>`
+          : '';
+        $('#imp-result').innerHTML = banner(
+          errs ? 'warn' : 'info',
+          `Created ${res.created}, updated ${res.updated}, skipped ${res.skipped}.`,
+        ) + errs;
+        if (res.created || res.updated) {
+          toast(`Imported ${res.created} created, ${res.updated} updated`);
+          if (!errs) render();
+        }
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
+  });
 }
 
 function machineVarRow(name = '', value = '') {
