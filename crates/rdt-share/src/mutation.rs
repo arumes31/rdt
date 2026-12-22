@@ -51,6 +51,15 @@ impl ShareLock {
     /// Share a read lock on an initialized source. A prepared journal needs
     /// exclusive access for recovery before the source can be read.
     pub fn acquire_source(root: &Path) -> io::Result<Self> {
+        Self::acquire_source_with_recovery(root, true)
+    }
+
+    /// Preview only under an existing shared lock; never initialize or recover.
+    pub(crate) fn acquire_source_for_preview(root: &Path) -> io::Result<Self> {
+        Self::acquire_source_with_recovery(root, false)
+    }
+
+    fn acquire_source_with_recovery(root: &Path, allow_recovery: bool) -> io::Result<Self> {
         let relative = Path::new(STATE).join("write.lock");
         let journal = Path::new(STATE).join("control").join("ready.json");
         ensure_plain(root, &relative)?;
@@ -60,6 +69,15 @@ impl ShareLock {
             let file = match File::open(&path) {
                 Ok(file) => file,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                    if !allow_recovery {
+                        return Err(io::Error::new(
+                            io::ErrorKind::NotFound,
+                            format!(
+                                "cannot preview: source lock is missing at {}; initialize the source separately",
+                                path.display()
+                            ),
+                        ));
+                    }
                     if recovered {
                         return Err(io::Error::new(
                             io::ErrorKind::NotFound,
@@ -80,7 +98,18 @@ impl ShareLock {
             };
             Self::wait(&file, true, None)?;
             ensure_plain(root, &journal)?;
-            if !root.join(&journal).try_exists()? {
+            let ready = root.join(&journal).try_exists()?;
+            if !allow_recovery {
+                let preparing = Path::new(STATE).join("control").join("preparing.json");
+                ensure_plain(root, &preparing)?;
+                if ready || root.join(&preparing).try_exists()? {
+                    return Err(io::Error::other(format!(
+                        "cannot preview: source control transaction requires recovery at {}; complete recovery separately",
+                        root.display()
+                    )));
+                }
+            }
+            if !ready {
                 return Ok(Self { _file: file });
             }
             drop(file);
