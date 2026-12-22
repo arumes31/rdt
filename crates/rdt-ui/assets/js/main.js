@@ -77,6 +77,7 @@ const actions = {
   'machine-delete': (element) => deleteCatalogEntry('machine record', element.dataset.guid, 'This machine', 'machines', element),
   'machine-var-add': () => $('#m-vars').insertAdjacentHTML('beforeend', machineVarRow()),
   'machine-var-remove': (element) => element.closest('.var-row').remove(),
+  'app-move': (element) => moveAppRow(element, Number(element.dataset.dir)),
   'os-new': () => osForm(),
   'os-import': () => osImportForm(),
   'os-delete': (element) => deleteCatalogEntry('operating system', element.dataset.guid, element.dataset.name, 'operating-systems', element),
@@ -131,6 +132,14 @@ modalRoot.addEventListener('click', (event) => {
 
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape' && !modalRoot.hidden) closeModal();
+});
+
+document.addEventListener('change', (event) => {
+  const input = event.target;
+  if (!(input instanceof HTMLInputElement) || input.type !== 'checkbox') return;
+  const list = input.closest('.app-order-list');
+  if (!list) return;
+  syncAppOrder(list);
 });
 
 window.addEventListener('hashchange', render);

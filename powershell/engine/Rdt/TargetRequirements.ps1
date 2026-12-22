@@ -193,7 +193,16 @@ function Get-RdtPreflightStepInputs {
 }
 
 function Get-RdtTaskSequenceTargetStatus {
-    param($Variables, [string]$TaskSequencePath, [string]$DeployRoot, [hashtable]$ImageCache, [switch]$Wizard, [switch]$GlobalsApplied, [string]$TpmVersion)
+    param(
+        $Variables,
+        [string]$TaskSequencePath,
+        [string]$DeployRoot,
+        [hashtable]$ImageCache,
+        [switch]$Wizard,
+        [switch]$GlobalsApplied,
+        [string]$TpmVersion,
+        [Nullable[bool]]$SecureBoot = $null
+    )
     $doc = Import-RdtTaskSequence -Path $TaskSequencePath
     $base = New-RdtVariableTable -Initial $Variables
     if ($DeployRoot) { $base['DeployRoot'] = $DeployRoot }
@@ -201,13 +210,61 @@ function Get-RdtTaskSequenceTargetStatus {
     $minimum = $doc.DocumentElement.GetAttribute('minimumTpmVersion')
     $declared = Get-RdtVariable $base 'MinimumTpmVersion'
     if (-not $minimum) { $minimum = $declared }
-    $reasons = @(if ($minimum) {
-            # The runner publishes MinimumTpmVersion as validated, so it must be the minimum checked here.
-            if ($declared -and $declared -ne $minimum) { "The task sequence requires TPM $minimum, but MinimumTpmVersion is $declared. Use one TPM requirement." }
-            if (-not $PSBoundParameters.ContainsKey('TpmVersion')) { $TpmVersion = Get-RdtTpmVersion }
-            $reason = Test-RdtTpmRequirement -Minimum $minimum -Actual $TpmVersion
-            if ($reason) { $reason }
+    $checks = [System.Collections.Generic.List[object]]::new()
+    $reasons = [System.Collections.Generic.List[string]]::new()
+
+    if ($minimum) {
+        # The runner publishes MinimumTpmVersion as validated, so it must be the minimum checked here.
+        if ($declared -and $declared -ne $minimum) {
+            $reasons.Add("The task sequence requires TPM $minimum, but MinimumTpmVersion is $declared. Use one TPM requirement.")
+        }
+        if (-not $PSBoundParameters.ContainsKey('TpmVersion')) { $TpmVersion = Get-RdtTpmVersion }
+        $tpmReason = Test-RdtTpmRequirement -Minimum $minimum -Actual $TpmVersion
+        if ($tpmReason) { $reasons.Add($tpmReason) }
+        $checks.Add([pscustomobject]@{
+            Name   = 'TPM'
+            Ok     = (-not $tpmReason)
+            Detail = if (-not $tpmReason) { "TPM $TpmVersion (requires $minimum+)" } else { $tpmReason }
         })
+    } else {
+        $checks.Add([pscustomobject]@{ Name = 'TPM'; Ok = $true; Detail = 'Not required' })
+    }
+
+    $sbState = $SecureBoot
+    if ($null -eq $sbState -and $IsWindows) {
+        try { $sbState = [bool](Confirm-SecureBootUEFI -ErrorAction Stop) }
+        catch { Write-Verbose "Secure Boot status unavailable: $($_.Exception.Message)" }
+    }
+    $sbRequired = (Test-RdtYes $base 'RequireSecureBoot') -or ((Get-RdtVariable $base 'SecureBootCA') -eq '2023')
+    $sbOk = -not ($sbRequired -and $sbState -eq $false)
+    $sbDetail = if ($sbState -eq $true) { 'Enabled' }
+        elseif ($sbState -eq $false) { if ($sbRequired) { 'Disabled (required by this task sequence)' } else { 'Disabled' } }
+        else { 'Unavailable' }
+    if (-not $sbOk) { $reasons.Add('Secure Boot is disabled, but this task sequence requires it.') }
+    $checks.Add([pscustomobject]@{ Name = 'Secure Boot'; Ok = $sbOk; Detail = $sbDetail })
+
+    $memMb = 0
+    if (-not [int]::TryParse([string](Get-RdtVariable $base 'Memory'), [ref]$memMb) -and $IsWindows) {
+        try {
+            $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
+            if ($null -ne $cs.TotalPhysicalMemory) { $memMb = [int][math]::Round($cs.TotalPhysicalMemory / 1MB) }
+        } catch { Write-Verbose "RAM detection unavailable: $($_.Exception.Message)" }
+    }
+    $minMemMb = 0
+    [void][int]::TryParse([string](Get-RdtVariable $base 'MinimumMemoryMB'), [ref]$minMemMb)
+    $ramOk = ($minMemMb -le 0) -or ($memMb -ge $minMemMb)
+    $memGb = if ($memMb -gt 0) { [math]::Round($memMb / 1024, 1) } else { 0 }
+    $minGb = if ($minMemMb -gt 0) { [math]::Round($minMemMb / 1024, 1) } else { 0 }
+    $ramDetail = if ($memMb -le 0) {
+        if ($minMemMb -gt 0) { "Unknown (requires $minGb GB)" } else { 'Not checked' }
+    } elseif ($ramOk) {
+        if ($minMemMb -gt 0) { "$memGb GB (requires $minGb GB+)" } else { "$memGb GB" }
+    } else {
+        "$memGb GB (requires $minGb GB)"
+    }
+    if (-not $ramOk) { $reasons.Add("This task sequence requires at least $minGb GB RAM ($ramDetail).") }
+    $checks.Add([pscustomobject]@{ Name = 'RAM'; Ok = $ramOk; Detail = $ramDetail })
+
     $applySteps = @(foreach ($step in $doc.SelectNodes('//step')) {
             $action = [string]$step.SelectSingleNode('action')?.InnerText
             if ((Get-RdtNativeHandler -Type $step.GetAttribute('type') -Action $action) -eq 'apply') { $step }
@@ -221,15 +278,28 @@ function Get-RdtTaskSequenceTargetStatus {
         else { Get-RdtTargetArchitecture }
     }
     $mismatch = $false
+    $archReason = ''
     foreach ($inputVars in $imageInputs) {
         $guid = Get-RdtVariable $inputVars 'OSGUID'
         $image = Get-RdtVariable $inputVars 'ImageFile' (Get-RdtVariable $inputVars 'ImagePath')
         if (-not $guid -and -not $image) { continue } # Runtime input is checked at apply.
         $status = Get-RdtInstallImageIssues -Variables $inputVars -ImageCache $ImageCache -TargetArchitecture $arch -Preflight
-        $reasons += $status.Reasons
-        $mismatch = $mismatch -or $status.ArchitectureMismatch
+        foreach ($r in @($status.Reasons)) { $reasons.Add([string]$r) }
+        if ($status.ArchitectureMismatch) {
+            $mismatch = $true
+            if (-not $archReason -and $status.Reasons.Count) { $archReason = [string]$status.Reasons[0] }
+        }
     }
-    [pscustomobject]@{ ArchitectureMismatch = $mismatch; Reasons = @($reasons | Select-Object -Unique) }
+    $archDetail = if ($mismatch) { $archReason }
+        elseif ($arch) { "$arch (compatible)" }
+        else { 'Compatible' }
+    $checks.Add([pscustomobject]@{ Name = 'Architecture'; Ok = (-not $mismatch); Detail = $archDetail })
+
+    [pscustomobject]@{
+        ArchitectureMismatch = $mismatch
+        Reasons              = @($reasons | Select-Object -Unique)
+        Checks               = @($checks)
+    }
 }
 
 function Get-RdtTargetRequirements {

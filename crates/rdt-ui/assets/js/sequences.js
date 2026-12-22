@@ -71,16 +71,69 @@ function checkbox(name, value, checked, label, detail = '') {
 
 const catalogKey = id => id.replace(/[{}]/g, '').toUpperCase();
 
-function applicationChoices(apps, saved) {
-  const byId = new Map(apps.map(app => [catalogKey(app.guid), app]));
-  const choices = saved.map(id => {
+function applicationChoices(apps, saved, inputName = 'applications') {
+  const byId = new Map(apps.map((app) => [catalogKey(app.guid), app]));
+  const row = (id, checked, label, detail) => `<div class="app-order-row" data-checked="${checked ? '1' : '0'}">
+    <span class="app-order-num" aria-hidden="true"></span>
+    <label class="check"><input type="checkbox" name="${escapeHtml(inputName)}" value="${escapeHtml(id)}" ${checked ? 'checked' : ''}>
+      <span>${escapeHtml(label)}${detail ? `<small>${escapeHtml(detail)}</small>` : ''}</span></label>
+    <span class="app-order-actions">
+      <button class="btn btn-sm btn-icon" type="button" data-action="app-move" data-dir="-1" title="Move up" aria-label="Move up">&#9650;</button>
+      <button class="btn btn-sm btn-icon" type="button" data-action="app-move" data-dir="1" title="Move down" aria-label="Move down">&#9660;</button>
+    </span>
+  </div>`;
+  const choices = saved.map((id) => {
     const app = byId.get(catalogKey(id));
     byId.delete(catalogKey(id));
-    return app ? checkbox('applications', id, true, app.name, app.version || app.shortName)
-      : checkbox('applications', id, true, 'Unavailable · ' + id, 'Uncheck to remove this assignment');
+    return app
+      ? row(id, true, app.name, app.version || app.shortName)
+      : row(id, true, 'Unavailable · ' + id, 'Uncheck to remove this assignment');
   });
-  for (const app of byId.values()) choices.push(checkbox('applications', app.guid, false, app.name, app.version || app.shortName));
+  for (const app of byId.values()) {
+    choices.push(row(app.guid, false, app.name, app.version || app.shortName));
+  }
   return choices.join('') || '<p class="muted">No applications are registered yet.</p>';
+}
+
+function syncAppOrder(list) {
+  if (!list) return;
+  const checked = [];
+  const unchecked = [];
+  for (const row of $$('.app-order-row', list)) {
+    const input = $('input[type="checkbox"]', row);
+    const on = Boolean(input && input.checked);
+    row.dataset.checked = on ? '1' : '0';
+    (on ? checked : unchecked).push(row);
+  }
+  checked.forEach((row, index) => {
+    list.appendChild(row);
+    const num = $('.app-order-num', row);
+    if (num) num.textContent = String(index + 1);
+    const up = $('[data-action="app-move"][data-dir="-1"]', row);
+    const down = $('[data-action="app-move"][data-dir="1"]', row);
+    if (up) up.disabled = index === 0;
+    if (down) down.disabled = index === checked.length - 1;
+  });
+  unchecked.forEach((row) => {
+    list.appendChild(row);
+    const num = $('.app-order-num', row);
+    if (num) num.textContent = '';
+    $$('[data-action="app-move"]', row).forEach((btn) => { btn.disabled = true; });
+  });
+}
+
+function moveAppRow(button, dir) {
+  const row = button.closest('.app-order-row');
+  const list = button.closest('.app-order-list');
+  if (!row || !list || row.dataset.checked !== '1') return;
+  const checked = $$('.app-order-row[data-checked="1"]', list);
+  const index = checked.indexOf(row);
+  const target = index + dir;
+  if (index < 0 || target < 0 || target >= checked.length) return;
+  if (dir < 0) list.insertBefore(row, checked[target]);
+  else list.insertBefore(row, checked[target].nextSibling);
+  syncAppOrder(list);
+  button.focus();
 }
 
 function missingOption(value, choices) {
@@ -197,7 +250,7 @@ async function viewSequenceForm(id) {
           </fieldset>
 
           <fieldset><legend>Applications</legend>
-            <div class="check-grid">${appChecks}</div>
+            <div class="app-order-list" id="ts-apps">${appChecks}</div>
           </fieldset>
 
           <fieldset><legend>After deployment</legend>
@@ -215,6 +268,8 @@ async function viewSequenceForm(id) {
 
     ${isNew ? '' : `<div class="panel"><div class="panel-head"><h2>Steps</h2>${badge(`${detail.steps.length} step(s)`)}</div><div class="panel-body">${stepsList(detail.steps)}</div></div>`}
     ${isNew ? '' : xmlEditor(detail)}`;
+
+  syncAppOrder($('#ts-apps'));
 
   $('#sequence-form').addEventListener('submit', async (event) => {
     event.preventDefault();

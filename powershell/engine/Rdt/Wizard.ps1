@@ -12,7 +12,14 @@ function Get-RdtWizardPanes {
             conditions use variables only, not FindTaskSequenceStep lookups
             into the selected sequence; add them if a pane shows needlessly.
     #>
-    param([Parameter(Mandatory)]$Variables, [object[]]$TaskSequences = @(), [object[]]$Applications = @(), [object[]]$Profiles = @(), $DiskTargets)
+    param(
+        [Parameter(Mandatory)]$Variables,
+        [object[]]$TaskSequences = @(),
+        [object[]]$Applications = @(),
+        [object[]]$Profiles = @(),
+        $DiskTargets,
+        [object[]]$DisabledTaskSequences = @()
+    )
 
     $v = $Variables
     $type = (Get-RdtVariable $v 'DeploymentType').ToUpperInvariant()
@@ -23,7 +30,9 @@ function Get-RdtWizardPanes {
     $add = { param($Id, $Title, $Fields) $f = @($Fields | Where-Object { $_ }); if ($f.Count) { $panes.Add([pscustomobject]@{ Id = $Id; Title = $Title; Fields = $f }) } }
 
     if (-not (Test-RdtYes $v 'SkipTaskSequence')) {
-        & $add 'SelectTaskSequence' 'Operating system' @(& $field 'TaskSequenceID' 'Operating system and task sequence to install' -Choices $TaskSequences)
+        $tsField = & $field 'TaskSequenceID' 'Operating system and task sequence to install' -Choices $TaskSequences
+        $tsField | Add-Member -NotePropertyName DisabledChoices -NotePropertyValue @($DisabledTaskSequences) -Force
+        & $add 'SelectTaskSequence' 'Operating system' @($tsField)
     }
     if ($DiskTargets) {
         & $add 'DiskTarget' 'Disk to erase' @(& $field 'OSDTargetDiskIndex' 'Select the disk to erase' -Choices $DiskTargets.Choices -Notice $DiskTargets.Notice)
@@ -267,69 +276,126 @@ function Get-RdtWizardDriverPacks {
 }
 
 function Get-RdtWizardChoices {
-    <# Enabled task sequences (named after their operating system), applications and customer profiles (bundles) of a share as wizard choices. #>
+    <# Enabled task sequences (named after their operating system), disabled/hidden sequences, applications and customer profiles (bundles) of a share as wizard choices. #>
     param([Parameter(Mandatory)][string]$DeployRoot, $Variables = @{})
 
     $read = { param($file) $p = Join-Path $DeployRoot "Control\$file"; if (Test-Path -LiteralPath $p) { [xml](Get-Content -LiteralPath $p -Raw) } }
-    $ts = @(); $apps = @(); $profiles = @()
+    $ts = [System.Collections.Generic.List[object]]::new()
+    $disabledTs = [System.Collections.Generic.List[object]]::new()
+    $apps = @(); $profiles = @()
     $tsDoc = & $read 'TaskSequences.xml'
     $osDoc = & $read 'OperatingSystems.xml'
     if ($tsDoc) {
         $imageCache = @{}
-        $ts = @($tsDoc.SelectNodes('//ts') | Where-Object { $_.GetAttribute('enable') -ne 'False' -and $_.GetAttribute('hide') -ne 'True' } |
-            ForEach-Object {
-                $id = $_.SelectSingleNode('ID').InnerText
-                $tsFile = Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $id
-                try {
-                    $sequence = Import-RdtTaskSequence -Path $tsFile
-                    $os = Get-RdtTaskSequenceOs -DeployRoot $DeployRoot -Id $id -Sequence $sequence -OsCatalog $osDoc
-                    $label = if ($os.Name) { "$($os.Name)  -  $($_.SelectSingleNode('Name').InnerText) ($id)" } else { "$id  $($_.SelectSingleNode('Name').InnerText)" }
-                    $capture = $false
-                    foreach ($step in $sequence.SelectNodes("//step$script:RdtEnabledStep")) {
-                        if ((Get-RdtNativeHandler $step.GetAttribute('type') ([string]$step.SelectSingleNode('action')?.InnerText)) -eq 'capture') {
-                            $capture = $true
-                            break
-                        }
+        $editionCache = @{}
+        foreach ($node in @($tsDoc.SelectNodes('//ts'))) {
+            $id = [string]$node.SelectSingleNode('ID')?.InnerText
+            $tsName = [string]$node.SelectSingleNode('Name')?.InnerText
+            $isDisabled = $node.GetAttribute('enable') -eq 'False'
+            $isHidden = $node.GetAttribute('hide') -eq 'True'
+            $tsFile = Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $id
+            try {
+                $sequence = Import-RdtTaskSequence -Path $tsFile
+                $os = Get-RdtTaskSequenceOs -DeployRoot $DeployRoot -Id $id -Sequence $sequence -OsCatalog $osDoc
+                $label = if ($os.Name) { "$($os.Name)  -  $tsName ($id)" } else { "$id  $tsName" }
+                $capture = $false
+                foreach ($step in $sequence.SelectNodes("//step$script:RdtEnabledStep")) {
+                    if ((Get-RdtNativeHandler $step.GetAttribute('type') ([string]$step.SelectSingleNode('action')?.InnerText)) -eq 'capture') {
+                        $capture = $true
+                        break
                     }
-                    $status = Get-RdtTaskSequenceTargetStatus -Variables $Variables -TaskSequencePath $tsFile -DeployRoot $DeployRoot -ImageCache $imageCache -Wizard
-                    if (-not $status.ArchitectureMismatch) { [pscustomobject]@{ Value = $id; Label = $label; Capture = $capture; DisabledReason = $status.Reasons -join ' '; Languages = $os.Languages } }
-                } catch {
-                    $label = "$id  $($_.SelectSingleNode('Name').InnerText)"
-                    [pscustomobject]@{ Value = $id; Label = $label; DisabledReason = $_.Exception.Message; Languages = @() }
                 }
-            })
+                $status = Get-RdtTaskSequenceTargetStatus -Variables $Variables -TaskSequencePath $tsFile -DeployRoot $DeployRoot -ImageCache $imageCache -Wizard
+                $details = @(Format-RdtRequirementChecks -Checks $status.Checks -Reasons $status.Reasons)
+                $editions = if ($os.ImageFile -and (Test-Path -LiteralPath $os.ImageFile -PathType Leaf)) {
+                    @(Get-RdtWimImageEditions -Path $os.ImageFile -Cache $editionCache)
+                } else { @() }
+                if ($isDisabled -or $isHidden) {
+                    $why = if ($isDisabled) { 'Disabled in TaskSequences.xml' } else { 'Hidden in TaskSequences.xml' }
+                    $disabledTs.Add([pscustomobject]@{ Value = $id; Label = $label; Capture = $capture; DisabledReason = $why
+                            Languages = $os.Languages; Checks = $status.Checks; Details = $details
+                            ImageFile = $os.ImageFile; ImageIndex = $os.ImageIndex; Editions = $editions })
+                } elseif ($status.ArchitectureMismatch) {
+                    $disabledTs.Add([pscustomobject]@{ Value = $id; Label = $label; Capture = $capture; DisabledReason = ($status.Reasons -join ' ')
+                            Languages = $os.Languages; Checks = $status.Checks; Details = $details
+                            ImageFile = $os.ImageFile; ImageIndex = $os.ImageIndex; Editions = $editions })
+                } else {
+                    $ts.Add([pscustomobject]@{ Value = $id; Label = $label; Capture = $capture; DisabledReason = ($status.Reasons -join ' ')
+                            Languages = $os.Languages; Checks = $status.Checks; Details = $details
+                            ImageFile = $os.ImageFile; ImageIndex = $os.ImageIndex; Editions = $editions })
+                }
+            } catch {
+                $label = "$id  $tsName"
+                $entry = [pscustomobject]@{ Value = $id; Label = $label; Capture = $false; DisabledReason = $_.Exception.Message
+                    Languages = @(); Checks = @(); Details = @($_.Exception.Message); ImageFile = ''; ImageIndex = '1'; Editions = @() }
+                if ($isDisabled -or $isHidden) { $disabledTs.Add($entry) } else { $ts.Add($entry) }
+            }
+        }
     }
-    if (-not $ts.Count) { $ts = @([pscustomobject]@{ Value = ''; Label = 'No task sequences available'; DisabledReason = 'No enabled task sequence matches this computer.' }) }
+    if (-not $ts.Count) { $ts.Add([pscustomobject]@{ Value = ''; Label = 'No task sequences available'; DisabledReason = 'No enabled task sequence matches this computer.'; Details = @('No enabled task sequence matches this computer.') }) }
     $appDoc = & $read 'Applications.xml'
     if ($appDoc) {
         # Hidden and disabled applications are listed too, marked, so technicians see their state.
         $all = @($appDoc.SelectNodes('//application') |
             ForEach-Object {
-                $c = $_.SelectSingleNode('Comments')
-                [pscustomobject]@{ Value = $_.GetAttribute('guid'); Label = $_.SelectSingleNode('Name').InnerText
-                    Winget = [bool]($c -and $c.InnerText -like 'winget:*'); Hidden = $_.GetAttribute('hide') -eq 'True'; Enabled = $_.GetAttribute('enable') -ne 'False'
-                    Bundle = $_.SelectNodes('Dependency').Count -gt 0 -and -not ([string]$_.SelectSingleNode('CommandLine')?.InnerText).Trim()
-                    Dependencies = @($_.SelectNodes('Dependency') | ForEach-Object { $_.InnerText.Trim() } | Where-Object { $_ }) } })
-        $apps = @($all | Where-Object { -not $_.Bundle })
+                $comments = [string]$_.SelectSingleNode('Comments')?.InnerText
+                $cmdLine = [string]$_.SelectSingleNode('CommandLine')?.InnerText
+                $source = [string]$_.SelectSingleNode('Source')?.InnerText
+                if (-not $source) { $source = [string]$_.SelectSingleNode('WorkingDirectory')?.InnerText }
+                $wingetId = if ($comments -match '^winget:(.+)$') { $Matches[1].Trim() }
+                    elseif ($cmdLine -match '(?:--id|-i)\s+([^\s"]+)') { $Matches[1].Trim() } else { '' }
+                $est = 0
+                if ([int]::TryParse([string]$_.SelectSingleNode('EstimatedInstallSeconds')?.InnerText, [ref]$est) -and $est -gt 0) { $estimated = $est }
+                elseif (-not [string]::IsNullOrWhiteSpace($cmdLine)) { $estimated = 120 }
+                else { $estimated = 0 }
+                $deps = @($_.SelectNodes('Dependency') | ForEach-Object { $_.InnerText.Trim() } | Where-Object { $_ })
+                [pscustomobject]@{
+                    Value            = $_.GetAttribute('guid')
+                    Label            = $_.SelectSingleNode('Name').InnerText
+                    Winget           = [bool]($comments -like 'winget:*')
+                    WingetId         = $wingetId
+                    Hidden           = $_.GetAttribute('hide') -eq 'True'
+                    Enabled          = $_.GetAttribute('enable') -ne 'False'
+                    Bundle           = $deps.Count -gt 0 -and -not $cmdLine.Trim()
+                    Dependencies     = $deps
+                    DependencyNames  = @()
+                    CommandLine      = $cmdLine
+                    Source           = $source
+                    Comments         = $comments
+                    EstimatedSeconds = $estimated
+                }
+            })
         $byId = @{}
         foreach ($app in $all) { $byId[$app.Value] = $app }
+        foreach ($app in $all) {
+            if ($app.Dependencies.Count) {
+                $app.DependencyNames = @(foreach ($dep in $app.Dependencies) {
+                        if ($byId.ContainsKey($dep)) { $byId[$dep].Label } else { $dep }
+                    })
+            }
+        }
+        $apps = @($all | Where-Object { -not $_.Bundle })
         $profiles = @($all | Where-Object { $_.Bundle -and $_.Enabled } | ForEach-Object {
                 $_ | Add-Member -NotePropertyName Details -NotePropertyValue @(Get-RdtProfileApplicationNames -Bundle $_ -Catalog $byId)
                 $_ | Add-Member -NotePropertyName Members -NotePropertyValue @(Get-RdtProfileApplicationNames -Bundle $_ -Catalog $byId -Ids)
                 $_
             })
     }
-    [pscustomobject]@{ TaskSequences = $ts; Applications = $apps; Profiles = $profiles }
+    [pscustomobject]@{
+        TaskSequences         = $ts.ToArray()
+        DisabledTaskSequences = $disabledTs.ToArray()
+        Applications          = $apps
+        Profiles              = $profiles
+    }
 }
 
 function Get-RdtTaskSequenceOs {
     <#
-        Name and languages of the operating system a task sequence installs (its OSGUID in
-        OperatingSystems.xml); empty when unknown. Languages come from the entry's Language
-        elements (MDT writes them; the RDT import does not).
+        Name, languages, image file path and default index of the operating system a task sequence installs
+        (its OSGUID in OperatingSystems.xml); empty when unknown. Languages come from Language elements.
     #>
     param([Parameter(Mandatory)][string]$DeployRoot, [Parameter(Mandatory)][string]$Id, [xml]$Sequence, [xml]$OsCatalog)
-    $none = [pscustomobject]@{ Name = ''; Languages = @() }
+    $none = [pscustomobject]@{ Name = ''; Languages = @(); ImageFile = ''; ImageIndex = '1' }
     if (-not $OsCatalog) {
         $osPath = Join-Path $DeployRoot 'Control\OperatingSystems.xml'
         if (-not (Test-Path -LiteralPath $osPath)) { return $none }
@@ -345,8 +411,21 @@ function Get-RdtTaskSequenceOs {
         if (-not $guid) { return $none }
         $os = $OsCatalog.SelectNodes('//os') | Where-Object { $_.GetAttribute('guid') -ieq $guid.Trim() } | Select-Object -First 1
         if (-not $os) { return $none }
-        [pscustomobject]@{ Name = [string]$os.SelectSingleNode('Name')?.InnerText
-            Languages = @($os.SelectNodes('Language') | ForEach-Object { $_.InnerText -split '[,;\s]+' } | Where-Object { $_ }) }
+        $rawImage = [string]$os.SelectSingleNode('ImageFile')?.InnerText
+        $imageFile = ''
+        if ($rawImage) {
+            if ($rawImage.StartsWith('.\')) { $imageFile = Join-Path $DeployRoot $rawImage.Substring(2) }
+            elseif (-not [IO.Path]::IsPathRooted($rawImage)) { $imageFile = Join-Path $DeployRoot $rawImage }
+            else { $imageFile = $rawImage }
+        }
+        $idx = [string]$os.SelectSingleNode('ImageIndex')?.InnerText
+        if (-not $idx) { $idx = '1' }
+        [pscustomobject]@{
+            Name       = [string]$os.SelectSingleNode('Name')?.InnerText
+            Languages  = @($os.SelectNodes('Language') | ForEach-Object { $_.InnerText -split '[,;\s]+' } | Where-Object { $_ })
+            ImageFile  = $imageFile
+            ImageIndex = $idx
+        }
     } catch { Write-Verbose "operating system of ${Id}: $_"; return $none }
 }
 
@@ -358,6 +437,30 @@ function Test-RdtWizardValue {
         if ($Value -notmatch '^[A-Za-z0-9-]+$') { return 'Computer name: only letters, digits and hyphens' }
         if ($Value -match '^\d+$') { return 'Computer name: cannot be only digits' }
     }
+    if ($Value -and $Value -notmatch '%') {
+        switch ($Name) {
+            'BackupShare' {
+                if ($Value -match '^[Xx]:') { return 'Capture share: cannot point to WinPE RAM drive (X:)' }
+                if ($Value -notmatch '^\\\\[^\\/:*?"<>|\s]+\\[^\\/:*?"<>|]+' -and $Value -notmatch '^[A-Za-z]:\\.+') {
+                    return 'Capture share: enter a UNC path (\\server\share) or drive path (D:\Captures)'
+                }
+            }
+            'BackupDir' {
+                if ($Value -match '^[/\\]' -or $Value -match '[<>:"|?*]' -or ($Value -split '[/\\]') -contains '..') {
+                    return 'Capture folder: must be a relative folder name without .. or invalid characters'
+                }
+            }
+            'BackupFile' {
+                if ($Value -match '^[Xx]:') { return 'Capture file: cannot point to WinPE RAM drive (X:)' }
+                if ([IO.Path]::IsPathRooted($Value)) {
+                    if ($Value -match '[<>"|?*]') { return 'Capture file: contains invalid path characters' }
+                } elseif ($Value -match '[/\\<>:"|?*]') {
+                    return 'Capture file: file name must not contain slashes or invalid characters'
+                }
+                if ($Value -notmatch '\.wim$') { return 'Capture file: must end with .wim' }
+            }
+        }
+    }
     return ''
 }
 
@@ -367,19 +470,25 @@ function Get-RdtWizardFormModel {
     foreach ($pane in $Panes) {
         [pscustomobject]@{ Id = $pane.Id; Title = $pane.Title; Fields = @(foreach ($f in $pane.Fields) {
                     $disabled = @($f.Choices | Where-Object { $_ -and $_.PSObject.Properties['DisabledReason']?.Value })
+                    $disabledExtra = @($f.PSObject.Properties['DisabledChoices']?.Value | Where-Object { $_ })
+                    $rich = @($f.Choices | Where-Object { $_ -and (
+                            ($_.PSObject.Properties['Checks']?.Value | Where-Object { $_ }) -or
+                            ($_.PSObject.Properties['Details']?.Value | Where-Object { $_ }) -or
+                            ($_.PSObject.Properties['Editions']?.Value | Where-Object { $_ })) })
                     $kind = if ($f.Multi) { 'CheckList' }
-                    elseif ($f.Choices -and ($f.Name -in @('ApplicationProfile', 'OSDTargetDiskIndex') -or $disabled.Count)) { 'ChoiceList' }
+                    elseif ($f.Choices -and ($f.Name -in @('ApplicationProfile', 'OSDTargetDiskIndex') -or $disabled.Count -or $disabledExtra.Count -or $rich.Count)) { 'ChoiceList' }
                     elseif ($f.Choices) { 'Combo' } elseif ($f.Secret) { 'Password' } else { 'Text' }
                     $current = if ($f.Multi) { @(Get-RdtListVariable $Variables $f.Name) } else { [string](Get-RdtVariable $Variables $f.Name) }
-                    [pscustomobject]@{ Name = $f.Name; Prompt = $f.Prompt; Kind = $kind; Choices = @($f.Choices); Current = $current; Notice = $f.Notice }
+                    [pscustomobject]@{ Name = $f.Name; Prompt = $f.Prompt; Kind = $kind; Choices = @($f.Choices); DisabledChoices = $disabledExtra; Current = $current; Notice = $f.Notice }
                 }) }
     }
 }
 
 function Get-RdtWizardChoiceText {
-    <# Checklist text of an application: name plus winget / hidden / disabled markers. #>
+    <# Checklist text of an application or task sequence: name plus capture / winget / hidden / disabled markers. #>
     param($Choice)
-    $tags = @(if ($Choice.PSObject.Properties['Winget'] -and $Choice.Winget) { 'winget' }
+    $tags = @(if ($Choice.PSObject.Properties['Capture']?.Value) { 'capture' }
+        if ($Choice.PSObject.Properties['Winget'] -and $Choice.Winget) { 'winget' }
         if ($Choice.PSObject.Properties['Hidden'] -and $Choice.Hidden) { 'hidden' }
         if ($Choice.PSObject.Properties['Enabled'] -and -not $Choice.Enabled) { 'disabled' }
         if ($Choice.PSObject.Properties['Mandatory']?.Value) { 'required' }
@@ -391,6 +500,9 @@ function Get-RdtWizardChoiceProblem {
     param($Field, [string]$Value)
     if (-not $Field.Choices -or $Field.Name -notin @('TaskSequenceID', 'OSDTargetDiskIndex', 'ApplicationProfile')) { return '' }
     $match = $Field.Choices | Where-Object Value -EQ $Value | Select-Object -First 1
+    if (-not $match -and $Field.PSObject.Properties['DisabledChoices']) {
+        $match = @($Field.DisabledChoices) | Where-Object Value -EQ $Value | Select-Object -First 1
+    }
     if (-not $match) { return "Select an available option for $($Field.Prompt)." }
     return [string]$match.PSObject.Properties['DisabledReason']?.Value
 }
@@ -417,6 +529,19 @@ function Set-RdtWizardAnswers {
     if ($joinDomain -and $doCapture -in 'YES', 'PREPARE', 'SYSPREP') {
         $problems += 'Cannot join a domain and capture an image in the same deployment.'
     }
+    if ($doCapture -ieq 'YES') {
+        $share = if ($Answers.ContainsKey('BackupShare')) { ([string]$Answers['BackupShare']).Trim() } else { Get-RdtVariable $Variables 'BackupShare' }
+        $file = if ($Answers.ContainsKey('BackupFile')) { ([string]$Answers['BackupFile']).Trim() } else { Get-RdtVariable $Variables 'BackupFile' }
+        if (-not $share -and -not ($file -and [IO.Path]::IsPathRooted($file))) {
+            $problems += 'Capture requires a BackupShare or a rooted BackupFile.'
+        }
+    }
+    if ($Answers.ContainsKey('ImageIndex') -and ([string]$Answers['ImageIndex']).Trim()) {
+        $idxNum = 0
+        if (-not [int]::TryParse(([string]$Answers['ImageIndex']).Trim(), [ref]$idxNum) -or $idxNum -lt 1) {
+            $problems += 'Image edition index must be a positive integer.'
+        }
+    }
     if ($problems) { return $problems }
     foreach ($f in $fields) {
         if (-not $Answers.ContainsKey($f.Name)) { continue }
@@ -432,6 +557,9 @@ function Set-RdtWizardAnswers {
         if ($a -or $f.Choices) { $Variables[$f.Name] = $a }
         if ($f.Name -eq 'BdeInstall' -and $a) { $Variables['BdeInstallSuppress'] = 'NO' }
     }
+    if ($Answers.ContainsKey('ImageIndex') -and ([string]$Answers['ImageIndex']).Trim()) {
+        $Variables['ImageIndex'] = ([string]$Answers['ImageIndex']).Trim()
+    }
     return @()
 }
 
@@ -440,7 +568,13 @@ function Invoke-RdtDeploymentWizard {
         Graphical wizard when Windows Forms loads and WizardMode is not
         Console, else the console wizard. Returns which one ran.
     #>
-    param([Parameter(Mandatory)]$Variables, [object[]]$TaskSequences = @(), [object[]]$Applications = @(), [object[]]$Profiles = @())
+    param(
+        [Parameter(Mandatory)]$Variables,
+        [object[]]$TaskSequences = @(),
+        [object[]]$Applications = @(),
+        [object[]]$Profiles = @(),
+        [object[]]$DisabledTaskSequences = @()
+    )
     $targets = if ($IsWindows -and ($env:SystemDrive -eq 'X:' -or (Get-RdtVariable $Variables 'OSVersion') -eq 'WinPE') -and
         (Get-RdtVariable $Variables 'DeploymentType') -eq 'NEWCOMPUTER') {
         Get-RdtWizardDiskTargets -Variables $Variables -Disks @(Get-RdtDiskFacts)
@@ -449,7 +583,7 @@ function Invoke-RdtDeploymentWizard {
         $gui = $false
         try { Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop; $gui = [Windows.Forms.SystemInformation]::UserInteractive } catch { Write-Verbose "Windows Forms unavailable: $_" }
         if ($gui) {
-            $panes = Get-RdtWizardPanes -Variables $Variables -TaskSequences $TaskSequences -Applications $Applications -Profiles $Profiles -DiskTargets $targets
+            $panes = Get-RdtWizardPanes -Variables $Variables -TaskSequences $TaskSequences -Applications $Applications -Profiles $Profiles -DiskTargets $targets -DisabledTaskSequences $DisabledTaskSequences
             if ($panes) { [void](Show-RdtWizardForm -Variables $Variables -Panes $panes) }
             return 'graphical'
         }

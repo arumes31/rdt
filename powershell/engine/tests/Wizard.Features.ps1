@@ -1,4 +1,4 @@
-# Tests for the graphical wizard over a share: profile members, Windows language, sidebar paint. Forms are built, never shown.
+﻿# Tests for the graphical wizard over a share: profile members, Windows language, sidebar paint. Forms are built, never shown.
 Write-Host "`n-- Graphical wizard over a share --"
 $wizardModule = Get-Module Rdt
 $wizardTemp = New-TempDir
@@ -108,6 +108,130 @@ try {
         } finally { $form.Dispose() }
     } $diskVars $diskPanes $onClick $all
     Assert-Equal 'Erase disk and deploy|None|Disk 0;Deploy;None|Disk 1;OK' $flow 'the disk erase question is on the page, names the disk and needs a later second Deploy'
+
+    # Requirements checklist (TPM, Secure Boot, RAM, Architecture) rendered as ✓/✗ lines.
+    $reqTs = Join-Path $wizardTemp 'req-ts.xml'
+    Write-TestFile $reqTs '<sequence minimumTpmVersion="2.0"><globalVarList><variable name="MinimumMemoryMB">8192</variable><variable name="RequireSecureBoot">YES</variable></globalVarList></sequence>'
+    $reqStatus = & $wizardModule { param($ts) Get-RdtTaskSequenceTargetStatus -Variables @{ Memory = '4096' } -TaskSequencePath $ts -TpmVersion '2.0' -SecureBoot $false } $reqTs
+    $reqLines = @(& $wizardModule { param($s) Format-RdtRequirementChecks -Checks $s.Checks -Reasons $s.Reasons } $reqStatus) -join "`n"
+    Assert-Contains $reqLines "$([char]0x2713) TPM:" 'passing TPM renders with checkmark'
+    Assert-Contains $reqLines "$([char]0x2717) Secure Boot:" 'missing required Secure Boot renders with cross'
+    Assert-Contains $reqLines "$([char]0x2717) RAM:" 'insufficient RAM renders with cross'
+    Assert-Contains $reqLines "$([char]0x2713) Architecture:" 'compatible architecture renders with checkmark'
+
+    # Disabled/hidden sequences, [capture] badge, and "Show disabled" toggle.
+    $extShare = Join-Path $wizardTemp 'extshare'
+    Write-TestFile (Join-Path $extShare 'Control\CAP\ts.xml') '<sequence><globalVarList><variable name="OSGUID">{os-1}</variable></globalVarList><step name="Capture" type="BDD_CaptureImage" /></sequence>'
+    Write-TestFile (Join-Path $extShare 'Control\DIS\ts.xml') '<sequence><globalVarList><variable name="OSGUID">{os-1}</variable></globalVarList></sequence>'
+    Write-TestFile (Join-Path $extShare 'Control\HID\ts.xml') '<sequence><globalVarList><variable name="OSGUID">{os-1}</variable></globalVarList></sequence>'
+    Write-TestFile (Join-Path $extShare 'Control\TaskSequences.xml') '<tss><ts guid="{1}" enable="True"><Name>Capture OS</Name><ID>CAP</ID></ts><ts guid="{2}" enable="False"><Name>Old</Name><ID>DIS</ID></ts><ts guid="{3}" hide="True"><Name>Secret</Name><ID>HID</ID></ts></tss>'
+    Write-TestFile (Join-Path $extShare 'Control\OperatingSystems.xml') '<oss><os guid="{os-1}"><Name>Windows 11</Name></os></oss>'
+    Write-TestFile (Join-Path $extShare 'Control\Applications.xml') '<applications><application guid="{app1}" enable="True"><Name>ToolOne</Name><CommandLine>winget install --id Vendor.Tool</CommandLine><Source>.\Applications\ToolOne</Source><Comments>winget:Vendor.Tool</Comments><EstimatedInstallSeconds>90</EstimatedInstallSeconds></application><application guid="{app2}" enable="True"><Name>ToolTwo</Name><CommandLine>setup.exe /S</CommandLine><EstimatedInstallSeconds>150</EstimatedInstallSeconds><Dependency>{app1}</Dependency></application><application guid="{prof1}" enable="True"><Name>Bundle</Name><Dependency>{app1}</Dependency></application></applications>'
+    $extChoices = & $wizardModule { param($r) Get-RdtWizardChoices -DeployRoot $r } $extShare
+    Assert-Equal 'CAP' (@($extChoices.TaskSequences.Value) -join ',') 'enabled sequence stays in primary list'
+    Assert-Equal 'DIS,HID' (@($extChoices.DisabledTaskSequences.Value) -join ',') 'disabled and hidden sequences are returned separately'
+    Assert-Contains (& $wizardModule { param($c) Get-RdtWizardChoiceText $c } $extChoices.TaskSequences[0]) 'capture' 'capture sequence shows capture badge'
+    $extPanes = @(Get-RdtWizardPanes -Variables @{ DeploymentType = 'NEWCOMPUTER'; DEPLOYROOT = $extShare } -TaskSequences $extChoices.TaskSequences -DisabledTaskSequences $extChoices.DisabledTaskSequences -Applications $extChoices.Applications -Profiles $extChoices.Profiles)
+    $toggleOut = & $wizardModule { param($v, $p, $all)
+        $form = Show-RdtWizardForm -Variables $v -Panes $p -PassThru
+        try {
+            $controls = @(& $all $form)
+            $cb = $controls | Where-Object { $_ -is [Windows.Forms.CheckBox] -and $_.Text -like 'Show disabled*' } | Select-Object -First 1
+            $list = $controls | Where-Object { $_ -is [Windows.Forms.ListBox] -and $_.Items.Count -ge 1 -and $_.Items[0].Value -eq 'CAP' } | Select-Object -First 1
+            $before = $list.Items.Count
+            $cb.Checked = $true
+            $after = $list.Items.Count
+            "$before|$after"
+        } finally { $form.Dispose() }
+    } @{ DeploymentType = 'NEWCOMPUTER'; DEPLOYROOT = $extShare } $extPanes $all
+    Assert-Equal '1|3' $toggleOut 'Show disabled toggle reveals disabled and hidden task sequences'
+
+    # Multi-index WIM editions: DISM parser + synthetic WIM XML reader + cache.
+    $dismOut = @(
+        'Deployment Image Servicing and Management tool',
+        'Index : 1',
+        'Name : Windows 11 Home',
+        'Description : Home edition',
+        'Index : 2',
+        'Name : Windows 11 Pro',
+        'Description : Pro edition'
+    )
+    $parsedEds = @(& $wizardModule { param($l) ConvertFrom-RdtDismImageInfo -Lines $l } $dismOut)
+    Assert-Equal '1:Windows 11 Home|2:Windows 11 Pro' (($parsedEds | ForEach-Object { "$($_.Index):$($_.Name)" }) -join '|') 'ConvertFrom-RdtDismImageInfo parses multiple indexes'
+
+    $wimPath = Join-Path $wizardTemp 'multi.wim'
+    $wimXml = [Text.Encoding]::Unicode.GetBytes('<WIM><IMAGE INDEX="1"><NAME>Win11 Home</NAME><DESCRIPTION>Home</DESCRIPTION></IMAGE><IMAGE INDEX="2"><NAME>Win11 Pro</NAME><DISPLAYNAME>Windows 11 Pro</DISPLAYNAME><DESCRIPTION>Pro</DESCRIPTION></IMAGE></WIM>')
+    $wimBytes = [byte[]]::new(208 + $wimXml.Length)
+    [Text.Encoding]::ASCII.GetBytes("MSWIM`0`0`0").CopyTo($wimBytes, 0)
+    [BitConverter]::GetBytes([uint64]$wimXml.Length -bor ([uint64]2 -shl 56)).CopyTo($wimBytes, 72)
+    [BitConverter]::GetBytes([uint64]208).CopyTo($wimBytes, 80)
+    $wimXml.CopyTo($wimBytes, 208)
+    [IO.File]::WriteAllBytes($wimPath, $wimBytes)
+    $wimCache = @{}
+    $wimEds = @(& $wizardModule { param($p, $c) Get-RdtWimImageEditions -Path $p -Cache $c } $wimPath $wimCache)
+    Assert-Equal '1:Win11 Home|2:Windows 11 Pro' (($wimEds | ForEach-Object { "$($_.Index):$($_.Name)" }) -join '|') 'Get-RdtWimImageEditions reads multi-index WIM XML'
+    Assert-True ($wimCache.ContainsKey($wimPath)) 'WIM editions are cached per path'
+    $idxVars = @{}
+    $idxProblems = @(& $wizardModule { param($v) Set-RdtWizardAnswers -Variables $v -Panes @() -Answers @{ ImageIndex = '2' } } $idxVars)
+    Assert-True ($idxProblems.Count -eq 0 -and $idxVars['ImageIndex'] -eq '2') 'selected ImageIndex edition is persisted'
+
+    # Apps page helpers: details pane, estimate, move order, profile duplicate hygiene.
+    $appOne = $extChoices.Applications | Where-Object Value -EQ '{app1}'
+    $appTwo = $extChoices.Applications | Where-Object Value -EQ '{app2}'
+    $detailText = & $wizardModule { param($a) Format-RdtAppDetails $a } $appTwo
+    Assert-Contains $detailText 'Command: setup.exe /S' 'app details include command line'
+    Assert-Contains $detailText 'Dependencies: ToolOne' 'app details resolve dependency names'
+    Assert-Contains $detailText '~3 min' 'app details include estimate'
+    Assert-Equal '~4 min for 2 apps' (& $wizardModule { Format-RdtAppEstimate -Seconds 240 -Count 2 }) 'estimate formats total minutes and app count'
+    Assert-Equal '< 1 min for 1 app' (& $wizardModule { Format-RdtAppEstimate -Seconds 30 -Count 1 }) 'short single app estimate uses < 1 min'
+    $orderRes = & $wizardModule {
+        $list = [Collections.Generic.List[string]]::new([string[]]@('{a}', '{b}', '{c}'))
+        $idx = Move-RdtOrderedListItem -List $list -Index 2 -Delta -1
+        $removed = @(Sync-RdtWizardAppOrder -Order $list -ProfileIds @('{b}'))
+        "$idx|$($removed -join ',')|$($list -join ',')"
+    }
+    Assert-Equal '1|{b}|{a},{c}' $orderRes 'app order moves up cleanly and profile switch drops duplicates'
+
+    # Capture field validation (BackupShare, BackupDir, BackupFile).
+    Assert-Equal '' (& $wizardModule { Test-RdtWizardValue 'BackupShare' '\\server\captures' }) 'valid UNC BackupShare accepted'
+    Assert-Contains (& $wizardModule { Test-RdtWizardValue 'BackupShare' 'X:\temp' }) 'X:' 'WinPE RAM drive BackupShare rejected'
+    Assert-Contains (& $wizardModule { Test-RdtWizardValue 'BackupDir' '..\escape' }) 'relative' 'traversal BackupDir rejected'
+    Assert-Contains (& $wizardModule { Test-RdtWizardValue 'BackupFile' 'image.exe' }) '.wim' 'non-wim BackupFile rejected'
+    Assert-Equal '' (& $wizardModule { Test-RdtWizardValue 'BackupFile' 'gold.wim' }) 'valid BackupFile accepted'
+
+    # Review page lines mask secrets and flag disk erase.
+    $reviewLines = @(& $wizardModule { param($p, $d)
+        $appMap = @{ '{app1}' = [pscustomobject]@{ Label = 'ToolOne'; EstimatedSeconds = 60 } }
+        Get-RdtWizardReviewLines -Pages $p -Answers @{ OSDComputerName = 'PC01'; AdminPassword = 'secret'; OSDTargetDiskIndex = '0'; Applications = @('{app1}') } -Variables @{} -AppById $appMap -DiskChoices $d
+    } @(
+        [pscustomobject]@{ Fields = @(
+                [pscustomobject]@{ Name = 'OSDTargetDiskIndex'; Prompt = 'Disk'; Kind = 'ChoiceList'; Choices = $diskTargets.Choices }
+                [pscustomobject]@{ Name = 'OSDComputerName'; Prompt = 'Computer name'; Kind = 'Text'; Choices = @() }
+                [pscustomobject]@{ Name = 'AdminPassword'; Prompt = 'Admin password'; Kind = 'Password'; Choices = @() }
+                [pscustomobject]@{ Name = 'Applications'; Prompt = 'Apps'; Kind = 'CheckList'; Choices = @() }) }) $diskTargets.Choices)
+    Assert-Equal 'Danger' (($reviewLines | Where-Object Label -EQ 'Disk target').Kind) 'Review page highlights disk erase as Danger'
+    Assert-Equal '********' (($reviewLines | Where-Object Label -EQ 'Admin password').Value) 'Review page masks secrets'
+    Assert-Contains (($reviewLines | Where-Object Label -EQ 'Applications').Value) '~1 min for 1 app' 'Review page shows app estimate'
+
+    # Cancel confirmation + keyboard Esc clearing filter before cancelling.
+    $cancelKb = & $wizardModule { param($v, $p, $click, $all)
+        $form = Show-RdtWizardForm -Variables $v -Panes $p -PassThru
+        try {
+            $controls = @(& $all $form)
+            $cancelBtn = $controls | Where-Object { $_ -is [Windows.Forms.Button] -and $_.Text -eq 'Cancel' } | Select-Object -First 1
+            $filterBox = $controls | Where-Object { $_ -is [Windows.Forms.TextBox] -and $_.Name -eq 'filter-TaskSequenceID' } | Select-Object -First 1
+            $filterBox.Text = 'foo'
+            $onKeyDown = [Windows.Forms.Control].GetMethod('OnKeyDown', [Reflection.BindingFlags]'NonPublic, Instance')
+            [void]$onKeyDown.Invoke($form, @([Windows.Forms.KeyEventArgs]::new([Windows.Forms.Keys]::Escape)))
+            $afterEsc = $filterBox.Text
+            [void]$click.Invoke($cancelBtn, @([EventArgs]::Empty))
+            $firstCancel = "$($cancelBtn.Text)|$($form.DialogResult)"
+            [void]$click.Invoke($cancelBtn, @([EventArgs]::Empty))
+            $secondCancel = "$($form.DialogResult)"
+            "$afterEsc;$firstCancel;$secondCancel"
+        } finally { $form.Dispose() }
+    } @{ DeploymentType = 'NEWCOMPUTER'; DEPLOYROOT = $extShare } $extPanes $onClick $all
+    Assert-Equal ';Yes, cancel|None;Cancel' $cancelKb 'Esc clears filter first and Cancel asks confirmation before discarding answers'
 } finally {
     Remove-Item -LiteralPath $wizardTemp -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -23,10 +23,15 @@ function Get-RdtWizardPageGroups {
 
 function Get-RdtWizardCatalog {
     <# What the apps page offers to add: enabled, not required, not chosen yet, not already in the customer profile, matching the search. #>
-    param([object[]]$Items, [Collections.Generic.HashSet[string]]$Checked, [string[]]$InProfile, [string]$Search)
+    param([object[]]$Items, [object]$Checked, [string[]]$InProfile, [string]$Search)
     # InProfile holds application IDs: two applications may share a name, and the profile preview text carries markers.
+    $chosen = if ($Checked -is [Collections.Generic.HashSet[string]]) { $Checked } else {
+        $set = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($id in @($Checked | Where-Object { $_ })) { [void]$set.Add([string]$id) }
+        $set
+    }
     @($Items | Where-Object {
-            $_.Enabled -and -not $_.Mandatory -and -not $Checked.Contains($_.Value) -and $_.Value -notin $InProfile -and
+            $_.Enabled -and -not $_.Mandatory -and -not $chosen.Contains($_.Value) -and $_.Value -notin $InProfile -and
             (-not $Search -or $_.Text.IndexOf($Search, [StringComparison]::CurrentCultureIgnoreCase) -ge 0) })
 }
 
@@ -42,31 +47,37 @@ function Show-RdtWizardForm {
         .SYNOPSIS
             Windows Forms version of Invoke-RdtWizard over the same panes.
         .DESCRIPTION
-            A sidebar lists the pages; Back/Next move through them and the last
-            page deploys. Cancel throws like a declined console summary.
-            -PassThru returns the built form unshown (smoke tests). Returns the
-            variables.
+            A sidebar lists the pages; Back/Next move through them, an optional
+            read-only Review page precedes Deploy, and Cancel asks before
+            discarding answers. -PassThru returns the built form unshown.
     #>
     param([Parameter(Mandatory)]$Variables, [object[]]$Panes, [switch]$PassThru)
 
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     $model = @(Get-RdtWizardFormModel -Variables $Variables -Panes $Panes)
-    $pages = @(Get-RdtWizardPageGroups -Model $model)
+    $pages = [System.Collections.Generic.List[object]]::new()
+    foreach ($pg in @(Get-RdtWizardPageGroups -Model $model)) { $pages.Add($pg) }
+    $includeReview = -not (Test-RdtYes $Variables 'SkipSummary')
+    if ($includeReview) {
+        $pages.Add([pscustomobject]@{ Title = 'Review'; Subtitle = 'Check your answers before deployment begins.'; Fields = @(); IsReview = $true })
+    }
     # Closures lose module scope: take the module functions they need along.
     $apply = ${function:Set-RdtWizardAnswers}
     $validate = ${function:Test-RdtWizardValue}
     $catalogOf = ${function:Get-RdtWizardCatalog}
+    $reviewLinesOf = ${function:Get-RdtWizardReviewLines}
     $netRead = ${function:Get-RdtNetworkStatus}; $netFormat = ${function:Format-RdtNetworkStatus}
     $networkOf = { & $netFormat -Status @(& $netRead) }.GetNewClosure()
     $logoPath = Join-Path $PSScriptRoot 'logo.png'
     $logo = if (Test-Path -LiteralPath $logoPath) { [Drawing.Image]::FromFile($logoPath) }
     $ink = Get-RdtUiColor Ink; $muted = Get-RdtUiColor Muted; $accent = Get-RdtUiColor Accent; $field = Get-RdtUiColor Field; $paper = Get-RdtUiColor Paper
     $warn = Get-RdtUiColor Warn; $danger = Get-RdtUiColor Danger
+    $colors = @{ Ink = $ink; Muted = $muted; Accent = $accent; Field = $field; Paper = $paper; Warn = $warn; Danger = $danger }
     $regular = Get-RdtUiFontFamily
     $font = { param($size, $style = 'Regular') [Drawing.Font]::new($(if ($style -eq 'Regular') { $regular } else { 'Segoe UI' }), [float]$size, [Drawing.FontStyle]$style) }.GetNewClosure()
     $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     # Its own title bar replaces the system frame, which WinPE draws in the basic Windows 7 look.
-    $form = [Windows.Forms.Form]@{ Text = 'RDT Setup'; BackColor = Get-RdtUiColor Back; ForeColor = $ink; Font = (& $font 10); TopMost = $true; FormBorderStyle = 'None'
+    $form = [Windows.Forms.Form]@{ Text = 'RDT Setup'; BackColor = Get-RdtUiColor Back; ForeColor = $ink; Font = (& $font 10); TopMost = $true; FormBorderStyle = 'None'; KeyPreview = $true
         StartPosition = 'CenterScreen'; Size = [Drawing.Size]::new([Math]::Min(1280, $area.Width), [Math]::Min(860, $area.Height)) }
     # WinPE runs at 1024 x 768 or similar: there the wizard takes the whole screen. A window gets a thin frame.
     if ($area.Width -le 1280 -or $area.Height -le 860) { $form.WindowState = 'Maximized' }
@@ -77,6 +88,8 @@ function Show-RdtWizardForm {
     # The progress screen is TopMost too; the wizard must still come out above it.
     $form.Add_Shown({ $this.Activate() })
     $style = { param($control)
+        if ($control -is [Windows.Forms.CheckBox]) { $control.ForeColor = $muted; return }
+        if ($control -is [Windows.Forms.Label] -and $control.Name -eq 'edition-label') { return }
         $control.BackColor = $field; $control.ForeColor = $ink
         if ($control -is [Windows.Forms.TextBox]) { $control.BorderStyle = 'FixedSingle' }
         if ($control -is [Windows.Forms.ListBox]) { $control.BorderStyle = 'None'; Set-RdtUiList -Control $control } }
@@ -88,16 +101,33 @@ function Show-RdtWizardForm {
         $grid }
     $read = @{}  # field name -> scriptblock returning the answer
     $shown = @{}  # page index -> scriptblock run when the page opens
-    $state = @{ Page = 0; Visited = 0; Profile = { '' }; ProfileIds = { @() }; Network = @(& $networkOf); Armed = $null; ArmedAt = [datetime]::MinValue }
+    $state = @{ Page = 0; Visited = 0; Profile = { '' }; ProfileIds = { @() }; Network = @(& $networkOf); Armed = $null; CancelArmed = $false; ArmedAt = [datetime]::MinValue; AppById = @{}; AppSummary = { $null } }
+    $allFields = @($model | ForEach-Object Fields)
+    $tsChoicesAll = @($allFields | Where-Object Name -EQ 'TaskSequenceID' | ForEach-Object Choices)
+    $diskChoicesAll = @($allFields | Where-Object Name -EQ 'OSDTargetDiskIndex' | ForEach-Object Choices)
+    $profileChoicesAll = @()
 
-    $contents = foreach ($page in $pages) {
+    $contents = [System.Collections.Generic.List[object]]::new()
+    for ($pageIdx = 0; $pageIdx -lt $pages.Count; $pageIdx++) {
+        $page = $pages[$pageIdx]
+        if ($page.PSObject.Properties['IsReview']?.Value) {
+            $rev = Add-RdtWizardReviewPage -Font $font -Colors $colors
+            $shown[$pageIdx] = {
+                $ans = @{}; foreach ($k in $read.Keys) { $ans[$k] = & $read[$k] }
+                $lines = @(& $reviewLinesOf -Pages $pages -Answers $ans -Variables $Variables -AppById $state.AppById -DiskChoices $diskChoicesAll -ProfileChoices $profileChoicesAll -TaskSequenceChoices $tsChoicesAll)
+                & $rev.Render $lines
+            }.GetNewClosure()
+            $contents.Add($rev.Panel)
+            continue
+        }
         $flow = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Fill'; FlowDirection = 'TopDown'; WrapContents = $false; AutoScroll = $true; Visible = $false }
         $wide = [Collections.Generic.List[object]]::new()  # controls that follow the page width
         foreach ($f in $page.Fields) {
             if ($f.Name -eq 'ApplicationProfile') {
                 # Customer: a filtering combo box and the profile it would bring.
                 $choices = @(ConvertTo-RdtWizardProfileChoices -Choices $f.Choices)
-                $search = [Windows.Forms.TextBox]@{ Dock = 'Fill'; PlaceholderText = "Search $(@($choices | Where-Object Value).Count) customers"; Font = (& $font 12) }
+                $profileChoicesAll = $choices
+                $search = [Windows.Forms.TextBox]@{ Dock = 'Fill'; PlaceholderText = "Search $(@($choices | Where-Object Value).Count) customers"; Name = 'search-ApplicationProfile'; Font = (& $font 12) }
                 $list = [Windows.Forms.ListBox]@{ Dock = 'Fill'; IntegralHeight = $false; DisplayMember = 'Label'; Font = (& $font 11); Margin = '3,6,3,3' }
                 $preview = [Windows.Forms.Label]@{ Dock = 'Fill'; Font = (& $font 10.5); Padding = '14,10,14,10'; BackColor = $paper; Margin = '16,3,3,3' }
                 & $style $search; & $style $list
@@ -123,53 +153,9 @@ function Show-RdtWizardForm {
                 continue
             }
             if ($f.Kind -eq 'CheckList') {
-                # Apps: the catalog on the left, what this PC gets on the right.
-                $items = @($f.Choices | ForEach-Object { [pscustomobject]@{ Value = [string]$_.Value; Label = [string]$_.Label; Text = Get-RdtWizardChoiceText $_
-                            Mandatory = [bool]$_.PSObject.Properties['Mandatory']?.Value; Enabled = -not ($_.PSObject.Properties['Enabled'] -and -not $_.Enabled) } })
-                $checked = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-                foreach ($v in $f.Current) { [void]$checked.Add($v) }
-                $grid = & $table @(.5, 132, .5) @(30, 40, 1)
-                $catalogHead = [Windows.Forms.Label]@{ Dock = 'Fill'; ForeColor = $muted; Font = (& $font 10 'Bold') }
-                $pcHead = [Windows.Forms.Label]@{ Dock = 'Fill'; ForeColor = $accent; Font = (& $font 10 'Bold') }
-                $search = [Windows.Forms.TextBox]@{ Dock = 'Fill'; PlaceholderText = 'Search applications'; Font = (& $font 11) }
-                $catalog = [Windows.Forms.ListBox]@{ Dock = 'Fill'; IntegralHeight = $false; DisplayMember = 'Text'; SelectionMode = 'MultiExtended'; Font = (& $font 10.5); Margin = '3,6,3,3' }
-                $pc = [Windows.Forms.ListBox]@{ Dock = 'Fill'; IntegralHeight = $false; DisplayMember = 'Text'; SelectionMode = 'MultiExtended'; Font = (& $font 10.5); Margin = '3,6,3,3' }
-                $buttons = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Fill'; FlowDirection = 'TopDown'; Padding = '10,120,0,0' }
-                $add = [Windows.Forms.Button]@{ Text = "Add  $([char]0x203A)"; Width = 108; Height = 38; Font = (& $font 10.5 'Bold'); Margin = '0,0,0,10' }
-                $remove = [Windows.Forms.Button]@{ Text = "$([char]0x2039)  Remove"; Width = 108; Height = 38; Font = (& $font 10.5) }
-                Set-RdtUiButton -Button $add -Kind Primary; Set-RdtUiButton -Button $remove
-                $buttons.Controls.AddRange(@($add, $remove))
-                & $style $search; & $style $catalog; & $style $pc
-                $brings = $state.Profile
-                $bringsIds = $state.ProfileIds
-                $refresh = {
-                    $text = $search.Text
-                    $catalog.BeginUpdate(); $catalog.Items.Clear()
-                    foreach ($i in & $catalogOf -Items $items -Checked $checked -InProfile @(& $bringsIds) -Search $text) { [void]$catalog.Items.Add($i) }
-                    $catalog.EndUpdate()
-                    $catalogHead.Text = "Catalog  $([char]0x00B7)  $($catalog.Items.Count.ToString('N0', [cultureinfo]::InvariantCulture)) applications"
-                    $pc.BeginUpdate(); $pc.Items.Clear()
-                    # Chosen here first, then what the profile and the rules require: those cannot be removed.
-                    foreach ($i in $items | Where-Object { -not $_.Mandatory -and $checked.Contains($_.Value) }) { [void]$pc.Items.Add($i) }
-                    foreach ($name in @(& $brings) | Where-Object { $_ }) { [void]$pc.Items.Add([pscustomobject]@{ Value = ''; Text = $name; Tag = 'in profile'; Disabled = $true }) }
-                    foreach ($i in $items | Where-Object Mandatory) { [void]$pc.Items.Add([pscustomobject]@{ Value = ''; Text = $i.Text; Tag = 'required'; Disabled = $true }) }
-                    $pc.EndUpdate()
-                    $pcHead.Text = "This PC  $([char]0x00B7)  $($pc.Items.Count) applications"
-                }.GetNewClosure()
-                $move = { param($from, [bool]$on)
-                    foreach ($i in @($from.SelectedItems)) { if ($i.Value) { if ($on) { [void]$checked.Add($i.Value) } else { [void]$checked.Remove($i.Value) } } }
-                    & $refresh }.GetNewClosure()
-                $add.Add_Click({ & $move $catalog $true }.GetNewClosure())
-                $remove.Add_Click({ & $move $pc $false }.GetNewClosure())
-                $catalog.Add_DoubleClick({ & $move $catalog $true }.GetNewClosure())
-                $pc.Add_DoubleClick({ & $move $pc $false }.GetNewClosure())
-                $search.Add_TextChanged({ & $refresh }.GetNewClosure())
-                $grid.Controls.Add($catalogHead, 0, 0); $grid.Controls.Add($pcHead, 2, 0); $grid.Controls.Add($search, 0, 1)
-                $grid.Controls.Add($catalog, 0, 2); $grid.Controls.Add($buttons, 1, 2); $grid.Controls.Add($pc, 2, 2)
-                $flow.Controls.Add($grid); $wide.Add($grid)
-                $shown[[array]::IndexOf($pages, $page)] = $refresh
-                # A rule may select something the catalog does not show (a profile in Applications001): it stays selected.
-                $read[$f.Name] = { @($items | Where-Object { $checked.Contains($_.Value) } | ForEach-Object Value) + @($checked | Where-Object { $_ -notin $items.Value }) }.GetNewClosure()
+                $appsPage = Add-RdtWizardAppsPage -Flow $flow -Wide $wide -Field $f -State $state -Font $font -Style $style -CatalogOf $catalogOf -Colors $colors
+                $shown[$pageIdx] = $appsPage.Refresh
+                $read[$f.Name] = $appsPage.Read
                 continue
             }
             $flow.Controls.Add((& $caption $f.Prompt))
@@ -177,7 +163,7 @@ function Show-RdtWizardForm {
             switch ($f.Kind) {
                 'ChoiceList' {
                     $before = $flow.Controls.Count
-                    $read[$f.Name] = Add-RdtWizardChoiceList -Flow $flow -Field $f
+                    $read[$f.Name] = Add-RdtWizardChoiceList -Flow $flow -Field $f -Read $read -Variables $Variables
                     for ($i = $before; $i -lt $flow.Controls.Count; $i++) { & $style $flow.Controls[$i]; $wide.Add($flow.Controls[$i]) }
                 }
                 'Combo' {
@@ -192,12 +178,11 @@ function Show-RdtWizardForm {
                     $read[$f.Name] = { if ($box.SelectedIndex -ge 0) { $values[$box.SelectedIndex] } else { $null } }.GetNewClosure()
                     if ($f.Name -eq 'UILanguage' -and -not $f.Current) {
                         # The Windows language follows the image chosen on the first page until the technician picks one.
-                        $tsChoices = @($model | ForEach-Object Fields | Where-Object Name -EQ 'TaskSequenceID' | ForEach-Object Choices)
                         $languageOf = ${function:Get-RdtWizardLanguageDefault}
                         $touched = @{ On = $false }
                         $box.Add_SelectionChangeCommitted({ $touched.On = $true }.GetNewClosure())
-                        $shown[[array]::IndexOf($pages, $page)] = { if (-not $touched.On -and $read['TaskSequenceID']) {
-                                $want = & $languageOf -TaskSequences $tsChoices -Id (& $read['TaskSequenceID'])
+                        $shown[$pageIdx] = { if (-not $touched.On -and $read['TaskSequenceID']) {
+                                $want = & $languageOf -TaskSequences $tsChoicesAll -Id (& $read['TaskSequenceID'])
                                 $hit = -1
                                 for ($li = 0; $li -lt $values.Count; $li++) { if ([string]$values[$li] -ieq [string]$want) { $hit = $li; break } }
                                 $box.SelectedIndex = [Math]::Max(0, $hit) } }.GetNewClosure()
@@ -222,7 +207,7 @@ function Show-RdtWizardForm {
         $fit = { $w = [Math]::Max(300, $flow.ClientSize.Width - 28)
             foreach ($control in $wide) { $control.Width = $w; if ($control -is [Windows.Forms.TableLayoutPanel]) { $control.Height = [Math]::Max(320, $flow.ClientSize.Height - 16) } } }.GetNewClosure()
         $flow.Add_Resize($fit); $flow.Add_VisibleChanged($fit)
-        $flow
+        $contents.Add($flow)
     }
 
     $main = [Windows.Forms.Panel]@{ Dock = 'Fill'; Padding = '40,24,40,16' }
@@ -231,13 +216,13 @@ function Show-RdtWizardForm {
     $bar = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Bottom'; Height = 56; FlowDirection = 'RightToLeft'; Padding = '0,10,0,0' }
     $next = [Windows.Forms.Button]@{ Text = 'Next'; Width = 130; Height = 40; Font = (& $font 11 'Bold') }
     $back = [Windows.Forms.Button]@{ Text = 'Back'; Width = 110; Height = 40 }
-    $cancel = [Windows.Forms.Button]@{ Text = 'Cancel'; Width = 110; Height = 40; DialogResult = 'Cancel' }
+    $cancel = [Windows.Forms.Button]@{ Text = 'Cancel'; Width = 110; Height = 40 }
     Set-RdtUiButton -Button $next -Kind Primary; Set-RdtUiButton -Button $back; Set-RdtUiButton -Button $cancel
-    # Problems and the disk erase question show on the page, above the buttons, not in a pop-up.
+    # Problems, disk erase, and cancel confirmation show inline above the buttons.
     $notice = New-RdtUiNotice
     $bar.Controls.AddRange(@($next, $back, $cancel))
     $body = [Windows.Forms.Panel]@{ Dock = 'Fill' }
-    $body.Controls.AddRange(@($contents))
+    $body.Controls.AddRange(@($contents.ToArray()))
     # Dock order: last added docks first.
     $main.Controls.AddRange(@($body, $notice.Panel, $bar, $sub, $title))
 
@@ -278,10 +263,14 @@ function Show-RdtWizardForm {
     $form.Add_FormClosed({ $netTimer.Dispose(); if ($logo) { $logo.Dispose() }; foreach ($t in @($fonts.Values) + $fill + $stroke) { $t.Dispose() } }.GetNewClosure())
 
     $setButton = ${function:Set-RdtUiButton}
-    # Deploy asks first when it erases a disk: a second click, on the red button, confirms. Any other step takes the question back.
-    $disarm = { $notice.Hide(); $state.Armed = $null; $next.Width = 130; & $setButton -Button $next -Kind Primary
-        $next.Text = if ($state.Page -eq $pages.Count - 1) { 'Deploy' } else { 'Next' } }.GetNewClosure()
-    $captureIds = @($model | ForEach-Object Fields | Where-Object Name -EQ 'TaskSequenceID' | ForEach-Object Choices | Where-Object { $_.PSObject.Properties['Capture']?.Value } | ForEach-Object Value)
+    # Disarm clears both disk-erase and cancel confirmations.
+    $disarm = {
+        $notice.Hide(); $state.Armed = $null; $state.CancelArmed = $false
+        $next.Width = 130; & $setButton -Button $next -Kind Primary
+        $next.Text = if ($state.Page -eq $pages.Count - 1) { 'Deploy' } else { 'Next' }
+        $cancel.Width = 110; $cancel.Text = 'Cancel'; & $setButton -Button $cancel -Kind Secondary
+    }.GetNewClosure()
+    $captureIds = @($tsChoicesAll | Where-Object { $_.PSObject.Properties['Capture']?.Value } | ForEach-Object Value)
     $go = { param([int]$to)
         if ('DoCapture' -in $pages[$to].Fields.Name -and $read['TaskSequenceID']) {
             $contents[$to].Enabled = (& $read['TaskSequenceID']) -in $captureIds
@@ -292,22 +281,31 @@ function Show-RdtWizardForm {
         $contents[$to].Visible = $true
         $title.Text = $pages[$to].Title; $sub.Text = $pages[$to].Subtitle
         $back.Enabled = $to -gt 0
-        $next.Text = if ($to -eq $pages.Count - 1) { 'Deploy' } else { 'Next' }
         & $disarm
         $side.Invalidate() }.GetNewClosure()
     $side.Add_MouseClick({ param($s, $e) $i = [int][Math]::Floor(($e.Y - 92) / 48); if ($i -ge 0 -and $i -lt $pages.Count -and $i -le $state.Visited) { & $go $i } }.GetNewClosure())
-    $back.Add_Click({ if ($state.Armed) { & $disarm } elseif ($state.Page -gt 0) { & $go ($state.Page - 1) } }.GetNewClosure())
+    $back.Add_Click({ if ($state.Armed -or $state.CancelArmed) { & $disarm } elseif ($state.Page -gt 0) { & $go ($state.Page - 1) } }.GetNewClosure())
+    $cancel.Add_Click({
+            if (-not $state.CancelArmed) {
+                & $disarm
+                $state.CancelArmed = $true
+                $cancel.Text = 'Yes, cancel'; $cancel.Width = 128; & $setButton -Button $cancel -Kind Danger
+                $notice.Show('Cancel this deployment?', 'Click Yes, cancel to discard your answers and exit, or Back to continue.', 'Warn')
+                return
+            }
+            $form.DialogResult = 'Cancel'
+        }.GetNewClosure())
     $deploy = {
         $answers = @{}; foreach ($k in $read.Keys) { $answers[$k] = & $read[$k] }
         if ($answers['TaskSequenceID'] -and $answers['TaskSequenceID'] -notin $captureIds) {
             foreach ($key in 'DoCapture','BackupShare','BackupDir','BackupFile') { $answers.Remove($key) }
         }
         if ($answers['OSDTargetDiskIndex']) {
-            $disk = ($model | ForEach-Object Fields | Where-Object Name -EQ 'OSDTargetDiskIndex').Choices |
-                Where-Object Value -EQ $answers['OSDTargetDiskIndex'] | Select-Object -First 1
+            $disk = $diskChoicesAll | Where-Object Value -EQ $answers['OSDTargetDiskIndex'] | Select-Object -First 1
             if ($disk -and -not $disk.DisabledReason) {
                 # The question names one disk: another disk picked since then asks again.
                 if ($state.Armed -ne [string]$disk.Value) {
+                    & $disarm
                     $notice.Show('Erase this disk and all listed volumes?', (@($disk.Details) + '', 'Click Erase disk and deploy to go on, or Back to keep the disk.') -join "`r`n", 'Danger')
                     $state.Armed = [string]$disk.Value; $state.ArmedAt = [datetime]::UtcNow
                     $next.Text = 'Erase disk and deploy'; $next.Width = 210; & $setButton -Button $next -Kind Danger
@@ -323,11 +321,45 @@ function Show-RdtWizardForm {
         else { $form.DialogResult = 'OK' } }.GetNewClosure()
     $next.Add_Click({
             # A page is checked before the next one opens; the whole set again on Deploy.
-            $problems = @(foreach ($f in $pages[$state.Page].Fields) { if ($read[$f.Name] -and $f.Kind -eq 'Text') { & $validate $f.Name ([string](& $read[$f.Name])) } }) | Where-Object { $_ }
+            $problems = @(foreach ($f in $pages[$state.Page].Fields) {
+                    if ($read[$f.Name] -and $f.Kind -eq 'Text') { & $validate $f.Name ([string](& $read[$f.Name])) }
+                }) | Where-Object { $_ }
             if ($problems) { $notice.Show('Check this page', ($problems -join "`r`n"), 'Warn'); return }
             if ($state.Page -lt $pages.Count - 1) { & $go ($state.Page + 1) } else { & $deploy } }.GetNewClosure())
+
+    $findFilter = {
+        param($root)
+        foreach ($child in $root.Controls) {
+            if ($child -is [Windows.Forms.TextBox] -and ($child.Name -like 'filter-*' -or $child.Name -like 'search-*') -and $child.Text) { return $child }
+            if ($child.HasChildren) {
+                $hit = & $findFilter $child
+                if ($hit) { return $hit }
+            }
+        }
+        return $null
+    }
+    $form.Add_KeyDown({
+            param($s, $e)
+            if ($e.KeyCode -eq 'Escape') {
+                $e.SuppressKeyPress = $true
+                $e.Handled = $true
+                $activeFilter = & $findFilter $contents[$state.Page]
+                if ($activeFilter) { $activeFilter.Text = ''; return }
+                if ($state.Armed -or $state.CancelArmed) { & $disarm; return }
+                $cancel.PerformClick()
+            } elseif ($e.KeyCode -eq 'Enter') {
+                $ac = $form.ActiveControl
+                if ($ac -is [Windows.Forms.Button] -or ($ac -is [Windows.Forms.TextBox] -and $ac.Multiline) -or
+                    ($ac -is [Windows.Forms.ComboBox] -and $ac.DroppedDown) -or $state.Armed) {
+                    return
+                }
+                $e.SuppressKeyPress = $true
+                $e.Handled = $true
+                $next.PerformClick()
+            }
+        }.GetNewClosure())
+
     $form.Controls.AddRange(@($main, $side, (New-RdtUiTitleBar -Form $form -Title 'Windows deployment' -CancelButton $cancel)))
-    $form.CancelButton = $cancel
     if ($pages.Count) { & $go 0 }
     if ($PassThru) { return $form }
     $result = $form.ShowDialog(); $form.Dispose()
