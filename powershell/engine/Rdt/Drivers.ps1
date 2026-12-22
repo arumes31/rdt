@@ -255,6 +255,38 @@ function Invoke-RdtVendorUpdate {
     0
 }
 
+function Select-RdtDriverSources {
+    param($Drivers, [string]$Root, [string]$Architecture, [switch]$All, [string[]]$HardwareIds, $Notes)
+
+    $sources = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $pnp = [Collections.Generic.HashSet[string]]::new([string[]]@($HardwareIds), [StringComparer]::OrdinalIgnoreCase)
+    foreach ($driver in $Drivers) {
+        $source = ([string]$driver.SelectSingleNode('Source')?.InnerText) -replace '^\.\\', ''
+        if (!$source) { continue }
+        $full = Join-Path $Root $source
+        if ($sources.Contains($full)) { continue }
+        $name = [string]$driver.SelectSingleNode('Name')?.InnerText
+        $rawPlatforms = @($driver.SelectNodes('Platform') | ForEach-Object InnerText)
+        $platforms = @($rawPlatforms | ForEach-Object { ConvertTo-RdtArchitecture $_ } | Where-Object { $_ })
+        if ($Architecture -and $platforms -and $Architecture -notin $platforms) {
+            $Notes.Add("skipped $name ($($rawPlatforms -join ',') != $Architecture)")
+            continue
+        }
+        if (!$All) {
+            $ids = @($driver.SelectNodes('PNPID | PNPId') | ForEach-Object { $_.InnerText.Trim() })
+            if (!$ids) {
+                $ids = @(Get-ChildItem -LiteralPath $full -Filter *.inf -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { Get-RdtInfHardwareIds $_.FullName })
+            }
+            $match = $ids | Where-Object { $pnp.Contains($_) } | Select-Object -First 1
+            if (!$match) { $Notes.Add("no device for $name"); continue }
+        }
+        if (!(Test-Path -LiteralPath $full)) { continue }
+        if (!$All) { $Notes.Add("$name matches $match") }
+        [void]$sources.Add($full)
+        $full
+    }
+}
+
 function Get-RdtDriverPlan {
     <#
         ZTIDrivers replacement. Sources: the Out-of-Box driver folders of the
@@ -264,66 +296,77 @@ function Get-RdtDriverPlan {
         DriverInjectionMode Auto (default) keeps only drivers whose PNPIDs (or
         INF hardware IDs) match this PC; All keeps the whole selection. The
         pack is always added whole: DISM picks its matching drivers itself.
+        DriverModelGroupRoot opts into model-first selection with a hardware-ID
+        fallback across the catalog when the model yields no usable source.
     #>
     param($Variables, [string[]]$HardwareIds)
 
     $root = [string](Get-RdtVariable $Variables 'DEPLOYROOT')
-    $sources = [System.Collections.Generic.List[string]]::new()
     $notes = [System.Collections.Generic.List[string]]::new()
+    $modelRoot = [string](Get-RdtVariable $Variables 'DriverModelGroupRoot')
+    $pack = Get-RdtDriverPackKey $Variables
+    $packRoot = if ($modelRoot -and !(Get-RdtVariable $Variables 'DriverPack')) { "DriverPacks\$modelRoot" } else { 'DriverPacks' }
+    $packDir = if ($pack) { Join-Path $root "$packRoot\$($pack.Make)\$($pack.Key)" } else { '' }
+    $hasPack = $packDir -and (Test-Path -LiteralPath (Join-Path $packDir 'DriverPack.txt') -PathType Leaf)
+    $sources = @()
     $driversPath = Join-Path $root 'Control\Drivers.xml'
-    if (Test-Path -LiteralPath $driversPath) {
+    if ($modelRoot -and $hasPack) {
+        $sources = @($packDir)
+    } elseif (Test-Path -LiteralPath $driversPath) {
         [xml]$drivers = Get-Content -LiteralPath $driversPath -Raw
-        $selected = @($drivers.SelectNodes('//driver') | Where-Object { $_.GetAttribute('enable') -ne 'False' })
+        $catalog = @($drivers.SelectNodes('//driver') | Where-Object { $_.GetAttribute('enable') -ne 'False' })
+        $generalDrivers = @($catalog | Where-Object { $_.GetAttribute('rdtModelOnly') -ne 'True' })
+        $selected = $generalDrivers
         $selectionName = [string](Get-RdtVariable $Variables 'DriverSelectionProfile')
         # As ZTIConfigFile: no profile or Everything selects all; otherwise profile plus groups.
-        if ($selectionName) {
+        if ($modelRoot -or $selectionName) {
             $keep = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-            foreach ($d in @(Select-RdtProfileItems -Root $root -ProfileName $selectionName -Kind Drivers -Items $selected)) { [void]$keep.Add($d.GetAttribute('guid')) }
-            $groups = @(Get-RdtListVariable $Variables 'DriverGroup')
+            $groups = if ($modelRoot -and $pack) {
+                $fullModel = ([string](Get-RdtVariable $Variables 'Model')).Trim()
+                @($fullModel, $pack.Key) | Where-Object { $_ } | Select-Object -Unique | ForEach-Object { "$($modelRoot.TrimEnd('\'))\$($pack.Make)\$_" }
+            } elseif (!$modelRoot) {
+                @(Get-RdtListVariable $Variables 'DriverGroup')
+            }
+            if (!$modelRoot) {
+                foreach ($d in @(Select-RdtProfileItems -Root $root -ProfileName $selectionName -Kind Drivers -Items $generalDrivers)) {
+                    [void]$keep.Add($d.GetAttribute('guid'))
+                }
+            }
             $groupsPath = Join-Path $root 'Control\DriverGroups.xml'
             if ($groups -and (Test-Path -LiteralPath $groupsPath)) {
                 [xml]$groupXml = Get-Content -LiteralPath $groupsPath -Raw
                 $subfolders = (Get-RdtVariable $Variables 'SkipGroupSubFolders') -ne 'YES'
-                foreach ($g in $groupXml.SelectNodes('//group')) {
+                $availableGroups = @($groupXml.SelectNodes('//group'))
+                if ($modelRoot) {
+                    foreach ($candidate in $groups) {
+                        $matchingGroups = @($availableGroups | Where-Object {
+                            $name = [string]$_.SelectSingleNode('Name')?.InnerText
+                            $name -ieq $candidate -or ($subfolders -and $name.StartsWith("$candidate\", 'OrdinalIgnoreCase'))
+                        })
+                        if ($matchingGroups | Where-Object { $_.SelectSingleNode('Member') } | Select-Object -First 1) {
+                            $groups = @($candidate)
+                            break
+                        }
+                    }
+                }
+                foreach ($g in $availableGroups) {
                     $name = [string]$g.SelectSingleNode('Name')?.InnerText
                     $hit = $groups | Where-Object { $name -ieq $_ -or ($subfolders -and "$name\".StartsWith("$($_.TrimEnd('\'))\", 'OrdinalIgnoreCase')) }
                     if ($hit) { $g.SelectNodes('Member') | ForEach-Object { [void]$keep.Add($_.InnerText.Trim()) }; $notes.Add("driver group '$name' selected") }
                 }
             }
-            $selected = @($selected | Where-Object { $keep.Contains($_.GetAttribute('guid')) })
+            $selected = @($catalog | Where-Object { $keep.Contains($_.GetAttribute('guid')) })
         }
         $arch = ConvertTo-RdtArchitecture (Get-RdtVariable $Variables 'ImageProcessor' (Get-RdtVariable $Variables 'Architecture'))
         $all = (Get-RdtVariable $Variables 'DriverInjectionMode') -eq 'ALL'
-        $pnp = $null
-        foreach ($driver in $selected) {
-            $source = [string]$driver.SelectSingleNode('Source')?.InnerText
-            if (-not $source) { continue }
-            if ($source.StartsWith('.\')) { $source = $source.Substring(2) }
-            $full = Join-Path $root $source
-            if (-not (Test-Path -LiteralPath $full) -or $sources.Contains($full)) { continue }
-            $name = [string]$driver.SelectSingleNode('Name')?.InnerText
-            $rawPlatforms = @($driver.SelectNodes('Platform') | ForEach-Object { $_.InnerText })
-            $platforms = @($rawPlatforms | ForEach-Object { ConvertTo-RdtArchitecture $_ } | Where-Object { $_ })
-            # shortcut: legacy skips drivers without <Platform>; RDT imports none, so only a listed mismatch skips.
-            if ($arch -and $platforms -and $platforms -notcontains $arch) { $notes.Add("skipped $name ($($rawPlatforms -join ',') != $arch)"); continue }
-            if (-not $all) {
-                if ($null -eq $pnp) {
-                    $pnp = [System.Collections.Generic.HashSet[string]]::new([string[]]@(if ($PSBoundParameters.ContainsKey('HardwareIds')) { $HardwareIds } else { Get-RdtHardwareIds }), [StringComparer]::OrdinalIgnoreCase)
-                }
-                $ids = @($driver.SelectNodes('PNPID') | ForEach-Object { $_.InnerText.Trim() })
-                if (-not $ids) { $ids = @(Get-ChildItem -LiteralPath $full -Filter *.inf -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object { Get-RdtInfHardwareIds $_.FullName }) }
-                $match = @($ids | Where-Object { $pnp.Contains($_) }) | Select-Object -First 1
-                if (-not $match) { $notes.Add("no device for $name"); continue }
-                $notes.Add("$name matches $match")
-            }
-            $sources.Add($full)
+        if ((!$all -or $modelRoot) -and !$PSBoundParameters.ContainsKey('HardwareIds')) { $HardwareIds = @(Get-RdtHardwareIds) }
+        $sources = @(Select-RdtDriverSources -Drivers $selected -Root $root -Architecture $arch -All:$all -HardwareIds $HardwareIds -Notes $notes)
+        if ($modelRoot -and !$sources.Count) {
+            $notes.Add('no matching model driver source; checking All Drivers by hardware ID')
+            $sources = @(Select-RdtDriverSources -Drivers $generalDrivers -Root $root -Architecture $arch -HardwareIds $HardwareIds -Notes $notes)
         }
     }
-
-    $pack = Get-RdtDriverPackKey $Variables
-    $packDir = if ($pack) { Join-Path $root "DriverPacks\$($pack.Make)\$($pack.Key)" } else { '' }
-    $hasPack = $packDir -and (Test-Path -LiteralPath (Join-Path $packDir 'DriverPack.txt') -PathType Leaf)
-    if ($hasPack) { $sources.Add($packDir) }
+    if (!$modelRoot -and $hasPack) { $sources += $packDir }
 
     [pscustomobject]@{
         Sources = @($sources)

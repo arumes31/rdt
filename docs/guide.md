@@ -160,6 +160,20 @@ The newest pack for the requested OS and a release up to `--release` wins
 the hardware, upper-cased, and adds the folder with `dism /Add-Driver /Recurse`.
 `DriverPack.txt` in the folder records which pack was unpacked. The wizard and engine require this file to recognize a completed model pack. Reinstall incomplete packs before deployment.
 
+For model-first driver injection, set `DriverModelGroupRoot` on an Inject Drivers
+step, for example `Windows 11 x64`. The engine tries a complete vendor pack in
+`DriverPacks\<root>\<Make>\<Key>`, then the corresponding MDT driver group
+`<root>\<Make>\<Model>` or `<root>\<Make>\<Key>`. An explicitly selected
+`DriverPack` still uses the standard pack location. If no model source applies,
+the engine checks the enabled driver catalog by hardware ID and architecture.
+Catalog entries marked `rdtModelOnly="True"` stay in their assigned groups
+during the fallback so OEM-specific drivers do not become general candidates.
+`DriverInjectionMode=ALL` stages the matched model group, including drivers
+for devices that enumerate after setup. The general fallback still matches
+hardware IDs when that mode is set.
+Configure the step after applying the OS image to inject into the deployed OS.
+Keep the separate WinPE boot image profile focused on boot-critical drivers.
+
 **Keeping packs current.** `rdt drivers sync <share> [--os win11] [--release 24H2]`
 reads each vendor catalog once and brings every model folder, plus the
 `<Make> <Key>` lines of `DriverPacks\Models.txt`, to the newest pack; packs
