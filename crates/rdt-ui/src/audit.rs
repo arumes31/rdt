@@ -30,6 +30,10 @@ pub enum Role {
     Technician,
 }
 
+/// Whose token it was, also while an admin looks at the console as a technician.
+#[derive(Clone, Copy)]
+pub(crate) struct Actor(pub Role);
+
 impl Role {
     pub fn as_str(self) -> &'static str {
         match self {
@@ -55,14 +59,18 @@ pub fn technician_allowed(method: &Method, api_path: &str) -> bool {
     match *method {
         Method::GET | Method::HEAD => {
             api_path != "/audit"
+                && api_path != "/server"
                 && !api_path.starts_with("/audit/")
                 && api_path != "/settings"
                 && !api_path.starts_with("/settings/")
         }
-        Method::POST => matches!(
-            api_path,
-            "/machines" | "/machines/import" | "/ops/models" | "/ops/models/remove"
-        ),
+        // Undo takes back a change of the same caller: its ID is only known to who made it.
+        Method::POST => {
+            matches!(
+                api_path,
+                "/machines" | "/machines/import" | "/ops/models" | "/ops/models/remove"
+            ) || api_path.starts_with("/undo/")
+        }
         Method::PUT => api_path.starts_with("/machines/"),
         Method::DELETE => api_path.starts_with("/machines/") || api_path.starts_with("/monitoring/"),
         _ => false,
@@ -118,32 +126,53 @@ pub fn recent(share: &FsPath, limit: usize) -> Vec<AuditEntry> {
     entries
 }
 
+/// The newest change that went through, from the end of the log only.
+pub(crate) fn last_change(share: &FsPath) -> Option<AuditEntry> {
+    use io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 8 * 1024;
+    let mut file = fs::File::open(share.join(AUDIT_REL)).ok()?;
+    let start = file.metadata().ok()?.len().saturating_sub(TAIL);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(TAIL).read_to_end(&mut bytes).ok()?;
+    String::from_utf8_lossy(&bytes)
+        .lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<AuditEntry>(line).ok())
+        .find(|entry| entry.status < 400)
+}
+
 pub(crate) async fn middleware(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let api_path = request.uri().path().to_string();
-    let role = request.extensions().get::<Role>().copied().unwrap_or(Role::Admin);
+    let role = request.extensions().get::<Actor>().map_or(Role::Admin, |actor| actor.0);
     let response = next.run(request).await;
-    let should_log = !state.read_only
-        && matches!(method, Method::POST | Method::PUT | Method::DELETE)
-        && api_path != "/settings/simulate"
-        && response.status() != StatusCode::UNAUTHORIZED;
+    let should_log = api_path != "/settings/simulate" && response.status() != StatusCode::UNAUTHORIZED;
     if should_log {
-        let entry = AuditEntry {
-            time: now(),
-            role: role.as_str().to_string(),
-            method: method.to_string(),
-            path: format!("/api{api_path}"),
-            status: response.status().as_u16(),
-        };
-        let lock = state.audit_lock.clone().lock_owned().await;
-        let share = state.share.root().to_path_buf();
-        let _ = tokio::task::spawn_blocking(move || {
-            let _lock = lock;
-            let _ = append(&share, &entry);
-        })
-        .await;
+        record(&state, role, &method, &api_path, response.status()).await;
     }
     response
+}
+
+/// Append one call. `require_token` uses it too, for changes it refuses a technician.
+pub(crate) async fn record(state: &AppState, role: Role, method: &Method, api_path: &str, status: StatusCode) {
+    if state.read_only || !matches!(*method, Method::POST | Method::PUT | Method::DELETE) {
+        return;
+    }
+    let entry = AuditEntry {
+        time: now(),
+        role: role.as_str().to_string(),
+        method: method.to_string(),
+        path: format!("/api{api_path}"),
+        status: status.as_u16(),
+    };
+    let lock = state.audit_lock.clone().lock_owned().await;
+    let share = state.share.root().to_path_buf();
+    let _ = tokio::task::spawn_blocking(move || {
+        let _lock = lock;
+        let _ = append(&share, &entry);
+    })
+    .await;
 }
 
 pub(crate) async fn list(State(state): State<AppState>) -> Json<Vec<AuditEntry>> {
@@ -166,6 +195,12 @@ mod tests {
         assert!(technician_allowed(&Method::GET, "/ops/status"));
         assert!(technician_allowed(&Method::GET, "/autopilot/all.csv"));
         assert!(technician_allowed(&Method::GET, "/finish"));
+        assert!(technician_allowed(&Method::GET, "/status"));
+        assert!(technician_allowed(&Method::POST, "/undo/some-id"));
+        assert!(!technician_allowed(&Method::GET, "/server"));
+        assert!(!technician_allowed(&Method::PUT, "/server"));
+        assert!(!technician_allowed(&Method::POST, "/server/webhook-test"));
+        assert!(!technician_allowed(&Method::POST, "/applications/remove"));
         assert!(!technician_allowed(&Method::GET, "/audit"));
         assert!(!technician_allowed(&Method::GET, "/audit/recent"));
         assert!(!technician_allowed(&Method::GET, "/settings"));
@@ -201,6 +236,17 @@ mod tests {
             path: format!("/api/machines/{i}"),
             status: 200,
         };
+        append(dir.path(), &make(1)).unwrap();
+        append(dir.path(), &make(2)).unwrap();
+        let mut refused = make(3);
+        refused.status = 403;
+        append(dir.path(), &refused).unwrap();
+        assert_eq!(
+            last_change(dir.path()).unwrap().time,
+            2,
+            "a refused call changed nothing"
+        );
+        fs::write(dir.path().join(AUDIT_REL), "").unwrap();
         append(dir.path(), &make(1)).unwrap();
         append(dir.path(), &make(2)).unwrap();
         let got = recent(dir.path(), 10);

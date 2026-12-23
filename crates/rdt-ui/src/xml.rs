@@ -181,7 +181,9 @@ fn write_element(element: &Element, writer: &mut Writer<Vec<u8>>) {
 }
 
 fn write_text(text: &str, writer: &mut Writer<Vec<u8>>) {
-    let escaped = escape_text(text);
+    // The layout between elements carries no value: as references it would end up in one long line.
+    let layout = text.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
+    let escaped = if layout { text.to_string() } else { escape_text(text) };
     writer
         .write_event(Event::Text(quick_xml::events::BytesText::from_escaped(escaped)))
         .expect("writing to a Vec cannot fail");

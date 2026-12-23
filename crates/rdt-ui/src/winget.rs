@@ -60,6 +60,24 @@ pub fn command_line(id: &str) -> String {
     )
 }
 
+/// The command line that installs `version`: a winget command that pins one gets the new one, any
+/// other stays as it is. `None` when the pinned version cannot be replaced.
+pub(crate) fn repin(command: &str, version: &str) -> Option<String> {
+    let mut parts: Vec<&str> = command.split_whitespace().collect();
+    let pin = parts
+        .iter()
+        .position(|p| p.eq_ignore_ascii_case("--version") || *p == "-v")
+        .filter(|_| parts[0].eq_ignore_ascii_case("winget"));
+    let Some(pin) = pin else {
+        return Some(command.to_string());
+    };
+    if !valid_id(version) {
+        return None;
+    }
+    *parts.get_mut(pin + 1)? = version;
+    Some(parts.join(" "))
+}
+
 pub(crate) fn download() -> Result<Vec<u8>, String> {
     let mut response = crate::update_catalog::get_https(SOURCE_URL, WINGET_HOSTS, None, 300, 60)?;
     let mut bytes = Vec::new();
@@ -280,6 +298,19 @@ pub fn find_many(share_root: &Path, ids: &[String]) -> Result<Vec<Option<Package
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_pinned_winget_command_follows_the_version() {
+        assert_eq!(
+            repin("winget install --id A.B --version 1.0 --silent", "2.1").as_deref(),
+            Some("winget install --id A.B --version 2.1 --silent")
+        );
+        for unpinned in [command_line("A.B").as_str(), "setup.exe --version 1", ""] {
+            assert_eq!(repin(unpinned, "2.1").as_deref(), Some(unpinned));
+        }
+        assert_eq!(repin("winget install --id A.B --version 1.0", "2 & calc"), None);
+        assert_eq!(repin("winget install --id A.B --version", "2.1"), None);
+    }
 
     #[test]
     fn ids_are_validated() {

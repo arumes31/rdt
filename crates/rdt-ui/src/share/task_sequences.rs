@@ -65,7 +65,7 @@ impl Share {
         Ok(())
     }
 
-    fn ts_body_path(&self, id: &str) -> Result<PathBuf> {
+    pub(super) fn ts_body_path(&self, id: &str) -> Result<PathBuf> {
         let id = validate_component(id)?;
         Ok(self.root.join("Control").join(id).join(TS_BODY))
     }
@@ -124,6 +124,7 @@ impl Share {
             os_guid: String::new(),
             os_name: String::new(),
             application_count: 0,
+            applications: Vec::new(),
             driver_profile: None,
             offline_updates: false,
             online_updates: false,
@@ -157,6 +158,7 @@ impl Share {
         };
         dto.parseable = true;
         dto.steps = ts::summarize(&ts, apps);
+        dto.applications = ts::application_guids(&ts.nodes);
         let request = ts::analyze(&ts);
         if let Some(request) = &request {
             // Preserve unknown attributes, comments and other raw XML customizations.

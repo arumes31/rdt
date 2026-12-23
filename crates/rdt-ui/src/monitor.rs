@@ -38,6 +38,10 @@ pub struct PostEvent {
     pub message: String,
     #[serde(rename = "macAddress")]
     pub mac_address: String,
+    /// ID of the task sequence. Engines before 2026-12 send neither this nor the model.
+    #[serde(rename = "taskSequence")]
+    pub task_sequence: String,
+    pub model: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -58,6 +62,8 @@ pub struct Deployment {
     pub id: String,
     pub computer_name: String,
     pub mac_address: String,
+    pub task_sequence: String,
+    pub model: String,
     /// Running, Success or Failed.
     pub status: String,
     pub step_name: String,
@@ -80,7 +86,7 @@ fn clip(text: &str) -> String {
     text[..text.floor_char_boundary(MAX_TEXT.min(text.len()))].to_string()
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -131,6 +137,8 @@ impl Monitor {
             reboot_pending: false,
             computer_name: String::new(),
             mac_address: String::new(),
+            task_sequence: String::new(),
+            model: String::new(),
             status: "Running".into(),
             step_name: String::new(),
             current_step: 0,
@@ -148,6 +156,12 @@ impl Monitor {
         }
         if !event.mac_address.trim().is_empty() {
             entry.mac_address = clip(event.mac_address.trim());
+        }
+        if !event.task_sequence.trim().is_empty() {
+            entry.task_sequence = clip(event.task_sequence.trim());
+        }
+        if !event.model.trim().is_empty() {
+            entry.model = clip(event.model.trim());
         }
         // A re-imaged PC reusing its uniqueID/computerName starts a new deployment on 41001.
         if message_id == 41001 && entry.status != "Running" {
@@ -248,6 +262,18 @@ mod tests {
         assert!(m.post(&event("a", "41015", "", "")));
         let d = &m.list()[0];
         assert_eq!((d.percent, d.status.as_str(), d.events.len()), (100, "Success", 2));
+    }
+
+    #[test]
+    fn sequence_and_model_stay_when_a_later_report_leaves_them_out() {
+        let m = Monitor::default();
+        let mut first = event("a", "41001", "1", "2");
+        first.task_sequence = "W11".into();
+        first.model = "21ML".into();
+        m.post(&first);
+        m.post(&event("a", "41001", "2", "2"));
+        let d = &m.list()[0];
+        assert_eq!((d.task_sequence.as_str(), d.model.as_str()), ("W11", "21ML"));
     }
 
     #[test]

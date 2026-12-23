@@ -1,15 +1,48 @@
-# Web API
+# Web UI and API
 
 Run `rdt serve ./share` with an existing directory. Open http://127.0.0.1:8080.
 Set `RDT_TOKEN` before using a non-loopback bind. In the browser enter the token
-at the prompt. Clear site data to remove the saved token from this browser.
+at the prompt. It stays in that tab only; **Lock this browser** in the share menu removes it at once.
+
+## The console
+
+The share tree on the left opens the pages, the tool bar holds the actions of the open page, and the status bar shows
+whether the share is writable, whether another process holds `write.lock`, a pending journal and the last change.
+
+- **Grids** sort by a click on a column head and filter by the field below it. Tick rows for the actions that work on
+  several at once: update from winget, add to a sequence, bundle as a customer profile, export or remove. The menu at the
+  end of a row (or a right click) holds the actions for that row.
+- **Applications** and **Monitoring** open a record below the grid. Drag the bar above it, or focus the bar and use the
+  arrow keys, to resize it. **Used by** lists the sequences with the position of the application, the customer
+  profiles and the machine records.
+- **Remove** also takes an application out of the sequences and machine records that still use it, once you confirm that.
+- **Undo** in the message after a change puts the files of the share back, as long as nobody changed them since. The
+  message closes after twelve seconds, or later while the pointer or the focus is on it. Changes to the `.env` file have no undo.
+- **Settings** shows both rule files and the server settings in one grid. Edits stay a draft until you save, also when
+  you open another page. **Simulate** resolves the draft for one PC and marks the section that supplies each value.
+  Saving changes the edited lines only; comments and order stay. A file that somebody else saved meanwhile is not
+  overwritten: your edits move on top of it, and you save again. **Raw** edits the whole file.
+- **Dashboard** adds a work queue with what needs attention first, and the finished runs per day.
+
+| Key | Action |
+| --- | --- |
+| `Ctrl K` | Search PCs, machines, sequences, applications, pages and actions |
+| `Alt N` | New task sequence |
+| `Ctrl ,` | Settings |
+| `Esc` | Close the dialog, menu or navigation |
+
+## API
 
 The API returns JSON. Send `Authorization: Bearer <token>` for all API calls
 when authentication is enabled. See [share locking and recovery](share.md).
 The two client event routes outside `/api` have their own authentication rules.
 
 ## State
-- `GET /api/state` - Get dashboard statistics and share info
+- `GET /api/state` - Get dashboard statistics, health checks and share info
+- `GET /api/status` - Write lock, pending journal, running and failed deployments and the last change
+- `POST /api/undo/{id}` - Undo one change. A changing request that can be undone answers with the ID in `X-RDT-Undo`.
+  409 when a file changed since or when a sequence or machine would then use an application or image that is gone,
+  404 after ten minutes or a restart.
 
 ## Task Sequences
 
@@ -27,7 +60,11 @@ Review it and use **Save XML**. Custom conditions may move the sequence into XML
 ## Applications
 - `GET /api/applications` - List all applications
 - `POST /api/applications` - Create new application
-- `DELETE /api/applications/{guid}` - Delete application
+- `PUT /api/applications/{guid}` - Update application
+- `GET /api/applications/{guid}/xml` - Its element in `Control\Applications.xml`
+- `DELETE /api/applications/{guid}` - Delete application; 409 while a sequence or machine uses it
+- `POST /api/applications/remove` - Delete several: `{"guids": ["{...}"], "detach": true}`. With `detach` the sequences
+  and machine records lose them in the same transaction.
 
 ## Operating Systems
 
@@ -56,7 +93,26 @@ Create a separate sequence if you need to keep a customized answer file.
 
 ## Settings
 - `GET /api/settings/{file}` - Get settings file content (CustomSettings.ini or Bootstrap.ini)
-- `PUT /api/settings/{file}` - Update settings file
+- `PUT /api/settings/{file}` - Update settings file: `{"content": "...", "base": "..."}`. With `base`, the text you
+  started from, it answers 409 when the file changed since
+
+### Server settings
+
+Start the server with `RDT_ENV_FILE=<path of the .env file>` to change tokens, the webhook, legacy reports and the
+retention on the Settings page. A value in that file wins over the environment variable of the same name. The running
+server keeps the values it started with, so restart it after a change. Tokens never leave the server: the page only
+shows whether one is set. The address, the read-only switch and all paths are shown but cannot be changed there.
+
+In a container mount the folder of the file, not the file itself: the server replaces the file, which a single mounted
+file does not allow.
+
+- `GET /api/server` and `PUT /api/server` (admin only) - Read the settings; change some: `{"RDT_TECH_TOKEN": "..."}`
+
+### More than one share
+
+`RDT_SHARES="Lab=\\lab01\Deploy$;Media=E:\Media"` adds shares to the menu at the top right. Each one is served
+below `/s/<id>/`, its name in lower case with dashes (`Lab` is `/s/lab/`), with the same tokens and its own monitoring list. A share that is offline at start is left out
+with a warning.
 
 ## Monitoring and catalog refresh
 
@@ -73,10 +129,19 @@ by default, or twice the selected timeout after a restart announcement (41016).
 A failed refresh keeps the last result and retries after 6, 12, 24 and then 48 seconds.
 
 - `GET /api/monitoring` lists recent reports in memory. Restarting clears them.
+- `DELETE /api/monitoring/{id}` dismisses one row.
+
+Set `RDT_WEBHOOK_URL` to get a JSON message when a deployment fails or stays silent. PCs report at the start of a step
+and installers may run for an hour, so silence counts after 65 minutes (20 after a
+restart announcement). `text` is a line that Slack, Mattermost and Teams workflows show; `alerts` holds the details.
+Each problem is sent once; a message that cannot be delivered is tried five times. `POST /api/server/webhook-test` (admin only) sends a test message.
 
 - `POST /api/winget/refresh` downloads the public catalog with a 300-second timeout.
   Concurrent refreshes return 409. Ordinary saves can proceed during the download.
 - `GET /api/winget/search?q=editor` searches the local index.
+- `GET /api/winget/versions` compares each winget application with the index; `POST /api/winget/update {"guids": [...]}`
+  sets the version of the index. A command line that pins `--version` follows; the generated one has none, so a PC always
+  installs the newest version.
 
 The server logs route templates, status and elapsed time to stderr.
 It drains active HTTP requests on Ctrl+C or SIGTERM on Unix.
@@ -110,5 +175,8 @@ Summaries are deleted after `RDT_FINISH_RETENTION_DAYS` days (default and maximu
 ## Technician role and audit trail
 
 Set `RDT_TECH_TOKEN` alongside `RDT_TOKEN` to issue a scoped technician bearer token (`GET /api/state` returns `"role": "technician"`). Technicians may read inventory, monitoring, finish history, operations status, and Autopilot CSVs, manage pre-staged machines (including CSV import/export), queue/remove `DriverPacks\Models.txt` entries, and dismiss monitoring rows. Settings (including simulation), task-sequence/application/OS edits, and the audit log require the admin `RDT_TOKEN` (`403` otherwise). Non-loopback binds still require `RDT_TOKEN`.
+
+An admin can choose **View as technician** in the share menu. The browser then sends `X-RDT-View: technician` and the server
+applies the technician's limits to that request. The header never adds rights.
 
 - `GET /api/audit` (admin only) returns up to 200 recent state-changing API calls from `Logs\audit.jsonl` (rotated at 2 MiB; records time, role, method, path, and status only—never headers, tokens, or bodies).

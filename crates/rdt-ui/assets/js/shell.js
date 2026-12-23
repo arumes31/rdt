@@ -1,0 +1,449 @@
+'use strict';
+
+// Menus, share tree, status bar and the command palette.
+// Classic scripts loaded in order by index.html: they share one global scope.
+
+// ----- popup menus: the menu bar, the share menu and the row menus --------
+// An item: { label, hint, icon, href | run, sub: [items], need, danger } or '-' for a line.
+
+const allowed = (item) => !item.need || (item.need === 'read' ? isAdmin() : !state.ui?.readOnly && (item.need === 'any' || isAdmin()));
+
+// A form the role cannot save is for reading only.
+function lockForms() {
+  for (const form of $$('[data-edit]')) {
+    if (!allowed({ need: form.dataset.edit })) $$('input, select, textarea', form).forEach((field) => { field.disabled = true; });
+  }
+}
+
+let menuAnchor = null;
+let openPops = [];
+
+function closeMenus(refocus = false) {
+  openPops.forEach((pop) => pop.remove());
+  openPops = [];
+  menuAnchor?.setAttribute('aria-expanded', 'false');
+  if (refocus) menuAnchor?.focus();
+  menuAnchor = null;
+}
+
+function openMenu(anchor, items, at = null) {
+  closeMenus();
+  menuAnchor = anchor;
+  anchor.setAttribute('aria-expanded', 'true');
+  const box = anchor.getBoundingClientRect();
+  showPop(items, at || { left: box.left, right: box.right, top: box.bottom, bottom: box.top });
+}
+
+function showPop(items, box, parent = null) {
+  const pop = document.createElement('div');
+  pop.className = 'pop';
+  pop.setAttribute('role', 'menu');
+  const shown = items.filter((item, i, all) => item === '-' ? i && all.slice(i + 1).some((x) => x !== '-' && allowed(x)) : allowed(item));
+  for (const item of shown) {
+    if (item === '-') {
+      pop.append(document.createElement('hr'));
+      continue;
+    }
+    if (item.heading) {
+      const heading = document.createElement('p');
+      heading.textContent = item.heading;
+      pop.append(heading);
+      continue;
+    }
+    const row = document.createElement(item.href ? 'a' : 'button');
+    if (item.href) row.href = item.href;
+    else row.type = 'button';
+    row.className = `item ${item.danger ? 'err' : ''}`;
+    row.setAttribute('role', item.checked === undefined ? 'menuitem' : 'menuitemradio');
+    if (item.checked !== undefined) row.setAttribute('aria-checked', String(item.checked));
+    row.tabIndex = -1;
+    const mark = item.checked === undefined ? item.icon : item.checked ? 'check' : '';
+    row.innerHTML = `${mark ? icon(mark, 14) : item.checked === false ? '<i class="gap"></i>' : ''}<span>${escapeHtml(item.label)}${item.detail ? `<small class="mono">${escapeHtml(item.detail)}</small>` : ''}</span>
+      <span class="hint">${item.sub ? icon('right', 12) : escapeHtml(item.hint ?? '')}</span>`;
+    if (item.sub) {
+      row.setAttribute('aria-haspopup', 'menu');
+      const open = () => {
+        closeBelow(pop);
+        const edge = row.getBoundingClientRect();
+        row.setAttribute('aria-expanded', 'true');
+        return showPop(item.sub, { left: edge.right, right: edge.left, top: edge.top - 5, bottom: edge.bottom + 5 }, pop);
+      };
+      row.onmouseenter = open;
+      row.onclick = () => $('.item', open())?.focus();
+    } else {
+      row.onmouseenter = () => closeBelow(pop);
+      row.onclick = () => {
+        const opener = menuAnchor;
+        closeMenus();
+        // A dialog opened from here gives the focus back to the button behind the menu.
+        opener?.focus();
+        item.run?.();
+      };
+    }
+    pop.append(row);
+  }
+  document.body.append(pop);
+  openPops.push(pop);
+  const size = pop.getBoundingClientRect();
+  const left = box.left + size.width <= innerWidth - 4 ? box.left : box.right - size.width;
+  const top = box.top + size.height <= innerHeight - 4 ? box.top : Math.max(4, box.bottom - size.height);
+  pop.style.left = `${Math.max(4, left)}px`;
+  pop.style.top = `${top}px`;
+  pop.addEventListener('keydown', (event) => menuKey(event, pop, parent));
+  if (!parent) $('.item', pop)?.focus({ preventScroll: true });
+  return pop;
+}
+
+function closeBelow(pop) {
+  while (openPops.length && openPops.at(-1) !== pop) openPops.pop().remove();
+  $$('[aria-expanded]', pop).forEach((row) => row.setAttribute('aria-expanded', 'false'));
+}
+
+function menuKey(event, pop, parent) {
+  const rows = $$('.item', pop);
+  const at = rows.indexOf(document.activeElement);
+  const bar = menuAnchor?.closest('#menus') && $$('#menus > button');
+  const next = (step) => {
+    const target = bar[(bar.indexOf(menuAnchor) + step + bar.length) % bar.length];
+    openMenu(target, menus[target.dataset.menu]());
+  };
+  const moves = {
+    ArrowDown: () => rows[(at + 1) % rows.length]?.focus(),
+    ArrowUp: () => rows[(at - 1 + rows.length) % rows.length]?.focus(),
+    Home: () => rows[0]?.focus(),
+    End: () => rows.at(-1)?.focus(),
+    ArrowRight: () => (rows[at]?.getAttribute('aria-haspopup') ? rows[at].click() : bar && next(1)),
+    ArrowLeft: () => {
+      if (!parent) return bar && next(-1);
+      closeBelow(parent);
+      $$('[aria-haspopup]', parent)[0]?.focus();
+    },
+    Escape: () => closeMenus(true),
+    Tab: () => closeMenus(true),
+  };
+  if (!moves[event.key]) return;
+  event.preventDefault();
+  event.stopPropagation();
+  moves[event.key]();
+}
+
+document.addEventListener('pointerdown', (event) => {
+  if (openPops.length && !openPops.some((pop) => pop.contains(event.target)) && !menuAnchor?.contains(event.target)) closeMenus();
+});
+
+const share = () => state.ui?.share || '<share>';
+const quoted = (path) => (/\s/.test(path) ? `"${path}"` : path);
+const commands = {
+  update: () => showCommand('Update scripts', `rdt share update ${quoted(share())} --templates <template directory>`, 'Copies the engine and the scripts of this RDT version into the share.'),
+  compare: () => showCommand('Compare with another share', `rdt share sync ${quoted(share())} <dest-share> --dry-run`, 'Lists what differs. Without --dry-run the other share is brought up to date.'),
+  media: () => showCommand('Update offline media', `rdt media update ${quoted(share())} <media-dir>`, 'Copies the share, or one selection profile of it, to a USB or offline medium.'),
+  drivers: () => showCommand('Sync driver packs', `rdt drivers sync ${quoted(share())}`, 'Refreshes every driver pack and downloads the models queued in DriverPacks\\Models.txt.'),
+  images: () => showCommand('Update Windows images', `rdt os update ${quoted(share())}`, 'Installs the newest cumulative update into every Windows image. Needs an elevated terminal.'),
+};
+
+const menus = {
+  Share: () => [
+    { label: 'Settings', hint: 'Ctrl ,', href: '#/settings', need: 'read' },
+    { label: 'Simulate rules', run: () => openSimulator({}), need: 'read' },
+    { label: 'Audit trail', href: '#/audit', need: 'read' },
+    '-',
+    { label: 'Update scripts', hint: 'rdt share update', run: commands.update },
+    { label: 'Compare with another share', hint: 'dry run', run: commands.compare },
+    { label: 'Update offline media', hint: 'rdt media update', run: commands.media },
+    ...(state.token ? ['-', { label: 'Lock this browser', run: lockBrowser }] : []),
+  ],
+  Deploy: () => [
+    { label: 'New task sequence', hint: 'Alt N', href: '#/new-task-sequence', need: 'admin' },
+    { label: 'New machine', run: () => withMachines(() => machineForm(null)), need: 'any' },
+    { label: 'Import machines from CSV', run: () => machineImportModal(), need: 'any' },
+    { label: 'Export machines as CSV', run: () => actions['machine-export']() },
+    '-',
+    { label: 'Autopilot CSV for Intune', hint: plural(state.ops?.autopilotCount ?? 0, 'file'), href: '#/autopilot' },
+  ],
+  Catalog: () => [
+    { label: 'Applications', hint: state.ui?.counts.applications, href: '#/applications' },
+    { label: 'Operating systems', hint: state.ui?.counts.operatingSystems, href: '#/operating-systems' },
+    { label: 'Drivers', hint: state.ui?.counts.drivers, href: '#/drivers' },
+    { label: 'Updates & packages', hint: state.ui?.counts.packages, href: '#/packages' },
+    '-',
+    { label: 'Add application', need: 'admin', sub: [
+      { label: 'Installer from the share', run: () => appForm() },
+      { label: 'From the winget catalog', href: '#/winget' },
+      { label: 'Customer profile', hint: 'bundle', run: () => withApps(() => profileForm()) },
+    ] },
+    { label: 'Import from ISO', run: () => osImportForm(), need: 'admin' },
+    { label: 'Queue model for driver sync', run: () => queueForm(), need: 'any' },
+    '-',
+    { label: 'Refresh winget catalog', run: () => actions['winget-refresh'](), need: 'admin' },
+    { label: 'Sync driver packs', hint: 'rdt drivers sync', run: commands.drivers },
+    { label: 'Update Windows images', hint: 'rdt os update', run: commands.images },
+  ],
+  Monitoring: () => [
+    { label: 'Live deployments', hint: state.live.length, href: '#/monitoring' },
+    { label: 'Deployment history', href: '#/history' },
+    { label: 'Audit trail', href: '#/audit', need: 'read' },
+    '-',
+    { label: 'Contact timeout', sub: contactMinutes.map((n) => ({
+      label: `${n} min`,
+      checked: monitorOptions.minutes === n,
+      run: () => { monitorOptions.minutes = n; if (['dashboard', 'monitoring'].includes(currentRoute().name)) render(); else updateTree(); },
+    })) },
+  ],
+};
+
+// The reload also drops what the page still shows and holds of the share.
+function lockBrowser() {
+  clearToken();
+  location.reload();
+}
+
+const shareLabel = (entry) => entry?.name || String(state.ui?.share || '').split(/[\\/]/).filter(Boolean).at(-1) || 'Share';
+
+function shareMenu() {
+  const shares = state.ui?.shares || [];
+  const root = base.replace(/s\/[^/]+\/$/, '');
+  // Only an admin token can look at the technician's console; the real role stays the server's decision.
+  const roles = isAdmin() || state.view === 'technician';
+  return [
+    { heading: 'Deployment share' },
+    ...(shares.length ? shares : [{ id: '', path: share() }]).map((entry) => ({
+      label: shareLabel(entry),
+      detail: entry.path,
+      checked: entry.id === (state.ui?.currentShare || ''),
+      href: shares.length > 1 ? `${root}${entry.id ? `s/${enc(entry.id)}/` : ''}` : undefined,
+    })),
+    ...(roles ? ['-', { heading: 'View as' },
+      { label: 'Admin', hint: 'RDT_TOKEN', checked: !state.view, run: () => viewAs('') },
+      { label: 'Technician', hint: 'RDT_TECH_TOKEN', checked: state.view === 'technician', run: () => viewAs('technician') }] : []),
+    ...(state.token ? ['-', { label: 'Lock this browser', icon: 'lock', run: lockBrowser }] : []),
+  ];
+}
+
+async function viewAs(role) {
+  state.view = role;
+  if (role) sessionStorage.setItem('rdt-view', role);
+  else sessionStorage.removeItem('rdt-view');
+  await refreshShell();
+  // A page the technician has no access to would only show an error.
+  if (role && ['settings', 'audit', 'new-task-sequence'].includes(currentRoute().name)) location.hash = '#/dashboard';
+  else render();
+}
+
+// ----- share tree ----------------------------------------------------------
+
+const attention = (page) => {
+  const levels = (state.ui?.checks || []).filter((check) => check.page === page).map((check) => check.level);
+  return levels.includes('error') ? 'error' : levels.includes('warn') ? 'warn' : '';
+};
+const packs = () => state.ops?.driverPacks || [];
+const pendingModels = () => (state.ops?.modelQueue || []).filter((entry) => !entry.hasPack);
+
+const treeItems = [
+  { label: 'Dashboard', icon: 'grid', page: 'dashboard' },
+  { group: 'Deploy' },
+  { label: 'Task sequences', icon: 'list', page: 'task-sequences', count: () => state.ui?.counts.taskSequences },
+  { label: 'Machines', icon: 'laptop', page: 'machines' },
+  { label: 'Monitoring', icon: 'pulse', page: 'monitoring', count: () => state.live.length,
+    dot: () => { const kinds = state.live.map((d) => deploymentStatus(d)[1]); return kinds.includes('error') ? 'error' : kinds.includes('warn') ? 'warn' : ''; } },
+  { label: 'History', icon: 'clock', page: 'history' },
+  { group: 'Catalog' },
+  { label: 'Applications', icon: 'box', page: 'applications', count: () => state.ui?.counts.applications },
+  { label: 'Installers', page: 'applications/installers', child: true },
+  { label: 'Customer profiles', page: 'applications/profiles', child: true },
+  { label: 'winget catalog', page: 'winget', child: true },
+  { label: 'Operating systems', icon: 'disc', page: 'operating-systems', count: () => state.ui?.counts.operatingSystems },
+  { label: 'Drivers', icon: 'chip', page: 'drivers', count: () => state.ui?.counts.drivers },
+  { label: 'Driver packs', page: 'driver-packs', child: true, count: () => packs().length && `${packs().filter((p) => p.complete).length}/${packs().length}`,
+    dot: () => (packs().some((p) => !p.complete) ? 'warn' : '') },
+  { label: 'Models.txt queue', page: 'driver-packs/queue', child: true, count: () => state.ops?.modelQueue.length },
+  { label: 'Updates & packages', icon: 'layers', page: 'packages', count: () => state.ui?.counts.packages },
+  { group: 'Share' },
+  { label: 'Settings', icon: 'sliders', page: 'settings', need: 'read', dot: () => (settingsDirty() ? 'info' : attention('settings')) },
+  { label: 'Autopilot hashes', icon: 'key', page: 'autopilot', count: () => state.ops?.autopilotCount },
+  { label: 'Audit trail', icon: 'eye', page: 'audit', need: 'read' },
+];
+const closedGroups = new Set(JSON.parse(localStorage.getItem('rdt-tree') || '[]'));
+const dotTitles = { error: 'Needs attention', warn: 'Needs attention', info: 'Unsaved draft' };
+
+function updateTree() {
+  const { name, rest } = currentRoute();
+  const page = name === 'new-task-sequence' ? 'task-sequences' : name;
+  const exact = `${page}/${rest[0] || ''}`;
+  const here = treeItems.some((item) => item.page === exact) ? exact : page;
+  let group = '';
+  const html = treeItems.map((item) => {
+    if (item.group) {
+      group = item.group;
+      const open = !closedGroups.has(group);
+      return `<button type="button" class="tree-group" data-action="tree-group" data-group="${group}" aria-expanded="${open}">${icon(open ? 'down' : 'right', 11)}${group}</button>`;
+    }
+    if (closedGroups.has(group) || !allowed(item)) return '';
+    const dot = (item.dot || (() => attention(item.page)))();
+    const count = item.count?.();
+    return `<a class="twig ${item.child ? 'child' : ''} ${group ? 'in' : ''}" href="#/${item.page}" data-nav="${item.page}" ${item.page === here ? 'aria-current="page"' : ''}>
+      ${item.icon ? icon(item.icon, 13) : ''}<span class="name">${escapeHtml(item.label)}</span>
+      ${dot ? `<i class="dot ${dot}" role="img" aria-label="${dotTitles[dot]}" title="${dotTitles[dot]}"></i>` : ''}<span class="mono">${count || count === 0 ? escapeHtml(count) : ''}</span></a>`;
+  }).join('');
+  const tree = $('#tree');
+  const focused = tree.contains(document.activeElement) && document.activeElement.dataset;
+  const next = `<p class="tree-root" title="${escapeHtml(state.ui?.share || '')}">${icon('server', 13)}<span id="share-name">${escapeHtml(shareLabel(currentShare()))}</span></p>${html}`;
+  if (tree.dataset.html === next) return;
+  tree.innerHTML = next;
+  tree.dataset.html = next;
+  if (focused) $(focused.nav ? `[data-nav="${focused.nav}"]` : `[data-group="${focused.group}"]`, tree)?.focus();
+}
+
+const currentShare = () => (state.ui?.shares || []).find((entry) => entry.id === state.ui.currentShare);
+
+// ----- status bar ----------------------------------------------------------
+
+let shellTimer;
+const STATUS_EVERY = 15000;
+
+function updateShell(data) {
+  state.ui = data;
+  state.role = data.role || 'admin';
+  document.body.classList.toggle('technician', !isAdmin());
+  document.body.classList.toggle('read-only', data.readOnly);
+  $('#version').textContent = `RDT ${data.version}`;
+  $('#share-menu').innerHTML = `<span>${escapeHtml(shareLabel(currentShare()))}, ${isAdmin() ? 'Admin' : 'Technician'}</span>${icon('down', 12)}`;
+  updateTree();
+  lockForms();
+}
+
+let writing = false; // A read during a write is outdated at once: look again soon.
+
+function updateStatus(status) {
+  writing = status.locked || status.journalPending;
+  $('#sb-write').innerHTML = status.readOnly ? badge('Read-only', 'warn') : badge('Read-write', 'ok');
+  $('#sb-lock').textContent = status.locked ? 'write.lock held' : 'write.lock free';
+  $('#sb-journal').innerHTML = status.journalPending ? badge('Journal pending', 'warn') : 'Journal clean';
+  const last = status.lastChange;
+  $('#sb-change').textContent = last ? `Last change ${ageInDays(last.time) ? formatDate(last.time) : formatTime(last.time)}, ${last.role}` : '';
+  $('#sb-change').title = last ? `${last.method} ${last.path}` : '';
+  $('#sb-running').textContent = `${status.running} running`;
+}
+
+// Counts, health and lock. Every page has its own data; this only feeds the frame around it.
+async function refreshShell() {
+  clearTimeout(shellTimer);
+  try {
+    const get = async (path) => (await request(path, { signal: AbortSignal.timeout(15000) })).json();
+    const [data, ops, live, status] = await Promise.all([get('/api/state'), get('/api/ops/status').catch(() => state.ops), get('/api/monitoring'), get('/api/status')]);
+    state.ops = ops;
+    state.live = live;
+    updateShell(data);
+    updateStatus(status);
+  } catch (error) {
+    if (error.status === 401) return;
+    $('#sb-write').innerHTML = badge('No answer from the server', 'error');
+  }
+  pollLater();
+}
+
+// Two refreshes can overlap: only the last one keeps a timer.
+function pollLater() {
+  clearTimeout(shellTimer);
+  shellTimer = setTimeout(pollStatus, writing ? 2000 : STATUS_EVERY);
+}
+
+async function pollStatus() {
+  if (!document.hidden) {
+    try {
+      updateStatus(await (await request('/api/status', { signal: AbortSignal.timeout(10000) })).json());
+    } catch (error) {
+      if (error.status === 401) return;
+      $('#sb-write').innerHTML = badge('No answer from the server', 'error');
+    }
+  }
+  pollLater();
+}
+
+// Several changes in a row, such as an import, refresh the frame once.
+function refreshShellSoon() {
+  clearTimeout(shellTimer);
+  shellTimer = setTimeout(refreshShell, 250);
+}
+
+// ----- command palette -----------------------------------------------------
+
+const go = (label, page, iconName, need) => ({ group: 'Go to', label, hint: `#/${page}`, icon: iconName, href: `#/${page}`, need });
+
+const paletteCommands = () => [
+  ...treeItems.filter((item) => item.page).map((item) => go(item.label, item.page, item.icon || 'right', item.need)),
+  { label: 'New task sequence', hint: 'Guided builder', icon: 'plus', href: '#/new-task-sequence', need: 'admin' },
+  { label: 'New machine', hint: 'Machines.xml', icon: 'laptop', run: () => withMachines(() => machineForm(null)), need: 'any' },
+  { label: 'New application', hint: 'Installer from the share', icon: 'box', run: () => appForm(), need: 'admin' },
+  { label: 'New customer profile', hint: 'Bundle', icon: 'layers', run: () => withApps(() => profileForm()), need: 'admin' },
+  { label: 'Import machines from CSV', hint: 'Machines.xml', icon: 'laptop', run: () => machineImportModal(), need: 'any' },
+  { label: 'Import operating system from ISO', hint: 'RDT_ISO_DIR', icon: 'disc', run: () => osImportForm(), need: 'admin' },
+  { label: 'Queue a model for driver sync', hint: 'Models.txt', icon: 'chip', run: () => queueForm(), need: 'any' },
+  { label: 'Simulate rules', hint: 'CustomSettings.ini', icon: 'play', run: () => openSimulator({}), need: 'read' },
+  { label: 'Refresh winget catalog', hint: 'Control\\Winget', icon: 'refresh', run: () => actions['winget-refresh'](), need: 'admin' },
+  { label: 'Sync driver packs', hint: 'rdt drivers sync', icon: 'copy', run: commands.drivers },
+  { label: 'Update Windows images', hint: 'rdt os update', icon: 'copy', run: commands.images },
+].filter(allowed).map((item) => ({ group: 'Do', ...item }));
+
+async function openPalette() {
+  if (modalRoot.hidden) modalInvoker = document.activeElement;
+  else closeModal();
+  closeMenus();
+  modalRoot.innerHTML = `<div class="palette" role="dialog" aria-modal="true" aria-label="Search">
+    <label>${icon('search', 14)}<input id="palette-input" type="text" role="combobox" aria-expanded="true" aria-controls="palette-list" aria-label="Search pages, PCs, sequences and actions" placeholder="PC, page, sequence or action" autocomplete="off" spellcheck="false"><span id="palette-count" class="muted"></span></label>
+    <div id="palette-list" role="listbox" aria-label="Results"></div></div>`;
+  modalRoot.hidden = false;
+  const input = $('#palette-input');
+  const list = $('#palette-list');
+  let items = paletteCommands();
+  let shown = [];
+  let at = 0;
+  const draw = () => {
+    const words = input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const groups = new Map();
+    for (const item of items) {
+      const text = `${item.group} ${item.label} ${item.hint}`.toLowerCase();
+      if (!words.every((word) => text.includes(word)) || (!words.length && !['Go to', 'Do'].includes(item.group))) continue;
+      const group = groups.get(item.group) || groups.set(item.group, []).get(item.group);
+      if (group.length < (words.length ? 8 : 24)) group.push(item);
+    }
+    shown = [...groups.values()].flat();
+    at = Math.min(at, Math.max(0, shown.length - 1));
+    let index = -1;
+    list.innerHTML = [...groups].map(([group, members]) => `<p>${escapeHtml(group)}</p>${members.map((item) => {
+      index += 1;
+      return `<div id="palette-${index}" role="option" class="option" data-index="${index}" aria-selected="${index === at}">${icon(item.icon, 13)}<span>${escapeHtml(item.label)}</span><span class="mono">${escapeHtml(item.hint)}</span></div>`;
+    }).join('')}`).join('') || '<p>No match.</p>';
+    $('#palette-count').textContent = `${shown.length} shown`;
+    input.setAttribute('aria-activedescendant', shown.length ? `palette-${at}` : '');
+    $(`#palette-${at}`)?.scrollIntoView({ block: 'nearest' });
+  };
+  const run = (item) => {
+    if (!item) return;
+    closeModal();
+    if (!item.href) item.run();
+    else if (!openAgain(item.href)) location.hash = item.href;
+  };
+  input.oninput = () => { at = 0; draw(); };
+  input.onkeydown = (event) => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
+    if (step) at = (at + step + shown.length) % Math.max(1, shown.length);
+    else if (event.key === 'Enter') return event.preventDefault(), run(shown[at]);
+    else return;
+    event.preventDefault();
+    draw();
+  };
+  list.onclick = (event) => run(shown[event.target.closest('.option')?.dataset.index]);
+  draw();
+  input.focus();
+  const get = (path) => api(path).catch(() => []);
+  const [live, machines, sequences, apps] = await Promise.all(['monitoring', 'machines', 'task-sequences', 'applications'].map((name) => get(`/api/${name}`)));
+  if (!input.isConnected) return;
+  items = [
+    ...items,
+    ...live.map((d) => ({ group: 'PCs', label: d.computerName || d.id, hint: `${deploymentStatus(d)[0]}, ${d.stepName || 'no step yet'}`, icon: 'pulse', href: `#/monitoring/${enc(d.id)}` })),
+    ...machines.map((m) => ({ group: 'Machines', label: machineVar(m, 'OSDComputerName') || m.description || m.serialNumber || m.guid, hint: m.serialNumber || m.uuid || m.macAddresses[0] || '', icon: 'laptop', href: `#/machines/${enc(m.guid)}` })),
+    ...sequences.map((ts) => ({ group: 'Sequences', label: ts.name || ts.id, hint: ts.id, icon: 'list', href: `#/task-sequences/${enc(ts.id)}` })),
+    ...apps.map((app) => ({ group: 'Applications', label: app.name, hint: [app.publisher, app.version].filter(Boolean).join(' '), icon: 'box', href: `#/applications/${enc(app.guid)}` })),
+  ];
+  draw();
+}

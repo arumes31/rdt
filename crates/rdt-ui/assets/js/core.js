@@ -1,6 +1,6 @@
 'use strict';
 
-// Shared helpers, API client, page shell and router.
+// Shared helpers, API client, dialogs, toasts and router.
 // Classic scripts loaded in order by index.html: they share one global scope.
 
 const $ = (selector, root = document) => root.querySelector(selector);
@@ -10,25 +10,62 @@ const view = $('#view');
 const modalRoot = $('#modal');
 const toastRoot = $('#toast');
 
+// `/` for the share the server was started with, `/s/<id>/` for each further one.
+const base = location.pathname.replace(/[^/]*$/, '');
+
 const state = {
   token: sessionStorage.getItem('rdt-token') || '',
+  // `technician` while an admin looks at the console the way a technician sees it.
+  view: sessionStorage.getItem('rdt-view') || '',
   role: 'admin',
   ui: null,
+  ops: null,
+  live: [],
   apps: [],
   os: [],
   sequences: [],
   machines: [],
 };
 
-function updateLockButton() {
-  const btn = $('#token-lock');
-  if (btn) btn.hidden = !state.token;
-}
+const isAdmin = () => state.role === 'admin';
+
+const icons = {
+  grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
+  play: 'M7 4.5v15l12-7.5z',
+  list: 'M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01',
+  laptop: 'M5 5h14v10H5zM2.5 19h19',
+  pulse: 'M3 12h4l3-8 4 16 3-8h4',
+  clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3.5 2',
+  box: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9',
+  disc: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4z',
+  chip: 'M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4',
+  layers: 'M12 4l9 5-9 5-9-5zM3 14l9 5 9-5',
+  server: 'M4 4h16v7H4zM4 13h16v7H4zM8 7.5h.01M8 16.5h.01',
+  sliders: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5',
+  key: 'M8 11a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM11 12l9-9M16 7l3 3',
+  eye: 'M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z',
+  plus: 'M12 5v14M5 12h14',
+  lock: 'M6 11h12v9H6zM8.5 11V7.5a3.5 3.5 0 0 1 7 0V11',
+  search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l4.5 4.5',
+  x: 'M6 6l12 12M18 6L6 18',
+  down: 'M6 9.5l6 6 6-6',
+  right: 'M9.5 6l6 6-6 6',
+  up: 'M6 14.5l6-6 6 6',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
+  check: 'M5 12.5l4.5 4.5L19 7.5',
+  warn: 'M12 4l9 16H3zM12 10v4.5M12 17.2h.01',
+  copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
+  trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
+  refresh: 'M20 11a8 8 0 0 0-14-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14 4.5L20 16M20 20v-4h-4',
+  download: 'M12 4v11M7 10.5l5 5 5-5M4 20h16',
+};
+
+const icon = (name, size = 14, weight = 1.75) =>
+  `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${weight}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${icons[name]}"/></svg>`;
 
 function clearToken() {
   state.token = '';
   sessionStorage.removeItem('rdt-token');
-  updateLockButton();
 }
 
 async function withBusy(button, fn) {
@@ -51,9 +88,14 @@ const escapeHtml = (value) =>
   })[character]);
 
 const enc = encodeURIComponent;
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
-const badge = (text, kind = '') =>
-  `<span class="badge ${kind ? escapeHtml(kind) : ''}">${escapeHtml(text)}</span>`;
+const signs = { ok: 'check', warn: 'warn', error: 'x', info: 'play' };
+
+// A state is an icon and a word, never a colour alone. Any other kind is a plain tag.
+const badge = (text, kind = '') => signs[kind]
+  ? `<span class="st ${kind}">${icon(signs[kind], 12, 2.4)}${escapeHtml(text)}</span>`
+  : `<span class="badge">${escapeHtml(text)}</span>`;
 
 const badges = {
   ok: 'OK',
@@ -61,21 +103,32 @@ const badges = {
   error: 'Error',
 };
 
+function formatBytes(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`;
+  if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${n} B`;
+}
+
+function formatDate(unixSeconds) {
+  return unixSeconds ? new Date(unixSeconds * 1000).toLocaleString() : '—';
+}
+
+const formatTime = (unixSeconds) => new Date(unixSeconds * 1000).toLocaleTimeString();
+const ageInDays = (unixSeconds) => Math.max(0, Math.floor((Date.now() / 1000 - unixSeconds) / 86400));
+
+const authHeaders = () => ({
+  ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}),
+  ...(state.view ? { 'X-RDT-View': state.view } : {}),
+});
+
 let pageLoad = new AbortController();
-async function api(path, options = {}) {
-  const page = pageLoad.signal;
-  const headers = { Accept: 'application/json', ...(options.headers || {}) };
-  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
-  if (state.token) headers.Authorization = `Bearer ${state.token}`;
+// What the server can take back since the last toast; the next toast offers it.
+let undoIds = [];
 
-  const response = await fetch(path, {
-    signal: options.method && options.method !== 'GET' ? options.signal :
-      options.signal ? AbortSignal.any([page, options.signal]) : page,
-    method: options.method || 'GET',
-    headers,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-  });
-
+async function request(path, options = {}) {
+  const response = await fetch(base + path.slice(1), { ...options, headers: { ...authHeaders(), ...options.headers } });
   if (response.status === 401) {
     clearToken();
     promptToken();
@@ -91,43 +144,145 @@ async function api(path, options = {}) {
     }
     throw Object.assign(new Error(message), { status: response.status });
   }
+  return response;
+}
+
+async function api(path, options = {}) {
+  const page = pageLoad.signal;
+  const changes = options.method && options.method !== 'GET';
+  const headers = { Accept: 'application/json' };
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  const response = await request(path, {
+    signal: changes ? options.signal : options.signal ? AbortSignal.any([page, options.signal]) : page,
+    method: options.method || 'GET',
+    headers,
+    body: options.body === undefined ? undefined : JSON.stringify(options.body),
+  });
+  if (changes) {
+    const undo = response.headers.get('x-rdt-undo');
+    if (undo) undoIds.push(undo);
+    refreshShellSoon();
+  }
   if (response.status === 204) return null;
   return response.json();
 }
 
-function setPage(title, subtitle = '', actions = '') {
+// A part of a page that may be missing. An abort is not that: the page itself is gone.
+const optional = (path, fallback) => api(path).catch((error) => {
+  if (error.name === 'AbortError') throw error;
+  return typeof fallback === 'function' ? fallback(error) : fallback;
+});
+
+async function downloadText(apiPath, filename) {
+  const response = await request(apiPath);
+  saveFile(await response.blob(), filename);
+}
+
+function saveFile(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// A deploying PC chooses some of these values: a leading = + - @ must not become a formula.
+const csvCell = (value) => {
+  const text = String(value ?? '').replace(/^([=+\-@\t\r])/, "'$1");
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+};
+
+function saveCsv(filename, rows) {
+  saveFile(new Blob(['\ufeff' + rows.map((row) => row.map(csvCell).join(',')).join('\r\n') + '\r\n'], { type: 'text/csv' }), filename);
+}
+
+async function copyText(text, what = 'Copied') {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(what);
+  } catch {
+    // Without https the browser has no clipboard: show the text to copy it by hand.
+    openModal('Copy', `<textarea class="code" readonly rows="5" aria-label="Text to copy">${escapeHtml(text)}</textarea>`);
+    $('#modal textarea').select();
+  }
+}
+
+function setPage(title, subtitle = '', actionsHtml = '') {
   $('#page-title').textContent = title;
   $('#page-sub').textContent = subtitle;
-  $('#page-actions').innerHTML = actions;
+  $('#page-actions').innerHTML = actionsHtml;
   document.title = title === 'Dashboard' ? 'RDT · Deployment Toolkit' : `${title} · RDT`;
 }
 
-function setNavigation(section) {
-  $$('.rail nav a').forEach((link) => {
-    link.classList.toggle('active', link.dataset.nav === section);
+// A tool bar button. `need` is who may use it: `admin`, or `any` for changes a technician may make.
+const tool = (action, iconName, label, { main = false, need = '', href = '' } = {}) => {
+  const attributes = `class="btn ${main ? 'btn-primary' : 'btn-tool'}" ${need ? `data-need="${need}"` : ''}`;
+  return href
+    ? `<a ${attributes} href="${escapeHtml(href)}">${icon(iconName, 13)}${escapeHtml(label)}</a>`
+    : `<button type="button" ${attributes} data-action="${action}">${icon(iconName, 13)}${escapeHtml(label)}</button>`;
+};
+
+const pane = (title, right, body, attributes = '') => `<section class="pane" ${attributes}>
+  <header><h2>${escapeHtml(title)}</h2><span class="grow"></span>${right}</header><div class="pane-body">${body}</div></section>`;
+
+function toast(message, kind = 'ok', undo = null) {
+  const ids = undoIds;
+  undoIds = [];
+  if (!undo && kind === 'ok' && ids.length) undo = () => undoChanges(ids);
+  const element = document.createElement('div');
+  element.className = `toast ${kind}`;
+  element.innerHTML = `${kind === 'info' ? '' : icon(kind === 'error' ? 'x' : 'check', 14, 2.2)}<span>${escapeHtml(message)}</span><time class="mono">${new Date().toLocaleTimeString()}</time>`;
+  if (undo) {
+    // Only the newest change can be taken back safely.
+    $$('.toast .undo', toastRoot).forEach((button) => button.remove());
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn undo';
+    button.textContent = 'Undo';
+    button.onclick = () => leaveRecord() && withBusy(button, async () => {
+      try {
+        await undo();
+        element.remove();
+        toast('Change undone', 'info');
+        await render();
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
+    element.append(button);
+  }
+  toastRoot.append(element);
+  const dismiss = () => {
+    if (element.matches(':hover, :focus-within')) setTimeout(dismiss, 2000);
+    else element.remove();
+  };
+  setTimeout(dismiss, undo ? 12000 : 4500);
+}
+
+async function undoChanges(ids) {
+  for (const id of [...ids].reverse()) await api(`/api/undo/${enc(id)}`, { method: 'POST' });
+  undoIds = [];
+  // The page of a sequence whose creation was undone has nothing to show any more.
+  const { name, rest } = currentRoute();
+  if (name !== 'task-sequences' || !rest[0]) return;
+  await api(`/api/task-sequences/${enc(rest[0])}`).catch((error) => {
+    if (error.status === 404) location.hash = '#/task-sequences';
   });
 }
 
-function toast(message, kind = 'ok') {
-  const element = document.createElement('div');
-  element.className = `toast ${kind === 'error' ? 'error' : ''}`;
-  element.textContent = message;
-  toastRoot.appendChild(element);
-  setTimeout(() => element.remove(), 4200);
-}
-
 function banner(kind, message) {
-  return `<div class="banner ${escapeHtml(kind)}">${escapeHtml(message)}</div>`;
+  return `<div class="banner ${escapeHtml(kind)}" ${kind === 'error' ? 'role="alert"' : ''}>${icon(signs[kind] || 'check', 14, 2.2)}<span>${escapeHtml(message)}</span></div>`;
 }
 
-function emptyState(title, text, href, label) {
-  const action = href && label ? `<a class="btn btn-primary" href="${escapeHtml(href)}">${escapeHtml(label)}</a>` : '';
-  return `<div class="panel"><div class="empty">
-    <h3>${escapeHtml(title)}</h3>
-    <p>${escapeHtml(text)}</p>
-    ${action}
-  </div></div>`;
+function emptyState(title, text, action = '') {
+  return `<div class="empty"><h2>${escapeHtml(title)}</h2><p>${escapeHtml(text)}</p>${action}</div>`;
 }
+
+const skeleton = () => `<div class="pane skeleton" role="status" aria-label="Loading">${[60, 82, 44, 70, 52, 76, 58, 66]
+  .map((width) => `<i style="width:${width}%"></i>`).join('')}</div>`;
 
 let modalInvoker;
 modalRoot.addEventListener('keydown', (event) => {
@@ -141,11 +296,11 @@ modalRoot.addEventListener('keydown', (event) => {
   }
 });
 
-function openModal(title, html, wide = false) {
+function openModal(title, html, wide = false, danger = false) {
   if (modalRoot.hidden) modalInvoker = document.activeElement;
-  modalRoot.innerHTML = `<div class="modal-card ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-label="${escapeHtml(title)}">
+  modalRoot.innerHTML = `<div class="modal-card ${wide ? 'wide' : ''} ${danger ? 'danger' : ''}" role="${danger ? 'alertdialog' : 'dialog'}" aria-modal="true" aria-label="${escapeHtml(title)}">
     <div class="modal-head"><h2>${escapeHtml(title)}</h2>
-      <button type="button" class="modal-close" data-action="close-modal" aria-label="Close dialog" title="Close dialog">&times;</button>
+      <button type="button" class="modal-close" data-action="close-modal" aria-label="Close dialog" title="Close dialog">${icon('x', 14)}</button>
     </div>
     <div class="modal-body">${html}</div>
   </div>`;
@@ -162,73 +317,63 @@ function closeModal() {
   modalInvoker = null;
 }
 
+// The one dialog for everything that is removed. With `also` the button waits for that tick.
+function confirmRemove({ title, body, also = '', run }) {
+  openModal(title, `<form id="confirm-form">
+      <div class="confirm">${icon('warn', 26)}<div>${body}
+        ${also ? `<label class="check"><input type="checkbox" id="confirm-also"><span>${escapeHtml(also)}</span></label>` : ''}</div></div>
+      <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Cancel</button>
+        <button class="btn btn-err" type="submit" ${also ? 'disabled' : ''}>${escapeHtml(title)}</button></div>
+    </form>`, false, true);
+  const form = $('#confirm-form');
+  const submit = $('[type="submit"]', form);
+  const tick = $('#confirm-also');
+  if (tick) tick.onchange = () => { submit.disabled = !tick.checked; };
+  form.onsubmit = (event) => {
+    event.preventDefault();
+    withBusy(submit, async () => {
+      try {
+        await run();
+        if (form.isConnected) closeModal();
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
+  };
+}
+
+// Jobs that only the command line does: say so and hand over the exact command.
+function showCommand(title, command, note) {
+  openModal(title, `<p>${escapeHtml(note)}</p>
+    <p class="hint">Run it in a terminal on the server. This page does not start it.</p>
+    <pre class="code">${escapeHtml(command)}</pre>
+    <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Close</button>
+      <button class="btn btn-primary" type="button" id="copy-command">Copy command</button></div>`);
+  $('#copy-command').onclick = () => copyText(command, 'Command copied');
+  $('#copy-command').focus();
+}
+
 function promptToken() {
   if (modalRoot.querySelector('#token-form')) return;
   closeModal();
   openModal(
     'Authentication required',
     `<form id="token-form">
-      <p class="muted">This server was started with <span class="mono">RDT_TOKEN</span>. Enter the same token to continue.</p>
+      <p>This server was started with <span class="mono">RDT_TOKEN</span>. Enter the same token to continue.</p>
       <div class="field"><label for="token-input">Access token</label>
         <input id="token-input" type="password" name="token" autocomplete="off" value="${escapeHtml(state.token)}" required>
       </div>
-      <div class="modal-foot plain">
-        <button class="btn btn-primary" type="submit">Unlock</button>
-      </div>
+      <div class="modal-foot"><button class="btn btn-primary" type="submit">Unlock</button></div>
     </form>`,
   );
   $('#token-form').addEventListener('submit', (event) => {
     event.preventDefault();
     state.token = $('#token-input').value.trim();
     if (state.token) sessionStorage.setItem('rdt-token', state.token);
-    updateLockButton();
     closeModal();
     render();
-    if (!['dashboard', 'task-sequences', 'new-task-sequence'].includes(currentRoute().name)) {
-      api('/api/state').then((data) => { state.ui = data; updateRail(data); }).catch(() => {});
-    }
+    refreshShell();
   });
-}
-
-function updateRail(data) {
-  const parts = String(data.share || '').split(/[\\/]/).filter(Boolean);
-  const name = $('#share-name');
-  name.textContent = parts.length ? parts[parts.length - 1] : data.share;
-  name.title = data.share;
-  state.role = data.role || 'admin';
-  const roleTag = state.role === 'technician' ? ' · technician' : '';
-  $('#version').textContent = `RDT ${data.version}${data.readOnly ? ' · read-only' : ''}${roleTag}`;
-  const settingsLink = $('a[data-nav="settings"]');
-  if (settingsLink) settingsLink.hidden = state.role === 'technician';
-}
-
-async function downloadText(apiPath, filename) {
-  const headers = state.token ? { Authorization: `Bearer ${state.token}` } : {};
-  const response = await fetch(apiPath, { headers });
-  if (response.status === 401) {
-    clearToken();
-    promptToken();
-    return;
-  }
-  if (!response.ok) {
-    let message = `${response.status} ${response.statusText}`;
-    try {
-      const data = await response.json();
-      if (data?.error) message = data.error;
-    } catch {
-      /* non-JSON body */
-    }
-    throw new Error(message);
-  }
-  const blob = await response.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function decodeSegment(value) {
@@ -245,53 +390,45 @@ function currentRoute() {
   return { name: parts[0] || 'dashboard', rest: parts.slice(1) };
 }
 
+let renderedHash = null;
+// False while a page only draws itself again, for example after a save.
+let routeMoved = true;
+let skeletonTimer;
+
+function setView(html) {
+  clearTimeout(skeletonTimer);
+  view.innerHTML = html;
+}
+
 async function render() {
   pageLoad.abort();
   const current = pageLoad = new AbortController();
   closeModal();
-  window.scrollTo(0, 0);
   const route = currentRoute();
-  const section = route.name === 'new-task-sequence' ? 'task-sequences' : route.name;
-  setNavigation(section);
+  routeMoved = renderedHash !== location.hash;
+  renderedHash = location.hash;
+  resetSelection();
+  $('#page-filters').replaceChildren();
+  document.body.dataset.page = route.name;
+  document.body.classList.remove('nav-open');
+  $('#nav-toggle').setAttribute('aria-expanded', 'false');
+  updateTree();
+  clearTimeout(skeletonTimer);
+  if (routeMoved) {
+    // The old page must not stay under the new heading; a placeholder only when it takes a while.
+    setPage(pageTitles[route.name] || 'Not found');
+    setView('');
+    skeletonTimer = setTimeout(() => setView(skeleton()), 200);
+  }
   try {
-    switch (route.name) {
-      case 'dashboard':
-        await viewDashboard();
-        break;
-      case 'new-task-sequence':
-        await viewSequenceForm(null);
-        break;
-      case 'task-sequences':
-        if (route.rest[0]) await viewSequenceForm(route.rest[0]);
-        else await viewSequences();
-        break;
-      case 'applications':
-        await viewApplications();
-        break;
-      case 'machines':
-        await viewMachines();
-        break;
-      case 'operating-systems':
-        await viewOperatingSystems();
-        break;
-      case 'drivers':
-        await viewDrivers();
-        break;
-      case 'packages':
-        await viewPackages();
-        break;
-      case 'settings':
-        await viewSettings();
-        break;
-      case 'monitoring':
-        await viewMonitoring();
-        break;
-      default:
-        setPage('Not found', location.hash, '');
-        view.innerHTML = `<div class="panel"><div class="empty"><h3>Unknown page</h3><p>Use the navigation on the left.</p><a class="btn" href="#/dashboard">Dashboard</a></div></div>`;
+    const show = routes[route.name];
+    if (show) await show(route.rest);
+    else {
+      setPage('Not found', location.hash);
+      setView(emptyState('Unknown page', 'Choose a page in the share tree.', '<a class="btn" href="#/dashboard">Dashboard</a>'));
     }
   } catch (error) {
     if (current.signal.aborted) return;
-    view.innerHTML = `${banner('error', error.message)}<button class="btn" data-action="retry">Retry</button>`;
+    setView(`<div class="pad">${banner('error', error.message)}<button class="btn" type="button" data-action="retry">Retry</button></div>`);
   }
 }

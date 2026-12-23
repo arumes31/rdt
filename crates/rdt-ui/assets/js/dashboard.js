@@ -1,169 +1,192 @@
 'use strict';
 
-// Dashboard page with share health, operations status, Models.txt queue and admin audit trail.
+// Dashboard: key figures, live deployments, work queue, driver packs, images, runs per day, audit.
 // Classic scripts loaded in order by index.html: they share one global scope.
 
-function formatBytes(bytes) {
-  const n = Number(bytes) || 0;
-  if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`;
-  if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(1)} MB`;
-  if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${n} B`;
+// Braces of a GUID come percent-encoded; a refused call can hold anything.
+function plainPath(entry) {
+  try {
+    return decodeURIComponent(entry.path);
+  } catch {
+    return entry.path;
+  }
 }
 
-function formatDate(unixSeconds) {
-  return unixSeconds ? new Date(unixSeconds * 1000).toLocaleString() : '—';
+const OLD_IMAGE_DAYS = 35; // One month of cumulative updates plus a few days to roll it out.
+
+// Failures first, then silent PCs, health checks and pending updates: one list, most urgent first.
+function workQueue({ live = [], checks = [], ops = null, apps = [], versions = [], now = Date.now() / 1000 }) {
+  const items = [];
+  const add = (kind, title, detail, action) => items.push({ kind, title, detail, action });
+  for (const d of live) {
+    const [word] = deploymentStatus(d, now);
+    const event = d.events?.at(-1)?.message || d.stepName;
+    const log = { label: 'Open log', href: `#/monitoring/${enc(d.id)}` };
+    if (word === 'Failed') add('error', `${d.computerName || d.id} failed${d.stepName ? ` at ${d.stepName}` : ''}`, event, log);
+    if (word === 'Contact overdue') add('warn', `${d.computerName || d.id} silent since ${formatTime(d.lastSeen)}`, event, log);
+  }
+  for (const check of checks) {
+    if (check.level !== 'ok') add(check.level, check.message, check.page ? 'Health check of the share' : 'Fix it on the server', check.page && (isAdmin() || check.page !== 'settings') && { label: 'Open', href: `#/${check.page}` });
+  }
+  for (const pack of ops?.driverPacks || []) {
+    if (!pack.complete) add('warn', `${pack.make} ${pack.key}: driver pack incomplete`, pack.detail || 'The next sync downloads it again', { label: 'Sync', run: 'drivers' });
+  }
+  const queued = (ops?.modelQueue || []).filter((entry) => !entry.hasPack);
+  if (queued.length) add('warn', `${plural(queued.length, 'model')} without a driver pack`, queued.map((entry) => `${entry.make} ${entry.key}`).join(', '), { label: 'Sync', run: 'drivers' });
+  const missing = apps.filter((app) => !app.folderExists && !isProfile(app) && !isWinget(app));
+  if (missing.length) add('warn', `${plural(missing.length, 'application')} without a payload folder`, missing.map((app) => app.name).join(', '), { label: 'Review', chip: 'missing' });
+  const outdated = apps.filter((app) => isOutdated(app, versions));
+  if (outdated.length) add('warn', `${plural(outdated.length, 'application')} with a newer version`, 'Compared with the winget catalog on the share', { label: 'Review', chip: 'outdated' });
+  const old = (ops?.osServicing || []).filter((os) => os.exists && (now - os.modified) / 86400 > OLD_IMAGE_DAYS);
+  if (old.length) add('warn', `${plural(old.length, 'image')} older than ${OLD_IMAGE_DAYS} days`, old.map((os) => os.name).join(', '), { label: 'Update', run: 'images' });
+  const rank = { error: 0, warn: 1 };
+  return items.sort((a, b) => rank[a.kind] - rank[b.kind]);
 }
+
+function queueHtml(items) {
+  if (!items.length) return emptyState('Nothing to do', 'No failure, no silent PC, no health warning and no pending update.');
+  return `<ul class="queue">${items.map(({ kind, title, detail, action }) => `<li><span class="${kind}">${icon(signs[kind], 13, 2.4)}</span>
+    <span class="text"><b title="${escapeHtml(title)}">${escapeHtml(title)}</b><span title="${escapeHtml(detail)}">${escapeHtml(detail)}</span></span>
+    ${!action ? '' : action.href ? `<a class="btn" href="${escapeHtml(action.href)}">${action.label}</a>`
+      : `<button type="button" class="btn" data-action="queue-act" data-run="${action.run || ''}" data-chip="${action.chip || ''}">${action.label}</button>`}</li>`).join('')}</ul>`;
+}
+
+// The last `count` local days, oldest first.
+function runsPerDay(runs, count = 14, today = new Date()) {
+  const days = Array.from({ length: count }, (_, i) => {
+    const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (count - 1 - i));
+    return { date, ok: 0, failed: 0 };
+  });
+  const byDay = new Map(days.map((day) => [day.date.toDateString(), day]));
+  for (const run of runs) {
+    const day = byDay.get(new Date(run.received * 1000).toDateString());
+    if (day) day[run.result === 'Success' ? 'ok' : 'failed'] += 1;
+  }
+  return days;
+}
+
+function runsChart(runs) {
+  const days = runsPerDay(runs);
+  const peak = Math.max(...days.map((day) => day.ok + day.failed));
+  if (!peak) return emptyState('No run in the last 14 days', 'Finished deployments appear here with their finish summary.');
+  const total = (day) => day.ok + day.failed;
+  const name = (day) => day.date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  const top = days.findLastIndex((day) => total(day) === peak);
+  return `<div class="chart">
+    <div class="bars">${days.map((day, i) => `<div class="day ${i < 3 ? 'first' : i > days.length - 4 ? 'last' : ''}" tabindex="0" role="img" aria-label="${name(day)}: ${day.ok} succeeded, ${day.failed} failed" data-tip="${name(day)}: ${day.ok} succeeded, ${day.failed} failed">
+      ${i === top ? `<span class="mono">${peak}</span>` : ''}${day.failed ? `<i class="failed" style="flex-grow:${day.failed}"></i>` : ''}${day.ok ? `<i class="ok" style="flex-grow:${day.ok}"></i>` : ''}<i class="rest" style="flex-grow:${peak - total(day)}"></i></div>`).join('')}</div>
+    <div class="days mono" aria-hidden="true">${days.map((day) => `<span>${day.date.getDate()}</span>`).join('')}</div>
+    <p class="legend"><span><i class="ok"></i>Success</span><span><i class="failed"></i>Failed</span><a href="#/history">Open as a table</a></p></div>`;
+}
+
+const table = (heads, rows, none) => `<table class="g"><thead><tr>${heads.map(([label, num]) => `<th class="${num ? 'num' : ''}">${escapeHtml(label)}</th>`).join('')}</tr></thead>
+  <tbody>${rows.join('') || `<tr class="none"><td colspan="${heads.length}">${escapeHtml(none)}</td></tr>`}</tbody></table>`;
+
+function packRows(ops) {
+  return [
+    ...ops.driverPacks.map((p) => `<tr><td>${escapeHtml(p.make)}</td><td class="mono">${escapeHtml(p.key)}</td><td title="${escapeHtml(p.detail)}">${p.complete ? badge('Complete', 'ok') : badge('Incomplete', 'error')}</td></tr>`),
+    ...pendingModels().map((m) => `<tr><td>${escapeHtml(m.make)}</td><td class="mono">${escapeHtml(m.key)}</td><td class="muted">Pending sync</td></tr>`),
+  ];
+}
+
+const ageCell = (modified) => {
+  const days = ageInDays(modified);
+  return `<td class="num ${days > OLD_IMAGE_DAYS ? 'warn' : ''}" title="${escapeHtml(formatDate(modified))}">${days} d</td>`;
+};
+
+function imageRows(ops) {
+  return [
+    ...ops.osServicing.map((o) => `<tr><td><span class="truncate" title="${escapeHtml(o.imageFile)}">${escapeHtml(o.name)}</span></td><td class="num">${o.exists ? formatBytes(o.sizeBytes) : badge('Missing', 'error')}</td>${o.exists ? ageCell(o.modified) : '<td></td>'}</tr>`),
+    ...ops.bootMedia.map((f) => `<tr><td class="mono">${escapeHtml(f.name)}</td><td class="num">${formatBytes(f.sizeBytes)}</td>${ageCell(f.modified)}</tr>`),
+  ];
+}
+
+const auditRow = (e) => `<tr><td class="mono" title="${escapeHtml(formatDate(e.time))}">${escapeHtml(formatTime(e.time))}</td><td>${escapeHtml(e.role)}</td>
+  <td class="wide"><span class="mono truncate" title="${escapeHtml(`${e.method} ${plainPath(e)}`)}">${escapeHtml(e.method)} ${escapeHtml(plainPath(e).replace('/api/', ''))}</span></td><td class="num ${e.status >= 400 ? 'error' : ''}">${e.status}</td></tr>`;
 
 async function viewDashboard() {
-  const [data, ops] = await Promise.all([
-    api('/api/state'),
-    api('/api/ops/status').catch(() => null),
-  ]);
-  state.ui = data;
-  updateRail(data);
-  const auditEntries = data.role === 'admin' ? await api('/api/audit').catch(() => []) : [];
-  setPage(
-    'Dashboard',
-    'Deployment share overview',
-    data.role === 'admin'
-      ? `<a class="btn btn-primary" href="#/new-task-sequence">New task sequence</a>
-         <a class="btn" href="#/settings">Edit rules</a>`
-      : `<a class="btn" href="#/machines">Manage machines</a>`,
-  );
-
-  const counts = data.counts;
-  const cards = [
-    ['Task sequences', counts.taskSequences, 'Deployments ready to run', '#/task-sequences'],
-    ['Applications', counts.applications, 'Installable payloads', '#/applications'],
-    ['Operating systems', counts.operatingSystems, 'Registered images', '#/operating-systems'],
-    ['Drivers', counts.drivers, 'Out-of-box drivers', '#/drivers'],
-    ['Packages', counts.packages, 'Offline updates', '#/packages'],
-  ];
-
-  const checks = data.checks
-    .map(
-      (check) => `<li>${badge(badges[check.level] || check.level, check.level)}<span>${escapeHtml(check.message)}</span></li>`,
-    )
-    .join('');
-
-  const packs = ops?.driverPacks || [];
-  const queue = ops?.modelQueue || [];
-  const osList = ops?.osServicing || [];
-  const media = ops?.bootMedia || [];
-
-  const opsHtml = ops ? `
-    <div class="grid-2 ops-grid">
-      <div class="panel">
-        <div class="panel-head"><h2>Driver packs &amp; Models.txt queue</h2>${badge(`${packs.filter(p => p.complete).length} complete`, packs.length ? 'ok' : '')}</div>
-        <div class="panel-body">
-          ${packs.length ? `<div class="table-wrap"><table><thead><tr><th>Make</th><th>Model key</th><th>Status</th></tr></thead><tbody>
-            ${packs.map((p) => `<tr><td>${escapeHtml(p.make)}</td><td class="mono">${escapeHtml(p.key)}</td>
-              <td>${p.complete ? badge('Complete', 'ok') : badge('Incomplete', 'warn')}${p.detail ? ` <span class="muted small">${escapeHtml(p.detail)}</span>` : ''}</td></tr>`).join('')}
-          </tbody></table></div>` : '<p class="muted">No vendor driver packs in DriverPacks\\ yet.</p>'}
-          <h3 class="subhead">Models.txt sync queue</h3>
-          ${queue.length ? `<ul class="model-queue">
-            ${queue.map((m) => `<li><span class="mono">${escapeHtml(m.make)} ${escapeHtml(m.key)}</span>
-              ${m.hasPack ? badge('Pack ready', 'ok') : badge('Pending sync', 'warn')}
-              <button type="button" class="btn btn-sm" data-action="model-remove" data-make="${escapeHtml(m.make)}" data-key="${escapeHtml(m.key)}" title="Remove queued model" aria-label="Remove ${escapeHtml(m.make)} ${escapeHtml(m.key)}">&times;</button></li>`).join('')}
-          </ul>` : '<p class="muted">No models queued for rdt drivers sync.</p>'}
-          <form id="model-add-form" class="inline-actions mt">
-            <select id="model-make" aria-label="Manufacturer">
-              <option value="Lenovo">Lenovo</option>
-              <option value="Dell">Dell</option>
-              <option value="HP">HP</option>
-            </select>
-            <input type="text" id="model-key" placeholder="Machine type / SKU / Board" aria-label="Model key" required>
-            <button type="submit" class="btn btn-sm btn-primary">Queue model</button>
-          </form>
-        </div>
-      </div>
-      <div class="panel">
-        <div class="panel-head"><h2>OS servicing &amp; boot media</h2>${badge(`${ops.previousBackups || 0} backup(s)`)}</div>
-        <div class="panel-body">
-          <h3 class="subhead">Operating system images</h3>
-          ${osList.length ? `<div class="table-wrap"><table><thead><tr><th>Name</th><th>Size</th><th>Modified</th></tr></thead><tbody>
-            ${osList.map((o) => `<tr><td>${escapeHtml(o.name)}<div class="mono muted small">${escapeHtml(o.imageFile)}</div></td>
-              <td class="mono">${o.exists ? formatBytes(o.sizeBytes) : badge('Missing', 'error')}</td>
-              <td>${escapeHtml(formatDate(o.modified))}</td></tr>`).join('')}
-          </tbody></table></div>` : '<p class="muted">No operating system images registered.</p>'}
-          <h3 class="subhead mt">Boot media</h3>
-          ${media.length ? `<div class="table-wrap"><table><thead><tr><th>File</th><th>Size</th><th>Modified</th></tr></thead><tbody>
-            ${media.map((f) => `<tr><td class="mono">${escapeHtml(f.name)}</td><td class="mono">${formatBytes(f.sizeBytes)}</td><td>${escapeHtml(formatDate(f.modified))}</td></tr>`).join('')}
-          </tbody></table></div>` : '<p class="muted">No .wim or .iso files found under Boot\\.</p>'}
-        </div>
-      </div>
-    </div>` : '';
-
-  const auditHtml = data.role === 'admin' ? `
-    <div class="panel mt">
-      <div class="panel-head"><h2>Recent audit trail</h2><span class="muted">Latest 25 changes in Logs\\audit.jsonl</span></div>
-      <div class="table-wrap"><table>
-        <thead><tr><th>Time</th><th>Role</th><th>Method</th><th>Path</th><th>Status</th></tr></thead>
-        <tbody>${auditEntries.length ? auditEntries.slice(0, 25).map((e) => `<tr>
-          <td>${escapeHtml(formatDate(e.time))}</td>
-          <td>${badge(e.role, e.role === 'admin' ? 'info' : '')}</td>
-          <td class="mono">${escapeHtml(e.method)}</td>
-          <td class="mono">${escapeHtml(e.path)}</td>
-          <td>${badge(String(e.status), e.status >= 400 ? 'error' : 'ok')}</td>
-        </tr>`).join('') : '<tr><td colspan="5" class="muted">No changes recorded yet.</td></tr>'}</tbody>
-      </table></div>
-    </div>` : '';
-
-  view.innerHTML = `
-    ${data.readOnly ? banner('warn', 'The share is mounted read-only. Editing is disabled.') : ''}
-    <div class="cards">
-      ${cards
-        .map(
-          ([label, value, meta, href]) => `<a class="card card-link" href="${href}">
-            <div class="value">${value}</div><div class="label">${escapeHtml(label)}</div><div class="meta">${escapeHtml(meta)}</div>
-          </a>`,
-        )
-        .join('')}
+  const part = (path) => optional(path, (error) => ({ error: error.message }));
+  const [data, ops, apps, versions] = await Promise.all([api('/api/state'), part('/api/ops/status'), part('/api/applications'), part('/api/winget/versions')]);
+  updateShell(data);
+  const audit = isAdmin() ? await part('/api/audit') : null;
+  if (!ops.error) state.ops = ops;
+  setPage('Dashboard', '', [
+    tool('', 'plus', 'New task sequence', { main: true, need: 'admin', href: '#/new-task-sequence' }),
+    tool('machine-new', 'laptop', 'New machine', { need: 'any' }),
+    tool('os-import', 'disc', 'Import ISO', { need: 'admin' }),
+    tool('model-queue', 'chip', 'Queue model', { need: 'any' }),
+    tool('grid-export', 'download', 'Export grid'),
+  ].join(''));
+  const failed = (result) => banner('error', result.error);
+  setView(`<div class="dash">
+    <div id="kpis"></div>
+    <div id="monitor-error" role="status"></div>
+    <div class="dash-top">
+      ${pane('Live deployments', '<span class="muted" id="live-note"></span>', '<div id="monitor-list" class="fill"></div>')}
+      ${pane('Work queue', '<span class="muted">most urgent first</span>', '<div id="work-queue"></div>')}
     </div>
-    <div class="grid-2">
-      <div class="panel">
-        <div class="panel-head"><h2>Share health</h2>${badge(data.ok ? 'Healthy' : 'Attention', data.ok ? 'ok' : 'error')}</div>
-        <div class="panel-body"><ul class="checks">${checks}</ul></div>
-      </div>
-      <div class="panel">
-        <div class="panel-head"><h2>Share</h2></div>
-        <div class="panel-body">
-          <div class="field"><span class="label">Path</span><div class="mono">${escapeHtml(data.share)}</div></div>
-          <div class="field"><span class="label">Selection profiles</span><div>${data.selectionProfiles.length ? data.selectionProfiles.map((p) => badge(p)).join(' ') : '<span class="muted">None</span>'}</div></div>
-          <div class="field"><span class="label">Autopilot hashes</span><div>${ops?.autopilotCount || 0} CSV file(s) · <a href="#/machines">Download</a></div></div>
-          <div class="field"><span class="label">Version</span><div>${escapeHtml(data.version)}</div></div>
-        </div>
-      </div>
-    </div>
-    ${opsHtml}
-    ${auditHtml}
-    <div class="panel mt">
-      <div class="panel-head"><h2>Next steps</h2></div>
-      <div class="panel-body inline-actions">
-        <a class="btn" href="#/operating-systems">Register an operating system</a>
-        <a class="btn" href="#/applications">Add an application</a>
-        <a class="btn" href="#/drivers">Register drivers</a>
-        <a class="btn" href="#/packages">Register update packages</a>
-      </div>
-    </div>`;
+    <div class="dash-low">
+      ${pane('Driver packs', '<button type="button" class="btn" data-need="any" data-action="model-queue">Queue model</button>', ops.error ? failed(ops) : table([['Make'], ['Key'], ['State']], packRows(ops), 'No vendor driver packs in DriverPacks\\ yet.'))}
+      ${pane('Operating system images', `<span class="muted">${ops.error ? '' : plural(ops.previousBackups, 'backup')}</span>`, ops.error ? failed(ops) : table([['Name'], ['Size', 1], ['Age', 1]], imageRows(ops), 'No operating system images registered.'))}
+      ${pane('Runs per day', '<span class="muted">14 days</span>', '<div id="runs-chart"></div>', 'data-kind="chart"')}
+      ${audit ? pane('Audit trail', '<a href="#/audit">audit.jsonl</a>', audit.error ? failed(audit) : table([['Time'], ['Role'], ['Call'], ['Status', 1]], audit.slice(0, 25).map(auditRow), 'No changes recorded yet.')) : ''}
+    </div></div>`);
+  const grid = createGrid($('#monitor-list'), {
+    id: 'dashboard',
+    label: 'Live deployments',
+    rows: state.live,
+    key: (d) => d.id,
+    cols: liveColumns,
+    filters: false,
+    open: (d) => { location.hash = `#/monitoring/${enc(d.id)}`; },
+    menu: liveMenu,
+    empty: { title: 'No deployments reporting', text: 'PCs appear here once EventService in CustomSettings.ini points at this server.' },
+  });
+  exportGrid = () => grid.export('rdt-deployments.csv');
+  let queue = '', figures = '';
+  await watchDeployments((runsChanged) => {
+    grid.update(state.live);
+    $('#live-note').textContent = `${state.live.length} reporting, contact limit ${monitorOptions.minutes} min`;
+    const overdue = state.live.filter((d) => deploymentStatus(d)[0] === 'Contact overdue').length;
+    const complete = packs().filter((p) => p.complete).length;
+    const current = kpis([
+      ...runKpis(finishSummaries),
+      ['Overdue', overdue, overdue && 'warn', 'monitoring'],
+      ['Packs', packs().length ? `${complete}/${packs().length}` : 0, complete < packs().length && 'warn', 'driver-packs'],
+      ['Queued', pendingModels().length, '', 'driver-packs/queue'],
+      ['Autopilot', state.ops?.autopilotCount ?? 0, '', 'autopilot'],
+      ['Image backups', state.ops?.previousBackups ?? 0],
+    ]);
+    if (current !== figures) $('#kpis').innerHTML = figures = current;
+    const next = queueHtml(workQueue({ live: state.live, checks: data.checks, ops: state.ops, apps: apps.error ? [] : apps, versions: versions.error ? [] : versions }));
+    if (next !== queue) $('#work-queue').innerHTML = queue = next;
+    if (runsChanged) $('#runs-chart').innerHTML = runsChart(finishSummaries);
+  }, showPollError);
+}
 
-  const addForm = $('#model-add-form');
-  if (addForm) {
-    addForm.addEventListener('submit', async (event) => {
-      event.preventDefault();
-      const make = $('#model-make').value.trim();
-      const key = $('#model-key').value.trim();
-      if (!key) return;
-      await withBusy(addForm.querySelector('button[type="submit"]'), async () => {
-        try {
-          await api('/api/ops/models', { method: 'POST', body: { make, key } });
-          toast(`Queued ${make} ${key}`);
-          render();
-        } catch (error) {
-          toast(error.message, 'error');
-        }
-      });
-    });
-  }
+const auditColumns = [
+  { key: 'time', label: 'Time', width: 150, filter: false, value: (e) => e.time, html: (e) => `<span class="mono">${escapeHtml(formatDate(e.time))}</span>` },
+  { key: 'role', label: 'Role', width: 90, value: (e) => e.role },
+  { key: 'method', label: 'Method', width: 80, value: (e) => e.method, html: (e) => `<span class="mono">${escapeHtml(e.method)}</span>` },
+  { key: 'path', label: 'Path', value: plainPath, html: (e) => `<span class="mono">${escapeHtml(plainPath(e))}</span>` },
+  { key: 'status', label: 'Status', width: 150, value: (e) => e.status, html: (e) => badge(e.status === 403 ? '403 refused' : String(e.status), e.status >= 400 ? 'error' : 'ok') },
+];
+
+async function viewAudit() {
+  const entries = (await api('/api/audit')).map((entry, index) => ({ ...entry, id: String(index) }));
+  setPage('Audit trail', 'newest changes in Logs\\audit.jsonl, refused calls included', tool('grid-export', 'download', 'Export grid'));
+  setView('<div id="audit-list" class="fill"></div>');
+  const grid = createGrid($('#audit-list'), {
+    id: 'audit',
+    label: 'Audit trail',
+    rows: entries,
+    key: (e) => e.id,
+    cols: auditColumns,
+    sort: 'time',
+    dir: -1,
+    bar: $('#page-filters'),
+    chips: [{ id: 'refused', label: 'Failed or refused', test: (e) => e.status >= 400 }, { id: 'tech', label: 'Technician', test: (e) => e.role === 'technician' }],
+    empty: { title: 'No changes recorded yet', text: 'Every change through this console or its API appears here.' },
+  });
+  exportGrid = () => grid.export('rdt-audit.csv');
 }

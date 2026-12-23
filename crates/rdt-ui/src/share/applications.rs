@@ -43,6 +43,21 @@ impl Share {
             .collect())
     }
 
+    pub(crate) fn application_xml(&self, guid: &str) -> Result<String> {
+        let doc = self.load_doc("Applications.xml", "applications")?;
+        let element = doc
+            .children_named("application")
+            .find(|a| guid_key(a.attr("guid").unwrap_or_default()) == guid_key(guid))
+            .ok_or_else(|| Error::NotFound(format!("application {guid} not found")))?;
+        // The writer starts a document; this is one element of it.
+        let text = element.write();
+        Ok(text
+            .split_once("?>")
+            .map_or(text.as_str(), |(_, rest)| rest)
+            .trim()
+            .to_string())
+    }
+
     pub fn add_application(&self, input: &ApplicationInput) -> Result<ApplicationDto> {
         let mut doc = self.load_doc("Applications.xml", "applications")?;
         let dto = self.append_application(&mut doc, input)?;
@@ -194,28 +209,32 @@ impl Share {
     }
 
     pub fn delete_application(&self, guid: &str) -> Result<()> {
-        self.ensure_unreferenced(guid, true)?;
+        self.remove_applications(&[guid.to_string()], false).map(drop)
+    }
+
+    /// Set `<Version>` of each application in `versions` (GUID, version). A command line that pins a
+    /// winget version follows; the generated one always installs the newest and stays as it is.
+    pub(crate) fn set_application_versions(&self, versions: &[(String, String)]) -> Result<Vec<ApplicationDto>> {
         let mut doc = self.load_doc("Applications.xml", "applications")?;
-        let before = doc.children.len();
-        let key = guid_key(guid);
-        doc.children.retain(|node| {
-            !matches!(node, Node::Element(e)
-                if e.name == "application"
-                    && guid_key(e.attr("guid").unwrap_or_default()) == key)
-        });
-        if doc.children.len() == before {
-            return Err(Error::NotFound(format!("application {guid} not found")));
-        }
-        // Profiles and prerequisites must not keep pointing at an application that is gone.
+        let mut updated = Vec::new();
         for node in &mut doc.children {
-            let Node::Element(other) = node else { continue };
-            let all: Vec<String> = other.children_named("Dependency").map(Element::text).collect();
-            let kept: Vec<String> = all.iter().filter(|d| guid_key(d) != key).cloned().collect();
-            if kept.len() != all.len() {
-                other.set_child_list("Dependency", &kept);
+            let Node::Element(e) = node else { continue };
+            let key = guid_key(e.attr("guid").unwrap_or_default());
+            let Some((_, version)) = versions.iter().find(|(guid, _)| guid_key(guid) == key) else {
+                continue;
+            };
+            let command = e.child_text("CommandLine");
+            let Some(pinned) = crate::winget::repin(&command, version) else {
+                continue; // PCs would keep installing the old version.
+            };
+            if pinned != command {
+                e.set_child_text("CommandLine", &pinned);
             }
+            e.set_child_text("Version", version);
+            updated.push(self.application_dto(e));
         }
-        self.save_doc("Applications.xml", &doc)
+        self.save_doc("Applications.xml", &doc)?;
+        Ok(updated)
     }
 }
 

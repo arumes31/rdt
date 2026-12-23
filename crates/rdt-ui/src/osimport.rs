@@ -211,7 +211,7 @@ fn make_tree_writable(dir: &Path) {
 
 /// Where the server looks for ISO files: `RDT_ISO_DIR`, else `<share>\ISO`.
 pub fn iso_dir(share_root: &Path) -> PathBuf {
-    match std::env::var_os("RDT_ISO_DIR") {
+    match crate::config::var("RDT_ISO_DIR") {
         Some(dir) if !dir.is_empty() => PathBuf::from(dir),
         _ => share_root.join("ISO"),
     }
@@ -257,7 +257,7 @@ fn image_in(dir: &Path) -> Result<PathBuf, String> {
 }
 
 fn run_7z(iso: &Path, dest: &Path, cancelled: &AtomicBool) -> Result<(), String> {
-    let configured = std::env::var("RDT_7Z").ok().filter(|v| !v.is_empty());
+    let configured = crate::config::var("RDT_7Z").filter(|v| !v.is_empty());
     let candidates =
         configured
             .iter()
