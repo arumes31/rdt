@@ -557,6 +557,10 @@ impl Agent {
         let (Some(roots), Some(network)) = (roots, self.network()) else {
             return;
         };
+        // First of all: without this file, a PC takes the share for the main one and misses its passwords.
+        if self.note("access file", self.publish_access(&network)).is_none() {
+            return;
+        }
         self.store.set_rewriter(rewrite::Rewriter::new(&roots, network.address));
         self.note("share", self.store.switch_current(self.time()));
         self.note("boot files", self.activate_boot());
