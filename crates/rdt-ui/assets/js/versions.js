@@ -146,13 +146,21 @@ async function restoreVersion(entry, side) {
     if (!chosen.length) return toast('Select at least one file', 'error');
     withBusy($('[type="submit"]', form), async () => {
       try {
-        await api(`/api/versions/${entry.id}/restore`, { method: 'POST', body: { state: side, files: chosen } });
+        const { empty } = await api(`/api/versions/${entry.id}/restore`, { method: 'POST', body: { state: side, files: chosen } });
         toast('Version restored');
         versionOpen = null;
         await render();
+        if (empty.length) tellEmptyPasswords(empty);
       } catch (error) {
         toast(error.message, 'error');
       }
     });
   };
+}
+
+// A password that was only on the server is in no version: deleting its place deleted it.
+function tellEmptyPasswords(empty) {
+  openModal('These passwords are empty now', `<p>The version is back, but the server no longer has these passwords. PCs deploy without them until you enter them again.</p>
+    <ul class="checks">${empty.map((entry) => `<li>${badge('Empty', 'warn')}<span class="mono">${escapeHtml(entry.file)}: ${escapeHtml(entry.place)}</span></li>`).join('')}</ul>
+    <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Close</button></div>`);
 }

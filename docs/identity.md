@@ -51,6 +51,9 @@ sequences. Passwords inside task sequences, scripts and command lines are not re
 
 **Put them back into the files** reverses it. Nothing else is lost.
 
+If the folder is lost and there is no backup, no rule file can be saved and no PC can deploy. **Turn it off without the
+passwords** ends that. The places stay empty until you enter new passwords.
+
 ### What stays readable
 
 - `EventToken`: a PC proves its deployment with it.
@@ -72,7 +75,9 @@ If the server does not answer, the PC tries for half a minute. Then it stops wit
 
 Settings and machine records show **kept on the server** in place of the value. Type a new value to replace it. **Passwords**
 replaces those in answer files. No page and no answer of the API shows a stored value. Undo does not work for a change of
-a password.
+a password. The version history does not have stored passwords either: when it brings back a sequence, a machine record or a
+line that was deleted, it lists the passwords that are empty now. Enter them again. A copy of a sequence has the passwords of
+the original.
 
 A password that somebody writes into a file by hand still works, and is readable. **Passwords** shows it and moves it.
 

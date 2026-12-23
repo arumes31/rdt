@@ -13,12 +13,12 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use rdt_agent::protocol::SecretsReply;
 use rdt_agent::util::{deployment_token, same_secret};
-use rdt_share::passwords::{list, Changes, Listed, Store};
+use rdt_share::passwords::{list, outside_shares, Changes, Listed, Store, MARKER};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::share::{self, Share};
-use crate::{blocking, model, sites, undo, ApiError, AppState};
+use crate::{blocking, model, shares, sites, undo, ApiError, AppState};
 
 /// Part of the engine that asks for the passwords. An older engine would deploy with empty ones.
 const ENGINE_PART: &str = "Engine/Rdt/Passwords.ps1";
@@ -26,7 +26,10 @@ const MAX_ASK: usize = 16 * 1024;
 
 fn apply(root: &Path, changes: &Changes) -> std::io::Result<()> {
     let changes: Vec<_> = changes.iter().map(|(p, d)| (p.as_path(), d.as_deref())).collect();
-    undo::recorded(&changes, || rdt_share::mutation::write_control(root, &changes))
+    // Neither undo nor the version history gets the marker: put back later, it could name a store that is gone.
+    let marker = root.join(MARKER);
+    let kept: Vec<_> = changes.iter().filter(|(path, _)| *path != marker).copied().collect();
+    undo::recorded(&kept, || rdt_share::mutation::write_control(root, &changes))
 }
 
 /// Write control files. With passwords on request, their passwords go to the store.
@@ -102,8 +105,8 @@ fn missing(state: &AppState) -> share::Result<Vec<String>> {
     if container && crate::config::path("RDT_PASSWORDS_DIR").is_none() {
         needs.push("Set RDT_PASSWORDS_DIR to a folder on a volume: in the container itself the passwords would be lost with the next update.".into());
     }
-    if share.password_folder().starts_with(share.root()) {
-        needs.push("RDT_PASSWORDS_DIR must not be inside the share.".into());
+    if let Err(error) = outside_shares(share.password_folder(), &shares::folders(state)) {
+        needs.push(format!("RDT_PASSWORDS_DIR {error}."));
     }
     Ok(needs)
 }
@@ -135,6 +138,9 @@ pub(crate) struct Switch {
     /// Somebody confirmed that the boot images have an engine that asks for passwords.
     #[serde(default)]
     boot_images: bool,
+    /// Somebody confirmed that the store is lost, and its passwords with it.
+    #[serde(default)]
+    abandon: bool,
 }
 
 /// Turn it on, move passwords that became readable again, or put all of them back into the files.
@@ -143,13 +149,28 @@ pub(crate) async fn switch(State(state): State<AppState>, Json(input): Json<Swit
     blocking(move || {
         let _lock = lock;
         let share = &state.share;
-        let store = share.store()?;
         // Not by way of `write`, and nothing for undo: it would keep every password in memory.
         let plain = |changes: &Changes| {
             let changes: Vec<_> = changes.iter().map(|(p, d)| (p.as_path(), d.as_deref())).collect();
             rdt_share::mutation::write_control(share.root(), &changes)
         };
         let io = share::Error::from;
+        let store = match share.store() {
+            Err(error) if !input.on => {
+                if !input.abandon {
+                    return Err(ApiError::new(
+                        StatusCode::CONFLICT,
+                        format!(
+                            "{error}. Bring that folder back, or turn it off without the passwords: they are lost then"
+                        ),
+                    ));
+                }
+                plain(&Store::abandon(share.root())).map_err(io)?;
+                sites::note(&state, "", "gave up the lost store of the passwords");
+                return Ok(Json(describe(&state)?));
+            }
+            store => store?,
+        };
         match (input.on, store) {
             (true, store) => {
                 let mut store = match store {
@@ -361,6 +382,10 @@ pub(crate) async fn pc(State(state): State<AppState>, headers: HeaderMap, body: 
         Err(error) => error.into_response(),
     }
 }
+
+#[cfg(test)]
+#[path = "passwords_packages_tests.rs"]
+mod packages_tests;
 
 #[cfg(test)]
 mod tests {

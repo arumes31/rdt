@@ -520,7 +520,7 @@ async fn verified_monitor_event(
     let Ok(event) = serde_json::from_slice::<monitor::PostEvent>(&bytes) else {
         return StatusCode::BAD_REQUEST;
     };
-    if let Err(status) = reporter.may_report(&state, &event.unique_id) {
+    if let Err(status) = reporter.may_report(&state, event.id()) {
         return status;
     }
     screens::heard(&state, "", &event);

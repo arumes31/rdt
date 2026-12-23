@@ -19,6 +19,7 @@ async function viewPasswords() {
     usable ? '' : data.enabled ? '' : tool('passwords-on', 'lock', 'Keep them on the server', { main: true, need: 'admin' }),
     usable && readable ? tool('passwords-move', 'lock', `Move ${plural(readable, 'readable password')}`, { main: true, need: 'admin' }) : '',
     usable ? tool('passwords-off', 'refresh', 'Put them back into the files', { need: 'admin' }) : '',
+    data.problem ? tool('passwords-abandon', 'trash', 'Turn it off without the passwords', { need: 'admin' }) : '',
   ].join(''));
   const notes = [
     data.problem && banner('error', `${data.problem}. PCs cannot deploy before the folder is back: restore it from your backup.`),
@@ -87,5 +88,15 @@ function passwordsOff() {
     title: 'Put back into the files',
     body: '<p>Everyone who can read the share can read the passwords then. The copy on the server is deleted.</p>',
     run: () => switchPasswords({ on: false }, 'Passwords are in the files again'),
+  });
+}
+
+// Only for a folder that never comes back: with it, everything works again.
+function passwordsAbandon() {
+  confirmRemove({
+    title: 'Turn it off',
+    body: '<p>The passwords are lost. Their places in the rules, machine records and answer files stay empty until you enter new ones, and PCs deploy without them.</p>',
+    also: 'The folder with the passwords is gone, and there is no backup of it.',
+    run: () => switchPasswords({ on: false, abandon: true }, 'Passwords on request is off'),
   });
 }

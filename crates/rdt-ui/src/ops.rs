@@ -567,6 +567,13 @@ pub(crate) async fn import_machines_csv(
                 return Err(ApiError::new(StatusCode::BAD_REQUEST, "CSV is empty"));
             };
             let header_names: Vec<String> = headers.iter().map(|h| h.trim().to_string()).collect();
+            let named = |variable: &str| {
+                let name = |column: &str| match column.eq_ignore_ascii_case("ComputerName") {
+                    true => "OSDComputerName".to_string(),
+                    false => column.to_string(),
+                };
+                header_names.iter().any(|c| name(c).eq_ignore_ascii_case(variable))
+            };
             let (mut created, mut updated, mut skipped) = (0u64, 0u64, 0u64);
             let mut errors = Vec::new();
             let mut existing = share.machines()?;
@@ -635,7 +642,11 @@ pub(crate) async fn import_machines_csv(
                     }
                 }
                 dto.variables = vars;
-                let matched = find_matching_machine(&existing, &dto).map(|m| m.guid.clone());
+                let known = find_matching_machine(&existing, &dto);
+                // A column that is missing says nothing. The export has none for a password, for example.
+                let kept = known.iter().flat_map(|m| &m.variables).filter(|v| !named(&v.name));
+                dto.variables.extend(kept.cloned().collect::<Vec<_>>());
+                let matched = known.map(|m| m.guid.clone());
                 match (matched, input.update_existing) {
                     (Some(guid), true) => match share.update_machine(&guid, &dto) {
                         Ok(saved) => {

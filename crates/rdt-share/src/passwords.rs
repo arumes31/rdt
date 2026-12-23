@@ -4,7 +4,7 @@
 //! are in a [`Store`] outside the share that only the server reads. The files keep their empty
 //! places, and a PC asks the server for the values of its deployment.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -82,6 +82,8 @@ pub fn is_filtered(path: &str) -> bool {
 struct Place {
     /// Finds it again after other parts of the file changed.
     key: String,
+    /// The key in stores from before accounts were told apart by their name.
+    old_key: String,
     /// What the engine looks for.
     section: String,
     name: String,
@@ -97,13 +99,17 @@ struct Place {
 
 /// Number equal keys, so that each place has its own.
 fn numbered(mut places: Vec<Place>) -> Vec<Place> {
-    let mut seen: HashMap<String, usize> = HashMap::new();
-    for place in &mut places {
-        let count = seen.entry(place.key.clone()).or_default();
+    let number = |seen: &mut HashMap<String, usize>, key: &mut String| {
+        let count = seen.entry(key.clone()).or_default();
         *count += 1;
         if *count > 1 {
-            place.key = format!("{}#{count}", place.key);
+            *key = format!("{key}#{count}");
         }
+    };
+    let (mut seen, mut seen_old) = (HashMap::new(), HashMap::new());
+    for place in &mut places {
+        number(&mut seen, &mut place.key);
+        number(&mut seen_old, &mut place.old_key);
     }
     places
 }
@@ -132,8 +138,10 @@ fn rule_places(text: &str, bootstrap: bool) -> Vec<Place> {
             let active = bare.len() == trimmed.len();
             let name = name.trim();
             let from = start + line.find('=').map_or(0, |at| at + 1);
+            let key = format!("{}[{section}]{name}", if active { "" } else { ";" }).to_lowercase();
             found.push(Place {
-                key: format!("{}[{section}]{name}", if active { "" } else { ";" }).to_lowercase(),
+                old_key: key.clone(),
+                key,
                 section: format!("{}{section}", if bootstrap { BOOTSTRAP } else { "" }),
                 name: name.to_string(),
                 label: format!("[{section}] {name}{}", if active { "" } else { " (commented out)" }),
@@ -197,8 +205,10 @@ fn machine_places(text: &str) -> io::Result<Vec<Place>> {
                 continue;
             }
             let (at, closing) = inside(text, variable);
+            let key = format!("{guid}{name}").to_lowercase();
             found.push(Place {
-                key: format!("{guid}{name}").to_lowercase(),
+                old_key: key.clone(),
+                key,
                 section: format!("machine:{guid}"),
                 name: name.to_string(),
                 label: format!("{} {name}", computer.trim()),
@@ -210,6 +220,34 @@ fn machine_places(text: &str) -> io::Result<Vec<Place>> {
         }
     }
     Ok(found)
+}
+
+/// The elements that lead to a place, with what tells equal ones apart. `accounts`: also the name of a
+/// local or domain account, whose number changes when somebody deletes the one before it.
+fn way_to(node: roxmltree::Node<'_, '_>, accounts: bool) -> Vec<String> {
+    let mut way: Vec<String> = node
+        .ancestors()
+        .filter(|n| n.is_element())
+        .map(|n| {
+            let tag = n.tag_name().name();
+            if accounts && matches!(tag, "LocalAccount" | "DomainAccount") {
+                let name = n.children().find(|c| c.tag_name().name() == "Name").map(text_of);
+                // Also without a name: this must never look like a key of an older store.
+                return format!("{tag}[{}]", name.unwrap_or_default().trim());
+            }
+            let marks: Vec<&str> = ["pass", "name", "processorArchitecture"]
+                .into_iter()
+                .filter_map(|a| n.attribute(a))
+                .collect();
+            match marks.is_empty() {
+                true => tag.to_string(),
+                false => format!("{tag}[{}]", marks.join(",")),
+            }
+        })
+        .collect();
+    way.pop(); // <unattend> itself
+    way.reverse();
+    way
 }
 
 /// The engine finds these by their number among all places for a password, in the order of the
@@ -230,25 +268,11 @@ fn answer_places(text: &str, path: &str) -> io::Result<Vec<Place>> {
     let total = nodes.len();
     let mut found = Vec::new();
     for (number, node) in nodes.into_iter().enumerate() {
-        let mut way: Vec<String> = node
-            .ancestors()
-            .filter(|n| n.is_element())
-            .map(|n| {
-                let marks: Vec<&str> = ["pass", "name", "processorArchitecture"]
-                    .into_iter()
-                    .filter_map(|a| n.attribute(a))
-                    .collect();
-                match marks.is_empty() {
-                    true => n.tag_name().name().to_string(),
-                    false => format!("{}[{}]", n.tag_name().name(), marks.join(",")),
-                }
-            })
-            .collect();
-        way.pop(); // <unattend> itself
-        way.reverse();
+        let (way, old_way) = (way_to(node, true), way_to(node, false));
         let (at, closing) = inside(text, node);
         found.push(Place {
             key: way.join("/").to_lowercase(),
+            old_key: old_way.join("/").to_lowercase(),
             section: format!("{ANSWER}{path}"),
             name: format!("{number}/{total}"),
             label: way.join(" / "),
@@ -392,6 +416,39 @@ pub fn private_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Refuse a folder of the server that PCs could read, or whose protection would lock them out of a share.
+/// Nothing is created or changed: the part of the path that exists already tells where it is.
+pub fn outside_shares(folder: &Path, shares: &[PathBuf]) -> io::Result<()> {
+    let refuse = |text: &str| Err(io::Error::new(io::ErrorKind::InvalidInput, text));
+    let folder = std::path::absolute(folder)?;
+    let Some((there, place)) = folder
+        .ancestors()
+        .find_map(|part| Some((part, std::fs::canonicalize(part).ok()?)))
+    else {
+        return Ok(());
+    };
+    let rest = folder.strip_prefix(there).unwrap_or(Path::new(""));
+    if rest.components().any(|part| part == std::path::Component::ParentDir) {
+        return refuse("must be a path without '..'");
+    }
+    // A share that is offline is not served either.
+    for share in shares.iter().filter_map(|share| std::fs::canonicalize(share).ok()) {
+        if place.starts_with(&share) {
+            return refuse("must not be inside a share, where PCs could read it");
+        }
+        if rest.as_os_str().is_empty() && share.starts_with(&place) {
+            return refuse("must not contain a share: PCs could no longer open it");
+        }
+    }
+    Ok(())
+}
+
+/// [`private_dir`], once it is sure that no share is affected.
+pub fn private_dir_outside(folder: &Path, shares: &[PathBuf]) -> io::Result<()> {
+    outside_shares(folder, shares)?;
+    private_dir(folder)
+}
+
 /// Where the stores are unless `RDT_PASSWORDS_DIR` says otherwise.
 pub fn default_folder() -> PathBuf {
     if cfg!(windows) {
@@ -426,6 +483,9 @@ struct Content {
     /// For the administrator who finds the file.
     share: String,
     values: Values,
+    /// Places whose value went with their file or line. Whoever brings one back must hear that it is empty.
+    #[serde(default)]
+    forgotten: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// One place as the console shows it. The value itself never leaves the server this way.
@@ -508,14 +568,8 @@ impl Store {
 
     /// A new, empty store. Nothing is written before [`Store::publish`].
     pub fn create(root: &Path, folder: &Path) -> io::Result<Self> {
-        private_dir(folder)?;
-        let share = std::fs::canonicalize(root)?;
-        if std::fs::canonicalize(folder)?.starts_with(&share) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the folder for the passwords must not be inside the share: PCs could read it",
-            ));
-        }
+        private_dir_outside(folder, &[root.to_path_buf()])
+            .map_err(|e| io::Error::new(e.kind(), format!("the folder for the passwords {e}")))?;
         let mut id = [0u8; 16];
         ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut id)
             .map_err(|_| io::Error::other("the system has no random numbers"))?;
@@ -528,6 +582,7 @@ impl Store {
                 version: 1,
                 share: root.display().to_string(),
                 values: Values::new(),
+                forgotten: BTreeMap::new(),
             },
             before: Values::new(),
             changed: false,
@@ -559,8 +614,18 @@ impl Store {
         done
     }
 
-    fn stored(&self, path: &str, key: &str) -> Option<&String> {
-        self.content.values.get(&path.to_lowercase())?.get(key)
+    fn stored(&self, path: &str, place: &Place) -> Option<&String> {
+        let values = self.content.values.get(&path.to_lowercase())?;
+        values.get(&place.key).or_else(|| values.get(&place.old_key))
+    }
+
+    /// Every value, to find them in a text that must not have them.
+    pub fn values(&self) -> Vec<String> {
+        self.content
+            .values
+            .values()
+            .flat_map(|file| file.values().cloned())
+            .collect()
     }
 
     fn marker(&self) -> io::Result<(PathBuf, Option<Vec<u8>>)> {
@@ -578,10 +643,15 @@ impl Store {
         let names: Vec<String> = self.content.values.keys().cloned().collect();
         let mut out = Vec::with_capacity(changes.len() + 1);
         for (path, data) in changes {
-            let name = relative(&self.root, &path).filter(|name| is_filtered(name));
+            let name = relative(&self.root, &path);
+            // Only the store itself writes its marker: another one names a store that may be gone.
+            if name.as_deref().is_some_and(is_marker) {
+                continue;
+            }
+            let name = name.filter(|name| is_filtered(name));
             let (Some(name), Some(bytes)) = (&name, &data) else {
                 if let Some(name) = name {
-                    self.changed |= self.content.values.remove(&name.to_lowercase()).is_some();
+                    self.changed |= self.forget_file(&name.to_lowercase());
                 }
                 out.push((path, data));
                 continue;
@@ -593,12 +663,15 @@ impl Store {
             for place in found.iter().filter(|place| !stays(name, place)) {
                 if movable(place) {
                     values.insert(place.key.clone(), place.value.clone());
-                } else if let Some(value) = self.stored(name, &place.key) {
+                } else if let Some(value) = self.stored(name, place) {
                     values.insert(place.key.clone(), value.clone());
                 }
             }
             let moved = rewrite(name, &text, &found, |place| movable(place).then(String::new));
             let key = name.to_lowercase();
+            for gone in self.lost(name, &text)? {
+                self.content.forgotten.entry(key.clone()).or_default().insert(gone);
+            }
             if self.content.values.get(&key) != Some(&values)
                 && (!values.is_empty() || self.content.values.contains_key(&key))
             {
@@ -614,6 +687,15 @@ impl Store {
             out.push(self.marker()?);
         }
         Ok(out)
+    }
+
+    fn forget_file(&mut self, name: &str) -> bool {
+        let Some(values) = self.content.values.remove(name) else {
+            return false;
+        };
+        let forgotten = self.content.forgotten.entry(name.to_string()).or_default();
+        forgotten.extend(values.into_keys());
+        true
     }
 
     /// Everything of the share that is readable now, moved. With [`Store::create`] this turns it on.
@@ -633,7 +715,16 @@ impl Store {
         }
         // Files that somebody deleted by hand.
         let present: Vec<String> = files(&self.root)?.iter().map(|name| name.to_lowercase()).collect();
-        self.content.values.retain(|name, _| present.contains(name));
+        let gone: Vec<String> = self
+            .content
+            .values
+            .keys()
+            .filter(|name| !present.contains(name))
+            .cloned()
+            .collect();
+        for name in gone {
+            self.forget_file(&name);
+        }
         changes.push(self.marker()?);
         Ok(changes)
     }
@@ -651,6 +742,11 @@ impl Store {
         }
         changes.push((self.root.join(MARKER), None));
         Ok(changes)
+    }
+
+    /// Take away the marker of a store that is lost. The files keep their empty places.
+    pub fn abandon(root: &Path) -> Changes {
+        vec![(root.join(MARKER), None)]
     }
 
     /// Values without a place any more, such as of a line somebody deleted with an editor.
@@ -676,7 +772,7 @@ impl Store {
                 .value
                 .trim()
                 .is_empty()
-                .then(|| self.stored(name, &place.key).cloned())
+                .then(|| self.stored(name, place).cloned())
                 .flatten()
         });
         Ok(encoded(&bytes, &filled))
@@ -708,7 +804,7 @@ impl Store {
         let found = places(name, text)?;
         Ok(values
             .keys()
-            .filter(|key| found.iter().all(|place| place.key != **key))
+            .filter(|key| found.iter().all(|place| place.key != **key && place.old_key != **key))
             .cloned()
             .collect())
     }
@@ -734,6 +830,7 @@ impl Store {
             ));
         }
         let values = self.content.values.entry(name.to_lowercase()).or_default();
+        values.remove(&place.old_key);
         match value.is_empty() {
             true => values.remove(key),
             false => values.insert(key.to_string(), value.to_string()),
@@ -767,7 +864,7 @@ impl Store {
                 if !place.value.trim().is_empty() {
                     continue;
                 }
-                let Some(value) = self.stored(&name, &place.key) else {
+                let Some(value) = self.stored(&name, &place) else {
                     continue;
                 };
                 out.push(Secret {
@@ -779,6 +876,36 @@ impl Store {
         }
         Ok(out)
     }
+}
+
+fn is_marker(name: &str) -> bool {
+    name.eq_ignore_ascii_case(MARKER)
+}
+
+/// Labels of the places that have no password once `after` replaced `before`, though they had one.
+pub fn emptied(name: &str, before: Option<&[u8]>, after: &[u8], store: Option<&Store>) -> io::Result<Vec<String>> {
+    if !is_filtered(name) {
+        return Ok(Vec::new());
+    }
+    let read = |bytes: &[u8]| decode_text(bytes.to_vec()).and_then(|text| places(name, &text));
+    let had: HashSet<String> = match before.map(read).transpose()? {
+        Some(found) => found
+            .into_iter()
+            .filter(|p| !p.value.trim().is_empty())
+            .map(|p| p.key)
+            .collect(),
+        None => HashSet::new(),
+    };
+    let forgotten = store.and_then(|store| store.content.forgotten.get(&name.to_lowercase()));
+    let was_stored =
+        |place: &Place| forgotten.is_some_and(|keys| keys.contains(&place.key) || keys.contains(&place.old_key));
+    Ok(read(after)?
+        .into_iter()
+        .filter(|place| place.active && place.value.trim().is_empty())
+        .filter(|place| store.is_none_or(|store| store.stored(name, place).is_none()))
+        .filter(|place| had.contains(&place.key) || was_stored(place))
+        .map(|place| place.label)
+        .collect())
 }
 
 /// The places of a share that have a password, readable or in `store`.
@@ -798,7 +925,7 @@ fn list_file(root: &Path, name: &str, store: Option<&Store>) -> io::Result<Vec<L
         let readable = !place.value.trim().is_empty();
         Listed {
             file: name.to_string(),
-            stored: !readable && store.is_some_and(|store| store.stored(name, &place.key).is_some()),
+            stored: !readable && store.is_some_and(|store| store.stored(name, &place).is_some()),
             readable,
             key: place.key,
             section: place.section,

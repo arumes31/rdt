@@ -44,6 +44,15 @@ impl Share {
         let mut left = MAX_COPY;
         let from = body.parent().expect("the body has a folder");
         copy_folder(from, &folder, &mut files, &mut left)?;
+        // The files of a share that keeps its passwords on the server have empty places. Filled here, the
+        // write below stores the same passwords for the copy.
+        if let Some(store) = self.store()? {
+            for (path, bytes) in &mut files {
+                let Ok(rest) = path.strip_prefix(&folder) else { continue };
+                let source = format!("Control/{old}/{}", rest.to_string_lossy().replace('\\', "/"));
+                *bytes = store.fill(&source, std::mem::take(bytes))?;
+            }
+        }
 
         entry.set_attr("guid", &new_guid());
         entry.set_child_text("Name", &name);

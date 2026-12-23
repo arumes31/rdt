@@ -418,7 +418,7 @@ gives a client that can read and manage machine records. The address must be htt
 | `list_deployments`, `get_deployment`, `dismiss_deployment` | running deployments, with a server address only |
 | `list_sites`, `get_site`, `update_site`, `approve_site`, `block_site`, `unblock_site`, `remove_site` | sites, with a server address only |
 | `undo_change` | takes a change back within ten minutes |
-| `rdt_api` | any other `/api/...` endpoint (drivers, packages, ...) |
+| `rdt_api` | any other `/api/...` endpoint (drivers, packages, ...). Every method but `GET` needs the confirmation. |
 | `rdt_build` | runs `rdt share/media/boot/drivers/settings ...` (e.g. `boot wim`, `boot iso`) and returns the output, with a share only |
 
 - **Read-only tools** are marked as such, so a client can allow them without asking.

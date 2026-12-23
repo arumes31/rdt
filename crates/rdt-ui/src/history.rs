@@ -146,16 +146,8 @@ impl History {
         if state.read_only && !path.is_file() {
             return Err("this server is read-only and has no history of the share".into());
         }
-        // Before the folder is created: the part of its path that exists tells where it is.
-        let place = folder.ancestors().find_map(|part| std::fs::canonicalize(part).ok());
-        let shares = state.links.iter().map(|link| PathBuf::from(&link.path));
-        if shares
-            .chain([root.clone()])
-            .filter_map(|share| std::fs::canonicalize(share).ok())
-            .any(|share| place.as_ref().is_some_and(|place| place.starts_with(share)))
-        {
-            return Err(named(&"must not be inside a share, where PCs could read it"));
-        }
+        let shares = crate::shares::folders(state);
+        rdt_share::passwords::outside_shares(folder, &shares).map_err(|e| named(&e))?;
         if !state.read_only {
             rdt_agent::util::private_dir(folder).map_err(|e| named(&e))?;
         }

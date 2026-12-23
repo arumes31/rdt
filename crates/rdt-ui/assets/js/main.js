@@ -154,6 +154,7 @@ const actions = {
   'wipe-sequence': () => offerWipe(),
   'passwords-on': () => passwordsOn(),
   'passwords-off': () => passwordsOff(),
+  'passwords-abandon': () => passwordsAbandon(),
   'passwords-move': (element) => withBusy(element, () => reported(switchPasswords({ on: true }, 'Passwords moved to the server'))),
 
   'sim-run': () => runSimulation(),

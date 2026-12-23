@@ -113,11 +113,17 @@ fn share_secrets(root: &FsPath) -> Vec<String> {
     values
 }
 
-/// Knows every secret of the server and its share.
-pub(super) fn redactor(state: &AppState) -> Redactor {
+/// Knows every secret of the server and its share. An error when it cannot know them all: then nothing
+/// may leave the server.
+pub(super) fn redactor(state: &AppState) -> Result<Redactor, ApiError> {
     let mut values = super::known_secrets(state);
     values.extend(share_secrets(state.share.root()));
-    Redactor::new(values)
+    let stored = state.share.store().map_err(|error| {
+        let text = format!("nothing was passed on, because its passwords could not be hidden: {error}");
+        ApiError::new(StatusCode::CONFLICT, text)
+    })?;
+    values.extend(stored.iter().flat_map(|store| store.values()));
+    Ok(Redactor::new(values))
 }
 
 /// The machine record of the PC, by serial number, MAC address or name.
@@ -150,9 +156,9 @@ fn machine_of(machines: Vec<MachineDto>, summary: &Value) -> Option<MachineDto> 
     })
 }
 
-fn collect(state: &AppState, received: u64, summary: &Value, log: &str) -> Bundle {
+fn collect(state: &AppState, received: u64, summary: &Value, log: &str) -> Result<Bundle, ApiError> {
     let mut bundle = Bundle {
-        redactor: redactor(state),
+        redactor: redactor(state)?,
         files: Vec::new(),
         removed: Vec::new(),
     };
@@ -214,7 +220,7 @@ fn collect(state: &AppState, received: u64, summary: &Value, log: &str) -> Bundl
             "received": received,
         }),
     );
-    bundle
+    Ok(bundle)
 }
 
 pub(crate) async fn download(
@@ -227,7 +233,7 @@ pub(crate) async fn download(
         .await
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "this run is no longer kept"))?;
     blocking(move || {
-        let bytes = collect(&state, stored.received, &stored.summary, &log)
+        let bytes = collect(&state, stored.received, &stored.summary, &log)?
             .pack()
             .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         Ok((
