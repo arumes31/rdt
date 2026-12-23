@@ -9,7 +9,7 @@ function Write-RdtStatus {
         $dir = Split-Path -Parent $env:RDT_PROGRESS
         if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
         $tmp = "$($env:RDT_PROGRESS).$([guid]::NewGuid().ToString('N')).tmp"
-        $json = [ordered]@{ TaskSequence = ''; ComputerName = $env:COMPUTERNAME; Phase = Get-RdtCurrentPhase; State = $State; Message = (Hide-RdtSecrets $Message); LogPath = $LogPath; Current = -1; Steps = @() } | ConvertTo-Json
+        $json = [ordered]@{ Look = $script:RdtLook; TaskSequence = ''; ComputerName = $env:COMPUTERNAME; Phase = Get-RdtCurrentPhase; State = $State; Message = (Hide-RdtSecrets $Message); LogPath = $LogPath; Current = -1; Steps = @() } | ConvertTo-Json
         try {
             [IO.File]::WriteAllText($tmp, $json, [Text.UTF8Encoding]::new($false))
             [IO.File]::Move($tmp, $env:RDT_PROGRESS, $true)
@@ -173,6 +173,8 @@ function Start-RdtDeployment {
         }
     }
     if ($deployRoot -and $deployRoot -notmatch '^[A-Za-z]:\\$') { $deployRoot = $deployRoot.TrimEnd('\') }
+    # The boot image knows the keyboard, the share the colors: once more below, with all rules.
+    if ($bootstrap) { Set-RdtLook -Variables $bootstrap -LogPath $startupLog }
     if ($deployRoot) {
         if (-not $Simulate) { Connect-RdtDeployRoot -Root $deployRoot -Settings $(if ($bootstrap) { $bootstrap } else { @{} }) -LogPath $startupLog }
         $candidate = Join-Path $deployRoot 'Control'
@@ -274,6 +276,7 @@ function Start-RdtDeployment {
         }
     }
 
+    Set-RdtLook -Variables $vars -DeployRoot $deployRoot -LogPath $startupLog
     $wizardRan = ''
     # Deployment Wizard: ask for whatever the rules left open, unless told not to.
     if (-not $Simulate -and -not $TaskSequencePath -and -not (Test-RdtYes $vars 'SkipWizard') -and
@@ -694,7 +697,9 @@ function Resume-RdtDeployment {
     if ($deployRoot -and -not $Simulate) {
         $settings = @{}
         foreach ($prop in $state.Variables.PSObject.Properties) { $settings[$prop.Name] = [string]$prop.Value }
+        Set-RdtLook -Variables $settings -LogPath $LogPath
         Connect-RdtDeployRoot -Root $deployRoot -Settings $settings -LogPath $LogPath
+        Set-RdtLook -Variables $settings -DeployRoot $deployRoot -LogPath $LogPath
     }
     if (-not (Test-Path -LiteralPath $state.TaskSequence)) {
         throw "task sequence not found: $($state.TaskSequence)"

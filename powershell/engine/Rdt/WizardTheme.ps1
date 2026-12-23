@@ -94,7 +94,7 @@ function New-RdtUiTitleBar {
     $close = [Windows.Forms.Button]@{ Dock = 'Right'; Width = 46; Text = [string][char]0xE711; Font = [Drawing.Font]::new('Segoe MDL2 Assets', 10); TabStop = $false }
     Set-RdtUiButton -Button $close; $close.BackColor = $bar.BackColor; $close.FlatAppearance.MouseOverBackColor = Get-RdtUiColor Danger
     $tip = [Windows.Forms.ToolTip]::new()
-    $tip.SetToolTip($close, 'Cancel the deployment')
+    $tip.SetToolTip($close, (Get-RdtText 'Cancel the deployment'))
     $close.Add_Click({ if ($CancelButton) { $CancelButton.PerformClick() } else { $Form.Close() } }.GetNewClosure())
     $ink = Get-RdtUiColor Ink; $line = Get-RdtUiColor Line
     $titleFont = [Drawing.Font]::new((Get-RdtUiFontFamily), 10)

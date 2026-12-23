@@ -107,3 +107,20 @@ wizard and the progress screen show them. Leave a field empty for the default.
 
 - `GET /api/branding`, and for admins `PUT /api/branding` with `{"name": "...", "accent": "#0f5ea8"}`, `PUT` and `DELETE
   /api/branding/logo` with the picture as the body
+
+## Language
+
+The console and the deployment screens speak English and German.
+
+- **Console**: the language of the browser, or the one chosen under **Language** in the menu at the top right. The choice is
+  kept in the browser.
+- **Wizard, progress and failure screen**: `RdtLanguage=de` or `en` in the rules. Without it the keyboard decides
+  (`KeyboardLocale`, in the boot image `KeyboardLocalePE`), then the Windows language (`UILanguage`, `UserLocale`). Put
+  `RdtLanguage` into `Bootstrap.ini` as well for the first seconds before the share is reached.
+- Logs, error details that come from Windows or from the log, names of your own steps and applications, and the
+  finish page stay as they are. Steps with the names that the guided builder gives them are translated.
+
+A text without a translation appears in English. To add a language, copy the German file and translate it:
+`powershell\engine\Rdt\Text.<language>.json` for the deployment screens, `crates\rdt-ui\assets\lang\<language>.json` for
+the console, which also needs its name in `assets\js\language.js` and one line in `lib.rs`. The tests list texts that a
+file lacks.

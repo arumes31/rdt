@@ -17,7 +17,7 @@ function Get-RdtWizardReviewLines {
     )
     $rows = [System.Collections.Generic.List[object]]::new()
     $add = { param([string]$label, [string]$value, [string]$kind = 'Normal')
-        if ($value) { $rows.Add([pscustomobject]@{ Label = $label; Value = $value; Kind = $kind }) } }
+        if ($value) { $rows.Add([pscustomobject]@{ Label = Get-RdtText $label; Value = Get-RdtText $value; Kind = $kind }) } }
 
     $fields = @($Pages | ForEach-Object Fields)
     foreach ($f in $fields) {
@@ -40,7 +40,7 @@ function Get-RdtWizardReviewLines {
             $edIdx = if ($Answers.ContainsKey('ImageIndex')) { [string]$Answers['ImageIndex'] } else { [string](Get-RdtVariable $Variables 'ImageIndex') }
             if ($match -and $edIdx -and @($match.PSObject.Properties['Editions']?.Value).Count -gt 1) {
                 $ed = @($match.Editions) | Where-Object { [string]$_.Index -eq $edIdx } | Select-Object -First 1
-                if ($ed) { $text += " (Index $($ed.Index): $($ed.Name))" }
+                if ($ed) { $text += " ($(Get-RdtText 'Index {0}' $ed.Index): $($ed.Name))" }
             }
             & $add 'Task sequence' $text
             continue
@@ -49,7 +49,7 @@ function Get-RdtWizardReviewLines {
             $pidStr = if ($Answers.ContainsKey($name)) { [string]$Answers[$name] } else { [string](Get-RdtVariable $Variables $name) }
             if ($pidStr) {
                 $match = $ProfileChoices | Where-Object Value -EQ $pidStr | Select-Object -First 1
-                $pText = if ($match) { "$($match.Label) ($(@($match.PSObject.Properties['Members']?.Value).Count) apps)" } else { $pidStr }
+                $pText = if ($match) { "$($match.Label) ($(Get-RdtText '{0} apps' @($match.PSObject.Properties['Members']?.Value).Count))" } else { $pidStr }
                 & $add 'Customer profile' $pText
             } else {
                 & $add 'Customer profile' '(none)'
