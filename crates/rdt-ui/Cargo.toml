@@ -21,6 +21,9 @@ uuid = { version = "1", features = ["v4"] }
 ring = "0.17"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
 ureq = "3"
+# Mail over TLS. ureq and rdt-agent bring both crates anyway.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "1"
 tower = { version = "0.5", features = ["util"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 

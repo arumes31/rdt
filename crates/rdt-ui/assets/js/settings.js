@@ -178,6 +178,9 @@ function valueCell({ id, attributes, value, secret, pair, placeholder = '', numb
 
 // The server takes everything but these for "on".
 const legacyValue = (value) => (/^(0|false|no)$/i.test(value.trim()) ? '0' : '1');
+const isSwitch = (key) => key === 'RDT_LEGACY_EVENTS' || key === 'RDT_REQUIRE_PC_TOKEN';
+// This one is off unless the server finds a clear yes.
+const switchValue = (key, value) => (key === 'RDT_LEGACY_EVENTS' ? legacyValue(value) : /^(1|true|yes)$/i.test(value.trim()) ? '1' : '0');
 
 const savedCell = (from, value, hidden) => (from === value ? '' : from === null ? '<span class="muted">not set</span>' : `<s>${escapeHtml(masked(from, hidden)) || 'empty'}</s>`);
 
@@ -201,6 +204,7 @@ const serverEffects = {
   RDT_EVENT_TOKEN: 'Lets PCs report their progress, nothing else.',
   RDT_WEBHOOK_URL: 'Gets a message when a deployment fails or goes quiet.',
   RDT_LEGACY_EVENTS: 'Accept unverified reports on /MDTMonitorEvent/PostEvent.',
+  RDT_REQUIRE_PC_TOKEN: 'Refuse reports with the shared EventToken. PCs need a current engine, which gets a token for each PC.',
   RDT_FINISH_RETENTION_DAYS: 'Finish summaries are deleted after this many days.',
   RDT_BIND: 'Outside loopback the server refuses to start without RDT_TOKEN.',
   RDT_READ_ONLY: 'Blocks every change to the share.',
@@ -215,7 +219,7 @@ function serverRow(setting) {
   const id = `cfg-${key}`;
   const control = !editable
     ? `<span class="mono">${secret ? (setting.set ? '•'.repeat(8) + (value ? ` ${escapeHtml(value)}` : '') : '<span class="muted">not set</span>') : escapeHtml(value) || '<span class="muted">default</span>'}</span>`
-    : key === 'RDT_LEGACY_EVENTS' ? valueCell({ id, attributes: `data-server="${key}"`, value: legacyValue(now), pair: ['1', '0'] })
+    : isSwitch(key) ? valueCell({ id, attributes: `data-server="${key}"`, value: switchValue(key, now), pair: ['1', '0'] })
       : `<span class="value">${valueCell({ id, attributes: `data-server="${key}"`, value: secret ? settingsDraft.changes[key] ?? '' : now, secret, number: key === 'RDT_FINISH_RETENTION_DAYS', placeholder: secret ? (setting.set ? (value ? `set: ${value}` : 'set, not shown') : 'not set') : 'default' })}
         ${/_TOKEN$/.test(key) ? `<button type="button" class="icon-btn" data-set="rotate" data-key="${key}" title="Generate a new ${key}" aria-label="Generate a new ${key}">${icon('refresh', 13)}</button>` : ''}
         ${secret && setting.set && key !== 'RDT_TOKEN' ? `<button type="button" class="icon-btn" data-set="clear" data-key="${key}" title="Clear ${key}" aria-label="Clear ${key}">${icon('x', 12)}</button>` : ''}</span>`;
@@ -285,7 +289,7 @@ function editValue(input) {
     const key = input.dataset.server;
     const setting = serverSetting(key);
     const next = value ?? (input.checked ? '1' : '0');
-    if (setting.secret ? next === '' : next === (key === 'RDT_LEGACY_EVENTS' ? legacyValue(setting.value) : setting.value)) delete settingsDraft.changes[key];
+    if (setting.secret ? next === '' : next === (isSwitch(key) ? switchValue(key, setting.value) : setting.value)) delete settingsDraft.changes[key];
     else settingsDraft.changes[key] = next.trim();
     if (value === null) $('.word', row).textContent = next;
     row.classList.toggle('on', key in settingsDraft.changes);
@@ -409,7 +413,7 @@ async function viewSettings() {
   setView(`<div class="settings">
     <div class="settings-main">
       ${pane('Property grid', '<span class="muted" id="settings-count"></span>', '<div id="settings-grid"></div>')}
-      <div class="settings-side">${accessPane()}${integrationsPane(winget)}${simulatorPane()}</div>
+      <div class="settings-side">${accessPane()}${integrationsPane(winget)}${alertsPane()}${simulatorPane()}</div>
     </div>
     <div id="save-bar" role="region" aria-label="Unsaved changes" hidden><b id="save-count" role="status"></b><span id="save-list" class="mono"></span>
       <button type="button" class="btn" data-action="sim-run">Simulate draft</button><button type="button" class="btn" data-action="settings-discard">Discard</button>
@@ -425,5 +429,6 @@ async function viewSettings() {
       drawSaveBar();
     } else if (event.target.dataset.ini || event.target.dataset.server) editValue(event.target);
   };
+  loadAlerts();
   wireSimulator();
 }

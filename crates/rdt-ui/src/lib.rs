@@ -7,6 +7,7 @@
 mod api;
 mod audit;
 pub mod config;
+mod diagnostics;
 mod finish;
 mod finish_page;
 pub mod inf;
@@ -54,6 +55,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("shell.js", include_str!("../assets/js/shell.js")),
     ("grid.js", include_str!("../assets/js/grid.js")),
     ("monitoring.js", include_str!("../assets/js/monitoring.js")),
+    ("runs.js", include_str!("../assets/js/runs.js")),
     ("dashboard.js", include_str!("../assets/js/dashboard.js")),
     ("sequences.js", include_str!("../assets/js/sequences.js")),
     ("conditions.js", include_str!("../assets/js/conditions.js")),
@@ -65,6 +67,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("screen.js", include_str!("../assets/js/screen.js")),
     ("sites.js", include_str!("../assets/js/sites.js")),
     ("settings.js", include_str!("../assets/js/settings.js")),
+    ("alerts.js", include_str!("../assets/js/alerts.js")),
     ("access.js", include_str!("../assets/js/access.js")),
     ("main.js", include_str!("../assets/js/main.js")),
 ];
@@ -127,6 +130,7 @@ pub struct AppState {
     /// The master for agents at other sites, on the first share only.
     sites: Option<Arc<sites::Sites>>,
     screens: Arc<rdt_agent::master::screens::Screens>,
+    diagnostics: Arc<diagnostics::Diagnostics>,
 }
 
 impl AppState {
@@ -154,6 +158,7 @@ impl AppState {
             link: String::new(),
             sites: None,
             screens: Arc::default(),
+            diagnostics: Arc::default(),
         }
     }
 
@@ -323,6 +328,7 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/monitoring/{id}/input", axum::routing::post(screens::input))
         .route("/finish", get(finish::list))
         .route("/finish/{id}", get(finish::admin_view))
+        .merge(diagnostics::routes())
         .route("/audit", get(audit::list))
         .nest("/sites", sites::routes())
         .route("/status", get(status::status))
@@ -345,6 +351,7 @@ pub fn router(state: AppState) -> Router<()> {
         .nest("/api", api)
         // Event-only credentials never grant editor access.
         .route("/events", axum::routing::post(verified_monitor_event))
+        .route("/events/token", axum::routing::post(diagnostics::tokens::exchange))
         .route("/events/screen", get(screens::pc).post(screens::pc))
         // Reads its body only once the event token checks out, up to finish::UPLOAD_LIMIT.
         .route("/events/summary", axum::routing::post(finish::upload))
@@ -384,16 +391,21 @@ async fn verified_monitor_event(
     headers: axum::http::HeaderMap,
     body: axum::body::Body,
 ) -> StatusCode {
-    if let Err(status) = event_authorized(&state, &headers) {
-        return status;
-    }
+    let reporter = match diagnostics::tokens::authorize(&state, &headers) {
+        Ok(reporter) => reporter,
+        Err(status) => return status,
+    };
     let Ok(bytes) = axum::body::to_bytes(body, 16 * 1024).await else {
         return StatusCode::PAYLOAD_TOO_LARGE;
     };
     let Ok(event) = serde_json::from_slice::<monitor::PostEvent>(&bytes) else {
         return StatusCode::BAD_REQUEST;
     };
+    if let Err(status) = reporter.may_report(&state, &event.unique_id) {
+        return status;
+    }
     screens::heard(&state, "", &event);
+    diagnostics::tokens::heard(&state, &event);
     if state.monitor.record(&event, true) {
         StatusCode::NO_CONTENT
     } else {
@@ -665,7 +677,8 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
         .await
         .map_err(|e| e.to_string())??;
     state.links = links.clone();
-    webhook::spawn(state.clone());
+    state.diagnostics = Arc::new(diagnostics::Diagnostics::start(&state));
+    diagnostics::alerts::spawn(state.clone());
     if state.webhook.as_deref().is_some_and(|url| !webhook::valid_url(url)) {
         eprintln!("WARN RDT_WEBHOOK_URL is not an https address (http only works on this computer): no failure messages are sent");
     }
@@ -698,7 +711,8 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
                 }
             }
         }
-        webhook::spawn(state.clone());
+        state.diagnostics = Arc::new(diagnostics::Diagnostics::start(&state));
+        diagnostics::alerts::spawn(state.clone());
         println!("share:  {} at /s/{}/", link.path, link.id);
         app = app.nest_service(&format!("/s/{}", link.id), router(state));
     }

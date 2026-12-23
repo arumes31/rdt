@@ -128,6 +128,13 @@ pub(crate) fn online(state: &AppState, site: &str) -> Result<bool, ApiError> {
     Ok(known.iter().any(|s| s.name == site && s.online))
 }
 
+/// Every site an admin approved, and whether its agent answers.
+pub(crate) fn agents(state: &AppState) -> Vec<(String, bool)> {
+    let known = state.sites.as_ref().and_then(|s| s.master.sites.list().ok());
+    let approved = known.into_iter().flatten().filter(|s| s.approved && !s.blocked);
+    approved.map(|s| (s.name, s.online)).collect()
+}
+
 fn sites(state: &AppState) -> Result<Arc<Sites>, ApiError> {
     state
         .sites

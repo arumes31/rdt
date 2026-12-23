@@ -93,6 +93,7 @@ function liveMenu(d) {
   const summary = d.authenticated && finishByUid.get(d.id);
   return [
     { label: 'Show event log', run: () => { rememberOpen('monitoring', d.id); currentRoute().name === 'monitoring' ? render() : location.hash = '#/monitoring'; } },
+    ...(summary ? [{ label: 'Open run and log', href: `#/run/${summary}` }] : []),
     ...(summary ? [{ label: 'Open finish summary', run: () => openFinishSummary(summary) }] : []),
     ...(canViewScreen(d) ? [{ label: 'View screen', need: 'read', run: () => viewScreen(d) }] : []),
     { label: 'Open machine record', run: () => openMachineOf(d) },
@@ -180,7 +181,7 @@ function liveRecord(d) {
     ['Started', escapeHtml(formatDate(d.started))],
     ['Last contact', escapeHtml(formatDate(d.lastSeen))],
     ['ID', `<span class="mono">${escapeHtml(d.id)}</span>`],
-    ...(summary ? [['Summary', `<button type="button" class="btn" data-action="finish-view" data-id="${escapeHtml(summary)}">Open finish summary</button>`]] : []),
+    ...(summary ? [['Summary', `<button type="button" class="btn" data-action="finish-view" data-id="${escapeHtml(summary)}">Open finish summary</button> <a class="btn" href="#/run/${escapeHtml(summary)}">Run and log</a>`]] : []),
   ])}<ol class="event-log" aria-label="Event log, newest first">${eventLog(d)}</ol></div>`;
 }
 
@@ -287,8 +288,9 @@ async function viewHistory() {
       { id: 'failed', label: 'Failed', test: (s) => s.result !== 'Success' },
       { id: 'issues', label: 'With warnings or errors', test: (s) => s.warnings > 0 || s.errors > 0 },
     ],
-    open: (s) => openFinishSummary(s.id),
+    open: (s) => { location.hash = `#/run/${s.id}`; },
     menu: (s) => [
+      { label: 'Open run and log', href: `#/run/${s.id}` },
       { label: 'Open finish summary', run: () => openFinishSummary(s.id) },
       { label: 'Copy row', run: () => copyRow(historyColumns, s) },
       '-',

@@ -10,6 +10,8 @@ const routes = {
   machines: (rest) => viewMachines(rest),
   monitoring: (rest) => viewMonitoring(rest),
   history: () => viewHistory(),
+  run: (rest) => viewRun(rest),
+  hardware: () => viewHardware(),
   applications: (rest) => viewApplications(rest),
   winget: () => viewWinget(),
   'operating-systems': () => viewOperatingSystems(),
@@ -23,6 +25,7 @@ const routes = {
 };
 const pageTitles = {
   dashboard: 'Dashboard', 'new-task-sequence': 'New task sequence', 'task-sequences': 'Task sequences', machines: 'Machines', monitoring: 'Monitoring',
+  run: 'Deployment run', hardware: 'Hardware',
   history: 'Deployment history & timing', applications: 'Applications', winget: 'winget catalog', 'operating-systems': 'Operating systems', drivers: 'Drivers',
   'driver-packs': 'Driver packs', packages: 'Updates & packages', sites: 'Sites', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
 };
@@ -56,6 +59,10 @@ const actions = {
   conditions: () => editConditions(),
   'screen-view': (element) => { const d = state.live.find((entry) => entry.id === element.dataset.id); if (d) viewScreen(d); },
   'finish-view': (element) => openFinishSummary(element.dataset.id),
+  'run-summary': () => openFinishSummary(openRun.id),
+  'run-log': () => downloadRunLog(),
+  'run-bundle': (element) => downloadBundle(element),
+  'run-ai': (element) => draftCause(element),
 
   'app-new': () => appForm(),
   'profile-new': () => withApps(() => profileForm()),
@@ -113,6 +120,9 @@ const actions = {
     for (const [name, { file }] of Object.entries(iniFiles)) saveFile(new Blob([settingsDraft.ini[name].saved], { type: 'text/plain' }), file);
   },
   'copy-mcp': () => copyText(`rdt mcp ${quoted(share())}`, 'Command copied'),
+  'alert-new': () => alertForm(),
+  'alert-mail': () => mailForm(),
+  'ai-settings': () => aiForm(),
   'webhook-test': (element) => withBusy(element, async () => {
     try {
       await api('/api/server/webhook-test', { method: 'POST' });
