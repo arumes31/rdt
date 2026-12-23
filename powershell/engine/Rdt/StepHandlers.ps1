@@ -84,6 +84,7 @@ function Get-RdtNativeHandler {
     if ($Type -eq 'RDTVendorUpdate') { return 'vendorupdate' }
     if ($Type -eq 'RDTRemoveApps') { return 'removeapps' }
     if ($Type -eq 'RDTCompliance') { return 'compliance' }
+    if ($Type -eq 'RDTSecureWipe') { return 'securewipe' }
     return ''
 }
 
@@ -399,6 +400,7 @@ function Invoke-RdtNativeStep {
         'vendorupdate' { return Invoke-RdtVendorUpdate -Context $Context }
         'removeapps' { return Invoke-RdtRemoveApps -Context $Context }
         'compliance' { return Invoke-RdtCompliance -Context $Context }
+        'securewipe' { return Invoke-RdtSecureWipe -Context $Context }
         'userstate-capture' {
             return Invoke-RdtUserState -Context $Context -Mode 'Capture'
         }

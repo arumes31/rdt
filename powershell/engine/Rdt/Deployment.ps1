@@ -283,7 +283,9 @@ function Start-RdtDeployment {
     if (-not $Simulate -and -not $TaskSequencePath -and -not (Test-RdtYes $vars 'SkipWizard') -and
         [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
         $choices = Get-RdtWizardChoices -DeployRoot $deployRoot -Variables $vars
-        $wizardRan = Invoke-RdtDeploymentWizard -Variables $vars -TaskSequences $choices.TaskSequences -Applications $choices.Applications -Profiles $choices.Profiles -DisabledTaskSequences $choices.DisabledTaskSequences
+        $wipe = Select-RdtSecureWipe -Choices $choices -DeployRoot $deployRoot -Variables $vars -Phase $Phase
+        if ($wipe) { $TaskSequenceId = $wipe; $wizardRan = 'secure wipe approved' }
+        else { $wizardRan = Invoke-RdtDeploymentWizard -Variables $vars -TaskSequences $choices.TaskSequences -Applications $choices.Applications -Profiles $choices.Profiles -DisabledTaskSequences $choices.DisabledTaskSequences }
     }
 
     # -LogPath, else LOGPATH from the rules, else the local default.
@@ -318,7 +320,7 @@ function Start-RdtDeployment {
         if ($onRequest -and -not $Simulate) { Initialize-RdtAnswerPasswords -Folder (Split-Path -Parent $TaskSequencePath) -Variables $vars -LogPath $LogPath }
     }
 
-    if (-not $Simulate) { Initialize-RdtOfflineJoin -Variables $vars -LogPath $LogPath }
+    if (-not $Simulate -and -not $script:RdtWipeApproval) { Initialize-RdtOfflineJoin -Variables $vars -LogPath $LogPath }
     $statePath = Join-Path $stateDir 'RDT-state.json'
     $runSequence = $TaskSequencePath
     if (-not $Simulate) {

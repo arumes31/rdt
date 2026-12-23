@@ -258,6 +258,7 @@ function Invoke-RdtTaskSequence {
     )
 
     $doc = Import-RdtTaskSequence -Path $Path
+    Assert-RdtWipeSequence -Sequence $doc -Simulate:$Simulate
     $vars = New-RdtVariableTable -Initial $Variables
     Register-RdtSecrets $vars
     $completed = [System.Collections.Generic.HashSet[string]]::new(
