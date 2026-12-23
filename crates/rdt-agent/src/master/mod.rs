@@ -3,6 +3,7 @@
 pub mod content;
 pub mod index;
 pub mod install;
+pub mod programs;
 pub mod screens;
 pub mod sites;
 
@@ -63,6 +64,7 @@ pub struct Master {
     pub identity: Identity,
     index: Mutex<Index>,
     pub sites: Sites,
+    known_programs: programs::Programs,
     pub screens: Arc<screens::Screens>,
     last: Mutex<ScanState>,
     /// A file no longer matches the index: look at the whole share now.
@@ -110,6 +112,7 @@ impl Master {
             identity: Identity::load_or_create(&options.state, "rdt-master")?,
             sites: Sites::open(&options.state.join("sites.db"))?,
             index: Mutex::new(index),
+            known_programs: programs::Programs::default(),
             screens: options.screens.clone(),
             last: Mutex::default(),
             stale: AtomicBool::new(false),
@@ -164,6 +167,11 @@ impl Master {
             .into_iter()
             .filter(|machine| install::program(&self.options.programs, machine).is_some())
             .collect()
+    }
+
+    /// The same with version and signature, for updates.
+    pub fn program_states(&self) -> Vec<programs::ProgramState> {
+        self.known_programs.list(&self.options.programs)
     }
 
     pub fn image(&self) -> &str {
@@ -311,11 +319,25 @@ impl Master {
             ("GET", path) if path.starts_with("objects/") => self.object(&path["objects/".len()..], request),
             ("POST", "status") => {
                 let status: StatusReport = request.json()?;
-                self.sites.report(&id, &status)?;
                 let site = self
                     .sites
                     .get(&id)?
                     .ok_or_else(|| Response::error(401, "this agent is unknown or blocked"))?;
+                self.sites.report(&id, &status)?;
+                let before = &site.status.program;
+                if is_hash(before) && is_hash(&status.program) && *before != status.program {
+                    let version: String = status
+                        .version
+                        .chars()
+                        .filter(|c| c.is_ascii_graphic())
+                        .take(40)
+                        .collect();
+                    let hash = &status.program[..12];
+                    (self.audit)(&site.name, &format!("runs another program now: rdt {version} ({hash})"));
+                }
+                let offer = self
+                    .known_programs
+                    .offer(&self.options.programs, &status.machine, site.settings.update);
                 let password = self.password_mark(site.settings.keep_admin_password);
                 Ok(Response::json(
                     200,
@@ -325,8 +347,28 @@ impl Master {
                         generation: lock(&self.index).generation()?,
                         password,
                         share_roots: self.share_roots(),
+                        // Everything else goes on when its file cannot be read. The page tells why.
+                        program: offer.unwrap_or_default(),
                     },
                 ))
+            }
+            ("GET", "program") => {
+                let get = |name: &str| request.query.get(name).map_or("", String::as_str);
+                let found = self
+                    .known_programs
+                    .open(&self.options.programs, get("machine"), get("hash"))?;
+                let Some((file, size)) = found else {
+                    return Err(Response::error(409, "this version of the program is gone").into());
+                };
+                let start = request.range_start().unwrap_or(0);
+                if start >= size {
+                    return Err(Response::error(416, "behind the end of the file").into());
+                }
+                Ok(Response {
+                    status: 200,
+                    kind: "application/octet-stream",
+                    body: Body::File(file, start, size),
+                })
             }
             ("POST", "events") => {
                 let report: Report = request.json()?;

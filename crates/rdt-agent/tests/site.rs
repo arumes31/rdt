@@ -216,6 +216,7 @@ impl Site {
                     leased: true,
                 })
             }),
+            ..Tools::default()
         };
         let id = master.sites.list().unwrap()[0].id.clone();
         master.sites.approve(&id).unwrap();

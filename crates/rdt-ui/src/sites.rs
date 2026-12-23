@@ -12,7 +12,8 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use rdt_agent::master::install::{Install, IMAGE};
 use rdt_agent::master::{default_state, Master, Options};
-use rdt_agent::protocol::{Report, SiteSettings};
+use rdt_agent::protocol::{Report, SiteSettings, Updates};
+use rdt_agent::release;
 use rdt_agent::site::config::{host_name, with_port, MASTER_PORT};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -176,10 +177,23 @@ async fn list(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
             },
             "bootConfigured": master.has_boot_files(),
             "bootImage": master.boot_image().map_err(failed)?,
+            "programs": master.program_states(),
+            "signedUpdates": !release::keys().is_empty(),
             "sites": master.sites.list().map_err(failed)?,
         })))
     })
     .await
+}
+
+/// A site that waits for signed programs would never get one from a build without a release key.
+fn check_updates(settings: &SiteSettings) -> Result<(), ApiError> {
+    if settings.update == Updates::Signed && release::keys().is_empty() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "this version of rdt has no release key, so agents cannot check signatures: choose another kind of update",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -193,6 +207,7 @@ struct NewSite {
 
 async fn add(State(state): State<AppState>, Json(input): Json<NewSite>) -> Result<(StatusCode, Json<Value>), ApiError> {
     state.check_writable()?;
+    check_updates(&input.settings)?;
     let sites = sites(&state)?;
     blocking(move || {
         let options = input.install.options().map_err(failed)?;
@@ -221,6 +236,7 @@ async fn change(
     Json(settings): Json<SiteSettings>,
 ) -> Result<StatusCode, ApiError> {
     state.check_writable()?;
+    check_updates(&settings)?;
     let sites = sites(&state)?;
     blocking(move || {
         sites.master.sites.set_settings(&id, settings).map_err(failed)?;
@@ -440,6 +456,20 @@ mod tests {
         assert_eq!(send(&app, "PUT", &path, "admin", wrong).await.0, 400);
         let settings = json!({ "limitKbps": 500, "pins": ["Applications\\A"] });
         assert_eq!(send(&app, "PUT", &path, "admin", settings).await.0, 204);
+        // Updates are off until somebody chooses, and signed ones need a release key.
+        let (_, list) = send(&app, "GET", "/api/sites", "admin", Value::Null).await;
+        assert_eq!(list["sites"][0]["settings"]["update"], json!("off"));
+        assert_eq!(list["signedUpdates"], json!(!release::keys().is_empty()));
+        let signed = send(&app, "PUT", &path, "admin", json!({ "update": "signed" })).await.0;
+        assert_eq!(signed, if release::keys().is_empty() { 409 } else { 204 });
+        assert_eq!(
+            send(&app, "PUT", &path, "admin", json!({ "update": "yes" })).await.0,
+            422
+        );
+        assert_eq!(
+            send(&app, "PUT", &path, "admin", json!({ "update": "any" })).await.0,
+            204
+        );
         let blocked = json!({ "blocked": true });
         assert_eq!(
             send(&app, "POST", &format!("{path}/blocked"), "admin", blocked).await.0,

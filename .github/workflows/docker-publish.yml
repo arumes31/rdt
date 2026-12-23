@@ -107,6 +107,9 @@ jobs:
       digest: ${{ steps.index.outputs.digest }}
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -128,6 +131,20 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ steps.index.outputs.digest }}
           push-to-registry: true
+      # The build already attached the packages of the system. The Rust packages do not show in the image.
+      - name: List the Rust packages
+        run: bash scripts/sbom.sh Cargo.lock "$GITHUB_SHA" rdt.cdx.json
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.index.outputs.digest }}
+          sbom-path: rdt.cdx.json
+          push-to-registry: true
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the index with the identity of this workflow
+        env:
+          DIGEST: ${{ steps.index.outputs.digest }}
+        run: cosign sign --yes "$IMAGE@$DIGEST"
 
   verify:
     needs: manifest
@@ -142,6 +159,11 @@ jobs:
         env:
           DIGEST: ${{ needs.manifest.outputs.digest }}
         run: bash scripts/verify-image.sh "$IMAGE@$DIGEST" "$GITHUB_SHA"
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Check the signature as a user would
+        env:
+          DIGEST: ${{ needs.manifest.outputs.digest }}
+        run: bash scripts/verify-signature.sh "$IMAGE@$DIGEST"
 
   promote:
     needs: [manifest, verify]

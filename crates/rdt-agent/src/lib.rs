@@ -11,5 +11,6 @@ pub mod cert;
 pub mod https;
 pub mod master;
 pub mod protocol;
+pub mod release;
 pub mod site;
 pub mod util;

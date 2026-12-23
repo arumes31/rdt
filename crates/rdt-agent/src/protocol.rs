@@ -69,6 +69,27 @@ pub struct Report {
     pub body: serde_json::Value,
 }
 
+/// Which programs of the master an agent takes over by itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Updates {
+    #[default]
+    Off,
+    /// Only one that is signed with the release key of the project.
+    Signed,
+    /// Also one the admin put there. The hash comes from the master, whose certificate is pinned.
+    Any,
+}
+
+/// A program the master has for this kind of machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgramOffer {
+    pub size: u64,
+    pub hash: String,
+    #[serde(default)]
+    pub signature: Option<crate::release::Signature>,
+}
+
 /// What an admin sets for one site.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -79,6 +100,7 @@ pub struct SiteSettings {
     pub limit_from: u8,
     pub limit_to: u8,
     pub keep_admin_password: bool,
+    pub update: Updates,
     /// Path prefixes that never expire.
     pub pins: Vec<String>,
     /// Paths to fetch before a PC asks for them. A preload counts as a download, not as a deployment.
@@ -104,6 +126,12 @@ pub struct CacheItem {
 pub struct StatusReport {
     pub api: u32,
     pub version: String,
+    /// `x64` or `arm64`.
+    pub machine: String,
+    /// Hash of the running program, empty when it cannot be updated.
+    pub program: String,
+    /// What an update does right now.
+    pub update: String,
     pub address: String,
     pub generation: u64,
     pub boot_image: String,
@@ -130,6 +158,8 @@ pub struct Orders {
     pub password: String,
     /// The names of the main share, such as `\\server\Deploy$`. The agent puts its own there.
     pub share_roots: Vec<String>,
+    /// Set when the site may take it over. It can be the one the agent runs already.
+    pub program: Option<ProgramOffer>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

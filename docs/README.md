@@ -8,6 +8,8 @@
 - [Look after a share](share-tools.md) covers checks, cleanup, backup and the import of an MDT share.
 - [Other sites](sites.md) covers rdt-anywhere, the agent that boots and deploys PCs at a branch office.
 - [Jobs](jobs.md) covers what the server does at set times.
+- [Releases](releases.md) covers the files of a release, signatures, and updates of agents.
+- [PowerShell module](powershell.md) covers the commands for administrators.
 - [Browser and HTTP API](04-WEB-UI.md) covers authorization, endpoints and logging.
 - [Monitoring history and statistics](statistics.md) covers what the server keeps, slow steps and learned install times.
 - [Alerts, logs and support](diagnostics.md) covers messages, the log viewer, hardware, the support bundle and AI summaries.

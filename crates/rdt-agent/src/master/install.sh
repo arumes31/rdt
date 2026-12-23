@@ -30,6 +30,16 @@ from_image() {
   return 1
 }
 
+# The program of a release, checked against its list of checksums.
+from_release() {
+  local folder=$1 name=rdt-linux-$2 file
+  for file in "$name" SHA256SUMS; do
+    curl -fsSL --proto-redir '=https' -o "$folder/$file" "$image/$file" || return 1
+  done
+  (cd "$folder" && grep "  $name\$" SHA256SUMS | sha256sum --check --quiet -) || return 1
+  mv "$folder/$name" "$folder/rdt"
+}
+
 install_packages() {
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$@" >/dev/null
 }
@@ -62,11 +72,14 @@ main() {
     echo 'From the RDT server.'
   else
     echo "From $image."
-    install_packages skopeo
-    from_image "$folder" || fail "the program could not be loaded from $image"
+    case $image in
+      https://*) from_release "$folder" "$machine" ;;
+      *) install_packages skopeo && from_image "$folder" ;;
+    esac || fail "the program could not be loaded from $image"
   fi
   chmod 0755 "$folder/rdt"
-  "$folder/rdt" --help | grep -q 'rdt agent run' ||
+  # Not grep -q: it would stop reading, and the program would fail while it writes the rest.
+  "$folder/rdt" --help | grep 'rdt agent run' >/dev/null ||
     fail 'this rdt program does not contain rdt-anywhere. Put a newer one on the RDT server, see docs/sites.md'
   install -m 0755 "$folder/rdt" /usr/local/bin/rdt
 

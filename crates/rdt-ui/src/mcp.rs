@@ -1,72 +1,337 @@
-//! MCP (Model Context Protocol) server over stdio: `rdt mcp <share>`.
+//! MCP (Model Context Protocol) server over stdio: `rdt mcp <share>` or `rdt mcp <server address>`.
 //!
-//! Every tool is a thin call into the same in-process router the web UI uses,
-//! so MCP clients get identical validation and file handling. `rdt_build`
-//! runs this executable's own build commands (share/media/boot/drivers).
+//! Every tool is a thin call into the API the web UI uses, so MCP clients get identical validation
+//! and file handling. With a share, that API runs in this process. With the address of a running
+//! server, the calls go there, which is the only place that knows running deployments and sites.
+//! `rdt_build` runs this executable's own build commands (share/media/boot/drivers).
+//! Passwords never reach the client: see [`masks`].
+
+mod actions;
+mod build;
+mod masks;
+mod rules;
+mod tools;
 
 use std::io::{BufRead, Write};
 use std::path::Path as FsPath;
+use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::{Method, Request};
+use axum::http::Request;
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
 use crate::share::Share;
 use crate::{router, AppState, Router};
+use masks::Masks;
+use tools::{Effect, Tool, TOOLS};
 
 const PROTOCOL: &str = "2025-06-18";
+const MAX_ANSWER: usize = 16 * 1024 * 1024;
+const HINT: &str = "Passwords show as [hidden-1]. Leave such a mark where it is to keep the password. \
+Tools that remove or replace something need a confirm text, which their first answer tells: ask the user before you use it.";
+const NOT_LIVE: &str = "this MCP server works on the share itself and does not know running deployments and sites. \
+Start it with the address of the RDT server instead: `rdt mcp http://127.0.0.1:8080`, with RDT_TOKEN set";
 
-/// (name, description, method, path with {placeholders}, input schema)
-fn tools() -> Vec<(&'static str, &'static str, &'static str, &'static str, Value)> {
-    let id = json!({"type":"object","properties":{"id":{"type":"string","description":"Task sequence ID"}},"required":["id"]});
-    let none = json!({"type":"object","properties":{}});
-    vec![
-        ("rdt_state", "Share overview: counts, checks, paths.", "GET", "/api/state", none.clone()),
-        ("list_task_sequences", "List task sequences in Control\\TaskSequences.xml.", "GET", "/api/task-sequences", none.clone()),
-        ("get_task_sequence", "One task sequence: metadata, summarized steps, the wizard settings it was built from, and its TS.xml.", "GET", "/api/task-sequences/{id}", id.clone()),
-        ("create_task_sequence",
-         "Create a task sequence from the standard client template. body: {name, id?, description?, osGuid, applications?: [application GUIDs], driverProfile?: null|\"All Drivers\"|profile, offlineUpdates?, onlineUpdates?, capture?}. Get osGuid from list_operating_systems and application GUIDs from list_applications.",
-         "POST", "/api/task-sequences",
-         json!({"type":"object","properties":{"body":{"type":"object"}},"required":["body"]})),
-        ("update_task_sequence", "Rebuild a task sequence from wizard settings (same body as create_task_sequence; id comes from the path).", "PUT", "/api/task-sequences/{id}",
-         json!({"type":"object","properties":{"id":{"type":"string"},"body":{"type":"object"}},"required":["id","body"]})),
-        ("set_task_sequence_xml", "Replace a task sequence's TS.xml verbatim (for step-level edits: read it with get_task_sequence, edit, write back). The XML is validated before it is saved.", "PUT", "/api/task-sequences/{id}/xml",
-         json!({"type":"object","properties":{"id":{"type":"string"},"xml":{"type":"string"}},"required":["id","xml"]})),
-        ("delete_task_sequence", "Delete a task sequence and its folder.", "DELETE", "/api/task-sequences/{id}", id),
-        ("list_operating_systems", "List imported operating systems (GUIDs for create_task_sequence).", "GET", "/api/operating-systems", none.clone()),
-        ("list_applications", "List applications (GUIDs for create_task_sequence).", "GET", "/api/applications", none.clone()),
-        ("winget_search", "Search the winget catalog.", "GET", "/api/winget/search?q={query}",
-         json!({"type":"object","properties":{"query":{"type":"string"}},"required":["query"]})),
-        ("rdt_api",
-         "Call any RDT API endpoint directly: applications, operating-systems, drivers, packages, machines, settings/{file}, winget/add, monitoring and the task-sequence routes. path starts with /api/.",
-         "", "",
-         json!({"type":"object","properties":{
-             "method":{"type":"string","enum":["GET","POST","PUT","DELETE"]},
-             "path":{"type":"string"},
-             "body":{"description":"JSON body for POST/PUT"}},"required":["method","path"]})),
-        ("rdt_build",
-         "Run an RDT build command and return its output, e.g. [\"share\",\"update\",<share>,\"--templates\",<dir>], [\"media\",\"update\",<share>,<media>], [\"boot\",\"wim\",...], [\"boot\",\"stage\",...], [\"boot\",\"iso\",...], [\"drivers\",\"sync\",<share>]. See `rdt --help`.",
-         "", "",
-         json!({"type":"object","properties":{"args":{"type":"array","items":{"type":"string"}}},"required":["args"]})),
-    ]
+/// Where the API is.
+enum Target {
+    Share(Router),
+    Server { address: String, token: Option<String> },
+}
+
+struct Answer {
+    status: u16,
+    /// Takes the change back.
+    undo: Option<String>,
+    body: String,
+}
+
+impl Answer {
+    fn failed(&self) -> bool {
+        !(200..300).contains(&self.status)
+    }
+
+    /// What the API says went wrong.
+    fn error(&self) -> String {
+        serde_json::from_str::<Value>(&self.body)
+            .ok()
+            .and_then(|v| v["error"].as_str().map(str::to_string))
+            .unwrap_or_else(|| format!("HTTP {} {}", self.status, self.body).trim_end().to_string())
+    }
+}
+
+/// One MCP client.
+pub struct Session {
+    target: Target,
+    /// `None`: ask the API.
+    read_only: Option<bool>,
+    masks: Masks,
+}
+
+impl Session {
+    /// Works on the share behind `app`.
+    pub fn on_share(app: Router) -> Self {
+        Session {
+            target: Target::Share(app),
+            read_only: None,
+            masks: Masks::default(),
+        }
+    }
+
+    /// Asks a running server, such as `http://127.0.0.1:8080` or `https://rdt.example.com/s/lab`.
+    pub fn on_server(address: &str, token: Option<String>) -> Result<Self, String> {
+        let address = address.trim_end_matches('/').to_string();
+        // The token goes along with every call.
+        if !crate::webhook::valid_url(&address) {
+            return Err(format!(
+                "'{address}' is not an https address. http only works for a server on this computer"
+            ));
+        }
+        Ok(Session {
+            target: Target::Server { address, token },
+            read_only: None,
+            masks: Masks::default(),
+        })
+    }
+
+    fn live(&self) -> bool {
+        matches!(self.target, Target::Server { .. })
+    }
+
+    /// `rdt_build` works on this computer, a server can be another one.
+    fn offers(&self, tool: &Tool) -> bool {
+        if self.live() {
+            tool.name != "rdt_build"
+        } else {
+            !tool.live
+        }
+    }
+
+    async fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Answer, String> {
+        match &self.target {
+            Target::Share(app) => {
+                let request = Request::builder()
+                    .method(method)
+                    .uri(path)
+                    .header("content-type", "application/json")
+                    .body(body.map_or_else(Body::empty, |b| Body::from(b.to_string())))
+                    .map_err(|e| e.to_string())?;
+                let Ok(response) = app.clone().oneshot(request).await;
+                let status = response.status().as_u16();
+                let undo = undo_id(response.headers());
+                let bytes = axum::body::to_bytes(response.into_body(), MAX_ANSWER)
+                    .await
+                    .map_err(|_| "the answer is larger than 16 MB")?;
+                Ok(Answer {
+                    status,
+                    undo,
+                    body: String::from_utf8_lossy(&bytes).into_owned(),
+                })
+            }
+            Target::Server { address, token } => {
+                let (method, url) = (method.to_string(), format!("{address}{path}"));
+                let (token, body) = (token.clone(), body.map(Value::to_string));
+                tokio::task::spawn_blocking(move || ask(&method, &url, token.as_deref(), body))
+                    .await
+                    .map_err(|e| e.to_string())?
+            }
+        }
+    }
+
+    /// The JSON answer of a call that went well.
+    async fn json(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value, String> {
+        let answer = self.request(method, path, body).await?;
+        if answer.failed() {
+            return Err(answer.error());
+        }
+        serde_json::from_str(&answer.body).map_err(|_| "the server did not answer with JSON".into())
+    }
+
+    /// Handle one JSON-RPC message; notifications (no id) get no reply.
+    pub async fn handle(&self, msg: Value) -> Option<Value> {
+        let id = msg.get("id")?.clone();
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+        let result = match msg.get("method").and_then(Value::as_str).unwrap_or("") {
+            "initialize" => Ok(json!({
+                "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "rdt", "version": env!("CARGO_PKG_VERSION")},
+                "instructions": if self.live() { HINT.to_string() } else { format!("{HINT} Not available here: {NOT_LIVE}.") },
+            })),
+            "ping" => Ok(json!({})),
+            "tools/list" => Ok(json!({
+                "tools": TOOLS.iter().filter(|t| self.offers(t)).map(Tool::describe).collect::<Vec<_>>()
+            })),
+            "tools/call" => Ok(self.call(&params).await),
+            other => Err(json!({"code": -32601, "message": format!("unknown method {other}")})),
+        };
+        Some(match result {
+            Ok(r) => json!({"jsonrpc":"2.0","id":id,"result":r}),
+            Err(e) => json!({"jsonrpc":"2.0","id":id,"error":e}),
+        })
+    }
+
+    async fn call(&self, params: &Value) -> Value {
+        let name = params.get("name").and_then(Value::as_str).unwrap_or("");
+        let Some(tool) = TOOLS.iter().find(|t| t.name == name) else {
+            return text(format!("unknown tool {name}"), true);
+        };
+        if !self.offers(tool) {
+            return if tool.live {
+                text(NOT_LIVE.into(), true)
+            } else {
+                text(
+                    "rdt_build works on this computer: start `rdt mcp <share-dir>` for it".into(),
+                    true,
+                )
+            };
+        }
+        let args = params
+            .get("arguments")
+            .filter(|a| a.is_object())
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        match self.run(tool, &args).await {
+            Ok(answer) => {
+                let failed = answer.failed();
+                let shown = match serde_json::from_str::<Value>(&answer.body) {
+                    Ok(body) => self.masks.hide(&body).to_string(),
+                    Err(_) if answer.body.is_empty() => format!("HTTP {}", answer.status),
+                    Err(_) => self.hide_text(&answer.body),
+                };
+                let mut reply = text(shown, failed);
+                if let (Some(undo), Some(content)) = (answer.undo, reply["content"].as_array_mut()) {
+                    content.push(json!({"type": "text", "text": format!("Undo ID: {undo}")}));
+                }
+                reply
+            }
+            Err(message) => text(self.hide_text(&message), true),
+        }
+    }
+
+    fn hide_text(&self, text: &str) -> String {
+        match self.masks.hide(&Value::String(text.into())) {
+            Value::String(shown) => shown,
+            other => other.to_string(),
+        }
+    }
+
+    async fn run(&self, tool: &Tool, args: &Value) -> Result<Answer, String> {
+        if let Some(missing) = tool.required().find(|name| args[*name].is_null()) {
+            return Err(format!("{} needs the argument {missing}", tool.name));
+        }
+        let args = self.masks.restore(args)?;
+        if tool.effect == Effect::Destroy {
+            self.confirmed(tool, &args).await?;
+        }
+        let Some((method, path)) = tool.route else {
+            return self.act(tool, &args).await;
+        };
+        let mut path = path.to_string();
+        let mut body = args.clone();
+        let fields = body.as_object_mut().expect("checked by the caller");
+        fields.remove("confirm");
+        for (name, ..) in tool.arguments {
+            let place = format!("{{{name}}}");
+            if path.contains(&place) {
+                path = path.replace(&place, &encode(args[*name].as_str().unwrap_or_default()));
+                fields.remove(*name);
+            }
+        }
+        // The wizard settings of a sequence are one object.
+        let body = fields.remove("body").unwrap_or(body);
+        let body = (method != "GET" && method != "DELETE").then_some(&body);
+        self.request(method, &path, body).await
+    }
+
+    async fn is_read_only(&self) -> bool {
+        match self.read_only {
+            Some(value) => value,
+            None => self
+                .json("GET", "/api/state", None)
+                .await
+                .ok()
+                .and_then(|state| state["readOnly"].as_bool())
+                .unwrap_or(true),
+        }
+    }
+}
+
+fn undo_id(headers: &axum::http::HeaderMap) -> Option<String> {
+    let id = headers.get(crate::undo::HEADER)?.to_str().ok()?;
+    Some(id.to_string())
+}
+
+/// One call to a running server. Blocks.
+fn ask(method: &str, url: &str, token: Option<&str>, body: Option<String>) -> Result<Answer, String> {
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        // The token must not follow to another address.
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .build()
+        .into();
+    let mut request = ureq::http::Request::builder().method(method).uri(url);
+    if let Some(token) = token {
+        request = request.header("authorization", format!("Bearer {token}"));
+    }
+    let failed = |error: ureq::Error| format!("the RDT server does not answer: {error}");
+    let wrong = |error: ureq::http::Error| error.to_string();
+    let mut response = match body {
+        Some(body) => {
+            let request = request
+                .header("content-type", "application/json")
+                .body(body)
+                .map_err(wrong)?;
+            agent.run(request).map_err(failed)?
+        }
+        None if matches!(method, "POST" | "PUT") => {
+            agent.run(request.body(String::new()).map_err(wrong)?).map_err(failed)?
+        }
+        None => agent.run(request.body(()).map_err(wrong)?).map_err(failed)?,
+    };
+    Ok(Answer {
+        status: response.status().as_u16(),
+        undo: undo_id(response.headers()),
+        body: response
+            .body_mut()
+            .with_config()
+            .limit(MAX_ANSWER as u64)
+            .read_to_string()
+            .map_err(failed)?,
+    })
 }
 
 /// Serve MCP on stdin/stdout until stdin closes.
-pub fn serve_stdio(share: &FsPath) -> Result<(), String> {
-    let share = Share::new(share).map_err(|e| e.to_string())?;
+pub fn serve_stdio(target: &FsPath) -> Result<(), String> {
     crate::config::check()?;
-    let read_only = crate::config::flag("RDT_READ_ONLY");
-    if !read_only {
-        use rdt_share::mutation::{ShareLock, BUSY_TIMEOUT};
-        ShareLock::acquire_within(share.root(), BUSY_TIMEOUT).map_err(|error| error.to_string())?;
-    }
-    // Local stdio: the client already runs as this user, so no bearer token.
-    let mut state = AppState::new(share, None, read_only);
-    state.finish_days = crate::finish::retention_days(crate::config::var("RDT_FINISH_RETENTION_DAYS").as_deref());
-    // An answer that never ends would block the one conversation this process has.
-    state.streams = std::sync::Arc::new(tokio::sync::Semaphore::new(0));
-    let app = router(state);
+    let address = target.to_str().filter(|t| t.contains("://"));
+    let session = match address {
+        Some(address) => {
+            let token = crate::config::var("RDT_TOKEN").map(|t| t.trim().to_string());
+            Session::on_server(address, token.filter(|t| !t.is_empty()))?
+        }
+        None => {
+            let share = Share::new(target).map_err(|e| e.to_string())?;
+            let read_only = crate::config::flag("RDT_READ_ONLY");
+            if !read_only {
+                use rdt_share::mutation::{ShareLock, BUSY_TIMEOUT};
+                ShareLock::acquire_within(share.root(), BUSY_TIMEOUT).map_err(|error| error.to_string())?;
+            }
+            // Local stdio: the client already runs as this user, so no bearer token.
+            let mut state = AppState::new(share, None, read_only);
+            state.finish_days =
+                crate::finish::retention_days(crate::config::var("RDT_FINISH_RETENTION_DAYS").as_deref());
+            // An answer that never ends would block the one conversation this process has.
+            state.streams = Arc::new(tokio::sync::Semaphore::new(0));
+            Session {
+                read_only: Some(read_only),
+                ..Session::on_share(router(state))
+            }
+        }
+    };
+    let session = Arc::new(session);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -87,17 +352,14 @@ pub fn serve_stdio(share: &FsPath) -> Result<(), String> {
                         .as_str()
                         .is_some_and(|s| s.split('?').next() == Some("/api/os-import")) =>
             {
-                let app = app.clone();
+                let session = session.clone();
                 while let Some(done) = imports.try_join_next() {
                     done.map_err(|e| e.to_string())??;
                 }
-                imports.spawn_on(
-                    async move { write_reply(handle_with_policy(&app, msg, Some(read_only)).await) },
-                    runtime.handle(),
-                );
+                imports.spawn_on(async move { write_reply(session.handle(msg).await) }, runtime.handle());
                 continue;
             }
-            Ok(msg) => runtime.block_on(handle_with_policy(&app, msg, Some(read_only))),
+            Ok(msg) => runtime.block_on(session.handle(msg)),
             Err(e) => Some(json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":e.to_string()}})),
         };
         write_reply(reply)?;
@@ -117,102 +379,13 @@ fn write_reply(reply: Option<Value>) -> Result<(), String> {
     Ok(())
 }
 
-/// Handle one JSON-RPC message; notifications (no id) get no reply.
+/// Handle one message in a session of its own.
 pub async fn handle(app: &Router, msg: Value) -> Option<Value> {
-    handle_with_policy(app, msg, None).await
-}
-
-async fn handle_with_policy(app: &Router, msg: Value, read_only: Option<bool>) -> Option<Value> {
-    let id = msg.get("id")?.clone();
-    let params = msg.get("params").cloned().unwrap_or(Value::Null);
-    let result = match msg.get("method").and_then(Value::as_str).unwrap_or("") {
-        "initialize" => Ok(json!({
-            "protocolVersion": params.get("protocolVersion").and_then(Value::as_str).unwrap_or(PROTOCOL),
-            "capabilities": {"tools": {}},
-            "serverInfo": {"name": "rdt", "version": env!("CARGO_PKG_VERSION")},
-        })),
-        "ping" => Ok(json!({})),
-        "tools/list" => Ok(
-            json!({"tools": tools().into_iter().map(|(name, description, _, _, schema)|
-            json!({"name": name, "description": description, "inputSchema": schema})).collect::<Vec<_>>()}),
-        ),
-        "tools/call" => Ok(call(app, &params, read_only).await),
-        other => Err(json!({"code": -32601, "message": format!("unknown method {other}")})),
-    };
-    Some(match result {
-        Ok(r) => json!({"jsonrpc":"2.0","id":id,"result":r}),
-        Err(e) => json!({"jsonrpc":"2.0","id":id,"error":e}),
-    })
+    Session::on_share(app.clone()).handle(msg).await
 }
 
 fn text(body: String, is_error: bool) -> Value {
     json!({"content":[{"type":"text","text":body}],"isError":is_error})
-}
-
-async fn call(app: &Router, params: &Value, read_only: Option<bool>) -> Value {
-    let name = params.get("name").and_then(Value::as_str).unwrap_or("");
-    let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
-    let arg = |k: &str| args.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-    let Some((_, _, method, path, _)) = tools().into_iter().find(|t| t.0 == name) else {
-        return text(format!("unknown tool {name}"), true);
-    };
-    let (method, path, body) = match name {
-        "rdt_build" => {
-            let read_only = match read_only {
-                Some(value) => value,
-                None => router_read_only(app).await,
-            };
-            return build(&args, read_only).await;
-        }
-        "rdt_api" => {
-            let path = arg("path");
-            if !path.starts_with("/api/") {
-                return text("path must start with /api/".into(), true);
-            }
-            (
-                arg("method").to_ascii_uppercase(),
-                path,
-                args.get("body").filter(|b| !b.is_null()).cloned(),
-            )
-        }
-        _ => {
-            let mut p = path.to_string();
-            for key in ["id", "query"] {
-                p = p.replace(&format!("{{{key}}}"), &encode(&arg(key)));
-            }
-            let body = match name {
-                "set_task_sequence_xml" => Some(json!({"xml": arg("xml")})),
-                _ => args.get("body").cloned(),
-            };
-            (method.to_string(), p, body)
-        }
-    };
-    let Ok(method) = Method::from_bytes(method.as_bytes()) else {
-        return text("invalid method".into(), true);
-    };
-    let request = Request::builder()
-        .method(method)
-        .uri(&path)
-        .header("content-type", "application/json")
-        .body(body.map(|b| Body::from(b.to_string())).unwrap_or_else(Body::empty));
-    let request = match request {
-        Ok(r) => r,
-        Err(e) => return text(e.to_string(), true),
-    };
-    match app.clone().oneshot(request).await {
-        Ok(response) => {
-            let status = response.status();
-            let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
-                .await
-                .unwrap_or_default();
-            let body = String::from_utf8_lossy(&bytes).into_owned();
-            text(
-                if body.is_empty() { status.to_string() } else { body },
-                !status.is_success(),
-            )
-        }
-        Err(never) => match never {},
-    }
 }
 
 fn encode(s: &str) -> String {
@@ -222,100 +395,6 @@ fn encode(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
-}
-
-async fn router_read_only(app: &Router) -> bool {
-    let response = app
-        .clone()
-        .oneshot(Request::builder().uri("/api/state").body(Body::empty()).unwrap())
-        .await
-        .expect("Axum router is infallible");
-    let Ok(body) = axum::body::to_bytes(response.into_body(), 1024 * 1024).await else {
-        return true;
-    };
-    serde_json::from_slice::<Value>(&body)
-        .ok()
-        .and_then(|state| state.get("readOnly").and_then(Value::as_bool))
-        .unwrap_or(true)
-}
-
-const MAX_BUILD_OUTPUT: usize = 1024 * 1024;
-
-async fn build(args: &Value, read_only: bool) -> Value {
-    let Some(args): Option<Vec<String>> = args
-        .get("args")
-        .and_then(Value::as_array)
-        .and_then(|args| args.iter().map(|v| v.as_str().map(str::to_string)).collect())
-    else {
-        return text("args must be an array of strings".into(), true);
-    };
-    // Only build commands: never `serve`/`mcp`/`pxe serve`, which would block forever.
-    if !matches!(
-        args.first().map(String::as_str),
-        Some("share" | "media" | "boot" | "drivers" | "settings")
-    ) {
-        return text(
-            "args must start with share, media, boot, drivers or settings".into(),
-            true,
-        );
-    }
-    if read_only
-        && !matches!(
-            args.iter().map(String::as_str).collect::<Vec<_>>().as_slice(),
-            ["settings", "resolve", _]
-        )
-    {
-        return text("the share is mounted read-only (RDT_READ_ONLY)".into(), true);
-    }
-    let exe = match std::env::current_exe() {
-        Ok(e) => e,
-        Err(e) => return text(e.to_string(), true),
-    };
-    tokio::task::spawn_blocking(move || {
-        use std::io::Read;
-        let mut child = match std::process::Command::new(exe)
-            .args(&args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-        {
-            Ok(c) => c,
-            Err(e) => return text(e.to_string(), true),
-        };
-        let drain = |mut pipe: Box<dyn Read + Send>| {
-            let mut buf = Vec::new();
-            let mut chunk = [0u8; 8192];
-            while let Ok(n) = pipe.read(&mut chunk) {
-                if n == 0 {
-                    break;
-                }
-                let room = MAX_BUILD_OUTPUT.saturating_sub(buf.len());
-                buf.extend_from_slice(&chunk[..n.min(room)]);
-            }
-            buf
-        };
-        let stdout = child
-            .stdout
-            .take()
-            .map(|p| std::thread::spawn(move || drain(Box::new(p))));
-        let stderr = child
-            .stderr
-            .take()
-            .map(|p| std::thread::spawn(move || drain(Box::new(p))));
-        let status = match child.wait() {
-            Ok(s) => s,
-            Err(e) => return text(e.to_string(), true),
-        };
-        let mut out = stdout.and_then(|h| h.join().ok()).unwrap_or_default();
-        let err = stderr.and_then(|h| h.join().ok()).unwrap_or_default();
-        let room = MAX_BUILD_OUTPUT.saturating_sub(out.len());
-        out.extend_from_slice(&err[..err.len().min(room)]);
-        let s = String::from_utf8_lossy(&out);
-        text(format!("exit {}\n{s}", status.code().unwrap_or(-1)), !status.success())
-    })
-    .await
-    .unwrap_or_else(|e| text(e.to_string(), true))
 }
 
 #[cfg(test)]

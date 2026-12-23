@@ -26,7 +26,7 @@ Set these variables for `rdt serve` and restart it:
 | `RDT_SITES_BOOT` | Folder with the boot files, as `rdt pxe serve <media-dir> <folder> --boot-wim <wim> --server <ip> --no-run` makes it |
 | `RDT_SITES_ADDRESS` | Name or address the agents use, when it is not the name of this computer |
 | `RDT_SITES_PROGRAMS` | Folder with the program for new agents, as `rdt-linux-x64` and `rdt-linux-arm64`. Default: `programs` in the folder below. |
-| `RDT_SITES_IMAGE` | Container image new agents take the program from when that folder has none. Default: `ghcr.io/arumes31/rdt:edge` |
+| `RDT_SITES_IMAGE` | Container image new agents take the program from when that folder has none. Default: `ghcr.io/arumes31/rdt:edge`. Or the address of a [release](releases.md): `https://github.com/arumes31/rdt/releases/latest/download` |
 | `RDT_SITES_ALIASES` | Further names of the share that scripts use, separated by commas: `\\alias\Deploy$` |
 | `RDT_SITES_STATE` | Folder for the key, the index and the list of sites. Default: `%ProgramData%\RDT\site-agents`, or `/var/lib/rdt/site-agents`. It must be outside the share. |
 
@@ -52,10 +52,10 @@ Linux, a scheduled task that starts with Windows and restarts after a failure on
 
 The command installs Samba, Kea and wimtools, gets the `rdt` program, joins this server with a key of its own and starts
 the agent as the service `rdt-anywhere`. `curl` accepts only the certificate of this server. The program comes from the folder
-`RDT_SITES_PROGRAMS` of the server, or else from the project's container image. A Linux server also offers its own
+`RDT_SITES_PROGRAMS` of the server, or else from the project's container image or a release, see `RDT_SITES_IMAGE`. A Linux server also offers its own
 program to devices of the same kind.
 
-To put the program on the server yourself:
+To put the program on the server yourself, take it from a [release](releases.md) or from the image:
 
 ```sh
 docker create --platform linux/amd64 --name rdt-program ghcr.io/arumes31/rdt:edge
@@ -72,6 +72,20 @@ sudo rdt service install agent
 
 The second command turns off the `smbd`, `nmbd` and `kea-dhcp4-server` services of the packages. The agent runs these
 programs itself, with its own settings.
+
+## Update an agent
+
+Put a newer program in its place, or let the agent update itself:
+
+```sh
+sudo install -m 0755 rdt-linux-x64 /usr/local/bin/rdt
+sudo systemctl restart rdt-anywhere
+```
+
+For the second way, choose it under **Updates of the agent** in the
+record of the site. The agent takes the program from the server while no PC is connected, and goes back by itself when the new one
+does not report. See [updates of agents](releases.md#updates-of-rdt-anywhere-agents).
+
 ## DHCP
 
 Settings are in `/etc/rdt/anywhere.env`. Restart the agent after a change.
@@ -145,5 +159,7 @@ mouse and keyboard, go through the agent.
   start a PC from the agent can read that account out of the boot image.
 - The kept administrator password is encrypted with `systemd-creds`: with the TPM chip if there is one, or else with a
   key on the same disk. After a theft, block the agent and change the default password.
+- Updates of the agent are off by default. The setting **Any program** lets the server run programs as root on the agent;
+  signed releases do not. `RDT_AGENT_UPDATE` in `/etc/rdt/anywhere.env` limits what the server may choose.
 - The boot image comes with the account of the main share. The agent puts its own there and deletes the original. To never
   send it, build a boot image without `UserID` and `UserPassword` for `RDT_SITES_BOOT`.

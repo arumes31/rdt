@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::store::PRIVATE;
 use crate::cert::client_config;
 use crate::https::{call, Endpoint};
-use crate::protocol::{JoinReply, JoinRequest};
+use crate::protocol::{JoinReply, JoinRequest, Updates};
 use crate::util::{is_hash, private_dir, random_hex};
 
 pub const LOCAL_PORT: u16 = 8444;
@@ -52,6 +52,8 @@ pub struct Settings {
     pub samba: bool,
     /// The site refuses to keep the administrator password, whatever the master allows.
     pub never_keep_password: bool,
+    /// The most the site allows, whatever the master says.
+    pub update: Updates,
 }
 
 pub fn default_state() -> PathBuf {
@@ -108,6 +110,16 @@ impl Settings {
             "off" => DhcpMode::Off,
             other => return Err(invalid(format!("RDT_AGENT_DHCP: '{other}' is not on, proxy or off"))),
         };
+        let update = match get("UPDATE").unwrap_or_default().to_ascii_lowercase().as_str() {
+            "" | "any" => Updates::Any,
+            "signed" => Updates::Signed,
+            value if no(value) => Updates::Off,
+            other => {
+                return Err(invalid(format!(
+                    "RDT_AGENT_UPDATE: '{other}' is not any, signed or off"
+                )))
+            }
+        };
         let interface = get("INTERFACE");
         if let Some(name) = &interface {
             let valid = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-');
@@ -144,6 +156,7 @@ impl Settings {
                 .unwrap_or(LOCAL_PORT),
             samba: !no(&get("SAMBA").unwrap_or_default()),
             never_keep_password: no(&get("KEEP_ADMIN_PASSWORD").unwrap_or_default()),
+            update,
         })
     }
 
@@ -270,11 +283,14 @@ mod tests {
             ("DHCP_RANGE", "10.20.0.100 - 10.20.0.199"),
             ("DHCP_DNS", "10.20.0.1, 10.20.0.2"),
             ("KEEP_ADMIN_PASSWORD", "no"),
+            ("UPDATE", "signed"),
         ])
         .unwrap();
         assert_eq!(settings.dhcp, DhcpMode::Proxy);
         assert_eq!(settings.dns.len(), 2);
         assert!(settings.never_keep_password);
+        assert_eq!(settings.update, Updates::Signed);
+        assert_eq!(read(&[]).unwrap().update, Updates::Any);
         for (name, value) in [
             ("DHCP", "maybe"),
             ("DHCP_RANGE", "10.20.0.9-10.20.0.1"),
@@ -282,6 +298,7 @@ mod tests {
             ("DHCP_ROUTER", "gateway"),
             ("INTERFACE", "eth0; reboot"),
             ("PORT", "99999"),
+            ("UPDATE", "maybe"),
         ] {
             assert!(read(&[(name, value)]).is_err(), "{name}={value}");
         }

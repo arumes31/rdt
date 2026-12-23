@@ -367,6 +367,7 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/statistics/repeated", get(statistics::repeated))
         .route("/statistics/{file}", get(statistics::export))
         .merge(diagnostics::routes())
+        .route("/finish/{id}/data", get(finish::data))
         .route("/audit", get(audit::list))
         .nest("/driver-packs", driver_packs::routes())
         .nest("/jobs", jobs::routes())
