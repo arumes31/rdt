@@ -16,8 +16,8 @@ function editConditions() {
     <span class="hint">A dot marks existing conditions. Direct rules must all match. Add groups for nested AND / OR logic.</span></div>
     <div id="condition-tree"></div>
     <p class="hint">Apply updates the XML draft. Save XML to publish it. Custom conditions may require XML editing afterwards.</p>
-    <div class="inline-actions"><button class="btn btn-primary" id="condition-apply">Apply to XML</button>
-    <button class="btn" data-action="close-modal">Cancel</button></div>`, true);
+    <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Cancel</button>
+    <button class="btn btn-primary" type="button" id="condition-apply">Apply to XML</button></div>`, true);
   const target = $('#condition-target');
   const tree = $('#condition-tree');
   const touched = new Set();
@@ -26,7 +26,7 @@ function editConditions() {
   function button(label, fn) {
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = 'btn btn-sm';
+    b.className = 'btn';
     b.textContent = label;
     b.onclick = () => { fn(); draw(); };
     return b;

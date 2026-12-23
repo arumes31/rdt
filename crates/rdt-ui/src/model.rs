@@ -14,6 +14,9 @@ pub struct StateDto {
     pub counts: Counts,
     pub checks: Vec<CheckDto>,
     pub selection_profiles: Vec<String>,
+    /// The shares of the switcher; empty or one entry when there is nothing to switch to.
+    pub shares: Vec<crate::shares::ShareLink>,
+    pub current_share: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -29,6 +32,8 @@ pub struct Counts {
 #[derive(Debug, Clone, Serialize)]
 pub struct CheckDto {
     pub level: &'static str,
+    /// The page of the UI where it can be fixed, or empty.
+    pub page: &'static str,
     pub message: String,
 }
 
@@ -242,6 +247,8 @@ pub struct TaskSequenceDto {
     #[serde(default)]
     pub os_name: String,
     pub application_count: usize,
+    /// GUIDs in installation order, for imported sequences too.
+    pub applications: Vec<String>,
     #[serde(default)]
     pub driver_profile: Option<String>,
     pub offline_updates: bool,

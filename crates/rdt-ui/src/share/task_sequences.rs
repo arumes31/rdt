@@ -65,7 +65,7 @@ impl Share {
         Ok(())
     }
 
-    fn ts_body_path(&self, id: &str) -> Result<PathBuf> {
+    pub(super) fn ts_body_path(&self, id: &str) -> Result<PathBuf> {
         let id = validate_component(id)?;
         Ok(self.root.join("Control").join(id).join(TS_BODY))
     }
@@ -124,6 +124,7 @@ impl Share {
             os_guid: String::new(),
             os_name: String::new(),
             application_count: 0,
+            applications: Vec::new(),
             driver_profile: None,
             offline_updates: false,
             online_updates: false,
@@ -157,6 +158,7 @@ impl Share {
         };
         dto.parseable = true;
         dto.steps = ts::summarize(&ts, apps);
+        dto.applications = ts::application_guids(&ts.nodes);
         let request = ts::analyze(&ts);
         if let Some(request) = &request {
             // Preserve unknown attributes, comments and other raw XML customizations.
@@ -251,6 +253,39 @@ impl Share {
         changes.push((&index, Some(catalog.as_bytes())));
         self.write_control(&changes)?;
         self.task_sequence(&id)
+    }
+
+    /// Append applications to guided sequences. Read and written under the lock of the caller, so an
+    /// edit made elsewhere meanwhile stays. All files change in one transaction.
+    pub(crate) fn add_to_sequences(&self, ids: &[String], guids: &[String]) -> Result<()> {
+        if ids.is_empty() || guids.is_empty() {
+            return Err(Error::Invalid(
+                "select at least one application and one task sequence".into(),
+            ));
+        }
+        let mut bodies: Vec<(PathBuf, String)> = Vec::new();
+        for id in ids {
+            let existing = self.task_sequence(id)?;
+            let Some(mut request) = existing.request else {
+                return Err(Error::Conflict(format!("{id} can only be edited as XML")));
+            };
+            for guid in guids {
+                if !request.applications.iter().any(|a| guid_key(a) == guid_key(guid)) {
+                    request.applications.push(guid.clone());
+                }
+            }
+            let (mut normalized, apps) = self.prepare_request(&request)?;
+            normalized.id = existing.summary.id;
+            let body = self.ts_body_path(&normalized.id)?;
+            if bodies.iter().all(|(path, _)| *path != body) {
+                bodies.push((body, rdt_core::ts::write(&ts::build(&normalized, &apps))));
+            }
+        }
+        let changes: Vec<_> = bodies
+            .iter()
+            .map(|(path, xml)| (path.as_path(), Some(xml.as_bytes())))
+            .collect();
+        self.write_control(&changes)
     }
 
     pub fn update_task_sequence(&self, id: &str, request: &TaskSequenceRequest) -> Result<TaskSequenceDetail> {

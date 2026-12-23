@@ -2635,10 +2635,11 @@ SkipWizard=YES
         Get-RdtStepPosition -Step $sequence.SelectSingleNode('//group[2]/step')
     }
     Assert-Equal 3 $position 'monitoring counts earlier groups after resume'
-    $monVars = @{ EventService = 'http://rdt:8080/'; OSDComputerName = 'PC 1' }
+    $monVars = @{ EventService = 'http://rdt:8080/'; OSDComputerName = 'PC 1'; TaskSequenceID = 'W11-STD'; Model = 'Latitude 7440' }
     $monUri = & $mod { param($v) Get-RdtMonitorUri -Variables $v -MessageId 41001 -StepName 'Apply' -CurrentStep 3 -TotalSteps 12 } $monVars
     Assert-Contains $monUri 'http://rdt:8080/MDTMonitorEvent/PostEvent?uniqueID=%7B' 'events go to EventService with a deployment GUID'
     Assert-Contains $monUri 'computerName=PC%201' 'values are URL-encoded'
+    Assert-Contains $monUri 'taskSequence=W11-STD&model=Latitude%207440' 'events name the task sequence and the model'
     $guid = $monVars['LTIGUID']
     [void](& $mod { param($v) Get-RdtMonitorUri -Variables $v -MessageId 41015 } $monVars)
     Assert-Equal $guid $monVars['LTIGUID'] 'the deployment keeps its GUID'

@@ -168,10 +168,13 @@ fn write_element(element: &Element, writer: &mut Writer<Vec<u8>>) {
     writer
         .write_event(Event::Start(start))
         .expect("writing to a Vec cannot fail");
+    // Between elements white space is layout: as references it would end up in one long line. Alone in
+    // an element it is a value, and a reader would turn a plain CR LF into LF.
+    let mixed = element.children.iter().any(|node| !matches!(node, Node::Text(_)));
     for node in &element.children {
         match node {
             Node::Element(child) => write_element(child, writer),
-            Node::Text(text) => write_text(text, writer),
+            Node::Text(text) => write_text(text, mixed, writer),
             Node::Markup(text) => writer.get_mut().extend_from_slice(text.as_bytes()),
         }
     }
@@ -180,8 +183,9 @@ fn write_element(element: &Element, writer: &mut Writer<Vec<u8>>) {
         .expect("writing to a Vec cannot fail");
 }
 
-fn write_text(text: &str, writer: &mut Writer<Vec<u8>>) {
-    let escaped = escape_text(text);
+fn write_text(text: &str, mixed: bool, writer: &mut Writer<Vec<u8>>) {
+    let layout = mixed && text.chars().all(|c| matches!(c, ' ' | '\t' | '\r' | '\n'));
+    let escaped = if layout { text.to_string() } else { escape_text(text) };
     writer
         .write_event(Event::Text(quick_xml::events::BytesText::from_escaped(escaped)))
         .expect("writing to a Vec cannot fail");

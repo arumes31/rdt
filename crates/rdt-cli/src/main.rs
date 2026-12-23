@@ -531,7 +531,7 @@ fn lock_complete_media(media: &Path, shared: bool) -> std::io::Result<ShareLock>
 fn ui_serve(share: &str, bind: Option<&str>) -> ExitCode {
     let bind = bind
         .map(str::to_string)
-        .or_else(|| std::env::var("RDT_BIND").ok())
+        .or_else(|| rdt_ui::config::var("RDT_BIND"))
         .unwrap_or_else(|| "127.0.0.1:8080".to_string());
     match rdt_ui::serve_blocking(Path::new(share), &bind) {
         Ok(()) => ExitCode::SUCCESS,

@@ -6,6 +6,7 @@
 
 mod api;
 mod audit;
+pub mod config;
 mod finish;
 mod finish_page;
 pub mod inf;
@@ -17,18 +18,22 @@ pub mod osimport;
 pub mod osupdate;
 mod server;
 pub mod share;
+mod shares;
+mod status;
 pub mod ts;
+mod undo;
 pub mod update_catalog;
+mod webhook;
 pub mod winget;
 mod xml;
 
 use std::path::Path as FsPath;
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, Request, State};
+use axum::extract::{OriginalUri, Path, Query, Request, State};
 use axum::http::{header, HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, put};
 use axum::Json;
 
@@ -44,17 +49,45 @@ const INDEX_HTML: &str = include_str!("../assets/index.html");
 /// The UI scripts, in the order index.html loads them.
 const SCRIPTS: &[(&str, &str)] = &[
     ("core.js", include_str!("../assets/js/core.js")),
+    ("shell.js", include_str!("../assets/js/shell.js")),
+    ("grid.js", include_str!("../assets/js/grid.js")),
+    ("monitoring.js", include_str!("../assets/js/monitoring.js")),
     ("dashboard.js", include_str!("../assets/js/dashboard.js")),
     ("sequences.js", include_str!("../assets/js/sequences.js")),
     ("conditions.js", include_str!("../assets/js/conditions.js")),
     ("applications.js", include_str!("../assets/js/applications.js")),
+    ("winget.js", include_str!("../assets/js/winget.js")),
     ("machines.js", include_str!("../assets/js/machines.js")),
     ("catalog.js", include_str!("../assets/js/catalog.js")),
-    ("monitoring.js", include_str!("../assets/js/monitoring.js")),
+    ("osimport.js", include_str!("../assets/js/osimport.js")),
     ("settings.js", include_str!("../assets/js/settings.js")),
+    ("access.js", include_str!("../assets/js/access.js")),
     ("main.js", include_str!("../assets/js/main.js")),
 ];
 const APP_CSS: &str = include_str!("../assets/app.css");
+/// IBM Plex (SIL Open Font License, assets/fonts/OFL.txt), Latin subset.
+const FONTS: &[(&str, &[u8])] = &[
+    (
+        "plex-condensed-400.woff2",
+        include_bytes!("../assets/fonts/plex-condensed-400.woff2"),
+    ),
+    (
+        "plex-condensed-500.woff2",
+        include_bytes!("../assets/fonts/plex-condensed-500.woff2"),
+    ),
+    (
+        "plex-condensed-600.woff2",
+        include_bytes!("../assets/fonts/plex-condensed-600.woff2"),
+    ),
+    (
+        "plex-mono-400.woff2",
+        include_bytes!("../assets/fonts/plex-mono-400.woff2"),
+    ),
+    (
+        "plex-mono-500.woff2",
+        include_bytes!("../assets/fonts/plex-mono-500.woff2"),
+    ),
+];
 const LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
 const FAVICON_ICO: &[u8] = include_bytes!("../assets/favicon.ico");
 
@@ -80,6 +113,13 @@ pub struct AppState {
     finish_cache: Arc<std::sync::Mutex<FinishCache>>,
     // At most one large MSIX download per share, independent of control file edits.
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    undo: Arc<undo::Undo>,
+    webhook: Option<String>,
+    /// The settings `from_env` read; `None` for a state built by hand (tests, `rdt mcp`).
+    started: Option<Arc<config::Started>>,
+    /// Every share this server offers, and which of them this state serves.
+    links: Arc<Vec<shares::ShareLink>>,
+    link: String,
 }
 
 impl AppState {
@@ -100,6 +140,11 @@ impl AppState {
             audit_lock: Arc::default(),
             finish_cache: Arc::default(),
             refresh_lock: Arc::default(),
+            undo: Arc::default(),
+            webhook: None,
+            started: None,
+            links: Arc::default(),
+            link: String::new(),
         }
     }
 
@@ -110,19 +155,18 @@ impl AppState {
     }
 
     pub fn from_env(share: Share) -> Self {
-        let read_only = std::env::var("RDT_READ_ONLY")
-            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-            .unwrap_or(false);
-        let mut state = AppState::new(share, std::env::var("RDT_TOKEN").ok(), read_only)
-            .with_tech_token(std::env::var("RDT_TECH_TOKEN").ok());
-        state.event_token = std::env::var("RDT_EVENT_TOKEN")
-            .ok()
+        let mut state = AppState::new(share, config::var("RDT_TOKEN"), config::flag("RDT_READ_ONLY"))
+            .with_tech_token(config::var("RDT_TECH_TOKEN"));
+        state.event_token = config::var("RDT_EVENT_TOKEN")
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
-        state.legacy_events = std::env::var("RDT_LEGACY_EVENTS").map_or(true, |v| {
-            !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no")
-        });
-        state.finish_days = finish::retention_days(std::env::var("RDT_FINISH_RETENTION_DAYS").ok().as_deref());
+        state.legacy_events = config::var("RDT_LEGACY_EVENTS")
+            .is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"));
+        state.finish_days = finish::retention_days(config::var("RDT_FINISH_RETENTION_DAYS").as_deref());
+        state.webhook = config::var("RDT_WEBHOOK_URL")
+            .map(|s| s.trim().to_owned())
+            .filter(|s| !s.is_empty());
+        state.started = Some(Arc::new(config::started()));
         state
     }
 
@@ -225,6 +269,9 @@ pub fn router(state: AppState) -> Router<()> {
             "/applications/{guid}",
             put(update_application).delete(delete_application),
         )
+        .route("/applications/{guid}/xml", get(application_xml))
+        .route("/applications/remove", axum::routing::post(remove_applications))
+        .route("/applications/sequences", axum::routing::post(add_to_sequences))
         .route(
             "/operating-systems",
             get(list_operating_systems).post(create_operating_system),
@@ -239,6 +286,8 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/winget/refresh", axum::routing::post(winget_refresh))
         .route("/winget/search", get(winget_search))
         .route("/winget/add", axum::routing::post(winget_add))
+        .route("/winget/versions", get(winget_versions))
+        .route("/winget/update", axum::routing::post(winget_update))
         .route("/drivers", get(list_drivers).post(create_driver))
         .route("/drivers/{guid}", axum::routing::delete(delete_driver))
         .route("/packages", get(list_packages).post(create_package))
@@ -263,7 +312,12 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/finish", get(finish::list))
         .route("/finish/{id}", get(finish::admin_view))
         .route("/audit", get(audit::list))
+        .route("/status", get(status::status))
+        .route("/undo/{id}", axum::routing::post(undo::undo))
+        .route("/server", get(config::get).put(config::put))
+        .route("/server/webhook-test", axum::routing::post(webhook::test))
         .fallback(api_fallback)
+        .layer(middleware::from_fn_with_state(state.clone(), undo::middleware))
         // `audit::middleware` runs inside `require_token` so `Role` is set and 401/403 are blocked first.
         .layer(middleware::from_fn_with_state(state.clone(), audit::middleware))
         .layer(middleware::from_fn_with_state(state.clone(), require_token));
@@ -272,6 +326,7 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/", get(index))
         .route("/js/{file}", get(script))
         .route("/app.css", get(stylesheet))
+        .route("/fonts/{file}", get(font))
         .route("/favicon.ico", get(|| image("image/x-icon", FAVICON_ICO)))
         .route("/logo.png", get(|| image("image/png", LOGO_PNG)))
         .nest("/api", api)
@@ -304,7 +359,8 @@ fn event_authorized(state: &AppState, headers: &axum::http::HeaderMap) -> Result
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> Result<T, ApiError> + Send + 'static) -> Result<T, ApiError> {
-    tokio::task::spawn_blocking(f)
+    let recorder = undo::current();
+    tokio::task::spawn_blocking(move || undo::within(recorder, f))
         .await
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
 }
@@ -366,7 +422,7 @@ fn is_loopback_host(host: &str) -> bool {
 }
 
 async fn require_token(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
-    let role = if state.token.is_some() || state.tech_token.is_some() {
+    let mut role = if state.token.is_some() || state.tech_token.is_some() {
         let provided = request
             .headers()
             .get(header::AUTHORIZATION)
@@ -412,7 +468,27 @@ async fn require_token(State(state): State<AppState>, mut request: Request, next
         }
         audit::Role::Admin
     };
+    // An admin may look at the console the way a technician sees it. The header only ever lowers the role.
+    let viewing = role == audit::Role::Admin
+        && request
+            .headers()
+            .get("x-rdt-view")
+            .is_some_and(|view| view == "technician");
+    request.extensions_mut().insert(audit::Actor(role));
+    if viewing {
+        role = audit::Role::Technician;
+    }
     if role == audit::Role::Technician && !audit::technician_allowed(request.method(), request.uri().path()) {
+        if !viewing {
+            audit::record(
+                &state,
+                role,
+                request.method(),
+                request.uri().path(),
+                StatusCode::FORBIDDEN,
+            )
+            .await;
+        }
         return ApiError::new(StatusCode::FORBIDDEN, "admin token required").into_response();
     }
     request.extensions_mut().insert(role);
@@ -464,6 +540,8 @@ async fn get_state(
             counts,
             checks,
             selection_profiles: profiles,
+            shares: state.links.to_vec(),
+            current_share: state.link,
         }))
     })
     .await
@@ -472,7 +550,11 @@ async fn get_state(
 
 // ----- static assets ----------------------------------------------------
 
-async fn index() -> impl IntoResponse {
+async fn index(OriginalUri(uri): OriginalUri) -> Response {
+    // The page loads its files relative to its own address, so `/s/lab` needs the slash.
+    if !uri.path().ends_with('/') {
+        return Redirect::temporary(&format!("{}/", uri.path())).into_response();
+    }
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
@@ -480,6 +562,7 @@ async fn index() -> impl IntoResponse {
         ],
         INDEX_HTML,
     )
+        .into_response()
 }
 
 async fn script(Path(file): Path<String>) -> Response {
@@ -504,6 +587,13 @@ async fn stylesheet() -> impl IntoResponse {
         ],
         APP_CSS,
     )
+}
+
+async fn font(Path(file): Path<String>) -> Response {
+    match FONTS.iter().find(|(name, _)| *name == file) {
+        Some((_, body)) => image("font/woff2", body).await.into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn image(kind: &'static str, body: &'static [u8]) -> impl IntoResponse {
@@ -534,8 +624,12 @@ pub fn serve_blocking(share: &FsPath, bind: &str) -> Result<(), String> {
 }
 
 pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
+    config::check()?;
     let share = Share::new(share).map_err(|e| e.to_string())?;
-    let state = AppState::from_env(share);
+    let (links, others) = shares::open(&share, config::var("RDT_SHARES").as_deref())?;
+    let links = Arc::new(links);
+    let mut state = AppState::from_env(share);
+    state.links = links.clone();
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .map_err(|e| format!("cannot bind {bind}: {e}"))?;
@@ -551,6 +645,10 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
         state.writable().await.map_err(|error| error.message.clone())?;
         finish::spawn_retention(state.clone());
     }
+    webhook::spawn(state.clone());
+    if state.webhook.as_deref().is_some_and(|url| !webhook::valid_url(url)) {
+        eprintln!("WARN RDT_WEBHOOK_URL is not an https address (http only works on this computer): no failure messages are sent");
+    }
     let address = local.to_string();
     println!("RDT UI: http://{address}/");
     println!("share:  {}", state.share.display_root());
@@ -560,7 +658,31 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
     if state.read_only {
         println!("mode:   read-only");
     }
-    axum::serve(listener, router(state))
+    let mut app = router(state);
+    for (link, share) in links.iter().skip(1).zip(others) {
+        let mut state = AppState::from_env(share);
+        state.links = links.clone();
+        state.link = link.id.clone();
+        if !state.read_only {
+            // Offline media can be write-protected: it is still worth looking at.
+            match state.writable().await {
+                Ok(_) => finish::spawn_retention(state.clone()),
+                // Another rdt command holds its lock right now: that passes.
+                Err(error) if error.status == StatusCode::SERVICE_UNAVAILABLE => {
+                    eprintln!("WARN share {}: {}", link.name, error.message);
+                    finish::spawn_retention(state.clone());
+                }
+                Err(error) => {
+                    eprintln!("WARN share {} is read-only: {}", link.name, error.message);
+                    state.read_only = true;
+                }
+            }
+        }
+        webhook::spawn(state.clone());
+        println!("share:  {} at /s/{}/", link.path, link.id);
+        app = app.nest_service(&format!("/s/{}", link.id), router(state));
+    }
+    axum::serve(listener, app)
         .with_graceful_shutdown(server::shutdown_signal())
         .await
         .map_err(|e| e.to_string())

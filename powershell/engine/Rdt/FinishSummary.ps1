@@ -155,7 +155,7 @@ function Send-RdtFinishSummary {
         2 MB) to EventService's /events/summary with EventToken, then opens the page the server
         returns. Best effort, like monitoring: a summary never fails a deployment. Legacy reporting
         (no EventToken) has no finish screen. A success whose FinishAction restarts or shuts down the
-        PC (within 30 seconds) opens no page; the summary is still on the server's Monitoring page.
+        PC (within 30 seconds) opens no page; the summary is still on the server's History page.
     #>
     param([Parameter(Mandatory)][hashtable]$Context, [switch]$Succeeded, [string]$Message, [string]$LogText)
     if ($Context.Simulate) { return }
