@@ -178,7 +178,8 @@ function ConvertFrom-RdtSystemLoadSample {
     }
 
     $diskPct = $null; $diskMbps = $null
-    $sameDisks = ($Current.DiskSource -ne 'diskperf') -or (
+    # The first sample has nothing to compare with: it must still come back as the baseline of the next one.
+    $sameDisks = $Previous -and (($Current.DiskSource -ne 'diskperf') -or
         [int]($Previous.PSObject.Properties['DiskMask']?.Value ?? 0) -eq [int]($Current.PSObject.Properties['DiskMask']?.Value ?? 0)
     )
     if ($Previous -and $Current.DiskSource -in 'diskperf', 'ntsysinfo' -and $Previous.DiskSource -eq $Current.DiskSource -and $sameDisks) {
