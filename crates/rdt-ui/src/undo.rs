@@ -17,7 +17,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use axum::Extension;
 
-use crate::audit::Role;
+use crate::audit::{Actor, Role};
 use crate::{blocking, share, ApiError, AppState};
 
 pub(crate) const HEADER: &str = "x-rdt-undo";
@@ -26,9 +26,9 @@ const MAX_BYTES: usize = 32 * 1024 * 1024;
 const KEEP: Duration = Duration::from_secs(600);
 
 pub(crate) struct Change {
-    path: PathBuf,
-    before: Option<Vec<u8>>,
-    after: Option<Vec<u8>>,
+    pub(crate) path: PathBuf,
+    pub(crate) before: Option<Vec<u8>>,
+    pub(crate) after: Option<Vec<u8>>,
 }
 
 /// `None` once a file could not be read back: a partial undo would be worse than none.
@@ -50,7 +50,7 @@ pub(crate) fn within<T>(recorder: Option<Recorder>, work: impl FnOnce() -> T) ->
     }
 }
 
-fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match std::fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -142,9 +142,15 @@ pub(crate) async fn middleware(State(state): State<AppState>, request: Request, 
         return next.run(request).await;
     }
     let role = request.extensions().get::<Role>().copied().unwrap_or(Role::Technician);
+    let actor = request.extensions().get::<Actor>().map_or(role, |actor| actor.0);
+    let action = format!("{} /api{}", request.method(), request.uri().path());
     let recorder: Recorder = Arc::new(Mutex::new(Some(Vec::new())));
     let mut response = RECORDER.scope(recorder.clone(), next.run(request)).await;
     let changes = recorder.lock().unwrap_or_else(|e| e.into_inner()).take();
+    // Also what a request wrote before it failed: the files changed all the same.
+    if let Some(changes) = changes.as_deref().filter(|c| !c.is_empty()) {
+        crate::versions::remember(&state, actor, action, changes).await;
+    }
     if let Some(changes) = changes.filter(|c| !c.is_empty() && response.status().is_success()) {
         let id = state.undo.push(role, changes);
         if let Some(id) = id.and_then(|id| HeaderValue::from_str(&id).ok()) {
@@ -181,17 +187,9 @@ pub(crate) async fn undo(
             .rev()
             .map(|c| (c.path.as_path(), c.before.as_deref()))
             .collect();
-        share.check_restore(&back)?;
-        share.write_control(&back)?;
+        share.put_back(&back)?;
         // Only now, still under the lock: after a passing error the same undo can be tried again.
         state.undo.forget(&id);
-        // The folder of an undone task sequence goes too; remove_dir leaves one that holds files.
-        let control = share.root().join("Control");
-        for (path, _) in back.iter().filter(|(_, before)| before.is_none()) {
-            if let Some(dir) = path.parent().filter(|dir| **dir != control) {
-                let _ = std::fs::remove_dir(dir);
-            }
-        }
         Ok(StatusCode::NO_CONTENT)
     })
     .await

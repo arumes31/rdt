@@ -20,11 +20,12 @@ const routes = {
   settings: () => viewSettings(),
   autopilot: () => viewAutopilot(),
   audit: () => viewAudit(),
+  versions: (rest) => viewVersions(rest),
 };
 const pageTitles = {
   dashboard: 'Dashboard', 'new-task-sequence': 'New task sequence', 'task-sequences': 'Task sequences', machines: 'Machines', monitoring: 'Monitoring',
   history: 'Deployment history & timing', applications: 'Applications', winget: 'winget catalog', 'operating-systems': 'Operating systems', drivers: 'Drivers',
-  'driver-packs': 'Driver packs', packages: 'Updates & packages', sites: 'Sites', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
+  'driver-packs': 'Driver packs', packages: 'Updates & packages', sites: 'Sites', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail', versions: 'Version history',
 };
 
 const reported = (work) => work.catch((error) => toast(error.message, 'error'));
@@ -105,6 +106,7 @@ const actions = {
     });
   },
   'delete-ts': () => deleteSequence(currentRoute().rest[0]),
+  'duplicate-ts': () => duplicateSequence(currentRoute().rest[0]),
 
   'sim-run': () => runSimulation(),
   'settings-save': (element) => saveSettings(element),

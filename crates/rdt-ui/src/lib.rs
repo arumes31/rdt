@@ -7,6 +7,7 @@
 mod api;
 mod audit;
 pub mod config;
+mod diff;
 mod finish;
 mod finish_page;
 pub mod inf;
@@ -16,6 +17,7 @@ pub mod monitor;
 mod ops;
 pub mod osimport;
 pub mod osupdate;
+mod readable;
 mod screens;
 mod server;
 pub mod share;
@@ -25,6 +27,7 @@ mod status;
 pub mod ts;
 mod undo;
 pub mod update_catalog;
+mod versions;
 mod webhook;
 pub mod winget;
 mod xml;
@@ -66,6 +69,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("sites.js", include_str!("../assets/js/sites.js")),
     ("settings.js", include_str!("../assets/js/settings.js")),
     ("access.js", include_str!("../assets/js/access.js")),
+    ("versions.js", include_str!("../assets/js/versions.js")),
     ("main.js", include_str!("../assets/js/main.js")),
 ];
 const APP_CSS: &str = include_str!("../assets/app.css");
@@ -118,6 +122,8 @@ pub struct AppState {
     // At most one large MSIX download per share, independent of control file edits.
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
     undo: Arc<undo::Undo>,
+    /// The version history, or why there is none.
+    versions: Result<Arc<versions::Versions>, String>,
     webhook: Option<String>,
     /// The settings `from_env` read; `None` for a state built by hand (tests, `rdt mcp`).
     started: Option<Arc<config::Started>>,
@@ -148,6 +154,7 @@ impl AppState {
             finish_cache: Arc::default(),
             refresh_lock: Arc::default(),
             undo: Arc::default(),
+            versions: Err("The version history is not set up on this server.".into()),
             webhook: None,
             started: None,
             links: Arc::default(),
@@ -273,6 +280,10 @@ pub fn router(state: AppState) -> Router<()> {
                 .delete(delete_task_sequence),
         )
         .route("/task-sequences/{id}/xml", put(save_task_sequence_xml))
+        .route(
+            "/task-sequences/{id}/duplicate",
+            axum::routing::post(duplicate_task_sequence),
+        )
         .route("/applications", get(list_applications).post(create_application))
         .route(
             "/applications/{guid}",
@@ -327,6 +338,9 @@ pub fn router(state: AppState) -> Router<()> {
         .nest("/sites", sites::routes())
         .route("/status", get(status::status))
         .route("/undo/{id}", axum::routing::post(undo::undo))
+        .route("/versions", get(versions::list))
+        .route("/versions/{id}", get(versions::show))
+        .route("/versions/{id}/restore", axum::routing::post(versions::restore))
         .route("/server", get(config::get).put(config::put))
         .route("/server/webhook-test", axum::routing::post(webhook::test))
         .fallback(api_fallback)
@@ -645,6 +659,7 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
     let links = Arc::new(links);
     let mut state = AppState::from_env(share);
     state.links = links.clone();
+    versions::start(&mut state)?;
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .map_err(|e| format!("cannot bind {bind}: {e}"))?;
@@ -682,6 +697,7 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
     for (link, share) in links.iter().skip(1).zip(others) {
         let mut state = AppState::from_env(share);
         state.links = links.clone();
+        versions::start(&mut state)?;
         state.link = link.id.clone();
         if !state.read_only {
             // Offline media can be write-protected: it is still worth looking at.

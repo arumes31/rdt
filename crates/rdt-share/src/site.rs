@@ -175,6 +175,7 @@ fn render_compose() -> &'static str {
       RDT_LEGACY_EVENTS: ${RDT_LEGACY_EVENTS:-0}
     volumes:
       - ${RDT_SHARE_DIR:-./share}:/data
+      - rdt_state:/var/lib/rdt
 
   caddy:
     image: caddy:2-alpine
@@ -211,6 +212,7 @@ fn render_compose() -> &'static str {
       - ${RDT_SHARE_DIR:-./share}:/storage:ro
 
 volumes:
+  rdt_state:
   caddy_data:
   caddy_config:
 "#

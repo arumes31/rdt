@@ -1,0 +1,258 @@
+//! Duplicating sequences and the version history of control files, driven through the API.
+
+use std::path::Path;
+
+use axum::body::{to_bytes, Body};
+use axum::http::Request;
+use rdt_ui::{router, AppState, Router};
+use serde_json::{json, Value};
+
+fn share() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("share");
+    std::fs::create_dir_all(root.join("Control")).unwrap();
+    std::fs::create_dir_all(root.join("Templates")).unwrap();
+    std::fs::write(root.join("os.wim"), "image").unwrap();
+    std::fs::write(
+        root.join("Templates/Unattend_x64.xml"),
+        "<unattend><OOBE></OOBE></unattend>",
+    )
+    .unwrap();
+    dir
+}
+
+fn state(dir: &Path) -> AppState {
+    let share = rdt_ui::share::Share::new(&dir.join("share")).unwrap();
+    AppState::new(share, Some("admin".into()), false)
+        .with_tech_token(Some("tech".into()))
+        .with_versions(&dir.join("versions"))
+        .unwrap()
+}
+
+async fn call(app: &Router, token: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("content-type", "application/json")
+        .header("authorization", format!("Bearer {token}"))
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = tower::ServiceExt::oneshot(app.clone(), request).await.unwrap();
+    let status = response.status().as_u16();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+async fn ok(app: &Router, method: &str, path: &str, body: Value) -> Value {
+    let (status, value) = call(app, "admin", method, path, body).await;
+    assert!(status < 300, "{method} {path}: {status} {value}");
+    value
+}
+
+async fn sequence(app: &Router, id: &str) -> Value {
+    let os = json!({"name":"W11","platform":"x64","imageFile":"os.wim","imageIndex":"1"});
+    let os = ok(app, "POST", "/api/operating-systems", os).await;
+    let request = json!({"id":id,"name":"Office","description":"lab","osGuid":os["guid"]});
+    ok(app, "POST", "/api/task-sequences", request).await
+}
+
+#[tokio::test]
+async fn a_copy_of_a_sequence_has_its_files_and_settings_and_an_identity_of_its_own() {
+    let dir = share();
+    let app = router(state(dir.path()));
+    sequence(&app, "OFFICE").await;
+    let control = dir.path().join("share/Control");
+    std::fs::write(control.join("OFFICE/Unattend.xml"), "<unattend>custom</unattend>").unwrap();
+    std::fs::create_dir_all(control.join("OFFICE/Extra")).unwrap();
+    std::fs::write(control.join("OFFICE/Extra/note.txt"), "note").unwrap();
+    let index = std::fs::read_to_string(control.join("TaskSequences.xml")).unwrap();
+    let index = index.replace("hide=\"False\"", "hide=\"True\" custom=\"kept\"");
+    std::fs::write(control.join("TaskSequences.xml"), index).unwrap();
+
+    let path = "/api/task-sequences/office/duplicate";
+    let copy = ok(&app, "POST", path, json!({"name":"Office & lab"})).await;
+    assert_eq!(
+        (&copy["id"], &copy["name"]),
+        (&json!("OFFICE-LAB"), &json!("Office & lab"))
+    );
+    assert_eq!(copy["editable"], true, "a guided sequence stays guided");
+    assert_eq!(copy["request"]["description"], "lab");
+    assert!(control.join("OFFICE-LAB/Extra/note.txt").is_file());
+    let answer = std::fs::read_to_string(control.join("OFFICE-LAB/Unattend.xml")).unwrap();
+    assert_eq!(answer, "<unattend>custom</unattend>");
+    let index = std::fs::read_to_string(control.join("TaskSequences.xml")).unwrap();
+    assert_eq!(index.matches("custom=\"kept\"").count(), 2, "{index}");
+    let guids: std::collections::HashSet<&str> = index.split("guid=\"").skip(1).map(|p| &p[..38]).collect();
+    assert_eq!(guids.len(), 2);
+
+    // One of a kind the builder does not know keeps everything, but not the ID it had.
+    let xml = "<sequence version=\"3.00\" name=\"Old\" custom=\"x\"><!-- note --><globalVarList>\
+               <variable name=\"TaskSequenceID\">OFFICE</variable></globalVarList><group name=\"G\"/></sequence>";
+    ok(&app, "PUT", "/api/task-sequences/OFFICE/xml", json!({"xml":xml})).await;
+    let copy = ok(&app, "POST", path, json!({"id":"RAW","name":"Raw"})).await;
+    let xml = copy["xml"].as_str().unwrap();
+    for part in ["name=\"Raw\"", "custom=\"x\"", "<!-- note -->", ">RAW</variable>"] {
+        assert!(xml.contains(part), "{part}: {xml}");
+    }
+
+    std::fs::create_dir_all(control.join("TAKEN")).unwrap();
+    for (id, name, expected) in [
+        ("raw", "x", 409),
+        ("TAKEN", "x", 409),
+        ("..", "x", 400),
+        ("A/B", "x", 400),
+        ("N", " ", 400),
+    ] {
+        let body = json!({"id":id,"name":name});
+        assert_eq!(call(&app, "admin", "POST", path, body).await.0, expected, "{id}");
+    }
+    let missing = call(
+        &app,
+        "admin",
+        "POST",
+        "/api/task-sequences/NONE/duplicate",
+        json!({"name":"x"}),
+    )
+    .await;
+    assert_eq!(missing.0, 404);
+    assert_eq!(call(&app, "tech", "POST", path, json!({"name":"x"})).await.0, 403);
+}
+
+#[tokio::test]
+async fn versions_tell_who_changed_what_and_bring_it_back() {
+    let dir = share();
+    let app = router(state(dir.path()));
+    let rules = dir.path().join("share/Control/CustomSettings.ini");
+    let put = |text: &str| json!({ "content": text });
+    let path = "/api/settings/customsettings";
+    ok(
+        &app,
+        "PUT",
+        path,
+        put("[Default]\nAdminPassword=example-1\nOSInstall=YES\n"),
+    )
+    .await;
+    let first = std::fs::read(&rules).unwrap();
+    ok(
+        &app,
+        "PUT",
+        path,
+        put("[Default]\nAdminPassword=example-2\nOSInstall=NO\n"),
+    )
+    .await;
+    let machine = call(&app, "tech", "POST", "/api/machines", json!({"serialNumber":"SN1"})).await;
+    assert_eq!(machine.0, 200);
+
+    let list = ok(&app, "GET", "/api/versions", Value::Null).await;
+    let changes = list["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 3);
+    assert_eq!(
+        (&changes[0]["role"], &changes[0]["action"]),
+        (&json!("technician"), &json!("POST /api/machines"))
+    );
+    let list = ok(
+        &app,
+        "GET",
+        "/api/versions?file=control%5Ccustomsettings.ini",
+        Value::Null,
+    )
+    .await;
+    assert_eq!(list["changes"].as_array().unwrap().len(), 2);
+    let id = list["changes"][0]["id"].as_i64().unwrap();
+
+    let one = format!("/api/versions/{id}");
+    let diff = ok(&app, "GET", &one, Value::Null).await.to_string();
+    assert!(diff.contains("OSInstall=NO") && !diff.contains("example-"), "{diff}");
+    let preview = ok(&app, "GET", &format!("{one}?restore=before"), Value::Null)
+        .await
+        .to_string();
+    assert!(
+        preview.contains("OSInstall=YES") && !preview.contains("example-"),
+        "{preview}"
+    );
+    let restore = format!("{one}/restore");
+    ok(&app, "POST", &restore, json!({"state":"before"})).await;
+    assert_eq!(
+        std::fs::read(&rules).unwrap(),
+        first,
+        "with the password of that version"
+    );
+    assert_eq!(
+        call(&app, "admin", "POST", &restore, json!({"state":"before"})).await.0,
+        409
+    );
+    let list = ok(&app, "GET", "/api/versions", Value::Null).await;
+    assert_eq!(
+        list["changes"].as_array().unwrap().len(),
+        4,
+        "a restore is a change as well"
+    );
+
+    for (method, path) in [
+        ("GET", "/api/versions"),
+        ("GET", one.as_str()),
+        ("POST", restore.as_str()),
+    ] {
+        let body = json!({"state":"after"});
+        assert_eq!(call(&app, "tech", method, path, body).await.0, 403, "{method} {path}");
+    }
+    assert_eq!(
+        call(&app, "admin", "GET", "/api/versions/999", Value::Null).await.0,
+        404
+    );
+}
+
+#[tokio::test]
+async fn a_deleted_sequence_comes_back_and_a_dangling_restore_is_refused() {
+    let dir = share();
+    let app = router(state(dir.path()));
+    sequence(&app, "OFFICE").await;
+    let control = dir.path().join("share/Control");
+    let body = std::fs::read(control.join("OFFICE/TS.xml")).unwrap();
+    ok(&app, "DELETE", "/api/task-sequences/OFFICE", Value::Null).await;
+    assert!(!control.join("OFFICE").exists());
+    let list = ok(&app, "GET", "/api/versions?file=Control/OFFICE", Value::Null).await;
+    let deleted = list["changes"][0]["id"].as_i64().unwrap();
+    let created = list["changes"][1]["id"].as_i64().unwrap();
+    let restore = format!("/api/versions/{deleted}/restore");
+    ok(&app, "POST", &restore, json!({"state":"before"})).await;
+    assert_eq!(std::fs::read(control.join("OFFICE/TS.xml")).unwrap(), body);
+    assert!(control.join("OFFICE/Unattend.xml").is_file());
+
+    // Before its creation there was nothing: the folder goes with it.
+    ok(
+        &app,
+        "POST",
+        &format!("/api/versions/{created}/restore"),
+        json!({"state":"before"}),
+    )
+    .await;
+    assert!(!control.join("OFFICE").exists());
+
+    // Without its image the sequence must not come back.
+    let os = ok(&app, "GET", "/api/operating-systems", Value::Null).await[0]["guid"].clone();
+    ok(
+        &app,
+        "DELETE",
+        &format!("/api/operating-systems/{}", os.as_str().unwrap()),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        call(&app, "admin", "POST", &restore, json!({"state":"before"})).await.0,
+        409
+    );
+    let only = json!({"state":"before","files":["Control/OFFICE/Unattend.xml"]});
+    ok(&app, "POST", &restore, only).await;
+    assert!(control.join("OFFICE/Unattend.xml").is_file() && !control.join("OFFICE/TS.xml").exists());
+}
+
+#[tokio::test]
+async fn without_a_history_the_page_says_why() {
+    let dir = share();
+    let share = rdt_ui::share::Share::new(&dir.path().join("share")).unwrap();
+    let app = router(AppState::new(share, Some("admin".into()), false));
+    let list = ok(&app, "GET", "/api/versions", Value::Null).await;
+    assert!(list["off"].as_str().unwrap().contains("not set up"));
+    assert_eq!(call(&app, "admin", "GET", "/api/versions/1", Value::Null).await.0, 409);
+}

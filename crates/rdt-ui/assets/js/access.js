@@ -7,6 +7,7 @@
 const permissions = [
   ['Read inventory, monitoring and history', 'GET /api/*', 1, 1, 0],
   ['Read the audit trail', 'GET /api/audit', 1, 0, 0],
+  ['Compare and restore versions', '/api/versions', 1, 0, 0],
   ['Manage pre-staged machines', '/api/machines', 1, 1, 0],
   ['Import and export machine CSV', '/api/machines/import', 1, 1, 0],
   ['Queue models in Models.txt', '/api/ops/models', 1, 1, 0],

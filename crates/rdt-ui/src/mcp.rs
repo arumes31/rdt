@@ -63,6 +63,7 @@ pub fn serve_stdio(share: &FsPath) -> Result<(), String> {
     }
     // Local stdio: the client already runs as this user, so no bearer token.
     let mut state = AppState::new(share, None, read_only);
+    crate::versions::start(&mut state)?;
     state.finish_days = crate::finish::retention_days(crate::config::var("RDT_FINISH_RETENTION_DAYS").as_deref());
     let app = router(state);
     let runtime = tokio::runtime::Builder::new_multi_thread()

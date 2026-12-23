@@ -75,6 +75,30 @@ pub(crate) async fn save_task_sequence_xml(
     ))
 }
 
+#[derive(Deserialize)]
+pub(crate) struct DuplicateInput {
+    /// Generated from the name when it is empty.
+    #[serde(default)]
+    id: String,
+    name: String,
+}
+
+pub(crate) async fn duplicate_task_sequence(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<DuplicateInput>,
+) -> Result<Json<TaskSequenceDetail>, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    Ok(Json(
+        blocking(move || {
+            let _lock = lock;
+            Ok(share.duplicate_task_sequence(&id, &input.id, &input.name)?)
+        })
+        .await?,
+    ))
+}
+
 pub(crate) async fn delete_task_sequence(
     State(state): State<AppState>,
     Path(id): Path<String>,

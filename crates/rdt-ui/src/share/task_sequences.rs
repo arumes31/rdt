@@ -70,7 +70,7 @@ impl Share {
         Ok(self.root.join("Control").join(id).join(TS_BODY))
     }
 
-    fn find_ts<'a>(doc: &'a Element, id: &str) -> Option<&'a Element> {
+    pub(super) fn find_ts<'a>(doc: &'a Element, id: &str) -> Option<&'a Element> {
         doc.children_named("ts")
             .find(|e| e.child_text("ID").eq_ignore_ascii_case(id))
     }
@@ -456,7 +456,7 @@ impl Share {
         Ok((normalized, apps))
     }
 
-    fn auto_ts_id(&self, doc: &Element, name: &str) -> String {
+    pub(super) fn auto_ts_id(&self, doc: &Element, name: &str) -> String {
         let base: String = name
             .chars()
             .map(|c| {

@@ -77,6 +77,8 @@ pub fn technician_allowed(method: &Method, api_path: &str) -> bool {
                 && api_path != "/server"
                 && !api_path.starts_with("/audit/")
                 && api_path != "/settings"
+                && api_path != "/versions"
+                && !api_path.starts_with("/versions/")
                 && !api_path.starts_with("/settings/")
         }
         // Undo takes back a change of the same caller: its ID is only known to who made it.
@@ -221,6 +223,9 @@ mod tests {
         assert!(!technician_allowed(&Method::POST, "/applications/sequences"));
         assert!(!technician_allowed(&Method::GET, "/audit"));
         assert!(!technician_allowed(&Method::GET, "/audit/recent"));
+        assert!(!technician_allowed(&Method::GET, "/versions"));
+        assert!(!technician_allowed(&Method::GET, "/versions/1"));
+        assert!(!technician_allowed(&Method::POST, "/versions/1/restore"));
         assert!(!technician_allowed(&Method::GET, "/settings"));
         assert!(!technician_allowed(&Method::GET, "/settings/customsettings"));
         assert!(!technician_allowed(&Method::GET, "/settings/bootstrap"));

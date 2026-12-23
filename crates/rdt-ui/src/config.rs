@@ -23,7 +23,15 @@ const LEGACY: &str = "RDT_LEGACY_EVENTS";
 const RETENTION: &str = "RDT_FINISH_RETENTION_DAYS";
 /// Shown, never changed here: a path must not come from a request, and a wrong address or a
 /// read-only switch would lock the admin out of this page.
-const SHOWN: [&str; 4] = ["RDT_BIND", "RDT_READ_ONLY", "RDT_ISO_DIR", "RDT_SHARES"];
+const SHOWN: [&str; 7] = [
+    "RDT_BIND",
+    "RDT_READ_ONLY",
+    "RDT_ISO_DIR",
+    "RDT_SHARES",
+    "RDT_VERSIONS_DIR",
+    "RDT_VERSIONS_KEEP",
+    "RDT_VERSIONS_DAYS",
+];
 const MIN_TOKEN: usize = 16;
 
 /// The values the server started with.

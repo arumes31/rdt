@@ -30,6 +30,7 @@
   --err-bg: #b01e2b;
   --err-hover: #8c1520;
   --err-soft: #fbecee;
+  --ok-soft: #e7f4ea;
   --warn-soft: #fbf3e0;
   --track: #e1e5e8;
   --run: #0f5ea8;         /* chart: success */
@@ -63,6 +64,7 @@
     --err-bg: #b5303d;
     --err-hover: #c9424f;
     --err-soft: #3b2125;
+    --ok-soft: #1c3324;
     --warn-soft: #372d18;
     --track: #343b41;
     --run: #3f8fdc;
@@ -101,7 +103,7 @@ svg { flex: none; }
 .link { padding: 0; border: 0; background: none; color: var(--act); text-decoration: underline; }
 
 /* What the role or a read-only share does not allow is not offered. The server decides anyway. */
-.technician [data-need="admin"], .read-only [data-need] { display: none !important; }
+.technician [data-need="admin"], .technician [data-need="read"], .read-only [data-need]:not([data-need="read"]) { display: none !important; }
 .technician [data-edit="admin"] .app-order-actions, .read-only [data-edit] .app-order-actions { visibility: hidden; }
 
 /* ----- frame ----- */
@@ -361,6 +363,27 @@ legend { padding: 0 4px; }
 .condition-rule input { flex: 1 1 100px; width: auto; min-width: 80px; }
 .condition-rule code { flex: 1; font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
 
+/* ----- version history ----- */
+.versions { display: grid; grid-template-columns: minmax(260px, 1fr) minmax(0, 2.4fr); gap: 1px; height: 100%; }
+.version { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 1px 8px; width: 100%; padding: 5px 8px; border: 0; border-bottom: 1px solid var(--row); background: none; text-align: left; }
+.version:hover { background: var(--row-hover); }
+.version.cur { background: var(--pick); }
+.version .truncate { grid-column: 1 / -1; }
+.version > span:not(.truncate) { grid-column: 1 / -1; }
+.diff h3 { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-bottom: 1px solid var(--line); background: var(--bar); }
+.diff-lines { width: 100%; border-spacing: 0; font-family: var(--mono); font-size: 12px; }
+.diff-lines td { padding: 0 6px; vertical-align: top; }
+.diff-lines code { font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-lines .no { width: 1%; min-width: 34px; color: var(--mute); text-align: right; user-select: none; }
+.diff-lines .sign { width: 1%; font-weight: 600; user-select: none; }
+.diff-lines .added { background: var(--ok-soft); }
+.diff-lines .removed { background: var(--err-soft); }
+.diff-lines .added .sign { color: var(--ok); }
+.diff-lines .removed .sign { color: var(--err); }
+.diff-lines em { margin-left: 8px; font-family: var(--sans); font-style: normal; }
+.diff-lines .gap td { padding: 0 8px; background: var(--bar); color: var(--mute); }
+.diff-box { max-height: 46vh; overflow: auto; border: 1px solid var(--line); }
+
 /* ----- settings ----- */
 .settings { display: flex; flex-direction: column; gap: 1px; height: 100%; }
 .settings-main { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr) 396px; gap: 1px; min-height: 0; }
@@ -461,6 +484,8 @@ legend { padding: 0 4px; }
   .editor { display: flex; flex-direction: column; height: auto; min-height: 0; }
   .editor .steps, .editor .xml { min-height: 300px; }
   .record-cols, .record-cols.wide-left { grid-template-columns: minmax(0, 1fr); }
+  .versions { display: flex; flex-direction: column; height: auto; }
+  .versions > .pane:first-child .pane-body { max-height: 260px; }
   .record-cols > * + * { border-top: 1px solid var(--line); border-left: 0; }
 }
 @media (max-width: 767px) {

@@ -206,6 +206,9 @@ const serverEffects = {
   RDT_READ_ONLY: 'Blocks every change to the share.',
   RDT_ISO_DIR: 'Folder with Windows ISO files for the import.',
   RDT_SHARES: 'Further shares for the switcher.',
+  RDT_VERSIONS_DIR: 'Folder of the version history. Must be outside the share.',
+  RDT_VERSIONS_KEEP: 'Versions kept of each file. 100 when empty.',
+  RDT_VERSIONS_DAYS: 'Versions are deleted after this many days. 365 when empty.',
 };
 
 function serverRow(setting) {
@@ -405,6 +408,7 @@ async function viewSettings() {
     tool('sim-run', 'play', 'Simulate', { main: true }),
     tool('retry', 'refresh', 'Reload files'),
     tool('settings-backup', 'download', 'Download files'),
+    tool('', 'clock', 'Versions', { href: '#/versions/Control/CustomSettings.ini' }),
   ].join(''));
   setView(`<div class="settings">
     <div class="settings-main">

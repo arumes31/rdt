@@ -217,7 +217,8 @@ function setPage(title, subtitle = '', actionsHtml = '') {
   document.title = title === 'Dashboard' ? 'RDT · Deployment Toolkit' : `${title} · RDT`;
 }
 
-// A tool bar button. `need` is who may use it: `admin`, or `any` for changes a technician may make.
+// A tool bar button. `need` is who may use it: `admin`, `read` for what only an admin may see, or `any` for
+// changes a technician may make.
 const tool = (action, iconName, label, { main = false, need = '', href = '' } = {}) => {
   const attributes = `class="btn ${main ? 'btn-primary' : 'btn-tool'}" ${need ? `data-need="${need}"` : ''}`;
   return href

@@ -330,6 +330,11 @@ fn escape_text(value: &str) -> String {
     out
 }
 
+/// For people: only what would read as markup is escaped.
+pub(crate) fn escape_plain(value: &str) -> String {
+    value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
 /// Reject characters illegal in XML 1.0 so saving cannot corrupt a control file.
 pub fn reject_control_chars(value: &str) -> Result<(), String> {
     if let Some(ch) = value.chars().find(|&c| {
@@ -356,7 +361,7 @@ pub fn validate_element(element: &Element) -> Result<(), String> {
     Ok(())
 }
 
-fn escape_attr(value: &str) -> String {
+pub(crate) fn escape_attr(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for c in value.chars() {
         match c {
