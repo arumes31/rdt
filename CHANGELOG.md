@@ -50,6 +50,17 @@ and uses [Semantic Versioning](https://semver.org/).
 - Releases contain the `rdt` program for Linux and Windows with checksums, an SBOM and attestations, and container images are
   signed. See `docs/releases.md`.
 - rdt-anywhere agents can update themselves from the server and go back when the new program does not report. Off by default.
+- A step editor for every task sequence, with drag and drop, conditions, repeats, time limits and undo. Sequences can be duplicated.
+- A version history of rules, sequences and answer files with differences and a way back, and uploads of installers with suggested
+  silent command lines. See `docs/editor.md`.
+- The console, the wizard and the progress screen also speak German (`RdtLanguage`), and a share can have its own name, colour and logo.
+- Network boot with a boot manager signed by Windows UEFI CA 2023: for all PCs, per site, or per PC by MAC address.
+- The page **Boot images** builds Windows PE on the server, publishes it for network boot and sites, and goes back to the version
+  before. `rdt boot report` shows what takes the room, and `rdt boot wim --slim` leaves out what Windows PE does not need.
+- TFTP block and window size per PC (`tftp.conf`), and a record of the speed of each transfer.
+- `rdt os update` updates images of Windows Server 2019, 2022, 23H2 and 2025, with `--image` to choose and `--dotnet` for .NET
+  Framework. The console offers the same.
+- A backup can run as a job.
 - A finish screen: the client sends its deployment summary and log to the server, which shows them at a keyed URL
   and keeps them for up to 14 days.
 - A new web console: share tree, tool bar, grids with column filters, bulk actions, a record pane, a work queue, runs per day,
@@ -62,6 +73,8 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The Compose example has a second volume, dt_state, for settings, history and passwords outside the share.
+- dt boot wim --base uses an installed wimlib-imagex on Linux instead of Docker.
 - The monitoring list and closed remote access survive a restart of the server (`RDT_STATE_DIR`), and pages get changes from the
   server instead of asking every three seconds.
 - A click on a run in the history opens the run page. The deployment log names each step when it begins.
@@ -74,6 +87,7 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- dt os update finds updates for Windows 11 23H2 and older, whose release pages no longer link files.
 - Driver packs with very long paths no longer fail to unpack. Files that DISM and pnputil cannot read are reported.
 - Network boot recovers from a lost first TFTP block at once instead of after the timeout, and slows down for clients
   that drop packets.
