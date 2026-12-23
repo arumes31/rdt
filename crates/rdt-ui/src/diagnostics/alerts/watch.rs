@@ -139,18 +139,26 @@ fn describe(d: &Deployment, kind: Kind, time: u64) -> Alert {
     }
 }
 
-#[derive(Default)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 struct Agent {
+    /// Not kept: after a restart of the server every agent has to connect again first.
+    #[serde(skip)]
     down: Option<u64>,
     told: bool,
 }
 
 /// What was told already. Things from before `since` are old news, such as runs that the monitoring
-/// list still has from before a restart of the server.
+/// list still has from before the first start. It survives a restart, so that a failure reported just
+/// before the server stopped is still told, and nothing is told twice.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct Watch {
     since: u64,
     told: HashMap<String, (u64, Option<Kind>)>,
     agents: HashMap<String, Agent>,
+    /// When this server started. Nobody could report before, so that silence does not count.
+    #[serde(skip)]
+    started: u64,
 }
 
 impl Watch {
@@ -159,7 +167,14 @@ impl Watch {
             since,
             told: HashMap::new(),
             agents: HashMap::new(),
+            started: since,
         }
+    }
+
+    /// Go on with what an earlier server process told.
+    pub fn resumed(mut self, now: u64) -> Self {
+        self.started = now;
+        self
     }
 
     pub fn deployments(&mut self, list: &[Deployment], now: u64) -> Vec<Alert> {
@@ -177,7 +192,12 @@ impl Watch {
                 _ if is_silent(d, now) => (Some(Kind::Silent), d.last_seen + silent_after(d)),
                 _ => (None, 0),
             };
-            if let Some(kind) = kind.filter(|k| time >= self.since && before.and_then(|b| b.1) != Some(*k)) {
+            let from = if kind == Some(Kind::Silent) {
+                self.started
+            } else {
+                self.since
+            };
+            if let Some(kind) = kind.filter(|k| time >= from && before.and_then(|b| b.1) != Some(*k)) {
                 alerts.push(describe(d, kind, time));
             }
             next.insert(d.id.clone(), (d.started, kind));
@@ -369,6 +389,12 @@ mod tests {
             told(&restarted.deployments(&list, now + SILENT)),
             [(Kind::Silent, "A".into())]
         );
+        // Nobody could report while the server was off: that silence is none.
+        let mut before = Watch::new(now - 5);
+        before.deployments(&list, now);
+        let later = now + 2 * SILENT;
+        assert!(before.clone().resumed(later).deployments(&list, later).is_empty());
+        assert_eq!(before.deployments(&list, later).len(), 1);
         assert_eq!(
             plain("[Open log](https://evil.example)\n\u{1b}"),
             " Open log (https evil.example)  "
@@ -414,7 +440,17 @@ mod tests {
         assert!(gone.len() == 1 && gone[0].text.contains("has not answered"));
         assert!(watch.agents(&site(false), 9000).is_empty());
         assert!(watch.agents(&site(true), 9100)[0].text.contains("answers again"));
-        watch.agents(&[], 9200);
+
+        // A restart of the server: told once stays told, and the others get the time to connect again.
+        let two = |a, b| [("Branch".to_string(), a), ("Other".to_string(), b)];
+        watch.agents(&two(false, true), 10_000);
+        assert_eq!(watch.agents(&two(false, false), 10_000 + OFFLINE).len(), 1);
+        let kept = serde_json::to_string(&watch).unwrap();
+        let mut watch = serde_json::from_str::<Watch>(&kept).unwrap().resumed(20_000);
+        assert!(watch.agents(&two(false, false), 20_030).is_empty());
+        let back = watch.agents(&two(true, true), 20_060);
+        assert!(back.len() == 1 && back[0].text.contains("Branch answers again"));
+        watch.agents(&[], 20_090);
         assert!(watch.agents.is_empty(), "a removed site is forgotten");
     }
 

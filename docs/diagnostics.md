@@ -23,7 +23,9 @@ A folder inside a share is refused.
   reports count apart, so nobody can keep the real ones back with false ones.
 
 Each event is told once. A message that cannot be delivered is tried five times within about a quarter of an hour, and the
-target then shows **Not delivered** with the reason. **Send test** tries a saved target.
+target then shows **Not delivered** with the reason. When the mail server refuses only some recipients, the others get
+the mail and the target shows **Not to everybody**. What waits survives a restart of the server.
+**Send test** tries a saved target.
 
 `RDT_WEBHOOK_URL` works as before, for failed and silent deployments, without filters, quiet hours or limit.
 

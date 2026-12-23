@@ -518,10 +518,15 @@ pub(crate) fn start(
         text: String::new(),
         results: Vec::new(),
     });
-    state
-        .jobs
-        .save(share, &mut inner.saved)
-        .map_err(|error| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if let Err(error) = state.jobs.save(share, &mut inner.saved) {
+        // A record without a run would count as running until the server restarts.
+        inner.saved.runs.retain(|run| run.id != id);
+        drop(log);
+        if let Ok(folder) = folder(share) {
+            let _ = fs::remove_file(folder.join(format!("{id}.log")));
+        }
+        return Err(ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error));
+    }
     let live = Arc::new(Live::default());
     inner.live.insert(id.clone(), live.clone());
     let run = Run {

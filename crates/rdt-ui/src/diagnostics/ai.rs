@@ -142,7 +142,8 @@ fn clip(line: &str, max: usize) -> &str {
 }
 
 /// The lines around problems and the end of the log, newest first in line when there is not room for all.
-fn excerpt(log: &str, levels: &str) -> String {
+/// Also which lines these are, from 0.
+fn excerpt(log: &str, levels: &str) -> (String, Vec<usize>) {
     let lines: Vec<&str> = log.lines().collect();
     let levels = levels.as_bytes();
     let problem = |at: usize| matches!(levels.get(at), Some(b'e' | b'w'));
@@ -154,6 +155,7 @@ fn excerpt(log: &str, levels: &str) -> String {
     }
     let mut size = 0;
     let mut out: Vec<String> = Vec::new();
+    let mut taken = Vec::new();
     let mut last = lines.len();
     for at in (0..lines.len()).rev().filter(|at| keep[*at]) {
         let line = clip(lines[at], MAX_LINE);
@@ -165,13 +167,14 @@ fn excerpt(log: &str, levels: &str) -> String {
             out.push("[...]".into());
         }
         out.push(line.to_string());
+        taken.push(at);
         last = at;
     }
     if last > 0 && !out.is_empty() {
         out.push("[...]".into());
     }
     out.reverse();
-    out.join("\n")
+    (out.join("\n"), taken)
 }
 
 /// Replace `name` in any case, where it is a word of its own.
@@ -211,7 +214,24 @@ fn build(settings: Settings, redactor: &Redactor, summary: &Value, log: &str) ->
         Value::Null => String::new(),
         other => other.to_string(),
     };
+    let hardware = &summary["Hardware"];
+    let names = [
+        (summary["ComputerName"].as_str(), "THIS-PC"),
+        (hardware["SerialNumber"].as_str(), "SERIAL-NUMBER"),
+    ];
+    // Before anything is cut: half a secret or half a name is not recognized any more.
+    let clean = |text: &str| {
+        let (mut text, removed) = redactor.text(text);
+        for (name, with) in names {
+            // Two letters could be part of anything.
+            if let Some(name) = name.map(str::trim).filter(|name| name.len() > 2) {
+                text = replace_word(&text, name, with);
+            }
+        }
+        (text, removed)
+    };
     let parsed = logview::parse(log, summary);
+    let mut removed = 0;
     let mut facts: Vec<String> = Vec::new();
     for (label, value) in [
         ("Task sequence", text("TaskSequence")),
@@ -224,6 +244,8 @@ fn build(settings: Settings, redactor: &Redactor, summary: &Value, log: &str) ->
         ("Reason", text("Message")),
     ] {
         if !value.trim().is_empty() {
+            let (value, found) = clean(&value);
+            removed += found.len();
             facts.push(format!("{label}: {}", clip(&value, MAX_LINE)));
         }
     }
@@ -232,20 +254,15 @@ fn build(settings: Settings, redactor: &Redactor, summary: &Value, log: &str) ->
         .iter()
         .filter(|s| s.status == "failed" || s.errors > 0)
         .take(20);
-    facts.extend(steps.map(|step| format!("Step with errors: {} ({})", step.name, step.status)));
-    let content = format!("{}\n\nLog excerpt:\n{}", facts.join("\n"), excerpt(log, &parsed.levels));
-    let (mut content, removed) = redactor.text(&content);
-    let hardware = &summary["Hardware"];
-    let names = [
-        (summary["ComputerName"].as_str(), "THIS-PC"),
-        (hardware["SerialNumber"].as_str(), "SERIAL-NUMBER"),
-    ];
-    for (name, with) in names {
-        // Two letters could be part of anything.
-        if let Some(name) = name.map(str::trim).filter(|name| name.len() > 2) {
-            content = replace_word(&content, name, with);
-        }
+    for step in steps {
+        let (step, found) = clean(&format!("Step with errors: {} ({})", step.name, step.status));
+        removed += found.len();
+        facts.push(step);
     }
+    let (log, found) = clean(log);
+    let (log, taken) = excerpt(&log, &parsed.levels);
+    removed += found.iter().filter(|place| taken.contains(&(place.line - 1))).count();
+    let content = format!("{}\n\nLog excerpt:\n{log}", facts.join("\n"));
     let body = json!({
         "model": settings.model,
         "max_tokens": MAX_TOKENS,
@@ -255,7 +272,7 @@ fn build(settings: Settings, redactor: &Redactor, summary: &Value, log: &str) ->
     Request {
         settings,
         body: serde_json::to_string_pretty(&body).unwrap_or_default(),
-        removed: removed.len(),
+        removed,
     }
 }
 
@@ -383,16 +400,38 @@ mod tests {
         let mut lines: Vec<String> = (0..500).map(|i| format!("line {i}")).collect();
         lines[100] = "bad".into();
         let levels: String = (0..500).map(|i| if i == 100 { 'e' } else { 'i' }).collect();
-        let text = excerpt(&lines.join("\n"), &levels);
+        let (text, taken) = excerpt(&lines.join("\n"), &levels);
+        assert_eq!((taken.len(), taken[0], taken[72]), (73, 499, 88));
         let expected = |range: std::ops::RangeInclusive<usize>| lines[range].join("\n");
         assert_eq!(
             text,
             format!("[...]\n{}\n[...]\n{}", expected(88..=100), expected(440..=499))
         );
-        assert_eq!(excerpt("", "i"), "");
+        assert_eq!(excerpt("", "i").0, "");
         let long = vec!["x".repeat(2000); 200].join("\n");
-        assert!(excerpt(&long, &"e".repeat(200)).len() <= MAX_EXCERPT + 10);
+        assert!(excerpt(&long, &"e".repeat(200)).0.len() <= MAX_EXCERPT + 10);
         assert_eq!(replace_word("pc-1 PC-12 (PC-1)", "PC-1", "X"), "X PC-12 (X)");
+    }
+
+    #[test]
+    fn secrets_are_taken_out_before_lines_are_cut() {
+        let redactor = Redactor::new(["planted-long-secret".to_string()]);
+        // The cut goes through the secret, or leaves the begin of the key behind.
+        let long = format!("{}planted-long-secret {}", "x".repeat(MAX_LINE - 10), "y".repeat(50));
+        let key = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}-----END PRIVATE KEY-----",
+            "KEYLINE\n".repeat(200)
+        );
+        let named = format!("{}PC-0077", "z ".repeat(MAX_LINE / 2 - 2));
+        let log = format!("2026-12-18 10:00:00 [ERROR] {long}\n{key}\n{named}\n2026-12-18 10:00:01 [ERROR] end");
+        for message in [&long, &key, &named] {
+            let summary = json!({ "ComputerName": "PC-0077", "Message": message });
+            let request = build(Settings::default(), &redactor, &summary, &log);
+            for gone in ["plan", "KEYLINE", "PC-0"] {
+                assert!(!request.body.contains(gone), "{gone}: {}", request.body);
+            }
+            assert!(request.body.contains("end") && request.removed >= 1);
+        }
     }
 
     #[test]

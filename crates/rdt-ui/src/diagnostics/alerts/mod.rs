@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use self::mail::Mail;
-use self::outbox::{Held, Message, Outbox};
+use self::outbox::{Message, Outbox};
 use self::watch::{Alert, Batch, Kind, Watch};
 use crate::monitor::{now, Deployment};
 use crate::{blocking, webhook, ApiError, AppState};
@@ -25,7 +25,7 @@ pub(crate) use self::watch::plain;
 
 const SCAN: Duration = Duration::from_secs(30);
 const FILE: &str = "alerts";
-const HELD_FILE: &str = "alerts-held";
+const STATE_FILE: &str = "alerts-state";
 const MAX_TARGETS: usize = 20;
 const MAX_LIST: usize = 50;
 /// The target of `RDT_WEBHOOK_URL`.
@@ -229,6 +229,8 @@ struct Report {
     waiting: usize,
     last_sent: u64,
     error: String,
+    /// The last message went out, but not to all recipients. `error` has the others.
+    partly: bool,
 }
 
 #[derive(Default)]
@@ -253,13 +255,14 @@ impl Alerts {
         locked(&self.config).clone()
     }
 
-    fn note(&self, id: &str, result: &Result<(), String>) {
+    fn note(&self, id: &str, result: &Result<Vec<String>, String>) {
         let mut reports = locked(&self.reports);
         let report = reports.entry(id.to_string()).or_default();
+        report.partly = result.is_ok();
         match result {
-            Ok(()) => {
+            Ok(refused) => {
                 report.last_sent = now();
-                report.error.clear();
+                report.error = refused.join("; ");
             }
             Err(error) => report.error = error.clone(),
         }
@@ -276,9 +279,12 @@ pub(crate) fn load(store: &super::store::Store) -> Config {
         .unwrap_or_default()
 }
 
-fn send(mail: &Mail, target: &Target, message: &Message) -> Result<(), String> {
+/// Returns the refusals when only some of the recipients get it.
+fn send(mail: &Mail, target: &Target, message: &Message) -> Result<Vec<String>, String> {
     match target.kind {
-        Channel::Webhook => webhook::send(&target.url, &json!({ "text": message.text, "alerts": message.alerts })),
+        Channel::Webhook => {
+            webhook::send(&target.url, &json!({ "text": message.text, "alerts": message.alerts })).map(|()| Vec::new())
+        }
         Channel::Email => mail::send(mail, &target.to, &message.subject, &message.lines.join("\n")),
     }
 }
@@ -315,25 +321,39 @@ struct Post {
     batches: [Batch; 2],
 }
 
+/// What the next server process has to know: what was told, and what still waits for whom.
+#[derive(Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Kept {
+    /// `None` while there is no target.
+    watch: Option<Watch>,
+    outboxes: HashMap<String, Outbox>,
+}
+
 struct Round {
     watch: Watch,
     posts: HashMap<String, Post>,
-    saved: HashMap<String, [Held; 2]>,
+    /// As it is on disk.
+    saved: Kept,
 }
 
 impl Round {
     fn new(state: &AppState) -> Self {
-        let store = state.diagnostics.store.as_ref();
-        let saved: Option<HashMap<String, [Held; 2]>> = store.and_then(|store| {
-            store.read(HELD_FILE).unwrap_or_else(|error| {
+        // A read-only server could not note what it sent, and would send it again with each start.
+        let store = state.diagnostics.store.as_ref().filter(|_| !state.read_only);
+        let saved: Option<Kept> = store.and_then(|store| {
+            store.read(STATE_FILE).unwrap_or_else(|error| {
                 eprintln!("WARN alerts: {error}");
                 None
             })
         });
+        let saved = saved.unwrap_or_default();
+        let time = now();
+        let watch = saved.watch.clone().map(|watch| watch.resumed(time));
         Round {
-            watch: Watch::new(now()),
+            watch: watch.unwrap_or_else(|| Watch::new(time)),
             posts: HashMap::new(),
-            saved: saved.unwrap_or_default(),
+            saved,
         }
     }
 
@@ -346,6 +366,7 @@ impl Round {
             // The first target hears what happens from then on.
             self.watch = Watch::new(now());
             self.posts.clear();
+            self.save(state, Kept::default());
             return;
         }
         let list = state.monitor.list();
@@ -357,14 +378,19 @@ impl Round {
                 };
                 let (mail, alerts) = (&config.mail, &state.diagnostics.alerts);
                 scope.spawn(move || {
-                    while let Some(message) = post.outbox.due(now()) {
+                    while let Some((lane, message)) = post.outbox.due(now()) {
                         let result = send(mail, target, message);
                         alerts.note(&target.id, &result);
-                        let again = post.outbox.settle(result.is_ok(), now());
-                        if let Err(error) = result {
-                            let what = if again { "trying again" } else { "gave up on a message" };
-                            eprintln!("WARN alert target {}: {error}; {what}", target.name);
-                            break;
+                        let again = post.outbox.settle(lane, result.is_ok(), now());
+                        match result {
+                            Ok(refused) => refused
+                                .iter()
+                                .for_each(|error| eprintln!("WARN alert target {}: {error}", target.name)),
+                            Err(error) => {
+                                let what = if again { "trying again" } else { "gave up on a message" };
+                                eprintln!("WARN alert target {}: {error}; {what}", target.name);
+                                break;
+                            }
                         }
                     }
                 });
@@ -376,7 +402,12 @@ impl Round {
             reports.entry(id.clone()).or_default().waiting = post.outbox.len();
         }
         drop(reports);
-        self.save(state);
+        let outboxes = self.posts.iter().filter(|(_, post)| post.outbox != Outbox::default());
+        let kept = Kept {
+            watch: Some(self.watch.clone()),
+            outboxes: outboxes.map(|(id, post)| (id.clone(), post.outbox.clone())).collect(),
+        };
+        self.save(state, kept);
     }
 
     fn collect(&mut self, state: &AppState, targets: &[Target], list: &[Deployment], time: u64) {
@@ -388,7 +419,7 @@ impl Round {
         self.posts.retain(|id, _| targets.iter().any(|t| t.id == *id));
         for target in targets {
             let post = self.posts.entry(target.id.clone()).or_insert_with(|| Post {
-                outbox: Outbox::with(self.saved.remove(&target.id).unwrap_or_default()),
+                outbox: self.saved.outboxes.get(&target.id).cloned().unwrap_or_default(),
                 batches: [Batch::new(time), Batch::new(time)],
             });
             for alert in alerts.iter().filter(|alert| target.wants(alert)) {
@@ -414,22 +445,13 @@ impl Round {
         }
     }
 
-    /// Keep what waits for the end of the quiet hours.
-    fn save(&mut self, state: &AppState) {
-        let Some(store) = state.diagnostics.store.as_ref().filter(|_| !state.read_only) else {
-            return;
-        };
-        let held: HashMap<String, [Held; 2]> = self
-            .posts
-            .iter()
-            .map(|(id, post)| (id.clone(), post.outbox.held()))
-            .filter(|(_, held)| held.iter().any(|lane| !lane.alerts.is_empty()))
-            .collect();
-        if held != self.saved {
-            if let Err(error) = store.write(HELD_FILE, &held) {
+    fn save(&mut self, state: &AppState, kept: Kept) {
+        let store = state.diagnostics.store.as_ref().filter(|_| !state.read_only);
+        if kept != self.saved {
+            if let Some(Err(error)) = store.map(|store| store.write(STATE_FILE, &kept)) {
                 eprintln!("WARN alerts: {error}");
             }
-            self.saved = held;
+            self.saved = kept;
         }
     }
 }
@@ -547,7 +569,11 @@ pub(crate) async fn test(State(state): State<AppState>, Path(id): Path<String>) 
         let message = Message::new(subject.clone(), subject.clone(), vec![subject], Vec::new());
         let result = send(&config.mail, target, &message);
         state.diagnostics.alerts.note(&target.id, &result);
-        result.map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e))?;
+        let refused = result.map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e))?;
+        if !refused.is_empty() {
+            let text = format!("{}. The other recipients got it", refused.join("; "));
+            return Err(ApiError::new(StatusCode::BAD_GATEWAY, text));
+        }
         Ok(StatusCode::NO_CONTENT)
     })
     .await
@@ -719,11 +745,76 @@ mod tests {
         assert_eq!(shown["targets"][1]["report"]["waiting"], 2);
         assert!(!shown.to_string().contains("Example-1"));
 
-        let mut later = Round::new(&state);
-        assert_eq!(later.saved.len(), 1, "a restart keeps what waits");
-        later.watch = Watch::new(now() + 60);
-        later.turn(&state);
+        // A restart keeps what waits, and tells nothing twice.
+        Round::new(&state).turn(&state);
         assert_eq!(describe(&state)["targets"][1]["report"]["waiting"], 2);
+    }
+
+    /// A webhook nobody answers at.
+    fn hook(state: &mut AppState, folder: &std::path::Path) -> String {
+        let hook = Target {
+            kind: Channel::Webhook,
+            url: "http://127.0.0.1:1/x".into(),
+            events: vec![Kind::Failed, Kind::Offline],
+            ..target("Hook")
+        };
+        let config = Config {
+            targets: vec![hook],
+            ..Default::default()
+        };
+        let config = config.completed(&Config::default()).unwrap_or_else(|e| panic!("{e}"));
+        let id = config.targets[0].id.clone();
+        let store = crate::diagnostics::store::Store::new(folder.join("state"), state.share.root(), Vec::new());
+        state.diagnostics = Arc::new(Diagnostics {
+            alerts: Alerts::new(config),
+            store: Some(store),
+            ..Default::default()
+        });
+        id
+    }
+
+    fn report(state: &AppState, id: &str, message: &str) {
+        let event = PostEvent {
+            unique_id: id.into(),
+            computer_name: id.into(),
+            message_id: message.into(),
+            step_name: "Apply".into(),
+            ..Default::default()
+        };
+        assert!(state.monitor.record(&event, true));
+    }
+
+    #[test]
+    fn a_restart_loses_no_message_and_repeats_none() {
+        let (dir, mut state) = state();
+        let id = hook(&mut state, dir.path());
+        let mut round = Round::new(&state);
+        report(&state, "PC-1", "41001");
+        report(&state, "PC-2", "41014");
+        round.turn(&state);
+        assert_eq!(round.posts[&id].outbox.len(), 1, "PC-2 waits for another try");
+        // After the last look of this server.
+        report(&state, "PC-1", "41014");
+        for start in 1..=3 {
+            let mut round = Round::new(&state);
+            round.turn(&state);
+            round.turn(&state);
+            assert_eq!(round.posts[&id].outbox.len(), 2, "start {start}");
+        }
+        // Delivered is delivered, also for the next start.
+        let mut round = Round::new(&state);
+        round.posts.clear();
+        round.saved.outboxes.clear();
+        round.saved.watch = None;
+        round.turn(&state);
+        assert_eq!(round.posts[&id].outbox.len(), 0);
+        let mut round = Round::new(&state);
+        round.turn(&state);
+        assert_eq!(round.posts[&id].outbox.len(), 0);
+        // Without a target nothing is kept: a new one hears only of what comes.
+        state.diagnostics.alerts.config.lock().unwrap().targets[0].enabled = false;
+        round.turn(&state);
+        assert!(Round::new(&state).saved == Kept::default());
     }
 
     #[test]
