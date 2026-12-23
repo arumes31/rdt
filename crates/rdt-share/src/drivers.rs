@@ -7,8 +7,9 @@
 //! and no HTTP client in RDT itself.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::fs;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use quick_xml::events::Event;
@@ -631,6 +632,70 @@ fn recover_previous(share: &Path, vendor: Vendor, key: &str) -> io::Result<()> {
     Ok(())
 }
 
+fn payload_hash(path: &Path) -> io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut buffer = vec![0; 128 * 1024];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        hash.update(&buffer[..count]);
+    }
+    let mut hex = String::with_capacity(64);
+    for byte in hash.finish().as_ref() {
+        write!(&mut hex, "{byte:02x}").expect("writing to String cannot fail");
+    }
+    Ok(hex)
+}
+
+/// Keep every model's file layout while sharing identical bytes. The share
+/// lock serializes pool updates, and links are only installed in the unpublished
+/// pack directory. Filesystems without hard links keep their original copies.
+fn link_driver_payload(share: &Path, path: &Path, hash: &str) -> io::Result<()> {
+    let relative = Path::new("DriverPacks/.rdt-payloads/sha256").join(&hash[..2]);
+    crate::mutation::ensure_plain(share, &relative)?;
+    let folder = share.join(&relative);
+    fs::create_dir_all(&folder)?;
+    let mut shard = 0;
+    loop {
+        let name = if shard == 0 {
+            hash.to_owned()
+        } else {
+            format!("{hash}.{shard}")
+        };
+        crate::mutation::ensure_plain(share, &relative.join(&name))?;
+        let canonical = folder.join(name);
+        if !canonical.try_exists()? {
+            // The staged file is already a correct copy. A failed pool link
+            // need not prevent ordinary installation on this filesystem.
+            let _ = fs::hard_link(path, canonical);
+            return Ok(());
+        }
+        if payload_hash(&canonical)? != hash {
+            shard += 1;
+            continue;
+        }
+        let parent = path.parent().expect("a staged pack file has a parent");
+        let temp = tempfile::Builder::new().prefix(".rdt-link-").tempdir_in(parent)?;
+        let linked = temp.path().join("payload");
+        if let Err(error) = fs::hard_link(&canonical, &linked) {
+            // EMLINK on Unix, ERROR_TOO_MANY_LINKS on Windows.
+            if matches!(error.raw_os_error(), Some(31 | 1142)) {
+                shard += 1;
+                continue;
+            }
+            return Ok(());
+        }
+        #[cfg(windows)]
+        crate::share::make_writable(path)?;
+        fs::remove_file(path)?;
+        fs::rename(linked, path)?;
+        return Ok(());
+    }
+}
+
 /// Unpack `pack` into `DriverPacks\<Make>\<key>` and record it in `DriverPack.txt`.
 fn install(
     vendor: Vendor,
@@ -674,6 +739,7 @@ fn install(
     }
     let mut folders = vec![stage.path().to_path_buf()];
     let mut inf = false;
+    let mut payloads = Vec::new();
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(folder)? {
             let path = entry?.path();
@@ -683,11 +749,9 @@ fn install(
             }
             if meta.is_dir() {
                 folders.push(path);
-            } else if meta.is_file()
-                && meta.len() > 0
-                && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("inf"))
-            {
-                inf = true;
+            } else if meta.is_file() {
+                inf |= meta.len() > 0 && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("inf"));
+                payloads.push((payload_hash(&path)?, path));
             }
         }
     }
@@ -702,8 +766,17 @@ fn install(
         )
         .as_bytes(),
     )?;
-    // Lock only around the final directory swap.
+    // Lock around pool publication and the final directory swap.
     let _lock = crate::mutation::ShareLock::acquire(share)?;
+    for (hash, path) in payloads {
+        if path
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("DriverPack.txt"))
+        {
+            continue;
+        }
+        link_driver_payload(share, &path, &hash)?;
+    }
     for path in [&previous, &dest] {
         crate::mutation::ensure_plain(share, path.strip_prefix(share).unwrap())?;
     }

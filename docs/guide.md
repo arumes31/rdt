@@ -174,6 +174,11 @@ hardware IDs when that mode is set.
 Configure the step after applying the OS image to inject into the deployed OS.
 Keep the separate WinPE boot image profile focused on boot-critical drivers.
 
+New and refreshed vendor packs share byte-identical payload files using hard
+links on supported filesystems. Each model retains its own pack manifest and
+the paths needed by its INF files. Update packs through import or sync so that
+the importer replaces the files instead of editing shared payloads in place.
+
 **Keeping packs current.** `rdt drivers sync <share> [--os win11] [--release 24H2]`
 reads each vendor catalog once and brings every model folder, plus the
 `<Make> <Key>` lines of `DriverPacks\Models.txt`, to the newest pack; packs
