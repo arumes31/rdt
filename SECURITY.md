@@ -13,8 +13,9 @@ scripts, packages, templates and command lines as executable code.
 
 Keep HTTP on loopback. For remote access, use an authenticated TLS proxy on
 a restricted management network. Set a random bearer token and rotate it if
-exposed. The browser stores this token in local storage. Read-only mode still
-allows access to sensitive settings. Legacy progress reports can be forged. Set `RDT_LEGACY_EVENTS=0` to disable them.
+exposed. The browser keeps this token in session storage until the tab is closed. Read-only mode still
+allows access to sensitive settings. With `RDT_ENV_FILE` an admin can replace the tokens in that file from the
+browser; leave it unset if the console must not change them. A webhook address often holds a secret: treat it like a token. Legacy progress reports can be forged. Set `RDT_LEGACY_EVENTS=0` to disable them.
 Use a separate `RDT_EVENT_TOKEN` for reports over TLS. The shared reporting token
 identifies a trusted sender group. It does not prove which PC sent a report.
 Keep it separate from the editor token and restrict access to the monitoring endpoint.

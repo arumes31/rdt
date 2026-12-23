@@ -18,75 +18,105 @@ const machineFields = [
 const machineVar = (machine, name) =>
   (machine.variables.find((v) => v.name.toLowerCase() === name.toLowerCase()) || { value: '' }).value;
 
-async function viewMachines() {
-  const [machines, sequences, applications, autopilot] = await Promise.all([
-    api('/api/machines'),
-    api('/api/task-sequences'),
-    api('/api/applications'),
-    api('/api/autopilot').catch(() => []),
-  ]);
-  state.machines = machines;
-  state.sequences = sequences;
-  state.apps = applications;
-  setPage(
-    'Machines',
-    `${machines.length} pre-staged machine(s) in Control\\Machines.xml`,
-    `<button class="btn" type="button" data-action="machine-import">Import CSV</button>
-     <button class="btn" type="button" data-action="machine-export">Export CSV</button>
-     <button class="btn btn-primary" data-action="machine-new">New machine</button>`,
-  );
+const machineColumns = [
+  { key: 'name', label: 'Computer', width: 150, value: (m) => machineVar(m, 'OSDComputerName') || m.description, html: (m) => `<strong>${escapeHtml(machineVar(m, 'OSDComputerName') || m.description || 'Unnamed')}</strong>` },
+  { key: 'serial', label: 'Serial number', width: 130, value: (m) => m.serialNumber, html: (m) => `<span class="mono">${escapeHtml(m.serialNumber)}</span>` },
+  { key: 'mac', label: 'MAC addresses', width: 150, value: (m) => m.macAddresses.join(', '), html: (m) => m.macAddresses.length && `<span class="mono truncate" title="${escapeHtml(m.macAddresses.join(', '))}">${escapeHtml(m.macAddresses[0])}${m.macAddresses.length > 1 ? ` +${m.macAddresses.length - 1}` : ''}</span>` },
+  { key: 'uuid', label: 'UUID', width: 170, value: (m) => m.uuid, html: (m) => m.uuid && `<span class="mono truncate" title="${escapeHtml(m.uuid)}">${escapeHtml(m.uuid)}</span>` },
+  { key: 'asset', label: 'Asset tag', width: 90, value: (m) => m.assetTag },
+  { key: 'sequence', label: 'Task sequence', width: 120, value: (m) => machineVar(m, 'TaskSequenceID'), html: (m) => escapeHtml(machineVar(m, 'TaskSequenceID')) || '<span class="muted">Asks</span>' },
+  { key: 'domain', label: 'Domain', width: 140, value: (m) => machineVar(m, 'JoinDomain') || machineVar(m, 'JoinWorkgroup') },
+  { key: 'apps', label: 'Apps', width: 50, num: true, filter: false, value: (m) => m.applications.length },
+  { key: 'description', label: 'Description', width: 200, value: (m) => m.description },
+];
 
-  const autopilotHtml = `
-    <div class="panel mt">
-      <div class="panel-head">
-        <h2>Autopilot hashes</h2>
-        <div class="inline-actions">
-          ${autopilot.length ? '<button type="button" class="btn btn-sm btn-primary" data-action="autopilot-download-all">Download all (Intune CSV)</button>' : ''}
-          ${badge(`${autopilot.length} file(s)`)}
-        </div>
-      </div>
-      ${autopilot.length ? `<div class="table-wrap"><table>
-        <thead><tr><th>File</th><th>Size</th><th>Modified</th><th class="right"></th></tr></thead>
-        <tbody>${autopilot.map((f) => `<tr>
-          <td class="mono">${escapeHtml(f.name)}</td>
-          <td class="mono">${escapeHtml(String(f.sizeBytes))} B</td>
-          <td>${escapeHtml(f.modified ? new Date(f.modified * 1000).toLocaleString() : '—')}</td>
-          <td class="right"><button type="button" class="btn btn-sm" data-action="autopilot-download" data-file="${escapeHtml(f.name)}">Download</button></td>
-        </tr>`).join('')}</tbody>
-      </table></div>` : '<div class="panel-body"><p class="muted">No Autopilot hash CSV files captured under Autopilot\\ yet.</p></div>'}
-    </div>`;
+async function loadMachines() {
+  [state.machines, state.sequences, state.apps] = await Promise.all([api('/api/machines'), api('/api/task-sequences'), api('/api/applications')]);
+}
 
-  if (!machines.length) {
-    view.innerHTML = emptyState(
-      'No machines yet',
-      'Pre-stage a PC by serial number, UUID or MAC address. When it deploys, its record supplies the computer name, task sequence, applications and other settings.',
-      '#/machines',
-      'New machine',
-    ) + autopilotHtml;
-    view.querySelector('a.btn').setAttribute('data-action', 'machine-new');
-    return;
+// The form needs the sequences and applications: load them when it opens from another page.
+async function withMachines(open) {
+  try {
+    await loadMachines();
+    open();
+  } catch (error) {
+    toast(error.message, 'error');
   }
+}
 
-  view.innerHTML = `<div class="panel"><div class="table-wrap"><table>
-    <thead><tr><th>Machine</th><th>Identifiers</th><th>Task sequence</th><th>Applications</th><th class="right"></th></tr></thead>
-    <tbody>${machines
-      .map((machine) => {
-        const ids = [
-          machine.serialNumber && `SN ${machine.serialNumber}`,
-          machine.uuid && `UUID ${machine.uuid}`,
-          machine.assetTag && `Tag ${machine.assetTag}`,
-          ...machine.macAddresses,
-        ].filter(Boolean);
-        return `<tr>
-          <td><strong>${escapeHtml(machineVar(machine, 'OSDComputerName') || '—')}</strong><div class="muted">${escapeHtml(machine.description)}</div></td>
-          <td class="mono">${ids.map(escapeHtml).join('<br>')}</td>
-          <td>${escapeHtml(machineVar(machine, 'TaskSequenceID') || '—')}</td>
-          <td>${machine.applications.length}</td>
-          <td class="right"><button class="btn btn-sm" data-action="machine-edit" data-guid="${escapeHtml(machine.guid)}">Edit</button></td>
-        </tr>`;
-      })
-      .join('')}</tbody>
-  </table></div></div>${autopilotHtml}`;
+const machineName = (machine) => machineVar(machine, 'OSDComputerName') || machine.description || machine.serialNumber || 'machine';
+
+function removeMachine(machine) {
+  confirmRemove({
+    title: 'Remove machine',
+    body: `<p><b>${escapeHtml(machineName(machine))}</b> loses its record in Control\\Machines.xml. The PC gets its name and sequence from the rules or the wizard then.</p>`,
+    run: async () => {
+      await api(`/api/machines/${enc(machine.guid)}`, { method: 'DELETE' });
+      toast(`${machineName(machine)} removed`);
+      render();
+    },
+  });
+}
+
+async function viewMachines([guid]) {
+  await loadMachines();
+  setPage('Machines', 'pre-staged in Control\\Machines.xml', [
+    tool('machine-new', 'plus', 'New machine', { main: true, need: 'any' }),
+    tool('machine-import', 'laptop', 'Import CSV', { need: 'any' }),
+    tool('machine-export', 'download', 'Export CSV'),
+  ].join(''));
+  setView('<div id="machine-list" class="fill"></div>');
+  createGrid($('#machine-list'), {
+    id: 'machines',
+    label: 'Machines',
+    rows: state.machines,
+    key: (m) => m.guid,
+    cols: machineColumns,
+    bar: $('#page-filters'),
+    chips: [
+      { id: 'asks', label: 'No task sequence', test: (m) => !machineVar(m, 'TaskSequenceID') },
+      { id: 'apps', label: 'Own applications', test: (m) => m.applications.length > 0 },
+    ],
+    open: (m) => machineForm(m),
+    menu: (m) => [
+      { label: 'Open record', run: () => machineForm(m) },
+      { label: 'Simulate rules', need: 'read', run: () => openSimulator({ SerialNumber: m.serialNumber, MacAddress001: m.macAddresses[0], AssetTag: m.assetTag, UUID: m.uuid }) },
+      { label: 'Copy row', run: () => copyRow(machineColumns, m) },
+      '-',
+      { label: 'Remove', danger: true, need: 'any', run: () => removeMachine(m) },
+    ],
+    empty: {
+      title: 'No machines yet',
+      text: 'Pre-stage a PC by serial number, UUID or MAC address. When it deploys, its record supplies the computer name, task sequence, applications and other settings.',
+      action: '<button type="button" class="btn btn-primary" data-need="any" data-action="machine-new">New machine</button>',
+    },
+  });
+  const wanted = routeMoved && guid && state.machines.find((m) => m.guid === guid);
+  if (wanted) machineForm(wanted);
+}
+
+const autopilotColumns = [
+  { key: 'name', label: 'File', width: 260, value: (f) => f.name, html: (f) => `<strong class="mono">${escapeHtml(f.name)}</strong>` },
+  { key: 'size', label: 'Size', width: 90, num: true, filter: false, value: (f) => f.sizeBytes, html: (f) => formatBytes(f.sizeBytes) },
+  { key: 'modified', label: 'Captured', width: 170, filter: false, value: (f) => f.modified, html: (f) => `<span class="mono">${escapeHtml(formatDate(f.modified))}</span>` },
+];
+
+async function viewAutopilot() {
+  const files = await api('/api/autopilot');
+  setPage('Autopilot hashes', 'captured under Autopilot\\', files.length ? tool('autopilot-download-all', 'download', 'Download all (Intune CSV)', { main: true }) : '');
+  setView('<div id="autopilot-list" class="fill"></div>');
+  const download = (f) => downloadText(`/api/autopilot/${enc(f.name)}`, f.name).catch((error) => toast(error.message, 'error'));
+  createGrid($('#autopilot-list'), {
+    id: 'autopilot',
+    label: 'Autopilot hash files',
+    rows: files,
+    key: (f) => f.name,
+    cols: autopilotColumns,
+    bar: $('#page-filters'),
+    open: download,
+    menu: (f) => [{ label: 'Download', run: () => download(f) }, { label: 'Copy row', run: () => copyRow(autopilotColumns, f) }],
+    empty: { title: 'No hardware hashes yet', text: 'A sequence step that captures the Autopilot hash writes one CSV file per PC to the Autopilot folder of the share.' },
+  });
 }
 
 function machineImportModal() {
@@ -98,7 +128,7 @@ function machineImportModal() {
       <div class="field"><label for="imp-csv">CSV content</label><textarea id="imp-csv" class="code" rows="8" placeholder="ComputerName,SerialNumber,MacAddresses,TaskSequenceID"></textarea></div>
       <label class="check"><input type="checkbox" id="imp-update"> Update existing matching records (by serial, UUID or MAC)</label>
       <div id="imp-result" class="mt"></div>
-      <div class="modal-foot plain">
+      <div class="modal-foot">
         <button class="btn" type="button" data-action="close-modal">Close</button>
         <button class="btn btn-primary" type="submit">Import</button>
       </div>
@@ -141,7 +171,7 @@ function machineVarRow(name = '', value = '') {
   return `<div class="var-row">
     <input type="text" name="varName" aria-label="Variable name" value="${escapeHtml(name)}" placeholder="Name">
     <input type="text" name="varValue" aria-label="Variable value" value="${escapeHtml(value)}" placeholder="Value">
-    <button class="btn btn-sm" type="button" data-action="machine-var-remove" title="Remove variable" aria-label="Remove variable">&times;</button>
+    <button class="btn btn-icon" type="button" data-action="machine-var-remove" title="Remove variable" aria-label="Remove variable">${icon('x', 12)}</button>
   </div>`;
 }
 
@@ -162,7 +192,7 @@ function machineForm(machine) {
 
   openModal(
     isNew ? 'New machine' : `Edit ${machineVar(value, 'OSDComputerName') || value.description || 'machine'}`,
-    `<form id="machine-form">
+    `<form id="machine-form" data-edit="any">
       <fieldset><legend>Identifiers</legend>
         <p class="hint">At least one. The engine matches the serial number, UUID or any MAC address of the PC.</p>
         <div class="form-grid">
@@ -187,12 +217,12 @@ function machineForm(machine) {
       </fieldset>
       <fieldset><legend>Other variables</legend>
         <div id="m-vars">${extra.map((v) => machineVarRow(v.name, v.value)).join('')}</div>
-        <button class="btn btn-sm" type="button" data-action="machine-var-add">Add variable</button>
+        <button class="btn" type="button" data-action="machine-var-add">Add variable</button>
       </fieldset>
-      <div class="modal-foot plain">
-        ${isNew ? '' : '<button class="btn btn-danger" type="button" data-action="machine-delete" data-guid="' + escapeHtml(value.guid) + '">Delete</button>'}
+      <div class="modal-foot">
+        ${isNew ? '' : `<button class="btn err" type="button" data-need="any" data-action="machine-delete" data-guid="${escapeHtml(value.guid)}">Remove</button>`}
         <button class="btn" type="button" data-action="close-modal">Cancel</button>
-        <button class="btn btn-primary" type="submit">${isNew ? 'Create' : 'Save'}</button>
+        <button class="btn btn-primary" type="submit" data-need="any">${isNew ? 'Create' : 'Save'}</button>
       </div>
     </form>`,
     true,
@@ -207,6 +237,7 @@ function machineForm(machine) {
     });
   });
 
+  lockForms();
   $('#machine-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const form = event.currentTarget;

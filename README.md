@@ -199,6 +199,7 @@ cargo run --release --locked --bin rdt -- serve ./share
 | `RDT_ISO_DIR` | `<share>/ISO` | No | Windows ISO files for **Import from ISO** (`RDT_7Z`: path of 7-Zip). |
 
 Set a separate `RDT_EVENT_TOKEN` and `RDT_LEGACY_EVENTS=0` for [authenticated progress reports](docs/04-WEB-UI.md#monitoring-and-catalog-refresh) and the [finish screen](docs/guide.md#finish-screen).
+`RDT_TECH_TOKEN`, `RDT_ENV_FILE`, `RDT_SHARES` and `RDT_WEBHOOK_URL` are optional, see [server settings](docs/04-WEB-UI.md#server-settings).
 Read the [security policy](SECURITY.md) before sharing access.
 Before rebuilding an ISO, rerun `rdt boot stage` to record the boot image and configuration together. See [share and media recovery](docs/share.md).
 ## Documentation

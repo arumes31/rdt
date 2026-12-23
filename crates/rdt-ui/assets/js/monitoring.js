@@ -1,11 +1,12 @@
 'use strict';
 
-let monitorTimer;
-let monitorGeneration = 0;
+// Live deployments and the deployment history.
+// Classic scripts loaded in order by index.html: they share one global scope.
+
 let finishSummaries = [];
 let finishByUid = new Map();
-const monitorOptions = { filter: 'all', order: 'computer', minutes: 10 };
-const historyOptions = { query: '', result: 'all' };
+const contactMinutes = [1, 5, 10, 30, 60];
+const monitorOptions = { minutes: 10 };
 
 function setFinishSummaries(list) {
   finishSummaries = list;
@@ -15,35 +16,22 @@ function setFinishSummaries(list) {
   }
 }
 
-function deploymentStatus(d, now) {
+function deploymentStatus(d, now = Date.now() / 1000) {
   if (d.status === 'Success') return ['Success', 'ok'];
   if (d.status === 'Failed') return ['Failed', 'error'];
   const limit = monitorOptions.minutes * 60;
+  // Restarts get twice the time.
   if (now - d.lastSeen >= (d.rebootPending ? 2 * limit : limit)) return ['Contact overdue', 'warn'];
   return d.rebootPending ? ['Restarting', 'info'] : ['Running', 'info'];
-}
-
-function monitorRows(data, now) {
-  const match = d => {
-    switch (monitorOptions.filter) {
-      case 'errors': return d.status === 'Failed' || d.errors > 0;
-      case 'warnings': return d.warnings > 0;
-      case 'running': return d.status === 'Running';
-      case 'overdue': return deploymentStatus(d, now)[0] === 'Contact overdue';
-      default: return true;
-    }
-  };
-  return data.filter(match).sort((a, b) => {
-    const order = monitorOptions.order;
-    const delta = order === 'computer' ? a.computerName.localeCompare(b.computerName, undefined, { numeric: true }) : b[order] - a[order];
-    return delta || a.id.localeCompare(b.id);
-  });
 }
 
 function stepDuration(seconds) {
   const s = Math.max(0, Math.floor(seconds));
   return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map(x => String(x).padStart(2, '0')).join(':');
 }
+
+const elapsed = (d) => (d.status === 'Running' ? Date.now() / 1000 : d.lastSeen) - d.started;
+const issues = (count, kind) => (count ? `<span class="${kind}">${count}</span>` : '<span class="muted">0</span>');
 
 // The finish page needs the editor token, so it opens from a fetch and not from a link.
 async function openFinishSummary(id) {
@@ -54,251 +42,255 @@ async function openFinishSummary(id) {
   }
   page.opener = null;
   try {
-    const response = await fetch('/api/finish/' + encodeURIComponent(id), { headers: state.token ? { Authorization: `Bearer ${state.token}` } : {} });
-    if (response.status === 401) {
-      page.close();
-      clearToken();
-      promptToken();
-      return;
-    }
-    if (!response.ok) throw new Error(response.status === 404 ? 'The summary is no longer kept.' : `${response.status} ${response.statusText}`);
-    const html = await response.text();
+    const html = await (await request(`/api/finish/${enc(id)}`)).text();
     page.document.open();
     page.document.write(html);
     page.document.close();
   } catch (error) {
     page.close();
+    if (error.status !== 401) toast(error.status === 404 ? 'The summary is no longer kept.' : error.message, 'error');
+  }
+}
+
+const liveColumns = [
+  { key: 'computer', label: 'Computer', width: 130, value: (d) => d.computerName, html: (d) => `<strong>${escapeHtml(d.computerName || '—')}</strong>` },
+  { key: 'sequence', label: 'Sequence', width: 110, value: (d) => d.taskSequence },
+  { key: 'status', label: 'Status', width: 116, value: (d) => deploymentStatus(d)[0], html: (d) => badge(...deploymentStatus(d)) },
+  { key: 'stepName', label: 'Current step', width: 190, value: (d) => d.stepName, html: (d) => d.stepName && `<span class="truncate" title="${escapeHtml(d.stepName)}">${escapeHtml(d.stepName)}</span>` },
+  { key: 'step', label: 'Step', width: 60, num: true, filter: false, value: (d) => d.currentStep, html: (d) => (d.totalSteps ? `${d.currentStep}/${d.totalSteps}` : '—') },
+  { key: 'percent', label: 'Progress', width: 136, filter: false, value: (d) => d.percent,
+    html: (d) => `<span class="progress"><span class="meter ${deploymentStatus(d)[1]}" role="progressbar" aria-label="Progress of ${escapeHtml(d.computerName)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${d.percent}"><span style="width:${Number(d.percent)}%"></span></span><span class="mono">${d.percent}%</span></span>` },
+  { key: 'elapsed', label: 'Elapsed', width: 76, num: true, filter: false, value: (d) => Math.round(elapsed(d)), html: (d) => stepDuration(elapsed(d)) },
+  { key: 'warnings', label: 'W', width: 34, num: true, filter: false, value: (d) => d.warnings, html: (d) => issues(d.warnings, 'warn') },
+  { key: 'errors', label: 'E', width: 34, num: true, filter: false, value: (d) => d.errors, html: (d) => issues(d.errors, 'error') },
+  { key: 'model', label: 'Model', width: 130, value: (d) => d.model, html: (d) => d.model && `<span class="mono truncate" title="${escapeHtml(d.model)}">${escapeHtml(d.model)}</span>` },
+  { key: 'lastSeen', label: 'Contact', width: 80, num: true, filter: false, value: (d) => d.lastSeen, html: (d) => `<span title="${escapeHtml(formatDate(d.lastSeen))}">${escapeHtml(formatTime(d.lastSeen))}</span>` },
+];
+
+// Show one catalog page with a single column filter set.
+function filterPage(id, page, column, value) {
+  rememberOpen(id);
+  gridMemory.get(id).filters[column] = value;
+  if (location.hash === `#/${page}`) render();
+  else location.hash = `#/${page}`;
+}
+
+async function openMachineOf(d) {
+  try {
+    const plain = (mac) => String(mac).replace(/[^0-9a-f]/gi, '').toLowerCase();
+    const machine = (await api('/api/machines')).find((m) =>
+      (d.macAddress && m.macAddresses.some((mac) => plain(mac) === plain(d.macAddress))) ||
+      (d.computerName && machineVar(m, 'OSDComputerName').toLowerCase() === d.computerName.toLowerCase()));
+    if (machine) location.hash = `#/machines/${enc(machine.guid)}`;
+    else toast(`${d.computerName || d.id} has no machine record.`, 'error');
+  } catch (error) {
     toast(error.message, 'error');
   }
 }
 
-function finishButton(id) {
-  return `<button type="button" class="btn btn-sm" data-action="finish-view" data-id="${escapeHtml(id)}">Summary</button>`;
-}
-
-function filteredHistory() {
-  const needle = historyOptions.query.trim().toLowerCase();
-  return finishSummaries.filter((s) => {
-    if (historyOptions.result === 'success' && s.result !== 'Success') return false;
-    if (historyOptions.result === 'failed' && s.result === 'Success') return false;
-    if (historyOptions.result === 'issues' && !(s.warnings > 0 || s.errors > 0)) return false;
-    if (!needle) return true;
-    return [s.computerName, s.taskSequence, s.operatingSystem, s.timingBreakdown]
-      .some((v) => String(v || '').toLowerCase().includes(needle));
-  });
-}
-
-function finishTable() {
-  if (!finishSummaries.length) return '';
-  const total = finishSummaries.length;
-  const okCount = finishSummaries.filter((s) => s.result === 'Success').length;
-  const rate = Math.round((okCount / total) * 100);
-  const timed = finishSummaries.filter((s) => Number(s.activeSeconds) > 0);
-  const avgSec = timed.length ? Math.round(timed.reduce((sum, s) => sum + Number(s.activeSeconds), 0) / timed.length) : 0;
-  const totalWarn = finishSummaries.reduce((sum, s) => sum + Number(s.warnings || 0), 0);
-  const totalErr = finishSummaries.reduce((sum, s) => sum + Number(s.errors || 0), 0);
-  const rows = filteredHistory();
-  return `<div class="panel finish-list">
-    <div class="panel-head"><h2>Deployment history &amp; timing</h2><span class="muted">Kept on the share for the retention window</span></div>
-    <div class="panel-body">
-      <div class="cards kpi-strip">
-        <div class="card"><div class="value">${total}</div><div class="label">Kept runs</div></div>
-        <div class="card"><div class="value">${rate}%</div><div class="label">Success rate</div><div class="meta">${okCount} of ${total}</div></div>
-        <div class="card"><div class="value">${timed.length ? stepDuration(avgSec) : '—'}</div><div class="label">Avg duration</div></div>
-        <div class="card"><div class="value">${totalWarn} / ${totalErr}</div><div class="label">Warnings / Errors</div></div>
-      </div>
-      <div class="inline-actions history-controls">
-        <input type="text" id="history-search" aria-label="Filter deployment history" placeholder="Filter computer, sequence or OS" value="${escapeHtml(historyOptions.query)}">
-        <select id="history-result" aria-label="Filter history result">
-          <option value="all" ${historyOptions.result === 'all' ? 'selected' : ''}>All results</option>
-          <option value="success" ${historyOptions.result === 'success' ? 'selected' : ''}>Success</option>
-          <option value="failed" ${historyOptions.result === 'failed' ? 'selected' : ''}>Failed</option>
-          <option value="issues" ${historyOptions.result === 'issues' ? 'selected' : ''}>With warnings/errors</option>
-        </select>
-      </div>
-    </div>
-    <div class="table-wrap"><table>
-      <thead><tr><th>Computer</th><th>Task sequence</th><th>Result</th><th>Duration · timing</th><th>Issues</th><th>Received</th><th></th></tr></thead>
-      <tbody>${rows.length ? rows.map((s) => {
-        const dur = Number(s.activeSeconds) > 0 ? stepDuration(Number(s.activeSeconds)) : '—';
-        const timing = s.timingBreakdown
-          ? `<div class="muted small">${escapeHtml(s.timingBreakdown)}</div>`
-          : (s.topStep?.name ? `<div class="muted small">Slowest: ${escapeHtml(s.topStep.name)} (${stepDuration(s.topStep.seconds)})</div>` : '');
-        const issues = [
-          s.errors ? badge(`${s.errors} error(s)`, 'error') : '',
-          s.warnings ? badge(`${s.warnings} warning(s)`, 'warn') : '',
-        ].filter(Boolean).join(' ') || '<span class="muted">—</span>';
-        return `<tr>
-          <td><strong>${escapeHtml(s.computerName || '—')}</strong>${s.operatingSystem ? `<div class="muted small">${escapeHtml(s.operatingSystem)}</div>` : ''}</td>
-          <td>${escapeHtml(s.taskSequence || '—')}</td>
-          <td>${s.result === 'Success' ? badge('Success', 'ok') : badge('Failed', 'error')}</td>
-          <td><span class="mono">${dur}</span>${timing}</td>
-          <td>${issues}</td>
-          <td>${escapeHtml(new Date(s.received * 1000).toLocaleString())}</td>
-          <td>${finishButton(s.id)}</td>
-        </tr>`;
-      }).join('') : '<tr><td colspan="7" class="muted">No history entries match the current filter.</td></tr>'}</tbody>
-    </table></div></div>`;
-}
-
-function wireHistoryControls() {
-  const search = $('#history-search');
-  const result = $('#history-result');
-  if (search) {
-    search.addEventListener('input', () => {
-      historyOptions.query = search.value;
-      const pos = search.selectionStart;
-      $('#finish-list').innerHTML = finishTable();
-      wireHistoryControls();
-      const next = $('#history-search');
-      if (next) { next.focus(); if (pos !== null) next.setSelectionRange(pos, pos); }
-    });
-  }
-  if (result) {
-    result.addEventListener('change', () => {
-      historyOptions.result = result.value;
-      $('#finish-list').innerHTML = finishTable();
-      wireHistoryControls();
-    });
-  }
-}
-
-function renderEventLog(events) {
-  return events.slice().reverse()
-    .map(e => `<li><span class="mono muted">${escapeHtml(new Date(e.time * 1000).toLocaleTimeString())}</span> ${escapeHtml(e.message)}</li>`).join('');
-}
-
-function monitorRowHtml(d, now, openSet) {
-  const [status, kind] = deploymentStatus(d, now);
-  const duration = stepDuration((d.status === 'Running' && !d.rebootPending ? now : d.lastSeen) - (d.stepStarted || d.started));
-  const latest = d.events.at(-1);
-  const isOpen = openSet.has(d.id);
-  const summaryId = d.authenticated ? finishByUid.get(d.id) : null;
-  const log = `<details data-id="${escapeHtml(d.id)}" ${isOpen ? 'open' : ''}><summary>${d.events.length} event(s)</summary><ol class="event-log">${isOpen ? renderEventLog(d.events) : ''}</ol></details>`;
-  return `<tr data-row-id="${escapeHtml(d.id)}">
-    <td><strong>${escapeHtml(d.computerName || '—')}</strong><div class="mono muted">${escapeHtml(d.id)}</div>
-      ${d.authenticated ? badge('Authenticated', 'ok') : badge('Legacy · unverified', 'warn')}</td>
-    <td>${badge(status, kind)}${summaryId ? ' ' + finishButton(summaryId) : ''}</td>
-    <td><div class="truncate" title="${escapeHtml(d.stepName)}">${escapeHtml(d.stepName || '—')}</div>
-      ${d.stepName ? `<span class="mono muted" ${d.status === 'Running' && !d.rebootPending ? `data-since="${Number(d.stepStarted || d.started)}"` : ''}>${duration}</span>` : ''}
-      ${latest?.messageId === 41017 ? `<div>${escapeHtml(latest.message)}</div>` : ''}${log}</td>
-    <td><div class="meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${d.percent}"><span style="width:${d.percent}%"></span></div>
-      ${d.totalSteps ? `${d.currentStep} / ${d.totalSteps} (${d.percent}%)` : `${d.percent}%`}</td>
-    <td>${d.errors ? badge(`${d.errors} error(s)`, 'error') : ''} ${d.warnings ? badge(`${d.warnings} warning(s)`, 'warn') : ''}</td>
-    <td>${escapeHtml(new Date(d.lastSeen * 1000).toLocaleString())}</td>
-  </tr>`;
-}
-
-function monitorTable(deployments, rows, now) {
-  const open = new Set($$('details[data-id][open]', view).map(element => element.dataset.id));
-  if (!deployments.length) return emptyState('No deployments reporting',
-    'Set EventService=' + location.origin + ' in CustomSettings.ini. For authenticated reporting, configure EventToken and RDT_EVENT_TOKEN.', '#/settings', 'Edit settings');
-  if (!rows.length) return emptyState('No matching deployments', 'Choose another filter to see other devices.');
-  return `<div class="panel"><div class="table-wrap"><table>
-    <thead><tr><th>Computer</th><th>Status</th><th>Step · duration</th><th>Progress</th><th>Issues</th><th>Last heard</th></tr></thead>
-    <tbody>${rows.map(d => monitorRowHtml(d, now, open)).join('')}</tbody></table></div></div>`;
-}
-
-async function viewMonitoring() {
-  const generation = ++monitorGeneration;
-  clearTimeout(monitorTimer);
-  const active = () => generation === monitorGeneration && currentRoute().name === 'monitoring';
-  setPage('Monitoring', 'Waiting for reports…', '');
-  view.innerHTML = `<div class="inline-actions monitor-controls">
-    <label>Show <select id="monitor-filter"><option value="all">All devices</option><option value="running">In progress</option>
-      <option value="errors">Errors</option><option value="warnings">Warnings</option><option value="overdue">Contact overdue</option></select></label>
-    <label>Order by <select id="monitor-order"><option value="computer">Computer</option><option value="started">Start time</option><option value="lastSeen">Last contact</option></select></label>
-    <label>Contact timeout <select id="monitor-minutes">${[1, 5, 10, 30, 60].map(n => `<option value="${n}">${n} min</option>`).join('')}</select></label>
-    <span class="hint">Restarts get twice the selected time.</span></div>
-    <div id="monitor-error" role="status"></div><div id="monitor-list"></div><div id="finish-list"></div>`;
-  let data = [];
-  let byId = new Map();
-  let rowSigs = new Map();
-  let previousOrder = '';
-  let failures = 0;
-  let rendered = false;
-  const list = $('#monitor-list');
-  // Populate event logs lazily when a row's <details> opens.
-  list.addEventListener('toggle', (event) => {
-    const details = event.target;
-    if (!details.matches('details[data-id]') || !details.open) return;
-    const d = byId.get(details.dataset.id);
-    const ol = details.querySelector('ol.event-log');
-    if (d && ol && !ol.childElementCount) ol.innerHTML = renderEventLog(d.events);
-  }, true);
-  const draw = () => {
-    const now = Math.floor(Date.now() / 1000);
-    const rows = monitorRows(data, now);
-    byId = new Map(data.map(d => [d.id, d]));
-    const order = JSON.stringify([data.length > 0, rows.map(d => d.id)]);
-    const tbody = list.querySelector('tbody');
-    if (!rendered || order !== previousOrder || !tbody || !rows.length) {
-      const focused = document.activeElement?.closest('#monitor-list details[data-id]')?.dataset.id;
-      list.innerHTML = monitorTable(data, rows, now);
-      previousOrder = order;
-      rendered = true;
-      rowSigs = new Map(rows.map(d => [d.id, JSON.stringify([d, deploymentStatus(d, now)[0], finishByUid.get(d.id)])]));
-      if (focused) list.querySelector(`details[data-id="${CSS.escape(focused)}"] summary`)?.focus({preventScroll: true});
-      return;
-    }
-    const open = new Set($$('details[data-id][open]', list).map(el => el.dataset.id));
-    for (const d of rows) {
-      const sig = JSON.stringify([d, deploymentStatus(d, now)[0], finishByUid.get(d.id)]);
-      if (rowSigs.get(d.id) === sig) continue;
-      rowSigs.set(d.id, sig);
-      const old = tbody.querySelector(`tr[data-row-id="${CSS.escape(d.id)}"]`);
-      if (old) {
-        const focused = old.contains(document.activeElement);
-        const tpl = document.createElement('template');
-        tpl.innerHTML = monitorRowHtml(d, now, open);
-        const next = tpl.content.firstElementChild;
-        old.replaceWith(next);
-        if (focused) next.querySelector('summary')?.focus({preventScroll: true});
+function liveMenu(d) {
+  const summary = d.authenticated && finishByUid.get(d.id);
+  return [
+    { label: 'Show event log', run: () => { rememberOpen('monitoring', d.id); currentRoute().name === 'monitoring' ? render() : location.hash = '#/monitoring'; } },
+    ...(summary ? [{ label: 'Open finish summary', run: () => openFinishSummary(summary) }] : []),
+    { label: 'Open machine record', run: () => openMachineOf(d) },
+    { label: 'Copy row', run: () => copyRow(liveColumns, d) },
+    '-',
+    ...(d.taskSequence ? [{ label: 'Filter by this sequence', run: () => filterPage('monitoring', 'monitoring', 'sequence', d.taskSequence) }] : []),
+    ...(d.model ? [{ label: 'Filter by this model', run: () => filterPage('monitoring', 'monitoring', 'model', d.model) }] : []),
+    '-',
+    { label: 'Simulate rules', need: 'read', run: () => openSimulator({ Model: d.model, MacAddress001: d.macAddress }) },
+    { label: 'Dismiss from monitoring', danger: true, need: 'any', run: async () => {
+      try {
+        await api(`/api/monitoring/${enc(d.id)}`, { method: 'DELETE' });
+        toast(`${d.computerName || d.id} dismissed. It returns with its next report.`);
+        render();
+      } catch (error) {
+        toast(error.message, 'error');
       }
-    }
-    for (const clock of $$('[data-since]', list)) clock.textContent = stepDuration(now - Number(clock.dataset.since));
-  };
-  for (const key of Object.keys(monitorOptions)) {
-    const input = $('#monitor-' + key);
-    input.value = monitorOptions[key];
-    input.onchange = () => { monitorOptions[key] = input.value; draw(); };
-  }
+    } },
+  ];
+}
+
+// Calls `draw(runsChanged)` after every answer until another page opens. `state.live` holds the
+// deployments, `finishSummaries` the kept runs.
+async function watchDeployments(draw, fail) {
+  const page = pageLoad.signal;
   let finished;
   let polls = 0;
+  let failures = 0;
   async function poll() {
-    if (!active()) return;
+    if (page.aborted) return;
     try {
-      data = await api('/api/monitoring', {signal: AbortSignal.timeout(15000)});
-      if (!active()) return;
+      state.live = await api('/api/monitoring', { signal: AbortSignal.timeout(15000) });
+      if (page.aborted) return;
       // A summary arrives just after its deployment ends: list them again then, every fifth poll
       // while a deployment that ended in the last two minutes has none yet, and every twentieth
       // poll anyway (a summary can arrive while its last progress report was lost).
-      const ended = data.filter(d => d.status !== 'Running').length;
-      const waiting = data.some(d => d.authenticated && d.status !== 'Running' && Date.now() / 1000 - d.lastSeen < 120 &&
+      const ended = state.live.filter((d) => d.status !== 'Running').length;
+      const waiting = state.live.some((d) => d.authenticated && d.status !== 'Running' && Date.now() / 1000 - d.lastSeen < 120 &&
         !finishByUid.has(d.id));
+      let changed = false;
       if (ended !== finished || ++polls % (waiting ? 5 : 20) === 0) {
-        const summaries = await api('/api/finish', {signal: AbortSignal.timeout(15000)});
-        if (!active()) return;
-        const prevSig = JSON.stringify(finishSummaries);
+        const summaries = await api('/api/finish', { signal: AbortSignal.timeout(15000) });
+        if (page.aborted) return;
+        changed = finished === undefined || JSON.stringify(summaries) !== JSON.stringify(finishSummaries);
         setFinishSummaries(summaries);
         finished = ended;
-        if (JSON.stringify(finishSummaries) !== prevSig || !$('#finish-list').innerHTML) {
-          $('#finish-list').innerHTML = finishTable();
-          wireHistoryControls();
-        }
       }
       failures = 0;
-      $('#monitor-error').replaceChildren();
-      $('#page-sub').textContent = data.length + ' deployment(s) reporting · refreshed every 3 seconds';
-      draw();
+      fail('');
+      draw(changed);
+      updateTree();
     } catch (error) {
-      if (!active()) return;
-      if (error.status === 401) return;
-      if (rendered) draw();
+      if (page.aborted || error.status === 401) return;
       failures = Math.min(failures + 1, 4);
-      $('#monitor-error').innerHTML = banner('warn', `${error.message} · Last results may be stale. Retrying in ${3 * 2 ** failures} s.`);
+      fail(`${error.message} · Last results may be stale. Retrying in ${3 * 2 ** failures} s.`);
     }
-    monitorTimer = setTimeout(poll, 3000 * 2 ** failures);
+    setTimeout(poll, 3000 * 2 ** failures);
   }
   await poll();
+}
+
+const showPollError = (message) => {
+  const target = $('#monitor-error');
+  if (target) target.innerHTML = message ? banner('warn', message) : '';
+};
+
+const eventLog = (d) => d.events.slice().reverse()
+  .map((e) => `<li><time class="mono">${escapeHtml(formatTime(e.time))}</time><span>${escapeHtml(e.message)}</span></li>`).join('');
+
+const facts = (rows) => `<dl class="facts">${rows.map(([name, value]) => `<dt>${escapeHtml(name)}</dt><dd>${value || '<span class="muted">—</span>'}</dd>`).join('')}</dl>`;
+
+function liveRecord(d) {
+  const summary = d.authenticated && finishByUid.get(d.id);
+  const running = d.status === 'Running' && !d.rebootPending;
+  return `<div class="record-cols">${facts([
+    ['Status', badge(...deploymentStatus(d))],
+    ['Reports', d.authenticated ? badge('Authenticated', 'ok') : badge('Legacy · unverified', 'warn')],
+    ['Current step', escapeHtml(d.stepName)],
+    ['In this step', d.stepName && `<span class="mono">${stepDuration((running ? Date.now() / 1000 : d.lastSeen) - (d.stepStarted || d.started))}</span>`],
+    ['Task sequence', escapeHtml(d.taskSequence)],
+    ['Model', escapeHtml(d.model)],
+    ['MAC address', d.macAddress && `<span class="mono">${escapeHtml(d.macAddress)}</span>`],
+    ['Started', escapeHtml(formatDate(d.started))],
+    ['Last contact', escapeHtml(formatDate(d.lastSeen))],
+    ['ID', `<span class="mono">${escapeHtml(d.id)}</span>`],
+    ...(summary ? [['Summary', `<button type="button" class="btn" data-action="finish-view" data-id="${escapeHtml(summary)}">Open finish summary</button>`]] : []),
+  ])}<ol class="event-log" aria-label="Event log, newest first">${eventLog(d)}</ol></div>`;
+}
+
+async function viewMonitoring([id]) {
+  if (id) rememberOpen('monitoring', id);
+  setPage('Monitoring', 'refreshed every 3 seconds', `
+    <label class="tool-field">Contact timeout <select id="monitor-minutes">${contactMinutes.map((n) => `<option value="${n}" ${n === monitorOptions.minutes ? 'selected' : ''}>${n} min</option>`).join('')}</select></label>
+    ${tool('grid-export', 'download', 'Export grid')}`);
+  setView('<div id="monitor-error" role="status"></div><div id="monitor-list" class="fill"></div>');
+  const grid = createGrid($('#monitor-list'), {
+    id: 'monitoring',
+    label: 'Live deployments',
+    rows: state.live,
+    key: (d) => d.id,
+    cols: liveColumns,
+    bar: $('#page-filters'),
+    chips: [
+      { id: 'running', label: 'In progress', test: (d) => d.status === 'Running' },
+      { id: 'errors', label: 'Errors', test: (d) => d.status === 'Failed' || d.errors > 0 },
+      { id: 'warnings', label: 'Warnings', test: (d) => d.warnings > 0 },
+      { id: 'overdue', label: 'Contact overdue', test: (d) => deploymentStatus(d)[0] === 'Contact overdue' },
+    ],
+    menu: liveMenu,
+    record: {
+      title: (d) => d.computerName || d.id,
+      note: (d) => d.taskSequence,
+      html: liveRecord,
+      live: (body, d) => {
+        const next = liveRecord(d);
+        // Not while someone marks a line of the log to copy it.
+        if (body.dataset.html === next || body.contains(document.activeElement) || !getSelection().isCollapsed) return;
+        const top = $('.event-log', body).scrollTop;
+        body.innerHTML = next;
+        body.dataset.html = next;
+        $('.event-log', body).scrollTop = top;
+      },
+    },
+    empty: {
+      title: 'No deployments reporting',
+      text: `Set EventService=${location.origin}${base.replace(/\/$/, '')} in CustomSettings.ini. For authenticated reporting, configure EventToken and RDT_EVENT_TOKEN.`,
+      action: isAdmin() ? '<a class="btn btn-primary" href="#/settings">Edit settings</a>' : '',
+    },
+  });
+  exportGrid = () => grid.export('rdt-deployments.csv');
+  $('#monitor-minutes').onchange = (event) => { monitorOptions.minutes = Number(event.target.value); grid.draw(); updateTree(); };
+  await watchDeployments(() => grid.update(state.live), showPollError);
+}
+
+// ----- history ---------------------------------------------------------------
+
+function runTotals(runs) {
+  const ok = runs.filter((s) => s.result === 'Success').length;
+  const timed = runs.filter((s) => Number(s.activeSeconds) > 0);
+  const sum = (field) => runs.reduce((total, s) => total + Number(s[field] || 0), 0);
+  return {
+    total: runs.length,
+    ok,
+    failed: runs.length - ok,
+    rate: runs.length ? `${Math.round((ok / runs.length) * 100)}%` : '—',
+    average: timed.length ? stepDuration(timed.reduce((total, s) => total + Number(s.activeSeconds), 0) / timed.length) : '—',
+    warnings: sum('warnings'),
+    errors: sum('errors'),
+  };
+}
+
+// [label, value, kind, page]: a value with a page is a link.
+const kpis = (items) => `<dl class="kpis">${items.map(([label, value, kind = '', page = '']) => `<div><dt>${escapeHtml(label)}</dt>
+  <dd class="${kind}">${page ? `<a href="#/${page}">${escapeHtml(value)}</a>` : escapeHtml(value)}</dd></div>`).join('')}</dl>`;
+
+const runKpis = (runs) => {
+  const t = runTotals(runs);
+  return [['Kept runs', t.total, '', 'history'], ['Success', t.ok], ['Failed', t.failed, t.failed && 'error'], ['Rate', t.rate], ['Average', t.average],
+    ['Warnings', t.warnings, t.warnings && 'warn'], ['Errors', t.errors, t.errors && 'error']];
+};
+
+const historyColumns = [
+  { key: 'computer', label: 'Computer', width: 130, value: (s) => s.computerName, html: (s) => `<strong>${escapeHtml(s.computerName || '—')}</strong>` },
+  { key: 'sequence', label: 'Task sequence', width: 170, value: (s) => s.taskSequence },
+  { key: 'os', label: 'Operating system', width: 170, value: (s) => s.operatingSystem },
+  { key: 'result', label: 'Result', width: 90, value: (s) => (s.result === 'Success' ? 'Success' : 'Failed'), html: (s) => (s.result === 'Success' ? badge('Success', 'ok') : badge('Failed', 'error')) },
+  { key: 'duration', label: 'Duration', width: 80, num: true, filter: false, value: (s) => Number(s.activeSeconds) || 0, html: (s) => (Number(s.activeSeconds) > 0 ? stepDuration(Number(s.activeSeconds)) : '—') },
+  { key: 'timing', label: 'Timing', width: 300, value: (s) => s.timingBreakdown || (s.topStep?.name ? `Slowest: ${s.topStep.name} (${stepDuration(s.topStep.seconds)})` : '') },
+  { key: 'warnings', label: 'W', width: 34, num: true, filter: false, value: (s) => Number(s.warnings), html: (s) => issues(s.warnings, 'warn') },
+  { key: 'errors', label: 'E', width: 34, num: true, filter: false, value: (s) => Number(s.errors), html: (s) => issues(s.errors, 'error') },
+  { key: 'received', label: 'Received', width: 150, filter: false, value: (s) => s.received, html: (s) => `<span class="mono">${escapeHtml(formatDate(s.received))}</span>` },
+];
+
+async function viewHistory() {
+  const runs = await api('/api/finish');
+  setFinishSummaries(runs);
+  setPage('Deployment history & timing', 'kept on the share for the retention window', tool('grid-export', 'download', 'Export grid'));
+  setView(`${kpis(runKpis(runs))}<div id="finish-list" class="fill"></div>`);
+  const grid = createGrid($('#finish-list'), {
+    id: 'history',
+    label: 'Deployment history',
+    rows: runs,
+    key: (s) => s.id,
+    cols: historyColumns,
+    sort: 'received',
+    dir: -1,
+    bar: $('#page-filters'),
+    chips: [
+      { id: 'failed', label: 'Failed', test: (s) => s.result !== 'Success' },
+      { id: 'issues', label: 'With warnings or errors', test: (s) => s.warnings > 0 || s.errors > 0 },
+    ],
+    open: (s) => openFinishSummary(s.id),
+    menu: (s) => [
+      { label: 'Open finish summary', run: () => openFinishSummary(s.id) },
+      { label: 'Copy row', run: () => copyRow(historyColumns, s) },
+      '-',
+      { label: 'Filter by this computer', run: () => filterPage('history', 'history', 'computer', s.computerName) },
+      { label: 'Filter by this sequence', run: () => filterPage('history', 'history', 'sequence', s.taskSequence) },
+    ],
+    empty: { title: 'No finished deployments kept', text: 'With EventToken in CustomSettings.ini a PC sends its finish summary here. The server keeps it for RDT_FINISH_RETENTION_DAYS.' },
+  });
+  exportGrid = () => grid.export('rdt-history.csv');
 }

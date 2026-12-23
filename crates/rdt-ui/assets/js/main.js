@@ -1,112 +1,95 @@
 'use strict';
 
-// Click actions, event wiring and start-up. Loaded last.
+// Pages, click actions, keyboard shortcuts and start-up. Loaded last.
 // Classic scripts loaded in order by index.html: they share one global scope.
 
-async function deleteSequence(id, button) {
-  if (!confirm(`Delete task sequence ${id}? The TS.xml body and its Control folder are removed. Payload folders are kept.`)) return;
-  await withBusy(button, async () => {
-    try {
-      await api(`/api/task-sequences/${enc(id)}`, { method: 'DELETE' });
-      toast('Task sequence deleted');
-      if (location.hash === '#/task-sequences') render();
-      else location.hash = '#/task-sequences';
-    } catch (error) {
-      toast(error.message, 'error');
-    }
-  });
-}
+const routes = {
+  dashboard: () => viewDashboard(),
+  'new-task-sequence': () => viewSequenceForm(null),
+  'task-sequences': ([id]) => (id ? viewSequenceForm(id) : viewSequences()),
+  machines: (rest) => viewMachines(rest),
+  monitoring: (rest) => viewMonitoring(rest),
+  history: () => viewHistory(),
+  applications: (rest) => viewApplications(rest),
+  winget: () => viewWinget(),
+  'operating-systems': () => viewOperatingSystems(),
+  drivers: () => viewDrivers(),
+  'driver-packs': (rest) => viewDriverPacks(rest),
+  packages: () => viewPackages(),
+  settings: () => viewSettings(),
+  autopilot: () => viewAutopilot(),
+  audit: () => viewAudit(),
+};
+const pageTitles = {
+  dashboard: 'Dashboard', 'new-task-sequence': 'New task sequence', 'task-sequences': 'Task sequences', machines: 'Machines', monitoring: 'Monitoring',
+  history: 'Deployment history & timing', applications: 'Applications', winget: 'winget catalog', 'operating-systems': 'Operating systems', drivers: 'Drivers',
+  'driver-packs': 'Driver packs', packages: 'Updates & packages', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
+};
 
-async function deleteCatalogEntry(kind, guid, name, endpoint, button) {
-  const question = kind === 'application'
-    ? `Remove ${name} from the catalog? The Applications folder is kept.`
-    : `Remove ${name} from ${kind} metadata? Files in the share are kept.`;
-  if (!confirm(question)) return;
-  await withBusy(button, async () => {
-    try {
-      await api(`/api/${endpoint}/${enc(guid)}`, { method: 'DELETE' });
-      toast(`${name} removed`);
-      render();
-    } catch (error) {
-      toast(error.message, 'error');
-    }
-  });
-}
+const reported = (work) => work.catch((error) => toast(error.message, 'error'));
 
 const actions = {
+  skip: () => view.focus(),
+  'nav-toggle': () => {
+    const open = document.body.classList.toggle('nav-open');
+    $('#nav-toggle').setAttribute('aria-expanded', String(open));
+    if (open) ($('#tree [aria-current]') || $('#tree a')).focus();
+  },
+  menu: (element) => (menuAnchor === element ? closeMenus() : openMenu(element, menus[element.dataset.menu]())),
+  'share-menu': (element) => (menuAnchor === element ? closeMenus() : openMenu(element, shareMenu())),
+  palette: () => openPalette(),
+  'tree-group': (element) => {
+    const { group } = element.dataset;
+    closedGroups.has(group) ? closedGroups.delete(group) : closedGroups.add(group);
+    localStorage.setItem('rdt-tree', JSON.stringify([...closedGroups]));
+    updateTree();
+  },
   'close-modal': () => closeModal(),
-  'lock-token': () => { clearToken(); promptToken(); },
-  conditions: () => editConditions(),
   retry: () => render(),
+  'grid-export': () => exportGrid?.(),
+  'clear-selection': () => selectionGrid?.clear(),
+  'queue-act': (element) => {
+    if (element.dataset.run) commands[element.dataset.run]();
+    else location.hash = `#/applications/${element.dataset.chip}`;
+  },
+  conditions: () => editConditions(),
   'finish-view': (element) => openFinishSummary(element.dataset.id),
-  'app-new': () => appForm(null),
-  'profile-new': () => profileForm(null),
-  'app-edit': (element) => appForm(state.apps.find((app) => app.guid === element.dataset.guid)),
-  'app-delete': (element) => {
-    const app = state.apps.find((item) => item.guid === element.dataset.guid);
-    if (app) deleteCatalogEntry('application', app.guid, app.name, 'applications', element);
-  },
-  'winget-refresh': (element) => withBusy(element, async () => {
-    try {
-      const info = await api('/api/winget/refresh', { method: 'POST' });
-      toast(`winget catalog refreshed: ${info.packages} packages`);
-      loadWingetInfo();
-    } catch (error) {
-      toast(error.message, 'error');
-    }
-  }),
-  'winget-add': (element) => {
-    const ids = $$('input[name="winget-id"]:checked').map((input) => input.value);
-    if (!ids.length) {
-      toast('Select at least one package', 'error');
-      return;
-    }
-    return withBusy(element, async () => {
-      try {
-        const result = await api('/api/winget/add', { method: 'POST', body: { ids } });
-        const skipped = result.skipped.length ? `, ${result.skipped.length} already present` : '';
-        toast(`Added ${result.added.length} application(s)${skipped}`);
-        render();
-      } catch (error) {
-        toast(error.message, 'error');
-      }
-    });
-  },
-  'machine-new': () => machineForm(null),
-  'machine-edit': (element) => machineForm(state.machines.find((m) => m.guid === element.dataset.guid)),
-  'machine-delete': (element) => deleteCatalogEntry('machine record', element.dataset.guid, 'This machine', 'machines', element),
+
+  'app-new': () => appForm(),
+  'profile-new': () => withApps(() => profileForm()),
+  'app-delete': (element) => removeApps([appByGuid(element.dataset.guid)]),
+  'app-remove': () => removeApps(selectionGrid.picked()),
+  'app-update': (element) => updateFromWinget(selectionGrid.picked(), element),
+  'app-update-one': (element) => updateFromWinget([appByGuid(element.dataset.guid)], element),
+  'app-sequence': () => addToSequences(selectionGrid.picked()),
+  'app-bundle': () => profileForm(selectionGrid.picked().filter((app) => !isProfile(app)).map((app) => app.guid)),
+  'app-export': () => appGrid.export('rdt-applications.csv', selectionGrid.picked()),
+  'app-move': (element) => moveAppRow(element, Number(element.dataset.dir)),
+  'winget-refresh': (element) => refreshWinget(element),
+  'winget-add': (element) => addFromWinget(element),
+
+  'machine-new': () => withMachines(() => machineForm(null)),
+  'machine-delete': (element) => removeMachine(state.machines.find((m) => m.guid === element.dataset.guid)),
   'machine-import': () => machineImportModal(),
-  'machine-export': () => downloadText('/api/machines/export.csv', 'rdt-machines.csv').catch((e) => toast(e.message, 'error')),
-  'autopilot-download': (element) => downloadText(`/api/autopilot/${enc(element.dataset.file)}`, element.dataset.file).catch((e) => toast(e.message, 'error')),
-  'autopilot-download-all': () => downloadText('/api/autopilot/all.csv', 'autopilot-all.csv').catch((e) => toast(e.message, 'error')),
-  'model-remove': (element) => withBusy(element, async () => {
-    try {
-      await api('/api/ops/models/remove', { method: 'POST', body: { make: element.dataset.make, key: element.dataset.key } });
-      toast(`Removed ${element.dataset.make} ${element.dataset.key}`);
-      render();
-    } catch (error) {
-      toast(error.message, 'error');
-    }
-  }),
+  'machine-export': () => reported(downloadText('/api/machines/export.csv', 'rdt-machines.csv')),
   'machine-var-add': () => $('#m-vars').insertAdjacentHTML('beforeend', machineVarRow()),
   'machine-var-remove': (element) => element.closest('.var-row').remove(),
-  'app-move': (element) => moveAppRow(element, Number(element.dataset.dir)),
+  'autopilot-download-all': () => reported(downloadText('/api/autopilot/all.csv', 'autopilot-all.csv')),
+
   'os-new': () => osForm(),
   'os-import': () => osImportForm(),
-  'os-delete': (element) => deleteCatalogEntry('operating system', element.dataset.guid, element.dataset.name, 'operating-systems', element),
+  'image-update': () => commands.images(),
   'driver-new': () => driverForm(),
-  'driver-delete': (element) => deleteCatalogEntry('driver', element.dataset.guid, element.dataset.name, 'drivers', element),
+  'driver-sync': () => commands.drivers(),
+  'model-queue': () => queueForm(),
   'package-new': () => packageForm(),
-  'package-delete': (element) => deleteCatalogEntry('package', element.dataset.guid, element.dataset.name, 'packages', element),
+
   'save-xml': (element) => {
     const editor = $('#ts-xml');
     if (!editor) return;
     return withBusy(element, async () => {
       try {
-        await api(`/api/task-sequences/${enc(element.dataset.id)}/xml`, {
-          method: 'PUT',
-          body: { xml: editor.value },
-        });
+        await api(`/api/task-sequences/${enc(element.dataset.id)}/xml`, { method: 'PUT', body: { xml: editor.value } });
         toast('Task sequence XML saved');
         render();
       } catch (error) {
@@ -114,26 +97,28 @@ const actions = {
       }
     });
   },
-  'delete-ts': (element) => deleteSequence(element.dataset.id, element),
-  'save-settings': (element) => {
-    const file = element.dataset.file;
-    const editor = file === 'bootstrap' ? $('#bootstrap-settings') : $('#custom-settings');
-    if (!editor) return;
-    return withBusy(element, async () => {
-      try {
-        await api(`/api/settings/${file}`, { method: 'PUT', body: { content: editor.value } });
-        toast('Settings saved');
-      } catch (error) {
-        toast(error.message, 'error');
-      }
-    });
+  'delete-ts': () => deleteSequence(currentRoute().rest[0]),
+
+  'sim-run': () => runSimulation(),
+  'settings-save': (element) => saveSettings(element),
+  'settings-discard': () => discardSettings(),
+  'settings-backup': () => {
+    for (const [name, { file }] of Object.entries(iniFiles)) saveFile(new Blob([settingsDraft.ini[name].saved], { type: 'text/plain' }), file);
   },
+  'copy-mcp': () => copyText(`rdt mcp ${quoted(share())}`, 'Command copied'),
+  'webhook-test': (element) => withBusy(element, async () => {
+    try {
+      await api('/api/server/webhook-test', { method: 'POST' });
+      toast('Test message sent');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }),
 };
 
 document.addEventListener('click', (event) => {
   const target = event.target.closest('[data-action]');
-  if (!target) return;
-  const handler = actions[target.dataset.action];
+  const handler = target && actions[target.dataset.action];
   if (!handler) return;
   event.preventDefault();
   handler(target, event);
@@ -143,8 +128,33 @@ modalRoot.addEventListener('click', (event) => {
   if (event.target === modalRoot) closeModal();
 });
 
+// Below 1024 px the tree lies over the page: a tap beside it closes it.
+document.addEventListener('pointerdown', (event) => {
+  if (document.body.classList.contains('nav-open') && !event.target.closest('#tree, #nav-toggle')) actions['nav-toggle']();
+});
+
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && !modalRoot.hidden) closeModal();
+  if (event.key === 'Escape') {
+    if (!modalRoot.hidden) closeModal();
+    else if (document.body.classList.contains('nav-open')) {
+      actions['nav-toggle']();
+      $('#nav-toggle').focus();
+    }
+    return;
+  }
+  const key = event.key.toLowerCase();
+  const command = event.ctrlKey || event.metaKey;
+  if (command && !event.shiftKey && !event.altKey && key === 'k') {
+    event.preventDefault();
+    // Not over a dialog: it would throw away what was typed there.
+    if (modalRoot.hidden || $('.palette', modalRoot)) openPalette();
+  } else if (command && key === ',' && isAdmin() && modalRoot.hidden) {
+    event.preventDefault();
+    location.hash = '#/settings';
+  } else if (event.altKey && !command && key === 'n' && isAdmin() && modalRoot.hidden) {
+    event.preventDefault();
+    location.hash = '#/new-task-sequence';
+  }
 });
 
 document.addEventListener('change', (event) => {
@@ -155,17 +165,34 @@ document.addEventListener('change', (event) => {
   syncAppOrder(list);
 });
 
-window.addEventListener('hashchange', render);
+window.addEventListener('hashchange', () => {
+  if (location.hash === renderedHash) return;
+  if (leaveRecord()) render();
+  else history.replaceState(null, '', renderedHash);
+});
 
-updateLockButton();
-render();
-if (!['dashboard', 'task-sequences', 'new-task-sequence'].includes(currentRoute().name)) {
-  api('/api/state')
-    .then((data) => {
-      state.ui = data;
-      updateRail(data);
-    })
-    .catch(() => {
-      /* the view reports the error */
-    });
+// A link to the list that is already open fires no hashchange, though its row or filter may be closed by now.
+function openAgain(href) {
+  if (href !== location.hash || !$('[data-grid]', view)) return false;
+  if (leaveRecord()) {
+    renderedHash = null;
+    render();
+  }
+  return true;
 }
+document.addEventListener('click', (event) => {
+  const link = event.target.closest('a[href^="#/"]');
+  if (link && !event.ctrlKey && !event.metaKey && !event.shiftKey && openAgain(link.getAttribute('href'))) event.preventDefault();
+});
+
+$('#menus').innerHTML = Object.keys(menus).map((name) => `<button type="button" class="bar-btn" data-action="menu" data-menu="${name}" aria-haspopup="menu" aria-expanded="false">${name}</button>`).join('');
+$('#menus').addEventListener('pointerover', (event) => {
+  // With one menu open the others open on hover, as in any menu bar.
+  const button = event.target.closest('[data-menu]');
+  if (button && menuAnchor?.closest('#menus') && menuAnchor !== button) openMenu(button, menus[button.dataset.menu]());
+});
+$('#nav-toggle').innerHTML = icon('list', 15);
+$('#palette-open').innerHTML = `${icon('search', 13)}<span>Search or run</span><kbd>Ctrl K</kbd>`;
+
+refreshShell();
+render();
