@@ -551,11 +551,11 @@ async fn show(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
 struct Save {
     revision: String,
     #[serde(flatten)]
-    labels: Value,
+    labels: Labels,
 }
 
 async fn save(State(state): State<AppState>, Json(input): Json<Save>) -> Result<Json<Value>, ApiError> {
-    let labels: Labels = serde_json::from_value(input.labels).map_err(|e| bad(e.to_string()))?;
+    let labels = input.labels;
     check(&labels).map_err(bad)?;
     let text = serde_json::to_vec_pretty(&labels).map_err(|e| failed(e.to_string()))?;
     if text.len() > MAX_FILE {
