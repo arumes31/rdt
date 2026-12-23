@@ -52,6 +52,7 @@ function Invoke-RdtStep {
     }
 
     Register-RdtSecrets $variables
+    Confirm-RdtImageFile -Context $Context -Step $Step
     $type = $Step.GetAttribute('type')
     # Use document order so resumed monitoring includes earlier phases.
     $Context.StepNumber = Get-RdtStepPosition -Step $Step
@@ -63,6 +64,7 @@ function Invoke-RdtStep {
         $successCodes = @($rawCodes -split '\s+' | Where-Object { $_ } | ForEach-Object { [int]$_ })
     }
     $continueOnError = $GroupContinueOnError -or ($Step.GetAttribute('continueOnError') -eq 'true')
+    Start-RdtStepWatch -Context $Context
     $exitCode = 0
     $reboot = $false
     $message = ''
@@ -96,7 +98,7 @@ function Invoke-RdtStep {
 
             if ($handler) {
                 $Context.Action = $rawAction
-                $exitCode = Invoke-RdtNativeStep -Handler $handler -Context $Context -Step $Step
+                $exitCode = Invoke-RdtStepInTime -Handler $handler -Context $Context -Step $Step
             } else {
                 $command = Expand-RdtVariables -Text $rawAction -Variables $variables
 
@@ -117,6 +119,7 @@ function Invoke-RdtStep {
                             Write-RdtLog -Message "[$name] $_" -Path $Context.LogPath
                         }
                         $exitCode = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
+                        if ($successCodes -notcontains $exitCode) { Set-RdtStepError -Context $Context -Source (Get-RdtErrorSource $command) -Code $exitCode }
                     } catch {
                         Write-RdtLog -Message "[$name] $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
                         $exitCode = 1
@@ -131,7 +134,15 @@ function Invoke-RdtStep {
     # A step may ask for a restart (SMSTSRebootRequested) and to run again
     # afterwards (SMSTSRetryRequested), like the ConfigMgr TS engine honours.
     $retry = $false
-    $ok = $successCodes -contains $exitCode
+    $overTime = Stop-RdtStepWatch -Context $Context -Name $name
+    if ($overTime) { $exitCode = 1460 }
+    $ok = -not $overTime -and $successCodes -contains $exitCode
+    # The caller pauses and runs the step again (Invoke-RdtStepWithRecovery).
+    if (-not $ok -and [int]$Context['StepRetriesLeft'] -gt 0) {
+        Write-RdtLog -Message "failed: $name exited $exitCode" -Level ERROR -Path $Context.LogPath
+        $Context.StepRetryCode = $exitCode
+        return
+    }
     # A failed step stays failed even when it also asked for a restart; the request stays set.
     if (($ok -or $continueOnError) -and $variables['SMSTSRebootRequested'] -ieq 'true') {
         $variables['SMSTSRebootRequested'] = ''
@@ -233,7 +244,7 @@ function Invoke-RdtNodes {
             $continue = $GroupContinueOnError -or ($node.GetAttribute('continueOnError') -eq 'true')
             Invoke-RdtNodes -Nodes $children -Path $key -Context $Context -GroupContinueOnError $continue
         } elseif ($local -eq 'step') {
-            Invoke-RdtStep -Step $node -Key $key -Context $Context -GroupContinueOnError $GroupContinueOnError
+            Invoke-RdtStepWithRecovery -Step $node -Key $key -Context $Context -GroupContinueOnError $GroupContinueOnError
         }
     }
 }

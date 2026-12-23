@@ -24,6 +24,8 @@
 //!   rdt drivers report <share>         Which models have their pack, as CSV.
 //!   rdt os update <share>              Install the newest cumulative update into
 //!                                      every Windows image of the share (elevated).
+//!   rdt os hash <share>                Record the SHA-256 of every Windows image, which
+//!                                      PCs check before they erase their disk.
 //!   rdt serve <share>                  Run the web UI (default 127.0.0.1:8080).
 //!
 //! Options:
@@ -218,6 +220,7 @@ fn main() -> ExitCode {
         ["drivers", "sync" | "report", _] => &["--os", "--release", "--work", "--unpack"],
         ["drivers", "lenovo" | "dell" | "hp", _, _] => &["--os", "--release", "--work", "--catalog", "--unpack"],
         ["os", "update", _] => &["--work"],
+        ["os", "hash", _] => &[],
         ["pxe", "serve", _, _] => &[
             "--boot-wim",
             "--server",
@@ -294,6 +297,7 @@ fn main() -> ExitCode {
             one("--catalog"),
         ),
         ["os", "update", share] => os::os_update(share, one("--work")),
+        ["os", "hash", share] => os::os_hash(share),
         ["pxe", "serve", media, root] => pxe_serve(
             media,
             root,
@@ -356,6 +360,7 @@ fn main() -> ExitCode {
             println!("  rdt drivers hp <share-dir> <baseboard-product> [--os win11|win10] [--release 24H2] [--catalog <HPClientDriverPackCatalog.xml>]");
             println!("      all of them: [--unpack auto|docker|local]   (what unpacks a pack, default auto)");
             println!("  rdt os update <share-dir> [--work <dir>]   (elevated: newest cumulative update into every Windows image)");
+            println!("  rdt os hash <share-dir>   (record the SHA-256 of every Windows image: PCs check it before they erase their disk)");
             println!("  rdt pxe serve <media-dir> <pxe-root> --boot-wim <wim> --server <ip> [--interface <nic>] [--ipxe] [--docker] [--no-run]");
             println!("  rdt pxe tftp <pxe-root> [--bind 0.0.0.0:69]   (read-only RFC 7440 TFTP server)");
             println!("  rdt pxe dhcp --server <ip> [--bind-dhcp 0.0.0.0:67] [--bind-proxy 0.0.0.0:4011] [--ipxe]   (native proxyDHCP responder)");

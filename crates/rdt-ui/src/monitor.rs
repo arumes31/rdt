@@ -42,6 +42,11 @@ pub struct PostEvent {
     #[serde(rename = "taskSequence")]
     pub task_sequence: String,
     pub model: String,
+    /// With 41014 and 41019: the code the failed step got, and from which program.
+    #[serde(rename = "errorCode")]
+    pub error_code: String,
+    #[serde(rename = "errorSource")]
+    pub error_source: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -77,6 +82,8 @@ pub struct Deployment {
     pub events: VecDeque<Event>,
     /// The site whose agent reports it, empty for the main share.
     pub site: String,
+    /// Set while a failed step waits for a decision, and after the deployment failed.
+    pub failure: Option<crate::errors::Failure>,
 }
 
 #[derive(Default)]
@@ -156,6 +163,7 @@ impl Monitor {
             last_seen: time,
             events: VecDeque::new(),
             site: String::new(),
+            failure: None,
         });
         entry.site = site.to_owned();
         entry.last_seen = time;
@@ -210,6 +218,19 @@ impl Monitor {
         }
         if matches!(message_id, 41001 | 41014..=41016 | 41018) {
             entry.reboot_pending = message_id == 41016;
+        }
+        // 41019: a step failed and the PC asks a technician what to do.
+        match message_id {
+            41014 | 41019 => {
+                let waiting = message_id == 41019;
+                let known = crate::errors::explain(&event.error_source, &event.error_code).or(entry.failure.take());
+                entry.failure = (waiting || known.is_some()).then(|| crate::errors::Failure {
+                    waiting,
+                    ..known.unwrap_or_default()
+                });
+            }
+            41001 | 41002 | 41015 | 41016 | 41018 => entry.failure = None,
+            _ => {}
         }
         // legacy: 41014 = deployment failed, 41015 = deployment completed.
         match message_id {
@@ -277,6 +298,36 @@ mod tests {
         assert!(m.post(&event("a", "41015", "", "")));
         let d = &m.list()[0];
         assert_eq!((d.percent, d.status.as_str(), d.events.len()), (100, "Success", 2));
+    }
+
+    #[test]
+    fn a_failed_step_waits_for_a_decision_and_keeps_its_explanation() {
+        let m = Monitor::default();
+        let failed = |id: &str, code: &str| {
+            let mut e = event("a", id, "3", "20");
+            e.error_code = code.into();
+            e.error_source = "dism".into();
+            e
+        };
+        m.post(&failed("41019", "112"));
+        let d = m.get("a").unwrap();
+        let failure = d.failure.unwrap();
+        assert_eq!((d.status.as_str(), failure.waiting), ("Running", true));
+        assert_eq!(
+            (failure.source.as_str(), failure.cause.as_str()),
+            ("DISM", "The disk is full.")
+        );
+        // The technician repeats the step.
+        m.post(&event("a", "41001", "3", "20"));
+        assert_eq!(m.get("a").unwrap().failure, None);
+        m.post(&failed("41019", "112"));
+        m.post(&event("a", "41014", "", ""));
+        let d = m.get("a").unwrap();
+        let failure = d.failure.unwrap();
+        assert_eq!(
+            (d.status.as_str(), failure.waiting, failure.code.as_str()),
+            ("Failed", false, "112")
+        );
     }
 
     #[test]

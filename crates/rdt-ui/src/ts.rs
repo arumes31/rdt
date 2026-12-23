@@ -364,6 +364,20 @@ fn vendor_update_step() -> Node {
     node
 }
 
+/// BIOS and firmware only (engine handler `RDTFirmwareUpdate`): mains power, BitLocker suspended, restart by RDT.
+fn firmware_update_step() -> Node {
+    step(
+        Some("RDTFirmwareUpdate"),
+        "BIOS and firmware updates",
+        "RDTFirmwareUpdate",
+        Vec::new(),
+        None,
+        None,
+        Some(""),
+        &[0, 3010],
+    )
+}
+
 fn capture_step() -> Node {
     step(
         None,
@@ -459,6 +473,9 @@ fn build_sequence(req: &TaskSequenceRequest, apps: &[(String, String)], wizard_s
     if wizard_steps {
         nodes.push(chosen_applications_step());
     }
+    if req.firmware_update {
+        nodes.push(firmware_update_step());
+    }
     nodes.push(vendor_update_step());
     if req.capture {
         nodes.extend(capture_tail());
@@ -523,6 +540,7 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
     let mut driver_profile = None;
     let mut offline_updates = false;
     let mut online_updates = false;
+    let mut firmware_update = false;
     let mut capture = false;
     let mut apply_count = 0;
 
@@ -554,6 +572,7 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
             }
             "BDD_InstallUpdatesOffline" => offline_updates = true,
             "RDTVendorUpdate" => {}
+            "RDTFirmwareUpdate" => firmware_update = true,
             "BDD_InstallApplication" => {
                 let guid = step_var(step, "ApplicationGUID")?;
                 if guid.trim().is_empty() {
@@ -592,6 +611,7 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
         driver_profile,
         offline_updates,
         online_updates,
+        firmware_update,
         capture,
     };
     let original = rdt_core::ts::write(ts);
@@ -702,6 +722,8 @@ fn summarize_step(step: &Step, apps: &HashMap<String, String>) -> StepDto {
         }
         "SMS_TaskSequence_RebootAction" => ("reboot", "Restart computer".into()),
         "BDD_Gather" => ("gather", "Collect local deployment information".into()),
+        "RDTFirmwareUpdate" => ("firmware", "BIOS and firmware with the vendor's tool".into()),
+        "RDTFirmwareSettings" => ("firmware", "Compare or change BIOS settings".into()),
         _ if action.contains("ztiwindowsupdate.wsf") => {
             ("updates-online", "Install updates from Windows Update".into())
         }
@@ -742,6 +764,7 @@ mod tests {
             driver_profile: Some("All Drivers".into()),
             offline_updates: true,
             online_updates: true,
+            firmware_update: true,
             capture: false,
         }
     }
@@ -763,7 +786,14 @@ mod tests {
         assert_eq!(recovered.os_guid, "{ABC}");
         assert_eq!(recovered.applications, vec!["{APP1}"]);
         assert_eq!(recovered.driver_profile.as_deref(), Some("All Drivers"));
-        assert!(recovered.offline_updates && recovered.online_updates);
+        assert!(recovered.offline_updates && recovered.online_updates && recovered.firmware_update);
+        let without = TaskSequenceRequest {
+            firmware_update: false,
+            ..request()
+        };
+        let xml = write(&build(&without, &apps));
+        assert!(!xml.contains("RDTFirmwareUpdate"), "only added when chosen");
+        assert!(!analyze(&parse(&xml).unwrap()).unwrap().firmware_update);
         assert!(!recovered.capture);
         let vendor = ts.nodes.iter().find_map(|n| match n {
             Node::Step(s) if s.step_type.as_deref() == Some("RDTVendorUpdate") => Some(s),

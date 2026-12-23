@@ -243,7 +243,8 @@ example in `CustomSettings.ini`:
   System Update at an Update Retriever repository instead of Lenovo's servers.
 - **Lenovo reboot types:** only reboot-type 3 packages install. Types 1, 4
   and 5 (most Lenovo BIOS and firmware) restart the computer or show a prompt
-  on their own, so the step leaves them out.
+  on their own, so the step leaves them out. The
+  [BIOS and firmware step](recovery.md#bios-and-firmware-updates) installs them.
 
 ## Web UI
 

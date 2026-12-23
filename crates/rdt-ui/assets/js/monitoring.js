@@ -19,6 +19,7 @@ function setFinishSummaries(list) {
 function deploymentStatus(d, now = Date.now() / 1000) {
   if (d.status === 'Success') return ['Success', 'ok'];
   if (d.status === 'Failed') return ['Failed', 'error'];
+  if (d.failure?.waiting) return ['Waiting for a decision', 'error'];
   const limit = monitorOptions.minutes * 60;
   // Restarts get twice the time.
   if (now - d.lastSeen >= (d.rebootPending ? 2 * limit : limit)) return ['Contact overdue', 'warn'];
@@ -162,6 +163,17 @@ const showPollError = (message) => {
 const eventLog = (d) => d.events.slice().reverse()
   .map((e) => `<li><time class="mono">${escapeHtml(formatTime(e.time))}</time><span>${escapeHtml(e.message)}</span></li>`).join('');
 
+// The raw code with what it means and what to do; '' when nothing failed.
+function failureHtml(f) {
+  if (!f || !(f.code || f.waiting)) return '';
+  return [
+    f.code && `<span class="mono">${escapeHtml(`${f.source} ${f.code}`.trim())}</span>`,
+    f.cause && escapeHtml(f.cause),
+    f.action && `<span class="muted">${escapeHtml(f.action)}</span>`,
+    f.waiting && escapeHtml('The PC waits: retry, skip or stop on its screen.'),
+  ].filter(Boolean).join('<br>');
+}
+
 const facts = (rows) => `<dl class="facts">${rows.map(([name, value]) => `<dt>${escapeHtml(name)}</dt><dd>${value || '<span class="muted">—</span>'}</dd>`).join('')}</dl>`;
 
 function liveRecord(d) {
@@ -173,6 +185,7 @@ function liveRecord(d) {
     ['Site', d.site && `<a href="#/sites">${escapeHtml(d.site)}</a>`],
     ...(canViewScreen(d) && isAdmin() ? [['Screen', `<button type="button" class="btn" data-action="screen-view" data-id="${escapeHtml(d.id)}">View screen</button>`]] : []),
     ['Current step', escapeHtml(d.stepName)],
+    ...(d.failure ? [['Error', failureHtml(d.failure)]] : []),
     ['In this step', d.stepName && `<span class="mono">${stepDuration((running ? Date.now() / 1000 : d.lastSeen) - (d.stepStarted || d.started))}</span>`],
     ['Task sequence', escapeHtml(d.taskSequence)],
     ['Model', escapeHtml(d.model)],
@@ -262,6 +275,7 @@ const historyColumns = [
   { key: 'sequence', label: 'Task sequence', width: 170, value: (s) => s.taskSequence },
   { key: 'os', label: 'Operating system', width: 170, value: (s) => s.operatingSystem },
   { key: 'result', label: 'Result', width: 90, value: (s) => (s.result === 'Success' ? 'Success' : 'Failed'), html: (s) => (s.result === 'Success' ? badge('Success', 'ok') : badge('Failed', 'error')) },
+  { key: 'reason', label: 'Error', width: 220, value: (s) => (s.failure ? `${s.failure.source} ${s.failure.code} ${s.failure.cause}`.trim() : ''), html: (s) => s.failure && `<span class="truncate" title="${escapeHtml(`${s.failure.cause} ${s.failure.action}`.trim())}"><span class="mono">${escapeHtml(s.failure.code)}</span> ${escapeHtml(s.failure.cause)}</span>` },
   { key: 'duration', label: 'Duration', width: 80, num: true, filter: false, value: (s) => Number(s.activeSeconds) || 0, html: (s) => (Number(s.activeSeconds) > 0 ? stepDuration(Number(s.activeSeconds)) : '—') },
   { key: 'timing', label: 'Timing', width: 300, value: (s) => s.timingBreakdown || (s.topStep?.name ? `Slowest: ${s.topStep.name} (${stepDuration(s.topStep.seconds)})` : '') },
   { key: 'warnings', label: 'W', width: 34, num: true, filter: false, value: (s) => Number(s.warnings), html: (s) => issues(s.warnings, 'warn') },

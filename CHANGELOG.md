@@ -17,6 +17,13 @@ and uses [Semantic Versioning](https://semver.org/).
   and see version, size, source and errors. A coverage report lists models with an outdated, missing or no official pack.
 - Driver packs unpack without Docker, with 7-Zip, `expand.exe`, innoextract or the vendor's own signed extraction.
 - The page **Jobs** runs driver sync, Windows image updates and other work daily, weekly or some days after patch day.
+- A failed step can be retried or skipped on the failure screen, also after a restart. `FailureChoiceMinutes` sets how long
+  it waits (60 minutes).
+- Steps can repeat and have a time limit: `retryCount`, `retryPauseSeconds`, `timeLimitMinutes`.
+- PCs check the SHA-256 of the Windows image before they erase the disk. `rdt os hash <share>` or the page Operating systems
+  records it for existing images.
+- Common error codes are explained on the failure screen, in the log, the finish summary, Monitoring and History.
+- Steps for BIOS and firmware updates and for BIOS settings (Secure Boot, TPM, boot order) of Lenovo, Dell and HP.
 - A finish screen: the client sends its deployment summary and log to the server, which shows them at a keyed URL
   and keeps them for up to 14 days.
 - A new web console: share tree, tool bar, grids with column filters, bulk actions, a record pane, a work queue, runs per day,
@@ -29,6 +36,7 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- With the progress screen running, a failed deployment keeps its encrypted passwords until somebody decides or the time is over.
 - `rdt drivers` downloads by itself and resumes a cut download. Docker is only used for unpacking.
 - Downloads from a vendor's own catalog must stay on that vendor's domains, redirects included.
 

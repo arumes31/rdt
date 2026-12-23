@@ -82,6 +82,8 @@ function Get-RdtNativeHandler {
     if ($Action -match 'ZTIVHDCreate\.wsf') { return 'vhdcreate' }
     if ($Type -eq 'RDTAutopilotHash' -or $Action -match 'RDTAutopilotHash') { return 'autopilot-hash' }
     if ($Type -eq 'RDTVendorUpdate') { return 'vendorupdate' }
+    if ($Type -eq 'RDTFirmwareUpdate') { return 'firmware' }
+    if ($Type -eq 'RDTFirmwareSettings') { return 'firmwaresettings' }
     return ''
 }
 
@@ -89,6 +91,7 @@ function Invoke-RdtCommandPlan {
     param($Commands, [hashtable]$Context, [string]$StepName, [scriptblock]$OnOutput)
 
     foreach ($command in $Commands) {
+        Assert-RdtStepTime
         $display = "$($command.Program) $($command.Arguments -join ' ')"
         Write-RdtLog -Message "${StepName}: $display" -Path $Context.LogPath
         if ($Context.Simulate) { continue }
@@ -110,6 +113,7 @@ function Invoke-RdtCommandPlan {
         if ($exitCode -ne 0) {
             Write-RdtLog -Message "${StepName}: $($command.Description) failed with $exitCode" `
                 -Level ERROR -Path $Context.LogPath
+            if ($exitCode -ne 3010) { Set-RdtStepError -Context $Context -Source (Get-RdtErrorSource $command.Program) -Code $exitCode }
             return $exitCode
         }
     }
@@ -180,6 +184,7 @@ function Invoke-RdtPowerShellStep {
         }
         if ($exit -ne 0) {
             Write-RdtLog -Message "powershell: script exited $exit" -Level WARN -Path $Context.LogPath
+            if ($exit -ne 3010) { Set-RdtStepError -Context $Context -Code $exit }
         }
         return $exit
     }
@@ -389,6 +394,8 @@ function Invoke-RdtNativeStep {
             return Invoke-RdtWindowsUpdate -Context $Context
         }
         'vendorupdate' { return Invoke-RdtVendorUpdate -Context $Context }
+        'firmware' { return Invoke-RdtFirmwareUpdate -Context $Context }
+        'firmwaresettings' { return Invoke-RdtFirmwareSettings -Context $Context }
         'userstate-capture' {
             return Invoke-RdtUserState -Context $Context -Mode 'Capture'
         }

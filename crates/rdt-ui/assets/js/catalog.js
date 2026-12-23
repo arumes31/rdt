@@ -7,7 +7,7 @@ const stateCell = (present) => badge(present ? 'Available' : 'Missing', present 
 const codeCell = (text) => text && `<span class="mono truncate" title="${escapeHtml(text)}">${escapeHtml(text)}</span>`;
 
 // The pages of the three catalogs differ in their columns and texts only.
-function catalogGrid({ id, kind, rows, cols, empty, chips = [] }) {
+function catalogGrid({ id, kind, rows, cols, empty, chips = [], actions = () => [] }) {
   setView(`<div id="${id}-list" class="fill"></div>`);
   const grid = createGrid($(`#${id}-list`), {
     id,
@@ -20,6 +20,7 @@ function catalogGrid({ id, kind, rows, cols, empty, chips = [] }) {
     menu: (row) => [
       { label: 'Copy row', run: () => copyRow(cols, row) },
       { label: 'Copy GUID', run: () => copyText(row.guid, 'GUID copied') },
+      ...actions(row),
       '-',
       { label: 'Remove', danger: true, need: 'admin', run: () => removeEntry(kind, id, row) },
     ],
@@ -40,6 +41,20 @@ function removeEntry(kind, endpoint, row) {
   });
 }
 
+// The PC compares this hash before the first step that erases its disk.
+const HASH_STATES = { recorded: ['Recorded', 'ok'], outdated: ['Outdated', 'error'], none: ['None', 'warn'] };
+
+async function recordHash(system) {
+  toast(`Reading ${system.imageFile}. A large image takes minutes, the page can be left.`);
+  try {
+    await api(`/api/operating-systems/${enc(system.guid)}/hash`, { method: 'POST' });
+    toast(`Hash of ${system.name} recorded`);
+    if (currentRoute().name === 'operating-systems') render();
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
 async function viewOperatingSystems() {
   const [systems, ops] = await Promise.all([api('/api/operating-systems'), optional('/api/ops/status', null)]);
   state.os = systems;
@@ -55,6 +70,7 @@ async function viewOperatingSystems() {
     id: 'operating-systems',
     kind: 'operating system',
     rows,
+    actions: (o) => (o.exists ? [{ label: 'Record file hash', need: 'admin', run: () => recordHash(o) }] : []),
     chips: [{ id: 'old', label: `Older than ${OLD_IMAGE_DAYS} days`, test: (o) => o.exists && o.file && ageInDays(o.file.modified) > OLD_IMAGE_DAYS }],
     cols: [
       { key: 'name', label: 'Name', width: 260, value: (o) => o.name, html: (o) => `<strong>${escapeHtml(o.name)}</strong>` },
@@ -63,6 +79,7 @@ async function viewOperatingSystems() {
       { key: 'index', label: 'Index', width: 60, num: true, filter: false, value: (o) => Number(o.imageIndex || 1) },
       { key: 'size', label: 'Size', width: 80, num: true, filter: false, value: (o) => o.file?.sizeBytes ?? 0, html: (o) => (o.exists && o.file ? formatBytes(o.file.sizeBytes) : '') },
       { key: 'age', label: 'Age', width: 60, num: true, filter: false, value: (o) => (o.exists && o.file ? ageInDays(o.file.modified) : ''), html: (o) => (o.exists && o.file ? `<span class="${ageInDays(o.file.modified) > OLD_IMAGE_DAYS ? 'warn' : ''}" title="${escapeHtml(formatDate(o.file.modified))}">${ageInDays(o.file.modified)} d</span>` : '') },
+      { key: 'hash', label: 'File hash', width: 90, value: (o) => (o.exists && o.file ? HASH_STATES[o.file.hashState][0] : ''), html: (o) => (o.exists && o.file ? badge(...HASH_STATES[o.file.hashState]) : '') },
       { key: 'state', label: 'State', width: 100, filter: false, value: (o) => (o.exists ? 'Available' : 'Missing'), html: (o) => stateCell(o.exists) },
     ],
     empty: {

@@ -172,6 +172,62 @@ function Get-RdtVendorInstaller {
     }
 }
 
+function Install-RdtVendorTool {
+    <# The path of the plan's tool, installed first if need be; '' when that fails. Restart: its installer needs a restart, and the step then runs again. #>
+    param([hashtable]$Context, [Parameter(Mandatory)]$Plan, [string]$Label, [string]$Level)
+    $vars = $Context.Variables
+    $found = { param([string]$Path, [bool]$Restart) [pscustomobject]@{ Path = $Path; Restart = $Restart } }
+    $exe = $plan.Paths | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+    $localInstaller = if (-not $exe) { Get-RdtVendorInstaller -Variables $vars -Make $plan.Make }
+    if ($Context.Simulate) {
+        $source = if ($exe) { $exe } elseif ($localInstaller) { "install $($localInstaller.Path), then $($plan.Paths[0])" }
+            else { "winget install $($plan.WingetId), then $($plan.Paths[0])" }
+        Write-RdtLog -Message "${Label}: simulate $($plan.Tool): $source $($plan.Arguments -join ' ')" -Path $Context.LogPath
+        return & $found '' $false
+    }
+    if ($localInstaller) {
+        Write-RdtLog -Message "${Label}: installing $($plan.Tool) from $($localInstaller.Path)" -Path $Context.LogPath
+        try {
+            $params = @{ FilePath = $localInstaller.Program; Wait = $true; PassThru = $true; ErrorAction = 'Stop' }
+            if ($localInstaller.Arguments) { $params.ArgumentList = $localInstaller.Arguments }
+            $install = Start-Process @params
+            if ($install.ExitCode -in 3010, 1641) {
+                $vars['SMSTSRebootRequested'] = 'true'
+                if (-not (Test-RdtYes $vars 'VendorInstallerRetried')) {
+                    $vars['VendorInstallerRetried'] = 'YES'
+                    $vars['SMSTSRetryRequested'] = 'true'
+                    return & $found '' $true
+                }
+                Write-RdtLog -Message "${Label}: local installer still requests a restart; retaining the restart without another retry" -Level WARN -Path $Context.LogPath
+            } elseif ($install.ExitCode -ne 0) {
+                Write-RdtLog -Message "${Label}: local installer exited $($install.ExitCode)" -Level WARN -Path $Context.LogPath
+            }
+        } catch { Write-RdtLog -Message "${Label}: local installer failed: $($_.Exception.Message)" -Level WARN -Path $Context.LogPath }
+        $exe = $plan.Paths | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+    }
+    if (-not $exe) {
+        $winget = Resolve-RdtWingetPath
+        if ($winget) {
+            Write-RdtLog -Message "${Label}: installing $($plan.Tool) ($($plan.WingetId)) with winget" -Path $Context.LogPath
+            $oldPath = $env:PATH
+            try {
+                # winget also pulls dependencies (DCU needs the .NET 8 Desktop Runtime).
+                $env:PATH = ((Get-RdtWingetSearchPath -WingetPath $winget) -join ';') + ";$oldPath"
+                $output = & $winget install --id $plan.WingetId -e --source winget --silent --accept-package-agreements --accept-source-agreements 2>&1
+                foreach ($line in @($output)) { if ("$line".Trim()) { Write-RdtLog -Message "[$Label] $line" -Path $Context.LogPath } }
+            } catch {
+                Write-RdtLog -Message "${Label}: winget failed: $($_.Exception.Message)" -Level WARN -Path $Context.LogPath
+            } finally { $env:PATH = $oldPath }
+            $exe = $plan.Paths | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
+        }
+        if (-not $exe) {
+            Write-RdtLog -Message "${Label}: $($plan.Tool) is not installed and could not be installed (winget $(if ($winget) { 'failed' } else { 'missing' }))" -Level $level -Path $Context.LogPath
+            return & $found '' $false
+        }
+    }
+    & $found $exe $false
+}
+
 function Invoke-RdtVendorUpdate {
     <# Runs the vendor update tool; tool errors only WARN unless VendorUpdateRequired=YES. #>
     param([hashtable]$Context)
@@ -183,54 +239,10 @@ function Invoke-RdtVendorUpdate {
     }
     $failCode = if ((Get-RdtVariable $vars 'VendorUpdateRequired') -ieq 'YES') { 1 } else { 0 }
     $level = if ($failCode) { 'ERROR' } else { 'WARN' }
-    $exe = $plan.Paths | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
-    $localInstaller = if (-not $exe) { Get-RdtVendorInstaller -Variables $vars -Make $plan.Make }
-    if ($Context.Simulate) {
-        $source = if ($exe) { $exe } elseif ($localInstaller) { "install $($localInstaller.Path), then $($plan.Paths[0])" }
-            else { "winget install $($plan.WingetId), then $($plan.Paths[0])" }
-        Write-RdtLog -Message "vendor update: simulate $($plan.Tool): $source $($plan.Arguments -join ' ')" -Path $Context.LogPath
-        return 0
-    }
-    if ($localInstaller) {
-        Write-RdtLog -Message "vendor update: installing $($plan.Tool) from $($localInstaller.Path)" -Path $Context.LogPath
-        try {
-            $params = @{ FilePath = $localInstaller.Program; Wait = $true; PassThru = $true; ErrorAction = 'Stop' }
-            if ($localInstaller.Arguments) { $params.ArgumentList = $localInstaller.Arguments }
-            $install = Start-Process @params
-            if ($install.ExitCode -in 3010, 1641) {
-                $vars['SMSTSRebootRequested'] = 'true'
-                if (-not (Test-RdtYes $vars 'VendorInstallerRetried')) {
-                    $vars['VendorInstallerRetried'] = 'YES'
-                    $vars['SMSTSRetryRequested'] = 'true'
-                    return 0
-                }
-                Write-RdtLog -Message "vendor update: local installer still requests a restart; retaining the restart without another retry" -Level WARN -Path $Context.LogPath
-            } elseif ($install.ExitCode -ne 0) {
-                Write-RdtLog -Message "vendor update: local installer exited $($install.ExitCode)" -Level WARN -Path $Context.LogPath
-            }
-        } catch { Write-RdtLog -Message "vendor update: local installer failed: $($_.Exception.Message)" -Level WARN -Path $Context.LogPath }
-        $exe = $plan.Paths | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
-    }
-    if (-not $exe) {
-        $winget = Resolve-RdtWingetPath
-        if ($winget) {
-            Write-RdtLog -Message "vendor update: installing $($plan.Tool) ($($plan.WingetId)) with winget" -Path $Context.LogPath
-            $oldPath = $env:PATH
-            try {
-                # winget also pulls dependencies (DCU needs the .NET 8 Desktop Runtime).
-                $env:PATH = ((Get-RdtWingetSearchPath -WingetPath $winget) -join ';') + ";$oldPath"
-                $output = & $winget install --id $plan.WingetId -e --source winget --silent --accept-package-agreements --accept-source-agreements 2>&1
-                foreach ($line in @($output)) { if ("$line".Trim()) { Write-RdtLog -Message "[vendor update] $line" -Path $Context.LogPath } }
-            } catch {
-                Write-RdtLog -Message "vendor update: winget failed: $($_.Exception.Message)" -Level WARN -Path $Context.LogPath
-            } finally { $env:PATH = $oldPath }
-            $exe = $plan.Paths | Where-Object { $_ -and (Test-Path -LiteralPath $_) } | Select-Object -First 1
-        }
-        if (-not $exe) {
-            Write-RdtLog -Message "vendor update: $($plan.Tool) is not installed and could not be installed (winget $(if ($winget) { 'failed' } else { 'missing' }))" -Level $level -Path $Context.LogPath
-            return $failCode
-        }
-    }
+    $tool = Install-RdtVendorTool -Context $Context -Plan $plan -Label 'vendor update' -Level $level
+    if ($Context.Simulate -or $tool.Restart) { return 0 }
+    $exe = $tool.Path
+    if (-not $exe) { return $failCode }
     Write-RdtLog -Message "vendor update: $exe $($plan.Arguments -join ' ')" -Path $Context.LogPath
     try {
         $psi = [System.Diagnostics.ProcessStartInfo]::new($exe)
@@ -481,10 +493,12 @@ function Invoke-RdtInjectDrivers {
             return -1
         }
         foreach ($line in @($output)) { if ("$line".Trim()) { Write-RdtLog -Message "[inject drivers] $line" -Path $Context.LogPath } }
+        if ($code -notin 0, 259, 3010) { Set-RdtStepError -Context $Context -Source (Get-RdtErrorSource $cmd[0]) -Code $code }
         return $code
     }
 
     foreach ($entry in $batches) {
+        Assert-RdtStepTime
         $command = $entry.Command
         $code = & $runOne $command
         if ($code -eq -1) { continue }

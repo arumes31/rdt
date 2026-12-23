@@ -148,6 +148,10 @@ function Write-RdtProgress {
         # At a site, an administrator can look at this screen from the server.
         if (-not $Context.ContainsKey('ScreenAccess')) { $Context.ScreenAccess = Get-RdtScreenAccess -Variables $v }
         if ($Context.ScreenAccess) { $data.Screen = $Context.ScreenAccess }
+        if ($State -eq 'failed') {
+            if ($Context['Failure']) { $data.Failure = $Context.Failure }
+            if ($Context['FailureChoice']) { $data.Choice = $Context.FailureChoice }
+        }
         if ($State -eq 'rebooting' -and $null -ne $RebootSeconds) { $data.RebootSeconds = [int]$RebootSeconds }
         # The share done only grows, also across a restart: a finished application step no longer carries its
         # applications then and would weigh less.

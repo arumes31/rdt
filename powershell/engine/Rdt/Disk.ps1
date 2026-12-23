@@ -645,7 +645,7 @@ function Invoke-RdtBitLocker {
             }
         }
         if ($plan.Wait) {
-            while ((Get-BitLockerVolume -MountPoint $plan.Drive).VolumeStatus -eq 'EncryptionInProgress') { Start-Sleep -Seconds 5 }
+            while ((Get-BitLockerVolume -MountPoint $plan.Drive).VolumeStatus -eq 'EncryptionInProgress') { Assert-RdtStepTime; Start-Sleep -Seconds 5 }
         }
     } catch {
         Write-RdtLog -Message "bitlocker: $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath

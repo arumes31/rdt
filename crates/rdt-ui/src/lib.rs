@@ -8,6 +8,8 @@ mod api;
 mod audit;
 pub mod config;
 pub mod driver_packs;
+mod errors;
+pub mod filehash;
 mod finish;
 mod finish_page;
 pub mod inf;
@@ -294,6 +296,10 @@ pub fn router(state: AppState) -> Router<()> {
         .route(
             "/operating-systems/{guid}",
             axum::routing::delete(delete_operating_system),
+        )
+        .route(
+            "/operating-systems/{guid}/hash",
+            axum::routing::post(hash_operating_system),
         )
         .route("/os-import", get(os_import_sources).post(os_import))
         .route("/os-import/{id}", axum::routing::delete(cancel_import))

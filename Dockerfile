@@ -16,6 +16,8 @@ COPY crates/rdt-ui/Cargo.toml crates/rdt-ui/
 
 # Copy source code
 COPY crates/ crates/
+# The server embeds the error explanations of the engine.
+COPY powershell/engine/Rdt/ErrorCodes.json powershell/engine/Rdt/
 
 # Build release binary
 RUN --mount=type=cache,target=/usr/local/cargo/registry \

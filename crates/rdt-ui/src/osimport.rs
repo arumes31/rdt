@@ -72,6 +72,11 @@ impl Import {
         }
         let file = image_in(dest)?;
         let images = wim_images(&file)?;
+        let stop = || self.cancelled.load(Ordering::Acquire);
+        // The image was there before: without a record it is as good as it was.
+        if let Err(error) = crate::filehash::ensure(&file, &stop, || Ok(())) {
+            eprintln!("WARN no hash recorded: {error}");
+        }
         self.commit(|| Ok(()))?;
         Ok((file, images))
     }
@@ -96,6 +101,11 @@ impl Import {
         extracted?;
         let file = image_in(stage.path())?;
         let images = wim_images(&file)?;
+        let stop = || self.cancelled.load(Ordering::Acquire);
+        crate::filehash::ensure(&file, &stop, || Ok(())).map_err(|e| match stop() {
+            true => "Import cancelled".to_string(),
+            false => e,
+        })?;
         let published = dest.join(file.file_name().ok_or("invalid image name")?);
         self.commit(|| {
             check_plain(dest)?;
@@ -510,6 +520,17 @@ mod tests {
         )
         .unwrap();
         assert!(wim_images(&path).unwrap_err().contains("not a WIM file"));
+    }
+
+    #[test]
+    fn a_reopened_image_gets_its_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("install.wim");
+        let xml = "<WIM><IMAGE INDEX=\"1\"><NAME>Windows 11 Pro</NAME></IMAGE></WIM>";
+        fs::write(&path, wim_with(xml)).unwrap();
+        let job = Imports::default().start(Uuid::new_v4()).unwrap();
+        job.reopen(dir.path()).unwrap();
+        assert_eq!(crate::filehash::state(&path), "recorded");
     }
 
     #[test]

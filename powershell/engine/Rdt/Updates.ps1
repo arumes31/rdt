@@ -105,6 +105,7 @@ public sealed class RdtDownloadCallback : IRdtDownloadCallback {
     $percentages = @{}
     try {
         while (-not $job.IsCompleted) {
+            Assert-RdtStepTime
             if ($timer.Elapsed -ge $Timeout) { throw "Windows Update download timed out after $($Timeout.TotalHours) hours" }
             $current = $job.GetProgress()
             $index = [int]$current.CurrentUpdateIndex
@@ -159,6 +160,7 @@ public sealed class RdtDownloadCallback : IRdtDownloadCallback {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     try {
         while (-not $job.IsCompleted) {
+            Assert-RdtStepTime
             if ($timer.Elapsed -ge $Timeout) { throw "Windows Update $Label timed out after $($Timeout.TotalMinutes) minutes" }
             if ($OnWait) { try { & $OnWait $job } catch { Write-Verbose "Windows Update progress unavailable: $($_.Exception.Message)" } }
             Start-Sleep -Seconds 2
@@ -334,6 +336,7 @@ function Invoke-RdtWindowsUpdate {
                     $count = [int]$failures[$result.Id] + 1
                     $failures[$result.Id] = $count
                     & $log "$($result.Stage) failed for update $($result.Id) ($($result.Title)), attempt $count, HRESULT $($result.HResult)" 'WARN'
+                    Set-RdtStepError -Context $Context -Source windowsupdate -Code $result.HResult
                 }
                 $v['WindowsUpdateFailures'] = ConvertTo-Json -InputObject $failures -Compress
             } elseif ($r.Stage -eq 'install' -and $r.ResultCode -in 4, 5) {
@@ -349,6 +352,7 @@ function Invoke-RdtWindowsUpdate {
         }
     } catch {
         & $log "$_" 'ERROR'
+        Set-RdtStepError -Context $Context -Source windowsupdate -Code $_.Exception.GetBaseException().HResult
         # A failed step ends its rounds too: a later update step (continueOnError) starts at one.
         $v['WindowsUpdateRound'] = ''
         return 1
