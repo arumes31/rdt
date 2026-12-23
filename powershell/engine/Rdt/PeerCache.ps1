@@ -73,7 +73,7 @@ function Read-RdtPeerContent {
     } catch { Write-Verbose "peer list ${list}: $($_.Exception.Message)"; $null }
 }
 
-function Test-RdtPeerCache { param([Parameter(Mandatory)][hashtable]$Context) -not $Context.Simulate -and $IsWindows -and (Test-RdtYes $Context.Variables 'PeerCache') }
+function Test-RdtPeerCache { param([Parameter(Mandatory)][hashtable]$Context) -not $Context['Simulate'] -and $IsWindows -and (Test-RdtYes $Context.Variables 'PeerCache') }
 
 function Get-RdtPeerNode {
     <# The exchange of this PC, started when it is first needed. $null when it cannot run: the share serves everything then. #>

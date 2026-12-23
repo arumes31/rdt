@@ -9,8 +9,8 @@ use super::{code128, qr, Align, Item, Kind, Template};
 const REGULAR: &[u8] = include_bytes!("../../assets/fonts/label-400.bin");
 const BOLD: &[u8] = include_bytes!("../../assets/fonts/label-600.bin");
 /// Size the letters were drawn at, and where each begins in its picture.
-const FONT_SIZE: f32 = 72.0;
-const PAD: f32 = 4.0;
+const FONT_SIZE: f64 = 72.0;
+const PAD: f64 = 4.0;
 
 pub(super) struct Picture {
     pub width: usize,
@@ -91,14 +91,14 @@ impl Picture {
 }
 
 struct Letter {
-    advance: f32,
+    advance: f64,
     width: usize,
     at: usize,
 }
 
 struct Font {
     height: usize,
-    baseline: f32,
+    baseline: f64,
     letters: std::collections::HashMap<char, Letter>,
     pictures: &'static [u8],
 }
@@ -110,7 +110,7 @@ impl Font {
         let letters = (0..count).map(|i| {
             let at = 8 + i * 10;
             let letter = Letter {
-                advance: short(at + 2) as f32,
+                advance: short(at + 2) as f64,
                 width: short(at + 4),
                 at: short(at + 6) | short(at + 8) << 16,
             };
@@ -118,7 +118,7 @@ impl Font {
         });
         Font {
             height: usize::from(bytes[4]),
-            baseline: f32::from(bytes[5]),
+            baseline: f64::from(bytes[5]),
             letters: letters.collect(),
             pictures: &bytes[8 + count * 10..],
         }
@@ -129,28 +129,28 @@ impl Font {
         self.letters.get(&c).unwrap_or_else(|| &self.letters[&'?'])
     }
 
-    fn width(&self, text: &str) -> f32 {
+    fn width(&self, text: &str) -> f64 {
         text.chars().map(|c| self.letter(c).advance).sum()
     }
 
-    fn ink(&self, letter: &Letter, x: i32, y: i32) -> f32 {
+    fn ink(&self, letter: &Letter, x: i32, y: i32) -> f64 {
         if !(0..letter.width as i32).contains(&x) || !(0..self.height as i32).contains(&y) {
             return 0.0;
         }
         let byte = self.pictures[letter.at + y as usize * letter.width.div_ceil(8) + x as usize / 8];
-        f32::from(byte >> (7 - x % 8) & 1)
+        f64::from(byte >> (7 - x % 8) & 1)
     }
 
     /// How much of the place around (x, y) is black: an average when the letter gets smaller, a smooth edge
     /// when it gets larger.
-    fn sample(&self, letter: &Letter, x: f32, y: f32, step: f32) -> f32 {
+    fn sample(&self, letter: &Letter, x: f64, y: f64, step: f64) -> f64 {
         let around = (step / 2.0).max(0.5);
         let (from_x, to_x, from_y, to_y) = (x - around, x + around, y - around, y + around);
         let mut sum = 0.0;
         for row in from_y.floor() as i32..to_y.ceil() as i32 {
-            let high = (row as f32 + 1.0).min(to_y) - (row as f32).max(from_y);
+            let high = (row as f64 + 1.0).min(to_y) - (row as f64).max(from_y);
             for column in from_x.floor() as i32..to_x.ceil() as i32 {
-                let wide = (column as f32 + 1.0).min(to_x) - (column as f32).max(from_x);
+                let wide = (column as f64 + 1.0).min(to_x) - (column as f64).max(from_x);
                 sum += high * wide * self.ink(letter, column, row);
             }
         }
@@ -162,7 +162,7 @@ static FONTS: LazyLock<[Font; 2]> = LazyLock::new(|| [Font::read(REGULAR), Font:
 
 /// Draws a line of text of `size` dots with its top at `y`. With a `width` a longer text gets smaller, down to
 /// half, and is cut off then.
-fn text(out: &mut Picture, item: &Item, value: &str, dots: f32) {
+fn text(out: &mut Picture, item: &Item, value: &str, dots: f64) {
     let font = &FONTS[usize::from(item.bold)];
     let (x, y, width) = (item.x * dots, item.y * dots, item.width * dots);
     let mut scale = item.size * dots / FONT_SIZE;
@@ -176,7 +176,7 @@ fn text(out: &mut Picture, item: &Item, value: &str, dots: f32) {
         Align::Right if width > 0.0 => free.max(0.0),
         _ => 0.0,
     };
-    let end = if width > 0.0 { x + width } else { f32::MAX };
+    let end = if width > 0.0 { x + width } else { f64::MAX };
     // Smaller letters keep the line they stand on.
     let top = y + font.baseline * (item.size * dots / FONT_SIZE - scale);
     for c in value.chars() {
@@ -185,10 +185,10 @@ fn text(out: &mut Picture, item: &Item, value: &str, dots: f32) {
             break;
         }
         let left = pen - PAD * scale;
-        let (across, down) = (letter.width as f32 * scale, font.height as f32 * scale);
+        let (across, down) = (letter.width as f64 * scale, font.height as f64 * scale);
         for row in top.floor() as i32..=(top + down).ceil() as i32 {
             for column in left.floor() as i32..=(left + across).ceil() as i32 {
-                let (sx, sy) = ((column as f32 + 0.5 - left) / scale, (row as f32 + 0.5 - top) / scale);
+                let (sx, sy) = ((column as f64 + 0.5 - left) / scale, (row as f64 + 0.5 - top) / scale);
                 if font.sample(letter, sx, sy, 1.0 / scale) >= 0.5 {
                     out.set(column, row);
                 }
@@ -200,8 +200,8 @@ fn text(out: &mut Picture, item: &Item, value: &str, dots: f32) {
 
 /// Draws the label. `value` fills in the names in braces. The second part says what could not be drawn.
 pub(super) fn draw(template: &Template, dots_per_inch: u32, value: &dyn Fn(&str) -> String) -> (Picture, Vec<String>) {
-    let dots = dots_per_inch as f32 / 25.4;
-    let whole = |mm: f32| (mm * dots).round() as i32;
+    let dots = dots_per_inch as f64 / 25.4;
+    let whole = |mm: f64| (mm * dots).round() as i32;
     let mut out = Picture::new(
         whole(template.width).max(1) as usize,
         whole(template.height).max(1) as usize,

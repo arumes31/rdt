@@ -101,7 +101,7 @@ fn settings_that_cannot_print_are_refused() {
     });
     with("copies", &|l| l.printers[0].copies = 0);
     with("size", &|l| l.templates[0].width = 5000.0);
-    with("place", &|l| l.templates[0].items[0].x = f32::NAN);
+    with("place", &|l| l.templates[0].items[0].x = f64::NAN);
     for (what, labels) in cases {
         assert!(check(&labels).is_err(), "{what}");
     }

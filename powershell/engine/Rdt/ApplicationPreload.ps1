@@ -161,7 +161,7 @@ function Receive-RdtPreloadPart {
 function Start-RdtApplicationPreload {
     <# Begins with the first application step of this phase and goes on over all later ones. Peer caching turns it on too, unless ApplicationPreload=NO. #>
     param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][xml]$Catalog, [string]$Drive = $env:SystemDrive)
-    if ($Context.Simulate -or $Context.ContainsKey('Preload') -or $Context['Phase'] -eq 'WinPE') { return }
+    if ($Context['Simulate'] -or $Context.ContainsKey('Preload') -or $Context['Phase'] -eq 'WinPE') { return }
     $mode = Get-RdtVariable $Context.Variables 'ApplicationPreload'
     if ($mode -ine 'YES' -and ($mode -ieq 'NO' -or -not (Test-RdtPeerCache $Context))) { return }
     $Context.Preload = $null

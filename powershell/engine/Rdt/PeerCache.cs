@@ -144,10 +144,13 @@ public sealed class RdtPeerNode : IDisposable {
     // targets: where questions go, the broadcast addresses of the networks. bytesPerSecond 0: no limit.
     public RdtPeerNode(IPAddress address, int port, IPEndPoint[] targets, int maxUploads, long bytesPerSecond) {
         this.targets = targets; rate = bytesPerSecond; uploads = new SemaphoreSlim(maxUploads);
-        listener = new TcpListener(address, port) { ExclusiveAddressUse = true };
-        listener.Start(16);
-        try { udp = new UdpClient(new IPEndPoint(address, Port)) { EnableBroadcast = true }; }
-        catch { listener.Stop(); throw; }
+        for (int tries = 0; ; tries++) {
+            listener = new TcpListener(address, port) { ExclusiveAddressUse = true };
+            listener.Start(16);
+            try { udp = new UdpClient(new IPEndPoint(address, Port)) { EnableBroadcast = true }; break; }
+            // With port 0 Windows chose a free TCP port, whose number can be taken for UDP.
+            catch (SocketException) { listener.Stop(); if (port != 0 || tries > 20) throw; }
+        }
         if (OperatingSystem.IsWindows()) udp.Client.IOControl(unchecked((int)0x9800000C), new byte[4], null); // SIO_UDP_CONNRESET: an unreachable PC is no error here.
         Run(Accept); Run(Answer);
     }

@@ -54,16 +54,16 @@ struct Item {
     /// With names in braces, such as `{ComputerName}`.
     #[serde(default)]
     text: String,
-    x: f32,
-    y: f32,
+    x: f64,
+    y: f64,
     /// Of a text: where it gets smaller. Of a barcode and a frame: its width.
     #[serde(default)]
-    width: f32,
+    width: f64,
     #[serde(default)]
-    height: f32,
+    height: f64,
     /// Of the letters, of a QR code, or the thickness of a line.
     #[serde(default)]
-    size: f32,
+    size: f64,
     #[serde(default)]
     bold: bool,
     #[serde(default)]
@@ -75,8 +75,8 @@ struct Item {
 struct Template {
     id: String,
     name: String,
-    width: f32,
-    height: f32,
+    width: f64,
+    height: f64,
     items: Vec<Item>,
 }
 
@@ -122,7 +122,7 @@ struct Labels {
 
 impl Default for Labels {
     fn default() -> Self {
-        let text = |text: &str, y: f32, size: f32, bold: bool| Item {
+        let text = |text: &str, y: f64, size: f64, bold: bool| Item {
             kind: Kind::Text,
             text: text.into(),
             x: 2.0,
@@ -250,7 +250,7 @@ fn load(share: &Share) -> Result<Labels, String> {
 
 fn check_template(template: &Template) -> Result<(), String> {
     let name = &template.name;
-    let inside = |value: f32, from: f32, to: f32| value.is_finite() && (from..=to).contains(&value);
+    let inside = |value: f64, from: f64, to: f64| value.is_finite() && (from..=to).contains(&value);
     if name.trim().is_empty() || name.len() > 80 {
         return Err("a template needs a name of at most 80 characters".into());
     }
