@@ -195,7 +195,10 @@ smb encrypt "get .rdt-agent\\client.json $work/client.json"
 grep -q '\\\\10.20.0.2\\Deploy\$\\Applications\\Tool' "$work/a.cmd"
 if smb encrypt "put $work/a.cmd Scripts\\b.cmd" >/dev/null 2>&1; then echo "the share can be written"; exit 1; fi
 # Even a client that does not ask for it gets an encrypted session, and one that cannot do it gets none.
-smb off "!smbstatus --configfile=$state/private/samba/smb.conf --processes" | tee /dev/stderr | grep -q 'AES-'
+(echo ls; sleep 4) | pc smbclient '//10.20.0.2/Deploy$' -m SMB3 -U "rdt-site%$password" --client-protection=off >/dev/null 2>&1 &
+sleep 2
+smbstatus "--configfile=$state/private/samba/smb.conf" --processes | tee /dev/stderr | grep -q 'AES-'
+wait $!
 if pc smbclient '//10.20.0.2/Deploy$' -m SMB2_10 -U "rdt-site%$password" -c ls >/dev/null 2>&1; then echo "an old protocol works"; exit 1; fi
 if pc smbclient '//10.20.0.2/Deploy$' -m SMB3 -N -c ls >/dev/null 2>&1; then echo "the share is open"; exit 1; fi
 
