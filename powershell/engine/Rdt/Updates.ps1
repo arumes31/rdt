@@ -136,7 +136,8 @@ function Get-RdtUpdateResult {
 }
 
 function Invoke-RdtWuaJob {
-    param([Parameter(Mandatory)][scriptblock]$Start, [Parameter(Mandatory)][scriptblock]$Finish, [Parameter(Mandatory)][timespan]$Timeout, [string]$Label)
+    <# Runs one Windows Update Agent job. OnWait gets the job at every poll: its errors never end the job. #>
+    param([Parameter(Mandatory)][scriptblock]$Start, [Parameter(Mandatory)][scriptblock]$Finish, [Parameter(Mandatory)][timespan]$Timeout, [string]$Label, [scriptblock]$OnWait)
     if (-not ('RdtDownloadCallback' -as [type])) {
         Add-Type -TypeDefinition @'
 using System.Runtime.InteropServices;
@@ -159,6 +160,7 @@ public sealed class RdtDownloadCallback : IRdtDownloadCallback {
     try {
         while (-not $job.IsCompleted) {
             if ($timer.Elapsed -ge $Timeout) { throw "Windows Update $Label timed out after $($Timeout.TotalMinutes) minutes" }
+            if ($OnWait) { try { & $OnWait $job } catch { Write-Verbose "Windows Update progress unavailable: $($_.Exception.Message)" } }
             Start-Sleep -Seconds 2
         }
         return & $Finish $job
@@ -167,13 +169,33 @@ public sealed class RdtDownloadCallback : IRdtDownloadCallback {
     }
 }
 
+function Get-RdtInstallProgressReporter {
+    <# OnWait block for an install job: reports the running update when it changes, gains 5 percent, or after a
+       minute without either, so a long update never looks stuck. #>
+    param($Updates, [scriptblock]$Progress, [timespan]$Quiet = [timespan]::FromMinutes(1))
+    $last = @{ Index = -1; Percent = -1; Timer = [Diagnostics.Stopwatch]::StartNew() }
+    return {
+        param($job)
+        $current = $job.GetProgress()
+        $index = [int]$current.CurrentUpdateIndex
+        $percent = [Math]::Clamp([int]$current.CurrentUpdatePercentComplete, 0, 99)
+        if ($index -lt 0 -or $index -ge $Updates.Count) { return }
+        if ($index -ne $last.Index -or $percent -ge $last.Percent + 5 -or $last.Timer.Elapsed -ge $Quiet) {
+            $last.Index = $index; $last.Percent = $percent; $last.Timer.Restart()
+            & $Progress $Updates.Item($index) $percent 'install' ($index + 1) $Updates.Count
+        }
+    }.GetNewClosure()
+}
+
 function Get-RdtWindowsUpdateApi {
     <# The Windows Update Agent calls Invoke-RdtWindowsUpdate needs; tests pass their own. #>
     @{
         RebootPending = { [bool](New-Object -ComObject Microsoft.Update.SystemInfo).RebootRequired }
-        Search        = {
+        Search        = { param([scriptblock]$Waiting)
+            $quiet = [Diagnostics.Stopwatch]::StartNew()
             $searcher = New-Object -ComObject Microsoft.Update.Searcher
             $res = Invoke-RdtWuaJob -Label 'search' -Timeout ([timespan]::FromMinutes(15)) `
+                -OnWait { if ($Waiting -and $quiet.Elapsed.TotalSeconds -ge 60) { $quiet.Restart(); & $Waiting } } `
                 -Start { param($cb) $searcher.BeginSearch("IsInstalled=0 and IsHidden=0 and Type='Software'", $cb, 0) } `
                 -Finish { param($j) $searcher.EndSearch($j) }
             $res.Updates
@@ -204,6 +226,7 @@ function Get-RdtWindowsUpdateApi {
             if ($ready.Count) {
                 $installer = $session.CreateUpdateInstaller(); $installer.Updates = $ready
                 $r = Invoke-RdtWuaJob -Label 'install' -Timeout ([timespan]::FromHours(2)) `
+                    -OnWait (Get-RdtInstallProgressReporter -Updates $ready -Progress $Progress) `
                     -Start { param($cb) $installer.BeginInstall($cb, $cb, 0) } `
                     -Finish { param($j) $installer.EndInstall($j) }
                 $reboot = [bool]$r.RebootRequired
@@ -249,13 +272,24 @@ function Invoke-RdtWindowsUpdate {
         0 }
     $downloadProgress = @{}
     $downloadTotal = @{ Count = 1 }
+    $installing = @{ Id = ''; Timer = [Diagnostics.Stopwatch]::StartNew() }
     $progress = {
-        param($update, [int]$percent)
+        param($update, [int]$percent, [string]$stage = 'download', [int]$number = 0, [int]$count = 0)
         $id = [string]$update.Identity.UpdateID
+        if ($stage -eq 'install') {
+            # Downloads fill the first half of the step, installing the second.
+            Write-RdtProgress -Context $Context -StepPercent ([Math]::Min(99, [int](50 + 50 * ($number - 1 + $percent / 100) / [Math]::Max(1, $count))))
+            if ($installing.Id -ne $id -or $installing.Timer.Elapsed.TotalSeconds -ge 60) {
+                $installing.Id = $id; $installing.Timer.Restart()
+                & $log "installing $number of ${count} ($percent%): $($update.Title)"
+            }
+            Send-RdtMonitorEvent -Context $Context -MessageId 41017 -Message "Windows Update $id install $percent%" -StepName 'Windows Update'
+            return
+        }
         $downloadProgress[$id] = [Math]::Max(0, [Math]::Min(100, $percent))
         $sum = 0
         foreach ($val in $downloadProgress.Values) { $sum += [int]$val }
-        $overall = [Math]::Min(99, [int][Math]::Floor($sum / [Math]::Max(1, $downloadTotal.Count)))
+        $overall = [Math]::Min(50, [int][Math]::Floor($sum / [Math]::Max(1, $downloadTotal.Count) / 2))
         Write-RdtProgress -Context $Context -StepPercent $overall
         $message = "Windows Update $id download $percent%"
         Send-RdtMonitorEvent -Context $Context -MessageId 41017 -Message $message -StepName 'Windows Update'
@@ -270,7 +304,9 @@ function Invoke-RdtWindowsUpdate {
             $v['WindowsUpdateRound'] = [string]($round + 1)
             if (& $Api.RebootPending) { return & $restart 'a restart is pending' }
             & $log "searching for updates (round $($round + 1))"
-            $updates = & $Api.Search
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $updates = & $Api.Search { & $log "still searching, $([int]$timer.Elapsed.TotalMinutes) min so far" }
+            & $log "search took $([int]$timer.Elapsed.TotalSeconds) s"
             if (-not $updates -or @($updates).Count -eq 0) { & $log 'Windows is up to date'; $v['WindowsUpdateRound'] = ''; return 0 }
             $eligible = @(foreach ($update in $updates) {
                 $id = $update.PSObject.Properties['Identity']?.Value?.UpdateID
@@ -288,7 +324,10 @@ function Invoke-RdtWindowsUpdate {
                 $uid = [string]$u.PSObject.Properties['Identity']?.Value?.UpdateID
                 if ($uid -and $u.PSObject.Properties['IsDownloaded']?.Value) { $downloadProgress[$uid] = 100 }
             }
+            $installing.Id = ''
+            $timer.Restart()
             $r = & $Api.Install $eligible $progress
+            & $log "download and installation took $([Math]::Round($timer.Elapsed.TotalMinutes, 1)) min"
             if ($r.ContainsKey('Updates')) {
                 foreach ($result in $r.Updates) {
                     if ($result.ResultCode -eq 2) { [void]$failures.Remove($result.Id); continue }

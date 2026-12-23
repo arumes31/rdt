@@ -113,6 +113,8 @@ function ConvertTo-RdtProgressView {
     $position = if ($Data.State -eq 'succeeded') { $steps.Count } else { [Math]::Max(1, $current + 1) }
     $active = [double]$Data.PSObject.Properties['ActiveSeconds']?.Value + $(if ($Data.State -eq 'running') { $SinceWrite } else { 0 })
     $estimate = Get-RdtProgressEstimate -Steps $steps -ActiveSeconds $active -State $Data.State -StepSeconds $StepSeconds -Now $Now
+    $floor = [int]($Data.PSObject.Properties['PercentFloor']?.Value ?? 0)
+    $percent = if ($Data.State -eq 'failed') { $estimate.Percent } else { [Math]::Max($estimate.Percent, $floor) }
     $phase = switch ($Data.Phase) { 'WinPE' { 'WinPE' } 'FullOS' { 'Windows setup / State Restore' } default { [string]$Data.Phase } }
     $title = switch ($Data.State) {
         'failed'    { 'Deployment failed' }
@@ -149,7 +151,7 @@ function ConvertTo-RdtProgressView {
         Current         = if ($current -ge 0 -and $current -lt $steps.Count) { $steps[$current].Name } else { [string]$Data.Message }
         Index           = $current
         Counter         = if (-not $steps.Count) { '' } else { 'Step {0} of {1}' -f $position, $steps.Count }
-        Percent         = $estimate.Percent
+        Percent         = $percent
         TimeLeft        = $estimate.TimeLeft
         EtaClock        = $estimate.EtaClock
         TimeLeftDisplay = $timeLeftDisplay

@@ -17,6 +17,14 @@ and uses [Semantic Versioning](https://semver.org/).
 - Optional server settings `RDT_ENV_FILE`, `RDT_SHARES` and `RDT_WEBHOOK_URL`, and a technician view for admins.
 - Monitoring reports name the task sequence and the model of the PC.
 
+### Fixed
+
+- Network boot recovers from a lost first TFTP block at once instead of after the timeout, and slows down for clients
+  that drop packets.
+- The overall percentage no longer falls after a restart, and the progress screen shows system load in full Windows.
+- `rdt os update` accepts update packages above 4 GiB, as Windows 11 cumulative updates now are.
+- Windows Update shows which update is installing, reports every minute, and logs how long searches and installs take.
+
 ## [0.1.0] - 2026-12-17
 
 ### Added

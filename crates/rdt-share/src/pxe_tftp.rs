@@ -33,6 +33,13 @@ pub const DEFAULT_BLKSIZE: u32 = 512;
 pub const MAX_WINDOWSIZE: u16 = 64;
 const DEFAULT_TIMEOUT_SECS: u64 = 3;
 const MAX_RETRIES: u32 = 6;
+/// Shortest wait for a window's ACK before it is sent again.
+const MIN_RETRANSMIT: Duration = Duration::from_millis(200);
+/// First and largest pause between blocks once a client drops packets.
+const MIN_BLOCK_GAP: Duration = Duration::from_micros(20);
+const MAX_BLOCK_GAP: Duration = Duration::from_micros(500);
+/// Windows without loss before the pause between blocks shrinks.
+const CLEAN_WINDOWS: u32 = 64;
 const MAX_CONCURRENT: usize = 64;
 
 /// Parsed TFTP read request.
@@ -281,6 +288,67 @@ pub fn serve_socket(root: &Path, sock: UdpSocket, stop: Arc<AtomicBool>) -> io::
     Ok(())
 }
 
+/// Transfer pacing. Firmware network stacks have small receive rings: a window
+/// sent at line rate can overflow them. Start unpaced, spread the blocks of a
+/// window out after a loss, and speed up again while the transfer stays clean.
+#[derive(Default)]
+struct Pacer {
+    gap: Duration,
+    clean: u32,
+    rtt: Option<Duration>,
+}
+
+impl Pacer {
+    fn lost(&mut self) {
+        self.gap = (self.gap * 2).clamp(MIN_BLOCK_GAP, MAX_BLOCK_GAP);
+        self.clean = 0;
+    }
+
+    fn acked(&mut self, rtt: Duration) {
+        self.rtt = Some(self.rtt.map_or(rtt, |old| (old * 7 + rtt) / 8));
+        self.clean += 1;
+        if self.clean >= CLEAN_WINDOWS {
+            self.clean = 0;
+            self.gap = self.gap * 3 / 4;
+            if self.gap < MIN_BLOCK_GAP {
+                self.gap = Duration::ZERO;
+            }
+        }
+    }
+
+    /// Wait before sending a window again: several round trips, doubled per
+    /// retry, never longer than the negotiated timeout.
+    fn retransmit_after(&self, timeout: Duration, retries: u32) -> Duration {
+        let Some(rtt) = self.rtt else { return timeout };
+        let wait = (rtt * 8).max(MIN_RETRANSMIT) * (1 << retries.min(6));
+        wait.min(timeout)
+    }
+
+    /// Sleeping is too coarse for gaps of some microseconds.
+    fn pause(&self) {
+        let started = Instant::now();
+        while started.elapsed() < self.gap {
+            std::hint::spin_loop();
+        }
+    }
+}
+
+/// Discard ACKs that arrived before a window is sent: they repeat an older
+/// window. Returns false when the client aborted the transfer.
+fn drain_stale_acks(sock: &UdpSocket) -> bool {
+    let mut pkt = [0u8; 512];
+    let mut open = true;
+    if sock.set_nonblocking(true).is_ok() {
+        while let Ok(n) = sock.recv(&mut pkt) {
+            if n >= 4 && u16::from_be_bytes([pkt[0], pkt[1]]) == OP_ERROR {
+                open = false;
+                break;
+            }
+        }
+    }
+    sock.set_nonblocking(false).is_ok() && open
+}
+
 fn match_window_block(ack_u16: u16, base_block: u64, win_end: u64) -> Option<u64> {
     (base_block..=win_end).find(|&b| (b & 0xFFFF) as u16 == ack_u16)
 }
@@ -366,9 +434,16 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
     let mut data_pkt = vec![0u8; 4 + blksize as usize];
     data_pkt[0..2].copy_from_slice(&OP_DATA.to_be_bytes());
     let mut ack_buf = [0u8; 512];
+    let mut pacer = Pacer::default();
+    let mut resent = 0u64;
+    let mut fast_resend = false;
+    let mut progress = Instant::now();
 
     while base_block <= total_blocks && !stop.load(Ordering::Relaxed) {
         let win_end = (base_block + u64::from(windowsize) - 1).min(total_blocks);
+        if windowsize > 1 && !drain_stale_acks(&sock) {
+            return;
+        }
         for block in base_block..=win_end {
             let target_off = (block - 1) * u64::from(blksize);
             if file_pos != target_off && file.seek(SeekFrom::Start(target_off)).is_err() {
@@ -385,12 +460,20 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
             if sock.send(&data_pkt[..4 + want]).is_err() {
                 return;
             }
+            if block < win_end {
+                pacer.pause();
+            }
         }
+        let sent_at = Instant::now();
 
         let prev_u16 = ((base_block - 1) & 0xFFFF) as u16;
-        let deadline = Instant::now() + timeout;
+        let wait = if windowsize > 1 {
+            pacer.retransmit_after(timeout, retries)
+        } else {
+            timeout
+        };
+        let deadline = sent_at + wait;
         let mut furthest: Option<u64> = None;
-        let mut dup_acks = 0u16;
         let mut got_error = false;
         let mut timed_out = false;
 
@@ -442,12 +525,12 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
                 }
                 let _ = sock.set_nonblocking(false);
                 break;
-            } else if windowsize > 1 && ack_u16 == prev_u16 {
-                dup_acks = dup_acks.saturating_add(1);
-                if dup_acks >= windowsize {
-                    timed_out = true;
-                    break;
-                }
+            } else if windowsize > 1 && ack_u16 == prev_u16 && !fast_resend {
+                // The client missed the first block and asks for the window
+                // again (RFC 7440). Answer once per window, so that duplicate
+                // ACKs cannot multiply the traffic.
+                fast_resend = true;
+                break;
             }
         }
 
@@ -455,12 +538,24 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
             return;
         }
         if let Some(k) = furthest {
+            if k == win_end && retries == 0 && !fast_resend {
+                pacer.acked(sent_at.elapsed());
+            } else if k < win_end {
+                pacer.lost();
+                resent += win_end - k;
+            }
             base_block = k + 1;
             retries = 0;
-        } else if timed_out {
-            retries += 1;
-            if retries > MAX_RETRIES {
-                return;
+            fast_resend = false;
+            progress = Instant::now();
+        } else {
+            pacer.lost();
+            resent += win_end - base_block + 1;
+            if timed_out {
+                retries += 1;
+                if progress.elapsed() >= timeout * (MAX_RETRIES + 1) {
+                    return;
+                }
             }
         }
     }
@@ -468,7 +563,7 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
         let secs = started.elapsed().as_secs_f64().max(0.001);
         let mb_s = (file_len as f64 / (1024.0 * 1024.0)) / secs;
         eprintln!(
-            "rdt: tftp sent {} ({file_len} B, blksize={blksize}, windowsize={windowsize}) to {peer} in {secs:.2}s ({mb_s:.1} MB/s)",
+            "rdt: tftp sent {} ({file_len} B, blksize={blksize}, windowsize={windowsize}) to {peer} in {secs:.2}s ({mb_s:.1} MB/s, {resent} blocks resent)",
             rrq.filename
         );
     }
@@ -648,5 +743,70 @@ mod tests {
 
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn a_lost_first_block_is_resent_without_waiting_for_the_timeout() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data: Vec<u8> = (0..40_000).map(|i| (i % 249) as u8).collect();
+        fs::write(tmp.path().join("boot.bin"), &data).unwrap();
+        let (addr, stop, handle) = spawn_server(tmp.path());
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let options = [("blksize", "1024"), ("windowsize", "4"), ("timeout", "5")];
+        client.send_to(&build_rrq("boot.bin", &options), addr).unwrap();
+        let mut buf = [0u8; 2048];
+        let (_, peer) = client.recv_from(&mut buf).unwrap();
+        send_ack(&client, peer, 0);
+
+        // Drop block 1 of three windows and acknowledge the block before it.
+        let started = Instant::now();
+        let mut drop_blocks = vec![17u16, 9, 1];
+        let mut received = Vec::new();
+        let mut expected = 1u16;
+        loop {
+            let (n, _) = client.recv_from(&mut buf).unwrap();
+            let block = u16::from_be_bytes([buf[2], buf[3]]);
+            if drop_blocks.last() == Some(&block) {
+                drop_blocks.pop();
+                for _ in 0..3 {
+                    client.recv_from(&mut buf).unwrap();
+                }
+                send_ack(&client, peer, expected - 1);
+                continue;
+            }
+            assert_eq!(block, expected);
+            received.extend_from_slice(&buf[4..n]);
+            expected += 1;
+            if n < 1028 || block % 4 == 0 {
+                send_ack(&client, peer, block);
+            }
+            if n < 1028 {
+                break;
+            }
+        }
+        assert!(drop_blocks.is_empty());
+        assert_eq!(received, data);
+        assert!(started.elapsed() < Duration::from_secs(4), "waited for the timeout");
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn pacing_starts_after_a_loss_and_ends_when_the_transfer_is_clean() {
+        let mut pacer = Pacer::default();
+        let timeout = Duration::from_secs(3);
+        assert_eq!(pacer.gap, Duration::ZERO);
+        assert_eq!(pacer.retransmit_after(timeout, 0), timeout);
+        for _ in 0..20 {
+            pacer.lost();
+        }
+        assert_eq!(pacer.gap, MAX_BLOCK_GAP);
+        for _ in 0..CLEAN_WINDOWS * 20 {
+            pacer.acked(Duration::from_millis(1));
+        }
+        assert_eq!(pacer.gap, Duration::ZERO);
+        assert_eq!(pacer.retransmit_after(timeout, 0), MIN_RETRANSMIT);
+        assert_eq!(pacer.retransmit_after(timeout, 9), timeout);
     }
 }

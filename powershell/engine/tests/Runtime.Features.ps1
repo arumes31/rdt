@@ -233,6 +233,7 @@ Start-Sleep 120
             Install = { param($updates, $progress)
                 $state.Installs++
                 & $progress $good 54
+                & $progress $good 40 'install' 2 2
                 @{
                     RebootRequired = $false
                     Updates = @(
@@ -249,6 +250,9 @@ Start-Sleep 120
     Assert-True ($wu.State.Installs -eq 2 -and $wu.State.ThirdRound) 'only the failed UpdateID is excluded on the next search'
     Assert-Contains $wu.Failures '"wu-bad":2' 'update failure count survives in the deployment variables'
     Assert-Contains ($wu.State.Events -join '|') '41017 Windows Update wu-good download 54%' 'update download progress includes its own ID and percentage'
+    Assert-Contains ($wu.State.Events -join '|') '41017 Windows Update wu-good install 40%' 'installing reports its own progress'
+    Assert-Contains (Get-Content $runtimeLog -Raw) 'installing 2 of 2 (40%): Working update' 'the live line names the update that is installing'
+    Assert-Contains (Get-Content $runtimeLog -Raw) 'download and installation took' 'the log keeps how long a round took'
     Assert-Contains (Get-Content $runtimeLog -Raw) 'skipping repeatedly failed update wu-bad (Persistent broken update)' 'the warning identifies the update by ID and title'
 
     $wuGiveUp = & $runtimeModule {
@@ -288,6 +292,32 @@ Start-Sleep 120
         $result = Invoke-RdtUpdateDownload -Downloader (& $downloader (& $newJob $true)) -Updates @() -Progress {}
         @{ Timeout = $timeout; Hung = $hung; Result = $result; Done = $calls -join ',' }
     }
+    $install = & $runtimeModule {
+        $reports = [System.Collections.Generic.List[string]]::new()
+        $updates = [pscustomobject]@{ Count = 2 }
+        $updates | Add-Member ScriptMethod Item { param($i) "update$i" }
+        $state = @{ Polls = 0 }
+        $job = [pscustomobject]@{ State = $state }
+        $job | Add-Member ScriptProperty IsCompleted { $this.State.Polls -ge 4 }
+        $job | Add-Member ScriptMethod GetProgress {
+            $this.State.Polls++
+            if ($this.State.Polls -eq 3) { throw 'agent busy' }
+            [pscustomobject]@{ CurrentUpdateIndex = [int]($this.State.Polls -eq 4); CurrentUpdatePercentComplete = 10 * $this.State.Polls - 7 }
+        }
+        $job | Add-Member ScriptMethod CleanUp { }
+        $report = { param($u, $percent, $stage, $number, $count) $reports.Add("$u $stage $percent $number/$count") }
+        $result = Invoke-RdtWuaJob -Label 'install' -Timeout ([timespan]::FromMinutes(1)) -Start { $job } -Finish { 'installed' } `
+            -OnWait (Get-RdtInstallProgressReporter -Updates $updates -Progress $report)
+        $quiet = Get-RdtInstallProgressReporter -Updates $updates -Progress $report -Quiet ([timespan]::Zero)
+        $steady = [pscustomobject]@{}
+        $steady | Add-Member ScriptMethod GetProgress { [pscustomobject]@{ CurrentUpdateIndex = 0; CurrentUpdatePercentComplete = 60 } }
+        $before = $reports.Count
+        & $quiet $steady; & $quiet $steady
+        @{ Result = $result; Reports = @($reports)[0..($before - 1)] -join '|'; Quiet = $reports.Count - $before }
+    }
+    Assert-Equal 'installed' $install.Result 'an install goes on when its progress cannot be read'
+    Assert-Equal 'update0 install 3 1/2|update0 install 13 1/2|update1 install 33 2/2' $install.Reports 'install progress names each update with its percentage and number'
+    Assert-Equal 2 $install.Quiet 'an update that stays at one percentage still reports'
     Assert-Contains $download.Timeout 'timed out' 'an unfinished download times out at its deadline'
     Assert-Equal 'abort' $download.Hung 'a timed out download is aborted without waiting for CleanUp'
     Assert-True ($download.Result -eq 'result' -and $download.Done -eq 'cleanup') 'a finished download is cleaned up'

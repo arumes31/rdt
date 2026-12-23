@@ -99,8 +99,10 @@ function Write-RdtProgress {
         $updatesOff = (Get-RdtVariable $Context.Variables 'WindowsUpdate') -ieq 'NO'
         for ($i = 0; $i -lt $Context.ProgressSteps.Count; $i++) {
             $s = $Context.ProgressSteps[$i]
-            # A group key marks every step beneath it (skipped group).
-            if ($Key -and ($s.Key -eq $Key -or $s.Key.StartsWith("$Key/"))) {
+            # A group key marks every step beneath it (skipped group). After a restart the groups of earlier
+            # phases no longer match their condition: what already ran in them stays done.
+            $ranBefore = $Status -eq 'skipped' -and $s.Status -in 'done', 'failed'
+            if ($Key -and -not $ranBefore -and ($s.Key -eq $Key -or $s.Key.StartsWith("$Key/"))) {
                 $s.Status = $Status
                 if ($Status -in 'done', 'failed', 'skipped') { [void]$s.Remove('Percent') }
                 $current = $i
@@ -144,6 +146,13 @@ function Write-RdtProgress {
             Steps        = @($Context.ProgressSteps)
         }
         if ($State -eq 'rebooting' -and $null -ne $RebootSeconds) { $data.RebootSeconds = [int]$RebootSeconds }
+        # The share done only grows, also across a restart: a finished application step no longer carries its
+        # applications then and would weigh less.
+        $visible = @($Context.ProgressSteps | Where-Object { $_.Status -ne 'skipped' } | ForEach-Object { [pscustomobject]$_ })
+        $share = (Get-RdtProgressEstimate -Steps $visible -ActiveSeconds $active -State $State).Percent
+        $floor = [Math]::Max([Math]::Min(99, $share), [int](Get-RdtVariable $v 'RdtProgressPercent' '0'))
+        $v['RdtProgressPercent'] = [string]$floor
+        $data.PercentFloor = $floor
         $tmp = "$($Context.ProgressPath).tmp"
         $data | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $tmp -Encoding utf8
         # The progress screen may be reading the file this instant: retry the replace briefly.

@@ -33,6 +33,28 @@ try {
     $rb = & $write '3' running $null 'rebooting' 10
     Assert-Equal 10 $rb.View.RebootSeconds 'progress: rebooting state exposes countdown seconds'
 
+    # A restart: the Preinstall group no longer matches its phase, and a new process reads the saved state.
+    $phased = Join-Path $progressTemp 'phased.xml'
+    Write-TestFile $phased '<sequence version="3.00" name="P"><group name="Preinstall"><step type="BDD_InstallOS" name="Install Windows"><action>cscript.exe "%SCRIPTROOT%\LTIApply.wsf"</action></step><step type="SMS_TaskSequence_RunCommandLineAction" name="Never ran"><action>cmd.exe /c echo a</action></step></group><group name="State Restore"><step type="BDD_InstallApplication" name="Applications"><action>cscript.exe "%SCRIPTROOT%\ZTIApplications.wsf"</action></step><step type="SMS_TaskSequence_RunCommandLineAction" name="Finish"><action>cmd.exe /c echo b</action></step></group></sequence>'
+    $savedVariables = @{ RdtStarted = '2026-12-21 14:00:00Z' }
+    $savedSteps = [System.Collections.Generic.HashSet[string]]::new()
+    $boot = { @{ Completed = $savedSteps; Variables = $savedVariables; TaskSequence = $phased; LogPath = (Join-Path $progressTemp 'rdt.log'); Phase = 'FullOS' } }
+    $context = & $boot
+    $null = & $write '1/1' running
+    [void]$savedSteps.Add('1/1')
+    $beforeRestart = & $write '1/1' done
+    $context = & $boot
+    $afterRestart = & $write '1' skipped
+    Assert-Equal 'done,skipped,pending,pending' (@($afterRestart.Data.Steps.Status) -join ',') 'progress: a group skipped after a restart keeps the steps that ran'
+    Assert-True ($beforeRestart.View.Percent -gt 50 -and $afterRestart.View.Percent -ge $beforeRestart.View.Percent) "progress: the share done survives a restart [$($beforeRestart.View.Percent) -> $($afterRestart.View.Percent)]"
+    $null = & $write '2/1' running
+    & $progressModule { param($c) Write-RdtProgress -Context $c -Items @(1..10 | ForEach-Object { [pscustomobject]@{ Name = "App $_"; Status = 'done' } }) } $context
+    [void]$savedSteps.Add('2/1')
+    $appsDone = & $write '2/1' done
+    $context = & $boot
+    $resumedApps = & $write '2/2' running
+    Assert-True ($resumedApps.View.Percent -ge $appsDone.View.Percent) "progress: a restart after the applications does not lower the share [$($appsDone.View.Percent) -> $($resumedApps.View.Percent)]"
+
     # Close policy including the 5s success hold.
     $cleaning = [pscustomobject]@{ State = 'succeeded'; Close = $false; Steps = @([pscustomobject]@{ Key = 'cleanup'; Status = 'running' }) }
     $working = [pscustomobject]@{ State = 'running'; Close = $false; Steps = @([pscustomobject]@{ Key = '1'; Status = 'running' }) }
@@ -76,6 +98,8 @@ try {
     Assert-Equal 75 $load.CpuPercent 'system load: CPU delta percent'
     Assert-Equal 52 $load.MemoryPercent 'system load: memory percent'
     Assert-Equal 75 $load.DiskPercent 'system load: diskperf busy percent'
+    $firstLoad = ConvertFrom-RdtSystemLoadSample -Current $s0
+    Assert-Equal '52|True' "$($firstLoad.MemoryPercent)|$([object]::ReferenceEquals($firstLoad.Sample, $s0))" 'system load: a first disk performance sample shows memory and becomes the baseline'
     $sPlug = $s1.PSObject.Copy(); $sPlug.DiskMask = 3
     Assert-Equal $null (ConvertFrom-RdtSystemLoadSample -Previous $s0 -Current $sPlug).DiskPercent 'system load: disk membership change resets disk baseline'
     $rows = @(Format-RdtSystemLoad -Load $load)
