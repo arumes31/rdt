@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use serde_json::Value;
 
-fn esc(text: &str) -> String {
+pub(crate) fn esc(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -201,6 +201,25 @@ pub fn render(summary: &Value, log: &str, days: u64) -> String {
                 html,
                 r#"<tr><td>{}</td><td class="{kind}">{label}</td></tr>"#,
                 esc(&text(app, "Name"))
+            );
+        }
+        html.push_str("</table></section>");
+    }
+
+    let checks = list(summary, "Compliance");
+    if !checks.is_empty() {
+        html.push_str(r#"<section class="panel"><h2>Compliance</h2><table>"#);
+        for check in checks {
+            let (label, kind) = match text(check, "Result").as_str() {
+                "passed" => ("Passed", "ok"),
+                "failed" => ("Failed", "bad"),
+                _ => ("Not applicable", "muted"),
+            };
+            let _ = write!(
+                html,
+                r#"<tr><td>{}</td><td class="{kind}">{label}</td><td>{}</td></tr>"#,
+                esc(&text(check, "Check")),
+                esc(&text(check, "Found")),
             );
         }
         html.push_str("</table></section>");

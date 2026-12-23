@@ -209,6 +209,8 @@ async function viewSequenceForm(id) {
     onlineUpdates: true,
     firmwareUpdate: false,
     capture: false,
+    removeApps: false,
+    compliance: false,
   };
   const profiles = data.selectionProfiles || [];
 
@@ -287,6 +289,8 @@ async function viewSequenceForm(id) {
           </fieldset>
 
           <fieldset><legend>After deployment</legend>
+            ${checkbox('removeApps', '1', request.removeApps, 'Remove built-in apps', 'The apps chosen for this image on the page Built-in apps')}
+            ${checkbox('compliance', '1', request.compliance, 'Check compliance', 'Last step: compares the PC with the Compliance rules and reports the result')}
             ${checkbox('capture', '1', request.capture, 'Sysprep and capture an image', 'Adds sysprep, WinPE staging, reboot and capture steps')}
           </fieldset>
         </form>
@@ -314,6 +318,8 @@ async function viewSequenceForm(id) {
       onlineUpdates: form.onlineUpdates ? form.onlineUpdates.checked : false,
       firmwareUpdate: form.firmwareUpdate ? form.firmwareUpdate.checked : false,
       capture: form.capture ? form.capture.checked : false,
+      removeApps: form.removeApps.checked,
+      compliance: form.compliance.checked,
     };
     await withBusy($('[form="sequence-form"]'), async () => {
       try {

@@ -167,13 +167,8 @@ pub struct SecretsRequest {
     pub deployment: String,
 }
 
-/// One value the master took out of the rules: section, name, value.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Secret {
-    pub section: String,
-    pub name: String,
-    pub value: String,
-}
+/// One value the master took out of the rules.
+pub use rdt_share::passwords::Secret;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct SecretsReply {

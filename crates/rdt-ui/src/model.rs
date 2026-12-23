@@ -226,6 +226,12 @@ pub struct TaskSequenceRequest {
     pub firmware_update: bool,
     #[serde(default)]
     pub capture: bool,
+    /// Remove the built-in Windows apps chosen for the image.
+    #[serde(default)]
+    pub remove_apps: bool,
+    /// Check the finished PC against the Compliance rules.
+    #[serde(default)]
+    pub compliance: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -303,6 +309,9 @@ pub struct MachineDto {
     pub variables: Vec<MachineVariable>,
     #[serde(default)]
     pub applications: Vec<String>,
+    /// Names of the variables whose value is in the store of the server and empty here.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    pub stored: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

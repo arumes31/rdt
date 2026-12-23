@@ -11,6 +11,7 @@ pub mod media;
 mod media_catalog;
 mod media_copy;
 pub mod mutation;
+pub mod passwords;
 pub mod progress;
 pub mod pxe;
 pub mod pxe_bcd;

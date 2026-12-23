@@ -69,6 +69,7 @@ pub(crate) fn start(state: &mut AppState) -> Result<(), String> {
         address: address.clone(),
         screens: state.screens.clone(),
         state: folder,
+        passwords: state.share.password_folder().to_path_buf(),
         boot,
         aliases: aliases.split(',').map(|a| a.trim().to_string()).collect(),
     };
@@ -102,6 +103,8 @@ fn take(state: &AppState, site: &str, report: Report) -> Result<Value, (u16, Str
             }
         }
         "summary" => finish::take(state, site, report.body),
+        "offline-join" => crate::odj::take(state, site, report.body),
+        "wipe" => crate::wipes::take(state, site, report.body),
         _ => Err((400, "unknown kind of report".into())),
     }
 }
@@ -321,6 +324,7 @@ mod tests {
         let options = Options {
             share: share.clone(),
             state: dir.path().join("state"),
+            passwords: dir.path().join("passwords"),
             boot: None,
             programs: dir.path().join("programs"),
             image: IMAGE.into(),

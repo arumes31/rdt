@@ -68,6 +68,29 @@ impl CopyPlan {
         self.files.insert(path_key(&dst), (dst, source));
     }
 
+    /// Put the passwords of the store into the copies below `deploy`: media cannot ask the server.
+    pub(crate) fn fill(&mut self, deploy: &Path, store: &crate::passwords::Store) -> io::Result<()> {
+        self.files.remove(&path_key(&deploy.join(crate::passwords::MARKER)));
+        for (dst, source) in self.files.values_mut() {
+            let Ok(relative) = dst.strip_prefix(deploy) else {
+                continue;
+            };
+            let name = relative.to_string_lossy().replace('\\', "/");
+            if !crate::passwords::is_filtered(&name) {
+                continue;
+            }
+            let (bytes, origin) = match source {
+                Source::File(path) => (fs::read(&path)?, Some(path.clone())),
+                Source::Generated(bytes, origin) => (bytes.clone(), origin.clone()),
+            };
+            let filled = store.fill(&name, bytes.clone())?;
+            if filled != bytes {
+                *source = Source::Generated(filled, origin);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn dir(&mut self, path: PathBuf) {
         self.dirs.extend(
             path.ancestors()

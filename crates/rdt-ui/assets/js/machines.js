@@ -82,6 +82,7 @@ async function viewMachines([guid]) {
       { label: 'Open record', run: () => machineForm(m) },
       { label: 'Simulate rules', need: 'read', run: () => openSimulator({ SerialNumber: m.serialNumber, MacAddress001: m.macAddresses[0], AssetTag: m.assetTag, UUID: m.uuid }) },
       { label: 'Copy row', run: () => copyRow(machineColumns, m) },
+      { label: 'Prepare offline domain join', need: 'admin', run: () => { location.hash = `#/domain-join/${enc(machineVar(m, 'OSDComputerName'))}`; } },
       '-',
       { label: 'Remove', danger: true, need: 'any', run: () => removeMachine(m) },
     ],
@@ -167,10 +168,10 @@ function machineImportModal() {
   });
 }
 
-function machineVarRow(name = '', value = '') {
+function machineVarRow(name = '', value = '', stored = false) {
   return `<div class="var-row">
     <input type="text" name="varName" aria-label="Variable name" value="${escapeHtml(name)}" placeholder="Name">
-    <input type="text" name="varValue" aria-label="Variable value" value="${escapeHtml(value)}" placeholder="Value">
+    <input type="text" name="varValue" aria-label="Variable value" value="${escapeHtml(value)}" placeholder="${stored ? 'Kept on the server, not shown' : 'Value'}">
     <button class="btn btn-icon" type="button" data-action="machine-var-remove" title="Remove variable" aria-label="Remove variable">${icon('x', 12)}</button>
   </div>`;
 }
@@ -216,7 +217,7 @@ function machineForm(machine) {
         <div class="app-order-list" id="m-apps">${appChecks}</div>
       </fieldset>
       <fieldset><legend>Other variables</legend>
-        <div id="m-vars">${extra.map((v) => machineVarRow(v.name, v.value)).join('')}</div>
+        <div id="m-vars">${extra.map((v) => machineVarRow(v.name, v.value, (value.stored || []).includes(v.name))).join('')}</div>
         <button class="btn" type="button" data-action="machine-var-add">Add variable</button>
       </fieldset>
       <div class="modal-foot">

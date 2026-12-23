@@ -230,7 +230,7 @@ async function viewAs(role) {
   else sessionStorage.removeItem('rdt-view');
   await refreshShell();
   // A page the technician has no access to would only show an error.
-  if (role && ['settings', 'audit', 'jobs', 'new-task-sequence', ...Object.keys(shareToolRoutes)].includes(currentRoute().name)) location.hash = '#/dashboard';
+  if (role && ['settings', 'passwords', 'audit', 'jobs', 'new-task-sequence', ...Object.keys(shareToolRoutes)].includes(currentRoute().name)) location.hash = '#/dashboard';
   else render();
 }
 
@@ -248,17 +248,21 @@ const treeItems = [
   { group: 'Deploy' },
   { label: 'Task sequences', icon: 'list', page: 'task-sequences', count: () => state.ui?.counts.taskSequences },
   { label: 'Machines', icon: 'laptop', page: 'machines' },
+  { label: 'Offline domain join', page: 'domain-join', child: true },
   { label: 'Monitoring', icon: 'pulse', page: 'monitoring', count: () => state.live.length,
     dot: () => { const kinds = state.live.map((d) => deploymentStatus(d)[1]); return kinds.includes('error') ? 'error' : kinds.includes('warn') ? 'warn' : ''; } },
   { label: 'History', icon: 'clock', page: 'history' },
   { label: 'Statistics', icon: 'chart', page: 'statistics' },
   { label: 'Hardware', icon: 'chip', page: 'hardware' },
+  { label: 'Compliance', page: 'compliance', child: true },
+  { label: 'Wipe certificates', page: 'wipes', child: true },
   { group: 'Catalog' },
   { label: 'Applications', icon: 'box', page: 'applications', count: () => state.ui?.counts.applications },
   { label: 'Installers', page: 'applications/installers', child: true },
   { label: 'Customer profiles', page: 'applications/profiles', child: true },
   { label: 'winget catalog', page: 'winget', child: true },
   { label: 'Operating systems', icon: 'disc', page: 'operating-systems', count: () => state.ui?.counts.operatingSystems },
+  { label: 'Built-in apps', page: 'built-in-apps', child: true },
   { label: 'Drivers', icon: 'chip', page: 'drivers', count: () => state.ui?.counts.drivers },
   { label: 'Driver packs', page: 'driver-packs', child: true, count: () => packs().length && `${packs().filter((p) => p.complete).length}/${packs().length}`,
     dot: () => (packs().some((p) => !p.complete) ? 'warn' : '') },
@@ -272,6 +276,7 @@ const treeItems = [
   { label: 'Storage & cleanup', icon: 'box', page: 'storage', need: 'read' },
   { label: 'Backups', icon: 'download', page: 'backups', need: 'read' },
   { label: 'Settings', icon: 'sliders', page: 'settings', need: 'read', dot: () => (settingsDirty() ? 'info' : attention('settings')) },
+  { label: 'Passwords', page: 'passwords', child: true, need: 'read' },
   { label: 'Autopilot hashes', icon: 'key', page: 'autopilot', count: () => state.ops?.autopilotCount },
   { label: 'Audit trail', icon: 'eye', page: 'audit', need: 'read' },
 ];

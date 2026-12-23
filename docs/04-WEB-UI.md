@@ -49,6 +49,21 @@ The two client event routes outside `/api` have their own authentication rules.
   409 when a file changed since or when a sequence or machine would then use an application or image that is gone,
   404 after ten minutes or a restart.
 
+## Passwords, domain join, built-in apps, compliance and wipes
+
+See [the guide](identity.md). No answer has a password or a prepared join.
+
+- `GET /api/passwords` (admin) - Places of passwords, whether each is stored or readable, and what is missing to turn it on
+- `POST /api/passwords` - `{"on": true, "bootImages": true}` moves them to the server, `{"on": false}` puts them back
+- `PUT /api/passwords` - Replace one: `file` and `key` from the list, and `value`
+- `PUT /api/settings/{file}` answers 412 when a save would delete a stored password. Send `"forget": true` to do it.
+- `GET /api/domain-join`, and for admins `POST /api/domain-join`, `POST /api/domain-join/upload`, `DELETE /api/domain-join/{computer}`
+- `GET /api/built-in-apps`, and for admins `PUT /api/built-in-apps/{guid}` and `POST /api/built-in-apps/{guid}/scan`
+- `GET /api/compliance` and `GET /api/compliance.csv`
+- `GET /api/wipes`, `GET /api/wipes/{id}` (HTML to print), and for admins `POST /api/wipes/sequence`
+- `POST /events/passwords`, `/events/offline-join` and `/events/wipe` are for PCs. The bearer token is the HMAC-SHA256 of
+  `<purpose>:<deployment>` with `RDT_EVENT_TOKEN` as the key. The event token itself does not open them.
+
 ## Task Sequences
 
 The guided editor stores `minimumTpmVersion` as `MinimumTpmVersion` in the global variable list.

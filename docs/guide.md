@@ -515,7 +515,8 @@ RDT encrypts them and keeps them out of the logs:
 **Limits.**
 - Anyone with offline access to the disk during the deployment can read the key file.
 - Without BitLocker, DPAPI machine keys can be recovered from the registry hives.
-- BitLocker recovery passwords are still written to the key drive in plain text.
+- A BitLocker recovery key is written to the key drive in plain text when no [backup to a directory](identity.md#bitlocker-recovery-keys) is proven.
+- The share has the passwords in readable files unless you turn on [passwords on request](identity.md#passwords-on-request).
 
 ### Autopilot and Entra ID
 

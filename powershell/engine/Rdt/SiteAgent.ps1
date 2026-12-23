@@ -126,7 +126,8 @@ function Get-RdtAnswerSecrets {
     param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)]$Variables, [string]$LogPath)
     $root = ([string](Get-RdtVariable $Variables 'DEPLOYROOT')).TrimEnd('\', '/')
     $site = Get-RdtSiteAgent $root
-    if (-not $site -or -not $Source.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase)) { return }
+    if (-not $site) { return Get-RdtStoredAnswerPasswords -Source $Source -Variables $Variables -LogPath $LogPath }
+    if (-not $Source.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase)) { return }
     $answer = if ($null -ne $script:RdtAnswerSecrets) { [pscustomobject]@{ Secrets = $script:RdtAnswerSecrets; Offline = $false } }
         else { Get-RdtSiteSecrets -Site $site -Deployment (Get-RdtVariable $Variables 'LTIGUID') -LogPath $LogPath }
     $section = "answer:$($Source.Substring($root.Length + 1).Replace('\', '/'))"

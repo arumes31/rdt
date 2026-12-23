@@ -6,6 +6,8 @@
 
 mod api;
 mod audit;
+mod builtinapps;
+mod compliance;
 pub mod config;
 mod diagnostics;
 pub mod driver_packs;
@@ -21,9 +23,11 @@ mod live;
 pub mod mcp;
 pub mod model;
 pub mod monitor;
+mod odj;
 mod ops;
 pub mod osimport;
 pub mod osupdate;
+mod passwords;
 mod run;
 mod screens;
 mod server;
@@ -38,6 +42,7 @@ mod undo;
 pub mod update_catalog;
 mod webhook;
 pub mod winget;
+mod wipes;
 mod xml;
 
 use std::path::Path as FsPath;
@@ -82,6 +87,11 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("sites.js", include_str!("../assets/js/sites.js")),
     ("sharetools.js", include_str!("../assets/js/sharetools.js")),
     ("mdtimport.js", include_str!("../assets/js/mdtimport.js")),
+    ("builtinapps.js", include_str!("../assets/js/builtinapps.js")),
+    ("compliance.js", include_str!("../assets/js/compliance.js")),
+    ("domainjoin.js", include_str!("../assets/js/domainjoin.js")),
+    ("wipes.js", include_str!("../assets/js/wipes.js")),
+    ("passwords.js", include_str!("../assets/js/passwords.js")),
     ("settings.js", include_str!("../assets/js/settings.js")),
     ("alerts.js", include_str!("../assets/js/alerts.js")),
     ("access.js", include_str!("../assets/js/access.js")),
@@ -373,6 +383,15 @@ pub fn router(state: AppState) -> Router<()> {
         .nest("/jobs", jobs::routes())
         .nest("/sites", sites::routes())
         .nest("/tools", tools::routes())
+        .nest("/built-in-apps", builtinapps::routes())
+        .nest("/domain-join", odj::routes())
+        .nest("/wipes", wipes::routes())
+        .route("/compliance", get(compliance::list))
+        .route("/compliance.csv", get(compliance::csv))
+        .route(
+            "/passwords",
+            get(passwords::get).post(passwords::switch).put(passwords::replace),
+        )
         .route("/status", get(status::status))
         .route("/undo/{id}", axum::routing::post(undo::undo))
         .route("/server", get(config::get).put(config::put))
@@ -395,6 +414,9 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/events", axum::routing::post(verified_monitor_event))
         .route("/events/token", axum::routing::post(diagnostics::tokens::exchange))
         .route("/events/screen", get(screens::pc).post(screens::pc))
+        .route("/events/passwords", axum::routing::post(passwords::pc))
+        .route("/events/offline-join", axum::routing::post(odj::pc))
+        .route("/events/wipe", axum::routing::post(wipes::pc))
         // Reads its body only once the event token checks out, up to finish::UPLOAD_LIMIT.
         .route("/events/summary", axum::routing::post(finish::upload))
         // The key in the URL opens one deployment's finish page, nothing else.

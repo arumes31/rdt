@@ -125,6 +125,14 @@ impl Tokens {
         found.map(|(deployment, _)| deployment.clone())
     }
 
+    /// Whether `given` is the token of this deployment. `None` while no PC has one for it.
+    pub fn speaks_for(&self, deployment: &str, given: &str) -> Option<bool> {
+        let (hash, time) = (sha256(given.as_bytes()), now());
+        let records = self.records();
+        let record = records.get(deployment).filter(|record| record.until > time)?;
+        Some(record.expires > time && same_secret(&hash, &record.token))
+    }
+
     /// Shorten the life of a token. Returns whether there was one.
     fn end(&self, deployment: &str, at: u64) -> bool {
         match self.records().get_mut(deployment) {

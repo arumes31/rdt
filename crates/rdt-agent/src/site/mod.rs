@@ -525,11 +525,16 @@ impl Agent {
             .or_else(|| report.body["summary"]["UniqueId"].as_str())
             .unwrap_or_default();
         self.store.alive(deployment, false, self.time())?;
-        if report.kind == "summary" {
+        // A PC waits for its domain join: keeping the question for later would lose the answer.
+        let now_or_never = report.kind == "offline-join";
+        if report.kind == "summary" || now_or_never {
             match call::<_, serde_json::Value>(&self.endpoint, "POST", "/agent/v1/events", Some(report)) {
                 Ok(answer) => return Ok(Response::json(200, &answer)),
                 Err(error) if refused(&error).is_some_and(|s| s < 500) => {
                     return Ok(Response::error(502, &error.to_string()))
+                }
+                Err(error) if now_or_never => {
+                    return Ok(Response::error(502, &format!("the master does not answer: {error}")))
                 }
                 Err(_) => {}
             }

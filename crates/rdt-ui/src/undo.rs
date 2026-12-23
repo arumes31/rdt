@@ -86,6 +86,13 @@ pub(crate) fn recorded(changes: &[(&Path, Option<&[u8]>)], write: impl FnOnce() 
     Ok(())
 }
 
+/// The current request changed more than files can show: it cannot be undone.
+pub(crate) fn skip() {
+    if let Some(recorder) = current() {
+        *recorder.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
 struct Entry {
     id: String,
     role: Role,

@@ -123,6 +123,8 @@ let settingsDraft = null;
 const rawMode = new Set();
 const foldedFiles = new Set();
 const shownSecrets = new Set();
+// `section\nkey` of the passwords the server keeps: empty in the file, and never shown.
+let storedValues = { customsettings: new Set(), bootstrap: new Set() };
 let suppliers = null; // `section\nkey` of every value the last simulation used.
 
 function settingsChanges() {
@@ -148,6 +150,7 @@ window.addEventListener('beforeunload', (event) => { if (settingsDirty() || reco
 
 async function loadSettings() {
   const [custom, bootstrap, server] = await Promise.all([api('/api/settings/customsettings'), api('/api/settings/bootstrap'), api('/api/server')]);
+  storedValues = { customsettings: new Set(custom.stored), bootstrap: new Set(bootstrap.stored) };
   const keep = (name, disk) => {
     const draft = settingsDraft?.ini[name];
     if (!draft || draft.text === draft.saved) return { saved: disk, text: disk };
@@ -189,12 +192,13 @@ function iniRow(name, line, saved) {
   const hidden = isSecretKey(line.key);
   const id = `cfg-${name}-${line.index}`;
   const supplies = name === 'customsettings' && suppliers?.has(iniId(line));
+  const stored = storedValues[name].has(iniId(line));
   return `<tr class="${from === line.value ? '' : 'on'}" data-line="${line.index}" data-ini-key="${escapeHtml(line.key)}">
     <td><label class="mono" for="${id}">${escapeHtml(line.key)}</label></td>
-    <td>${valueCell({ id, attributes: `data-ini="${name}" data-index="${line.index}"`, value: line.value, secret: hidden, pair: pairOf(line.value) })}</td>
+    <td>${valueCell({ id, attributes: `data-ini="${name}" data-index="${line.index}"`, value: line.value, secret: hidden, pair: pairOf(line.value), placeholder: stored ? 'kept on the server, not shown' : '' })}</td>
     <td class="mono ${supplies ? 'ok' : 'muted'}" ${supplies ? 'title="Supplies the value in the last simulation"' : ''}>[${escapeHtml(line.section)}]${supplies ? icon('check', 11, 2.6) : ''}</td>
     <td class="mono muted saved">${savedCell(from, line.value, hidden)}</td>
-    <td class="muted effect">${escapeHtml(effectOf.get(line.key.toLowerCase()) || '')}</td>
+    <td class="muted effect">${escapeHtml(stored ? 'PCs get it from the server. Type a new value to replace it.' : effectOf.get(line.key.toLowerCase()) || '')}</td>
     <td class="more"><button type="button" class="icon-btn" data-set="remove" data-ini="${name}" data-index="${line.index}" title="Remove ${escapeHtml(line.key)}" aria-label="Remove ${escapeHtml(line.key)}">${icon('x', 12)}</button></td></tr>`;
 }
 
@@ -355,6 +359,17 @@ function addKeyForm(name) {
   };
 }
 
+// A line that goes takes its password on the server with it: ask first.
+async function putRules(name, body) {
+  try {
+    await api(`/api/settings/${name}`, { method: 'PUT', body });
+  } catch (error) {
+    if (error.status !== 412) throw error;
+    if (!window.confirm(`${error.message}. Undo cannot bring it back. Save anyway?`)) throw new Error('Not saved: the stored password would have been deleted.');
+    await api(`/api/settings/${name}`, { method: 'PUT', body: { ...body, forget: true } });
+  }
+}
+
 async function saveSettings(button) {
   await withBusy(button, async () => {
     let saved = 0;
@@ -364,7 +379,7 @@ async function saveSettings(button) {
         const { text, saved: base } = settingsDraft.ini[name];
         if (text === base) continue;
         try {
-          await api(`/api/settings/${name}`, { method: 'PUT', body: { content: text, base } });
+          await putRules(name, { content: text, base });
         } catch (error) {
           if (error.status !== 409) throw error;
           await loadSettings();
@@ -375,6 +390,8 @@ async function saveSettings(button) {
         settingsDraft.ini[name].saved = text;
         saved += 1;
       }
+      // A new password is on the server now, and its line in the file is empty again.
+      if (saved && Object.values(storedValues).some((set) => set.size)) await loadSettings();
       if (saved) toast(`Rules saved to ${plural(saved, 'file')}`);
       const sent = { ...settingsDraft.changes };
       if (Object.keys(sent).length) {

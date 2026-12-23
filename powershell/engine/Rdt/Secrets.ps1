@@ -220,7 +220,7 @@ function Clear-RdtUnattendSecrets {
         try {
             $doc = [xml]::new()
             $doc.Load($file)
-            $nodes = @($doc.SelectNodes("//*[local-name()='AutoLogon' or local-name()='AdministratorPassword' or local-name()='Password' or local-name()='Credentials' or local-name()='ProductKey' or local-name()='DomainAdminPassword']"))
+            $nodes = @($doc.SelectNodes("//*[local-name()='AutoLogon' or local-name()='AdministratorPassword' or local-name()='Password' or local-name()='Credentials' or local-name()='ProductKey' or local-name()='DomainAdminPassword' or local-name()='AccountData']"))
             foreach ($node in $nodes) { if ($node.ParentNode) { [void]$node.ParentNode.RemoveChild($node) } }
             $doc.Save($file)
         } catch {

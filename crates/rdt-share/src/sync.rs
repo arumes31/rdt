@@ -14,6 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use crate::mutation::{ensure_plain, is_link, write_control, ShareLock};
+use crate::passwords::{folder_from_env, Store, MARKER};
 use crate::progress;
 use crate::share::{copy_file, make_writable};
 
@@ -235,6 +236,10 @@ pub fn sync_share(source: &Path, dest: &Path, opts: &SyncOptions) -> io::Result<
 
     let mut source_files = BTreeMap::new();
     collect_files(source, Path::new(""), &mut source_files, None)?;
+    // The copy has another server, which does not know the passwords of this one: it gets them in its files.
+    let store = Store::open(source, &folder_from_env())?;
+    let marker = MARKER.to_ascii_lowercase();
+    source_files.remove(&marker);
 
     let mut stats = SyncStats {
         dry_run: opts.dry_run,
@@ -270,7 +275,10 @@ pub fn sync_share(source: &Path, dest: &Path, opts: &SyncOptions) -> io::Result<
         }
 
         if is_control_rel(key) {
-            let src_bytes = fs::read(&src_path)?;
+            let mut src_bytes = fs::read(&src_path)?;
+            if let Some(store) = &store {
+                src_bytes = store.fill(&rel.to_string_lossy().replace('\\', "/"), src_bytes)?;
+            }
             if dst_meta.is_some() && fs::read(&dst_path)? == src_bytes {
                 stats.skipped_files += 1;
             } else {
@@ -301,7 +309,7 @@ pub fn sync_share(source: &Path, dest: &Path, opts: &SyncOptions) -> io::Result<
         let mut dest_files = BTreeMap::new();
         collect_files(dest, Path::new(""), &mut dest_files, Some(&mut candidate_dirs))?;
         for (key, (rel, _)) in dest_files {
-            if source_files.contains_key(&key) || is_preserved(&key, &custom_preserve) {
+            if source_files.contains_key(&key) || key == marker || is_preserved(&key, &custom_preserve) {
                 continue;
             }
             let dst_path = dest.join(&rel);

@@ -22,6 +22,11 @@ const routes = {
   jobs: (rest) => viewJobs(rest),
   sites: (rest) => viewSites(rest),
   settings: () => viewSettings(),
+  passwords: () => viewPasswords(),
+  'built-in-apps': (rest) => viewBuiltInApps(rest),
+  'domain-join': (rest) => viewDomainJoin(rest),
+  compliance: () => viewCompliance(),
+  wipes: () => viewWipes(),
   autopilot: () => viewAutopilot(),
   audit: () => viewAudit(),
   ...shareToolRoutes,
@@ -32,6 +37,7 @@ const pageTitles = {
   'driver-packs': 'Driver packs', packages: 'Updates & packages', jobs: 'Jobs', sites: 'Sites', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
   run: 'Deployment run', hardware: 'Hardware',
   ...shareToolTitles,
+  passwords: 'Passwords', 'built-in-apps': 'Built-in apps', 'domain-join': 'Offline domain join', compliance: 'Compliance', wipes: 'Wipe certificates',
 };
 
 const reported = (work) => work.catch((error) => toast(error.message, 'error'));
@@ -127,6 +133,16 @@ const actions = {
     });
   },
   'delete-ts': () => deleteSequence(currentRoute().rest[0]),
+
+  'apps-save': (element) => reported(saveBuiltInApps(element)),
+  'apps-scan': (element) => reported(scanBuiltInApps(element)),
+  'join-new': () => joinForm('new'),
+  'join-upload': () => joinForm('upload'),
+  'compliance-csv': () => reported(downloadText('/api/compliance.csv', 'rdt-compliance.csv')),
+  'wipe-sequence': () => offerWipe(),
+  'passwords-on': () => passwordsOn(),
+  'passwords-off': () => passwordsOff(),
+  'passwords-move': (element) => withBusy(element, () => reported(switchPasswords({ on: true }, 'Passwords moved to the server'))),
 
   'sim-run': () => runSimulation(),
   'settings-save': (element) => saveSettings(element),

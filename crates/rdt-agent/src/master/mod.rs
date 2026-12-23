@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use rdt_share::passwords::Store;
 use serde_json::Value;
 
 use crate::cert::Identity;
@@ -45,6 +46,8 @@ pub struct Options {
     pub share: PathBuf,
     /// Holds the key, the index and the sites. Never inside the share.
     pub state: PathBuf,
+    /// Holds the passwords a share keeps out of its files.
+    pub passwords: PathBuf,
     /// A prepared PXE folder, as `rdt pxe serve --no-run` makes it.
     pub boot: Option<PathBuf>,
     /// Holds `rdt-linux-x64` and `rdt-linux-arm64` for new agents.
@@ -512,7 +515,7 @@ impl Master {
     fn secrets(&self) -> io::Result<Vec<Secret>> {
         // Whatever the filter takes out of a file must be handed out here, or a deployment misses it.
         let mut secrets = Vec::new();
-        for name in self.filtered()? {
+        for name in rdt_share::passwords::files(&self.options.share)? {
             let found = match std::fs::read(self.options.share.join(Path::new(&name))) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => Err(error),
@@ -542,6 +545,16 @@ impl Master {
                     }),
             );
         }
+        // With passwords on request the files are empty, and the values are in the store of the server.
+        if let Some(store) = Store::open(&self.options.share, &self.options.passwords)? {
+            for name in rdt_share::passwords::files(&self.options.share)? {
+                match store.secrets(|stored| name.eq_ignore_ascii_case(stored)) {
+                    Ok(found) => secrets.extend(found),
+                    Err(error) if name.eq_ignore_ascii_case(RULES) => return Err(error),
+                    Err(error) => eprintln!("rdt: site agents: no passwords for {name}: {error}"),
+                }
+            }
+        }
         Ok(secrets)
     }
 
@@ -551,41 +564,21 @@ impl Master {
             return String::new();
         }
         let rules = std::fs::read(self.options.share.join(RULES)).unwrap_or_default();
-        let found = content::filter(RULES, rules)
+        let mut found = content::filter(RULES, rules)
             .map(|(_, found)| found)
             .unwrap_or_default();
+        if let Ok(Some(store)) = Store::open(&self.options.share, &self.options.passwords) {
+            found.extend(
+                store
+                    .secrets(|stored| RULES.eq_ignore_ascii_case(stored))
+                    .unwrap_or_default(),
+            );
+        }
         let kept: Vec<Secret> = found
             .into_iter()
             .filter(|s| s.name.eq_ignore_ascii_case("AdminPassword"))
             .collect();
         crate::util::screen_token(&self.mark, &serde_json::to_string(&kept).unwrap_or_default())
-    }
-
-    /// The files agents get without their passwords.
-    fn filtered(&self) -> io::Result<Vec<String>> {
-        let mut names = Vec::new();
-        for top in ["Control", "Task Sequences"] {
-            let mut folders = vec![top.to_string()];
-            while let Some(folder) = folders.pop() {
-                let entries = match std::fs::read_dir(self.options.share.join(&folder)) {
-                    Ok(entries) => entries,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                    Err(error) => return Err(error),
-                };
-                for entry in entries {
-                    let entry = entry?;
-                    let path = format!("{folder}/{}", entry.file_name().to_string_lossy());
-                    let kind = entry.file_type()?;
-                    if kind.is_dir() {
-                        folders.push(path);
-                    } else if kind.is_file() && content::is_filtered(&path) {
-                        names.push(path);
-                    }
-                }
-            }
-        }
-        names.sort();
-        Ok(names)
     }
 }
 
