@@ -41,6 +41,10 @@ const stepKinds = {
   policy: { group: 'Settings', label: 'Apply local GPO package', hint: 'Needs ApplyGPOPack in the rules.', fields: [['GPOPackPath', 'Folder of the package', 'text']] },
   tattoo: { group: 'Settings', label: 'Tattoo', hint: 'Writes into the registry which sequence made this PC.' },
   'vendor-update': { group: 'Settings', label: 'Vendor driver and firmware updates', hint: 'Needs VendorUpdate=YES in the rules.' },
+  firmware: { group: 'Settings', label: 'BIOS and firmware updates', hint: 'With the tool of the maker. Needs mains power, and suspends BitLocker by itself.' },
+  'firmware-settings': { group: 'Settings', label: 'BIOS settings', hint: 'Compares the BIOS with the rules. It changes something only with BIOSSettingsMode=APPLY in the rules.' },
+  'built-in-apps': { group: 'Windows', label: 'Remove built-in apps', hint: 'Removes the apps chosen for the image on the page Built-in apps.' },
+  compliance: { group: 'Settings', label: 'Check compliance', hint: 'Compares the PC with the Compliance rules. It belongs at the end.' },
   autopilot: { group: 'Settings', label: 'Collect Autopilot hash', hint: 'Saves the hardware hash for Intune.' },
   'groups-capture': { group: 'User data', label: 'Capture groups', hint: 'Remembers the members of the local groups.' },
   'groups-restore': { group: 'User data', label: 'Restore groups', hint: 'Adds the remembered members again.' },
@@ -256,7 +260,7 @@ function insertStep(node) {
   $('#step-name')?.select();
 }
 
-const emptyStep = { group: false, type: '', name: '', description: '', disable: false, continueOnError: false, successCodes: '', runIn: '', startIn: '', action: '', variables: [], condition: '', other: [], children: [] };
+const emptyStep = { group: false, type: '', name: '', description: '', disable: false, continueOnError: false, successCodes: '', runIn: '', startIn: '', retryCount: '', retryPauseSeconds: '', timeLimitMinutes: '', required: false, action: '', variables: [], condition: '', other: [], children: [] };
 
 function addStepOf(id) {
   const type = stepEdit.types.find((entry) => entry.id === id);
@@ -311,6 +315,7 @@ function conditionLines(xml) {
 }
 
 const stepInput = (id, label, control, { hint = '', wide = true } = {}) => `<div class="field ${wide ? 'span-2' : ''}"><label for="${id}">${escapeHtml(label)}</label>${control}${hint ? `<span class="hint">${escapeHtml(hint)}</span>` : ''}</div>`;
+const stepNumber = (field, label, node, max, hint = '') => stepInput(`step-${field}`, label, `<input type="number" id="step-${field}" data-field="${field}" min="0" max="${max}" value="${escapeHtml(node[field])}">`, { wide: false, hint });
 const optionList = (choices, value) => choices.map(([key, label]) => `<option value="${escapeHtml(key)}" ${String(key).toLowerCase() === String(value).toLowerCase() ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('');
 
 function kindField(node, [name, label, kind, hint], number) {
@@ -384,6 +389,11 @@ function drawStepFields() {
       <fieldset><legend>Conditions</legend>${conditions.length ? `<ul class="step-conditions">${conditions.map((line) => `<li class="mono">${escapeHtml(line)}</li>`).join('')}</ul>${conditions.length > 1 ? '<span class="hint">All of them must be true.</span>' : ''}` : '<span class="hint">None: it always runs.</span>'}
         <button type="button" class="btn" data-step="conditions">Edit conditions</button></fieldset>
       ${node.group ? '' : `<fieldset><legend>Variables</legend><span class="hint">Set when the step starts, for this and all later steps.</span>${variableTable(node.variables, fields.map(([name]) => name))}</fieldset>
+      <fieldset><legend>When it fails</legend><div class="form-grid">
+        ${stepNumber('retryCount', 'Repeat', node, 20, 'Times, 0 to 20. Empty: as the rules say.')}
+        ${stepNumber('retryPauseSeconds', 'Pause before a repeat in seconds', node, 3600)}
+        ${stepNumber('timeLimitMinutes', 'Time limit in minutes', node, 10080, 'The step ends with everything it started. Empty: no limit.')}</div>
+        <label class="check"><input type="checkbox" data-flag="required" ${node.required ? 'checked' : ''}><span>Nobody may skip it on the failure screen</span></label></fieldset>
       <details><summary>Advanced</summary><div class="form-grid">${command ? '' : action}
         ${stepInput('step-type', 'Type', `<input type="text" id="step-type" class="mono" data-field="type" value="${escapeHtml(node.type)}" spellcheck="false">`)}
         ${stepInput('step-start', 'Start in', `<input type="text" id="step-start" class="mono" data-field="startIn" value="${escapeHtml(node.startIn)}" spellcheck="false">`)}</div>

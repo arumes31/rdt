@@ -132,6 +132,22 @@ pub(crate) fn all() -> Vec<(&'static str, StepNode)> {
             node
         }),
         (
+            "firmware",
+            ts::engine_step("RDTFirmwareUpdate", "BIOS and firmware updates", false),
+        ),
+        (
+            "firmware-settings",
+            ts::engine_step("RDTFirmwareSettings", "BIOS settings", false),
+        ),
+        (
+            "built-in-apps",
+            ts::engine_step("RDTRemoveApps", "Remove built-in apps", true),
+        ),
+        (
+            "compliance",
+            ts::engine_step("RDTCompliance", "Check compliance", false),
+        ),
+        (
             "autopilot",
             plain(
                 Some("RDTAutopilotHash"),
@@ -197,7 +213,7 @@ mod tests {
     fn every_kind_becomes_a_step_the_console_has_words_for() {
         let words = include_str!("../assets/js/stepeditor.js");
         let kinds = all();
-        assert_eq!(kinds.len(), 36);
+        assert_eq!(kinds.len(), 40);
         for (id, node) in &kinds {
             let quoted = [format!("\n  '{id}': {{"), format!("\n  {id}: {{")];
             assert!(

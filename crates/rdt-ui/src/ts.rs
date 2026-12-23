@@ -365,7 +365,7 @@ pub(crate) fn vendor_update_step() -> Node {
 }
 
 /// Steps that only this engine knows: their action is their type.
-fn engine_step(step_type: &str, name: &str, continue_on_error: bool) -> Node {
+pub(crate) fn engine_step(step_type: &str, name: &str, continue_on_error: bool) -> Node {
     let mut node = step(
         Some(step_type),
         name,

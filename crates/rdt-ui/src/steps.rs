@@ -20,7 +20,7 @@ const MAX_NODES: usize = 5000;
 const PHASES: [&str; 4] = ["", "WinPE", "FullOS", "WinPEandFullOS"];
 
 /// Attributes of a step or group that have a field of their own.
-const KNOWN: [&str; 9] = [
+const KNOWN: [&str; 13] = [
     "type",
     "name",
     "description",
@@ -30,6 +30,16 @@ const KNOWN: [&str; 9] = [
     "runIn",
     "startIn",
     "expand",
+    "retryCount",
+    "retryPauseSeconds",
+    "timeLimitMinutes",
+    "allowSkip",
+];
+/// Of a step: numbers for the engine, with the largest it takes. The same as in `rdt_core::ts`.
+const LIMITS: [(&str, u32); 3] = [
+    ("retryCount", 20),
+    ("retryPauseSeconds", 3600),
+    ("timeLimitMinutes", 10080),
 ];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +59,11 @@ pub(crate) struct StepNode {
     pub success_codes: String,
     pub run_in: String,
     pub start_in: String,
+    pub retry_count: String,
+    pub retry_pause_seconds: String,
+    pub time_limit_minutes: String,
+    /// Nobody may leave the step out after it failed.
+    pub required: bool,
     pub action: String,
     pub variables: Vec<VariableNode>,
     /// The `<condition>` element, or empty.
@@ -83,6 +98,13 @@ pub(crate) struct Tree {
     /// The variables of the whole sequence.
     pub variables: Vec<VariableNode>,
     pub nodes: Vec<StepNode>,
+}
+
+impl StepNode {
+    /// In the order of [`LIMITS`].
+    fn limits(&self) -> [&str; 3] {
+        [&self.retry_count, &self.retry_pause_seconds, &self.time_limit_minutes]
+    }
 }
 
 fn is_node(element: &Element) -> bool {
@@ -128,6 +150,12 @@ pub(crate) fn describe(element: &Element, next: &mut usize) -> StepNode {
         success_codes: text("successCodeList"),
         run_in: text("runIn"),
         start_in: text("startIn"),
+        retry_count: text("retryCount"),
+        retry_pause_seconds: text("retryPauseSeconds"),
+        time_limit_minutes: text("timeLimitMinutes"),
+        required: element
+            .attr("allowSkip")
+            .is_some_and(|v| v.eq_ignore_ascii_case("false")),
         action: element.child_text("action"),
         variables: variables_of(element.child("defaultVarList")),
         condition: element.child("condition").map(text_of).unwrap_or_default(),
@@ -371,6 +399,12 @@ fn check(node: &StepNode, before: Option<&StepNode>) -> std::result::Result<(), 
     if !PHASES.iter().any(|p| p.eq_ignore_ascii_case(node.run_in.trim())) && !same(|n| &n.run_in) {
         return Err(format!("'{}' is not a phase", node.run_in));
     }
+    for ((name, limit), value) in LIMITS.iter().zip(node.limits()) {
+        let value = value.trim();
+        if !value.is_empty() && !value.parse::<u32>().is_ok_and(|number| number <= *limit) {
+            return Err(format!("{name} '{value}' is not a number from 0 to {limit}"));
+        }
+    }
     for variable in &node.variables {
         // An old one may have only its property.
         if variable.name.trim().is_empty() && variable.property.trim().is_empty() {
@@ -385,7 +419,9 @@ fn apply(element: &mut Element, node: &StepNode, before: &StepNode) -> std::resu
         if new == old {
             return;
         }
-        if new.is_empty() && matches!(name, "type" | "runIn" | "startIn") {
+        if new.is_empty()
+            && (matches!(name, "type" | "runIn" | "startIn") || LIMITS.iter().any(|(limit, _)| *limit == name))
+        {
             element.attrs.retain(|(key, _)| key != name);
         } else {
             element.set_attr(name, new);
@@ -404,6 +440,14 @@ fn apply(element: &mut Element, node: &StepNode, before: &StepNode) -> std::resu
         text("type", node.kind.trim(), before.kind.trim());
         text("successCodeList", codes, &before.success_codes);
         text("startIn", &node.start_in, &before.start_in);
+        for (((name, _), new), old) in LIMITS.iter().zip(node.limits()).zip(before.limits()) {
+            text(name, new.trim(), old);
+        }
+        match (node.required, before.required) {
+            (true, false) => element.set_attr("allowSkip", "false"),
+            (false, true) => element.attrs.retain(|(key, _)| key != "allowSkip"),
+            _ => {}
+        }
     }
     for (name, new, old) in [
         ("disable", node.disable, before.disable),
@@ -711,6 +755,31 @@ mod tests {
             "a value that means the same is not rewritten"
         );
         assert!(out.contains("own=\"x\""));
+    }
+
+    #[test]
+    fn repeats_and_limits_are_checked_and_leave_no_empty_attribute() {
+        let out = edited(|tree| {
+            let step = &mut tree.nodes[0].children[0];
+            step.retry_count = "2".into();
+            step.time_limit_minutes = " 30 ".into();
+            step.required = true;
+        });
+        assert!(out.contains(r#"retryCount="2""#) && out.contains(r#"timeLimitMinutes="30""#));
+        assert!(out.contains(r#"allowSkip="false""#) && !out.contains("retryPauseSeconds"));
+        rdt_core::ts::parse(&out.replace("vendor:note", "action")).unwrap();
+        let mut again = read(&out).unwrap();
+        for step in &mut again.nodes[0].children {
+            step.xml = None;
+        }
+        let step = &mut again.nodes[0].children[0];
+        assert_eq!((step.time_limit_minutes.as_str(), step.required), ("30", true));
+        (step.retry_count, step.time_limit_minutes, step.required) = Default::default();
+        assert_eq!(write(&out, &again).unwrap(), plain());
+        let mut wrong = tree();
+        wrong.nodes[0].children[0].xml = None;
+        wrong.nodes[0].children[0].retry_count = "often".into();
+        assert!(write(IMPORTED, &wrong).unwrap_err().to_string().contains("retryCount"));
     }
 
     #[test]
