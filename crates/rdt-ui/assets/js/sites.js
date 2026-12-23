@@ -38,7 +38,7 @@ function siteRecord(site) {
   const { settings, status } = site;
   const cache = [...status.cache].sort((a, b) => b.bytes - a.bytes);
   const hour = (id, value) => `<input type="number" id="${id}" min="0" max="24" value="${value}">`;
-  return `${status.problems.map((text) => banner('warn', text)).join('')}
+  return `<div class="site-record">${status.problems.map((text) => banner('warn', text)).join('')}
     ${status.preloadMissingBytes ? banner('info', `${formatBytes(status.preloadMissingBytes)} of the preload and the pinned content are still to be downloaded.`) : ''}
     <form id="site-form"><div class="form-grid">
       <div class="field"><label for="site-limit">Bandwidth limit (KB/s, 0 for none)</label><input type="number" id="site-limit" min="0" value="${settings.limitKbps}"></div>
@@ -51,7 +51,7 @@ function siteRecord(site) {
       <button type="submit" class="btn btn-primary" data-need="admin">Save</button>
     </form>
     <table class="g mt"><thead><tr><th>Cached content</th><th class="num">Size</th><th>Last new deployment</th><th>Kept until</th></tr></thead>
-      <tbody>${cache.map((item) => `<tr><td>${escapeHtml(item.name)}</td><td class="num">${formatBytes(item.bytes)}</td><td>${item.lastDeployment ? escapeHtml(formatDate(item.lastDeployment)) : '<span class="muted">None yet</span>'}</td><td>${cacheUntil(item)}</td></tr>`).join('') || '<tr class="none"><td colspan="4">Nothing yet. Content arrives with the first deployment.</td></tr>'}</tbody></table>`;
+      <tbody>${cache.map((item) => `<tr><td>${escapeHtml(item.name)}</td><td class="num">${formatBytes(item.bytes)}</td><td>${item.lastDeployment ? escapeHtml(formatDate(item.lastDeployment)) : '<span class="muted">None yet</span>'}</td><td>${cacheUntil(item)}</td></tr>`).join('') || '<tr class="none"><td colspan="4">Nothing yet. Content arrives with the first deployment.</td></tr>'}</tbody></table></div>`;
 }
 
 function wireSite(root, site) {
@@ -104,21 +104,34 @@ function removeSite(site) {
 }
 
 function siteForm() {
-  openModal('Add site', `<form id="site-new">
-    <div class="field"><label for="site-name">Name</label><input type="text" id="site-name" maxlength="40" required placeholder="Branch office"></div>
+  openModal('Install new agent', `<form id="site-new">
+    <p>An agent is a mini PC or Raspberry Pi with Debian or Ubuntu that boots and deploys the PCs of another site.</p>
+    <div class="field"><label for="site-name">Name of the site</label><input type="text" id="site-name" maxlength="40" required placeholder="Branch office"></div>
+    <fieldset><legend>IP addresses for the PCs there</legend>
+      <label class="check"><input type="radio" name="dhcp" value="proxy" checked><span>The site has a DHCP server, such as its router<small>The agent only tells the PCs where to boot from</small></span></label>
+      <label class="check"><input type="radio" name="dhcp" value="on"><span>The agent assigns them<small>Unless it finds another DHCP server. The agent needs a fixed address itself.</small></span></label>
+    </fieldset>
+    <div class="form-grid" id="site-range-row" hidden><div class="field"><label for="site-range">Address range</label><input type="text" id="site-range" class="mono" placeholder="10.20.0.100-10.20.0.199"></div></div>
+    <div class="field"><label for="site-nic">Network card (optional)</label><input type="text" id="site-nic" class="mono" maxlength="15" placeholder="The one with the internet connection"></div>
     <label class="check"><input type="checkbox" id="site-new-keep"><span>Keep the default administrator password at the site<small>Encrypted. Without it, the technician enters a password while this server cannot be reached.</small></span></label>
-    <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Cancel</button><button class="btn btn-primary" type="submit">Create code</button></div></form>`);
-  $('#site-new').onsubmit = (event) => {
+    <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Cancel</button><button class="btn btn-primary" type="submit">Show the steps</button></div></form>`);
+  const form = $('#site-new');
+  const mode = () => form.elements.dhcp.value;
+  form.onchange = () => {
+    $('#site-range-row').hidden = mode() !== 'on';
+    $('#site-range').required = mode() === 'on';
+  };
+  form.onsubmit = (event) => {
     event.preventDefault();
     const name = $('#site-name').value.trim();
-    withBusy($('[type="submit"]', event.currentTarget), async () => {
+    withBusy($('[type="submit"]', form), async () => {
       try {
-        const answer = await api('/api/sites', { method: 'POST', body: { name, settings: { keepAdminPassword: $('#site-new-keep').checked } } });
-        openModal(`Join ${name}`, `<p>Run this on the agent within 15 minutes. The code works once.</p>
-          <pre class="code" id="site-command">${escapeHtml(answer.command)}</pre>
-          <p class="hint">Assigning addresses needs a range, such as <span class="mono">--dhcp-range 10.20.0.100-10.20.0.199</span>. Without one the agent only adds the boot information.</p>
-          <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Close</button><button class="btn btn-primary" type="button" id="site-copy">Copy command</button></div>`, true);
-        $('#site-copy').onclick = () => copyText(answer.command, 'Command copied');
+        const answer = await api('/api/sites', { method: 'POST', body: {
+          name,
+          settings: { keepAdminPassword: $('#site-new-keep').checked },
+          install: { dhcp: mode(), range: mode() === 'on' ? $('#site-range').value.trim() : '', interface: $('#site-nic').value.trim() },
+        } });
+        siteSteps(name, answer);
       } catch (error) {
         toast(error.message, 'error');
       }
@@ -126,6 +139,40 @@ function siteForm() {
   };
 }
 
+function siteSteps(name, answer) {
+  const source = answer.programs.length === 2 ? 'from this server' : `from ${answer.programs.length ? `this server (${answer.programs[0]}) or ` : ''}${answer.image}, which needs internet access there`;
+  openModal(`Install the agent for ${name}`, `<ol class="install-steps">
+      <li>Install <b>Debian 13</b> or <b>Ubuntu Server 24.04</b> on the device, with an SSD and a network cable. ${siteData.bootConfigured ? '' : 'Set RDT_SITES_BOOT on this server too, or PCs cannot start there.'}</li>
+      <li>Make sure the device reaches <span class="mono">${escapeHtml(siteData.address)}</span>, for example through the VPN.</li>
+      <li>Sign in on the device and run this command within 15 minutes. It works once.
+        <pre class="code" id="site-command">${escapeHtml(answer.install)}</pre>
+        <button class="btn btn-primary" type="button" id="site-copy">Copy command</button></li>
+      <li id="site-wait">${badge('Waiting for the agent', 'info')}</li>
+    </ol>
+    <details><summary>What the command does</summary>
+      <p>It installs Samba, Kea and wimtools, gets the rdt program ${escapeHtml(source)}, joins this server with a key of its own and starts the agent as a service. curl accepts only this server's certificate.</p>
+      <p>With rdt already in place, these two commands do the same:</p>
+      <pre class="code">${escapeHtml(`${answer.command}\nsudo rdt service install agent`)}</pre></details>
+    <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Close</button></div>`, true);
+  $('#site-copy').onclick = () => copyText(answer.install, 'Command copied');
+  const wait = $('#site-wait');
+  const look = async () => {
+    if (!wait.isConnected) return;
+    const found = (await api('/api/sites').catch(() => ({ sites: [] }))).sites.find((site) => site.name === name);
+    if (!wait.isConnected) return;
+    if (found?.online) {
+      wait.innerHTML = `${badge('Online', 'ok')} <span class="mono">${escapeHtml(found.status.address)}</span> Rules, scripts and boot files arrive now.`;
+      return;
+    }
+    if (found) wait.innerHTML = badge('Joined, the agent starts', 'info');
+    else if (Date.now() / 1000 > answer.expires) {
+      wait.innerHTML = badge('The code has expired. Start again for a new one.', 'warn');
+      return;
+    }
+    setTimeout(look, 3000);
+  };
+  setTimeout(look, 3000);
+}
 function siteIndexText({ index, address }) {
   if (index.error) return `The share could not be read: ${index.error}`;
   if (!index.generation) return 'Reading the share for the first time. Agents wait until this is done, which can take hours on a large share.';
@@ -138,14 +185,14 @@ async function viewSites([id]) {
     setPage('Sites', 'agents at other places');
     return setView(emptyState('Site agents are off', 'An agent is a small Linux box that boots and deploys PCs at another place. Set RDT_SITES_BIND, for example to 0.0.0.0:8443, and restart the server.'));
   }
-  setPage('Sites', siteIndexText(siteData), tool('site-new', 'plus', 'Add site', { main: true, need: 'admin' }));
+  setPage('Sites', siteIndexText(siteData), tool('site-new', 'plus', 'Install new agent', { main: true, need: 'admin' }));
   const { index } = siteData;
   const notes = [
     !siteData.bootConfigured && 'RDT_SITES_BOOT is not set: agents get no boot files, and PCs cannot start from the network there.',
     index.problems.length && `Agents do not get these files: ${index.problems.join('; ')}`,
     index.unsettled.length && `Still changing, agents keep the version they have: ${index.unsettled.join('; ')}`,
   ].filter(Boolean);
-  if (id) rememberOpen('sites', id);
+  if (id && id !== 'new') rememberOpen('sites', id);
   setView(`${notes.map((text) => banner('warn', text)).join('')}<div id="site-list" class="fill"></div>`);
   createGrid($('#site-list'), {
     id: 'sites',
@@ -164,9 +211,9 @@ async function viewSites([id]) {
     ],
     empty: {
       title: 'No sites yet',
-      text: 'Add a site to get a one-time code. The agent joins with it and then keeps rules, scripts and boot files current by itself.',
-      action: '<button type="button" class="btn btn-primary" data-need="admin" data-action="site-new">Add site</button>',
+      text: 'Install an agent at another site. It joins this server with a one-time code and then keeps rules, scripts and boot files current by itself.',
+      action: '<button type="button" class="btn btn-primary" data-need="admin" data-action="site-new">Install new agent</button>',
     },
   });
-
+  if (id === 'new' && routeMoved && isAdmin()) siteForm();
 }

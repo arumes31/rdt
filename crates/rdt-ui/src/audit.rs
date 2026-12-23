@@ -22,6 +22,8 @@ const AUDIT_REL: &str = "Logs/audit.jsonl";
 const AUDIT_PREV_REL: &str = "Logs/audit.jsonl.1";
 const MAX_AUDIT_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_LIST: usize = 200;
+/// Entries of site agents tell what they read. They are no changes to the share.
+const AGENT: &str = "agent";
 
 /// Authenticated API caller role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,7 +61,7 @@ impl AuditEntry {
     pub(crate) fn agent(site: &str, action: &str) -> Self {
         AuditEntry {
             time: now(),
-            role: "agent".into(),
+            role: AGENT.into(),
             method: site.into(),
             path: action.into(),
             status: 200,
@@ -152,7 +154,7 @@ pub(crate) fn last_change(share: &FsPath) -> Option<AuditEntry> {
         .lines()
         .rev()
         .filter_map(|line| serde_json::from_str::<AuditEntry>(line).ok())
-        .find(|entry| entry.status < 400)
+        .find(|entry| entry.status < 400 && entry.role != AGENT)
 }
 
 pub(crate) async fn middleware(State(state): State<AppState>, request: Request, next: Next) -> Response {

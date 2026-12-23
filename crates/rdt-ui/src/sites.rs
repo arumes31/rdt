@@ -10,6 +10,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use rdt_agent::master::install::{Install, IMAGE};
 use rdt_agent::master::{default_state, Master, Options};
 use rdt_agent::protocol::{Report, SiteSettings};
 use rdt_agent::site::config::{with_port, MASTER_PORT};
@@ -44,9 +45,25 @@ pub(crate) fn start(state: &mut AppState) -> Result<(), String> {
         return Err(format!("RDT_SITES_BOOT: {} is not a folder", folder.display()));
     }
     let aliases = config::var("RDT_SITES_ALIASES").unwrap_or_default();
+    // Agents are told an address before the port is open: it must not be a random one.
+    if bind.port() == 0 {
+        return Err("RDT_SITES_BIND needs a port".into());
+    }
+    let named = config::var("RDT_SITES_ADDRESS").filter(|v| !v.trim().is_empty());
+    let address = match named {
+        Some(name) => with_port(&name, bind.port()).map_err(|e| format!("RDT_SITES_ADDRESS: {e}"))?,
+        None if bind.ip().is_unspecified() => format!("{}:{}", host_name(), bind.port()),
+        None => bind.to_string(),
+    };
+    let folder = config::path("RDT_SITES_STATE").unwrap_or_else(default_state);
     let options = Options {
         share: state.share.root().to_path_buf(),
-        state: config::path("RDT_SITES_STATE").unwrap_or_else(default_state),
+        programs: config::path("RDT_SITES_PROGRAMS").unwrap_or_else(|| folder.join("programs")),
+        image: config::var("RDT_SITES_IMAGE")
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| IMAGE.into()),
+        address: address.clone(),
+        state: folder,
         boot,
         aliases: aliases.split(',').map(|a| a.trim().to_string()).collect(),
     };
@@ -58,15 +75,9 @@ pub(crate) fn start(state: &mut AppState) -> Result<(), String> {
     )
     .map_err(|e| format!("site agents: {e}"))?;
     // The server runs until the process ends.
-    let local = master
+    master
         .start(bind, Arc::new(AtomicBool::new(false)))
         .map_err(|e| format!("site agents: {e}"))?;
-    let named = config::var("RDT_SITES_ADDRESS").filter(|v| !v.trim().is_empty());
-    let address = match named {
-        Some(name) => with_port(&name, local.port()).map_err(|e| format!("RDT_SITES_ADDRESS: {e}"))?,
-        None if local.ip().is_unspecified() => format!("{}:{}", host_name(), local.port()),
-        None => local.to_string(),
-    };
     println!("sites:  agents connect to {address}");
     state.sites = Some(Arc::new(Sites { master, address }));
     Ok(())
@@ -163,18 +174,26 @@ struct NewSite {
     name: String,
     #[serde(default)]
     settings: SiteSettings,
+    #[serde(default)]
+    install: Install,
 }
 
 async fn add(State(state): State<AppState>, Json(input): Json<NewSite>) -> Result<(StatusCode, Json<Value>), ApiError> {
     state.check_writable()?;
     let sites = sites(&state)?;
     blocking(move || {
-        let (code, expires) = sites.master.new_code(&input.name, input.settings).map_err(failed)?;
+        let (code, expires) = sites
+            .master
+            .new_code(&input.name, input.settings, input.install)
+            .map_err(failed)?;
         Ok((
             StatusCode::CREATED,
             Json(json!({
                 "code": code,
                 "expires": expires,
+                "install": sites.master.install_command(&code).map_err(failed)?,
+                "programs": sites.master.programs(),
+                "image": sites.master.image(),
                 "command": format!("sudo rdt agent join --master {} --code {code}", sites.address),
             })),
         ))
@@ -263,6 +282,9 @@ mod tests {
             share: share.clone(),
             state: dir.path().join("state"),
             boot: None,
+            programs: dir.path().join("programs"),
+            image: IMAGE.into(),
+            address: "rdt.example.com:8443".into(),
             aliases: Vec::new(),
         };
         let master = Master::open(
@@ -285,6 +307,11 @@ mod tests {
         assert_eq!(status, 201, "{added}");
         let code = added["code"].as_str().unwrap().to_string();
         assert!(added["command"].as_str().unwrap().ends_with(&format!("--code {code}")));
+
+        assert!(added["install"]
+            .as_str()
+            .unwrap()
+            .contains("https://rdt.example.com:8443/install/"));
 
         let (folder, target) = (dir.path().join("agent"), address.to_string());
         let membership =

@@ -172,6 +172,8 @@ pub fn kea_config(settings: &Settings, network: &Network, dns: &[Ipv4Addr]) -> V
 }
 
 pub fn start_kea(config: &Value) -> io::Result<Child> {
+    // Otherwise only the service of the package makes it. Kea keeps its lock file there.
+    std::fs::create_dir_all("/run/kea")?;
     std::fs::write(KEA_CONFIG, serde_json::to_vec_pretty(config)?)
         .map_err(|e| io::Error::new(e.kind(), format!("{KEA_CONFIG} (package kea-dhcp4-server): {e}")))?;
     Command::new("kea-dhcp4")

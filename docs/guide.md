@@ -493,6 +493,8 @@ The engine masks the secret and the access token in the log as `********` and cl
 
 ### Multi-site deployment and share sync
 
+For a site with a few PCs and a slow line, use a [site agent](sites.md): it fetches only what a deployment needs.
+
 Provision a turnkey branch or new-location server in one command:
 
 ```sh

@@ -204,7 +204,7 @@ Read the [security policy](SECURITY.md) before sharing access.
 Before rebuilding an ISO, rerun `rdt boot stage` to record the boot image and configuration together. See [share and media recovery](docs/share.md).
 ## Documentation
 
-- [Prepare shares, boot media and driver packs](docs/guide.md)
+- [Prepare shares, boot media and driver packs](docs/guide.md), or [deploy at other sites](docs/sites.md)
 - [Use the browser and HTTP API](docs/04-WEB-UI.md)
 - [Connect a local MCP client](docs/guide.md#mcp-server)
 - [Recreate the demo and artwork](.github/assets/README.md)

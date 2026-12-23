@@ -99,6 +99,7 @@ fn parse_args<'a>(args: &'a [String]) -> Result<ParsedArgs<'a>, String> {
         "--master",
         "--code",
         "--state",
+        "--dhcp",
         "--dhcp-range",
         "--env-file",
     ];
@@ -228,6 +229,7 @@ fn main() -> ExitCode {
             "--master",
             "--code",
             "--state",
+            "--dhcp",
             "--dhcp-range",
             "--interface",
             "--force",
@@ -309,6 +311,7 @@ fn main() -> ExitCode {
             one("--master"),
             one("--code"),
             one("--state"),
+            one("--dhcp"),
             one("--dhcp-range"),
             one("--interface"),
             has("--force"),
@@ -357,7 +360,7 @@ fn main() -> ExitCode {
             println!("  rdt pxe dhcp --server <ip> [--bind-dhcp 0.0.0.0:67] [--bind-proxy 0.0.0.0:4011] [--ipxe]   (native proxyDHCP responder)");
             println!("  rdt serve <share-dir> [--bind 127.0.0.1:8080] [--env-file <file>]");
             println!("  rdt service install server <share-dir> [--bind <addr>] [--env-file <file>] [--print]   (start with the computer)");
-            println!("  rdt agent join --master <server> --code <code> [--dhcp-range <from>-<to>] [--interface <nic>] [--force]   (site agent, code from the page Sites)");
+            println!("  rdt agent join --master <server> --code <code> [--dhcp on|proxy|off] [--dhcp-range <from>-<to>] [--interface <nic>] [--force]   (site agent, code from the page Sites)");
             println!("  rdt agent run [--state <dir>]");
             println!("  rdt service install agent [--state <dir>] [--print]");
             println!("  rdt mcp <share-dir>   (MCP server on stdio: create/update/build task sequences)");

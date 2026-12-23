@@ -1,0 +1,137 @@
+# Deploy at other sites
+
+A site agent is a small Linux box at a branch office. PCs there start from the network and deploy as usual,
+but from the agent. It fetches only what a deployment needs from the RDT server (the master), keeps it for
+30 days and serves it on the local network.
+
+`rdt share sync` copies a whole share to a full branch server. Use an agent when the site has a few PCs and a slow line.
+
+## What the agent needs
+
+- Debian 13, Ubuntu 24.04 or a similar system with systemd, on x64 or arm64, with a wired network
+- An SSD with room for the images and packs of the site. An SD card is too slow.
+- A connection to the master on one TCP port, for example through a VPN. The master never connects to the agent.
+
+A mini PC with a TPM chip is the better choice when the site keeps the administrator password, see
+[Security](#security).
+
+## Set up the master
+
+Set these variables for `rdt serve` and restart it:
+
+| Variable | Meaning |
+| --- | --- |
+| `RDT_SITES_BIND` | Address and port for agents, for example `0.0.0.0:8443`. Without it, agents are off. |
+| `RDT_SITES_BOOT` | Folder with the boot files, as `rdt pxe serve <media-dir> <folder> --boot-wim <wim> --server <ip> --no-run` makes it |
+| `RDT_SITES_ADDRESS` | Name or address the agents use, when it is not the name of this computer |
+| `RDT_SITES_PROGRAMS` | Folder with the program for new agents, as `rdt-linux-x64` and `rdt-linux-arm64`. Default: `programs` in the folder below. |
+| `RDT_SITES_IMAGE` | Container image new agents take the program from when that folder has none. Default: `ghcr.io/arumes31/rdt:edge` |
+| `RDT_SITES_ALIASES` | Further names of the share that scripts use, separated by commas: `\\alias\Deploy$` |
+| `RDT_SITES_STATE` | Folder for the key, the index and the list of sites. Default: `%ProgramData%\RDT\site-agents`, or `/var/lib/rdt/site-agents`. It must be outside the share. |
+
+The master then reads the whole share once, which can take hours. Agents wait until that is done.
+Later it looks for changes every minute (rules, scripts, boot files) and every 15 minutes (everything).
+
+`rdt service install server <share-dir> --bind <addr> --env-file <file>` keeps the server running: a systemd service on
+Linux, a scheduled task that starts with Windows and restarts after a failure on Windows.
+
+## Install an agent
+
+1. Open **Sites** in the browser and select **Install new agent**. Enter a name and choose whether the site has a DHCP
+   server or the agent assigns the addresses.
+2. The page shows one command. Run it on the device within 15 minutes. It works once:
+
+   ```sh
+   curl -fsSk --pinnedpubkey 'sha256//...' https://rdt.example.com:8443/install/... | sudo bash
+   ```
+
+3. The page changes to **Online** when the agent reports. PCs can start once its boot image is **Current**.
+
+The command installs Samba, Kea and wimtools, gets the `rdt` program, joins this server with a key of its own and starts
+the agent as a service. `curl` accepts only the certificate of this server. The program comes from the folder
+`RDT_SITES_PROGRAMS` of the server, or else from the project's container image. A Linux server also offers its own
+program to devices of the same kind.
+
+To put the program on the server yourself:
+
+```sh
+docker create --platform linux/amd64 --name rdt-program ghcr.io/arumes31/rdt:edge
+docker cp rdt-program:/usr/local/bin/rdt rdt-linux-x64
+docker rm rdt-program
+```
+
+Without the script, install `samba kea-dhcp4-server wimtools` and the program, then run:
+
+```sh
+sudo rdt agent join --master rdt.example.com:8443 --code <code> --dhcp-range 10.20.0.100-10.20.0.199
+sudo rdt service install agent
+```
+
+The second command turns off the `smbd`, `nmbd` and `kea-dhcp4-server` services of the packages. The agent runs these
+programs itself, with its own settings.
+## DHCP
+
+Settings are in `/etc/rdt/agent.env`. Restart the agent after a change.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `RDT_AGENT_DHCP` | `on` | `on` assigns addresses unless another DHCP server answers. `proxy` only adds the boot information. `off` does neither. |
+| `RDT_AGENT_DHCP_RANGE` | None | Addresses for PCs. Without a range the agent works as `proxy`. |
+| `RDT_AGENT_DHCP_ROUTER` | The agent's gateway | Gateway for the PCs |
+| `RDT_AGENT_DHCP_DNS` | The agent's DNS servers | DNS servers for the PCs |
+| `RDT_AGENT_INTERFACE` | The one with the default route | Network the agent serves |
+
+Before it assigns addresses, the agent asks the network for another DHCP server, and again every five minutes. When one
+answers, or when the agent's own address comes from DHCP, it changes to `proxy`. The page **Sites** shows why.
+The agent needs a fixed address to assign addresses. Only UEFI PCs can start from it.
+
+## What happens at a deployment
+
+1. The PC starts from the agent. The agent wrote its own address and account into its copy of the boot image.
+2. The wizard works as usual. Rules, sequences, scripts, tools, driver INF files and the data about Windows images are
+   always at the site.
+3. After **Deploy**, and before the disk is erased, the PC shows **Preparing build data - downloading from master**.
+   The agent fetches the Windows image, the drivers of the model and the selected applications.
+4. If something cannot be fetched, the PC says what and offers to try again. Its disk is unchanged.
+
+An application brings its source and working folders and those of its dependencies. The engine also looks for folders of
+the share in the command line and in the scripts it starts: `%DEPLOYROOT%\...`, the address of the share, or
+`...\Applications\<name>`. List a folder under **Also reads** in the application when a script builds its name from
+variables.
+
+Scripts, rules and catalogs that contain the address of the main share get the address of the agent instead. The names
+come from `DeployRoot` in `Bootstrap.ini`, `UNCPath` in `Settings.xml` and `RDT_SITES_ALIASES`. Signed scripts stay as
+they are, because a change would break the signature.
+
+Other servers in scripts are not changed. WinGet, Windows Update and vendor tools use the internet line of the site.
+
+## The 30 days
+
+A file goes 30 days after its download, or after the last **new deployment** that used it. A restart of the same
+deployment, a sync, a preload or somebody reading the share does not count.
+
+- Files of a running deployment stay until it ends, or was silent for a day.
+- When space runs out, the content that no deployment used for the longest time goes first. If that is not enough, the
+  preparation stops before the disk is erased.
+- **Pinned** content is always there and never goes. **Preload** fetches content once, before a PC asks for it.
+- A bandwidth limit can apply all day or between two hours.
+
+## Without the master
+
+PCs deploy when everything they need is at the site. Reports and finish summaries wait on the agent. Without the master
+the rules have no passwords, except the default administrator password if the site keeps it. Otherwise the wizard asks for
+one. A domain join by RDT has to wait for the master.
+
+## Security
+
+- Agent and master know each other by a certificate fingerprint and a key per agent. **Block agent** ends the access.
+- The master takes passwords out of the rules, answer files and machine records before they leave it. A PC gets them from
+  the master when its deployment starts, and the audit trail notes that. Passwords inside task sequences and scripts are
+  not recognized. Do not keep any there.
+- An agent can ask for every file and every password of the rules, as a PC on the main share can. Block a stolen one.
+- The share of the agent is read-only, encrypted and has its own account. As with any network boot, somebody who can
+  start a PC from the agent can read that account out of the boot image.
+- The kept administrator password is encrypted with `systemd-creds`: with the TPM chip if there is one, or else with a
+  key on the same disk. After a theft, block the agent and change the default password.
+- The boot image comes with the account of the main share, and the agent removes it. To never send it, build a boot
+  image without `UserID` and `UserPassword` for `RDT_SITES_BOOT`.

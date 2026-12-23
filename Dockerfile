@@ -9,6 +9,7 @@ WORKDIR /build
 # Copy manifests first for better layer caching
 COPY Cargo.toml Cargo.lock ./
 COPY crates/rdt-core/Cargo.toml crates/rdt-core/
+COPY crates/rdt-agent/Cargo.toml crates/rdt-agent/
 COPY crates/rdt-cli/Cargo.toml crates/rdt-cli/
 COPY crates/rdt-share/Cargo.toml crates/rdt-share/
 COPY crates/rdt-ui/Cargo.toml crates/rdt-ui/

@@ -338,11 +338,12 @@ function Invoke-RdtSitePreparation {
     if ($Context.ContainsKey('ProgressSteps')) { $Context.ProgressSteps.Insert(0, $step) }
     Write-RdtProgress -Context $Context -Key 'prepare' -Status running
     Send-RdtMonitorEvent -Context $Context -MessageId 41001 -Message $script:RdtPrepareStep -StepName $script:RdtPrepareStep
-    $seen = @{ Text = ''; State = '' }
+    $seen = @{ Text = ''; State = ''; Downloaded = 0L; Round = 0L }
     $show = { param($status)
+        $seen.Round = [long]$status.download_bytes
         if ($status.message -and $status.message -ne $seen.State) {
             $seen.State = $status.message
-            if ($status.state -ne 'failed') { Write-RdtLog -Message "site agent: $($status.message)" -Path $Context.LogPath }
+            if ($status.state -eq 'waiting') { Write-RdtLog -Message "site agent: $($status.message)" -Path $Context.LogPath }
         }
         $text = Format-RdtSiteProgress $status
         if ($text -eq $seen.Text) { return }
@@ -354,6 +355,7 @@ function Invoke-RdtSitePreparation {
     while ($true) {
         $problem = Wait-RdtSitePreparation -Site $site -Request $request -OnStatus $show
         if (-not $problem) {
+            $seen.Downloaded += $seen.Round
             # The scripts of an application are here only now, and can name more content.
             $content = Get-RdtSiteContent -Sequence $Context.SequenceDoc -Variables $v
             $more = @($content.Optional | Where-Object { $_ -notin $request.optional })
@@ -376,7 +378,7 @@ function Invoke-RdtSitePreparation {
     $status = (Invoke-RdtSiteRequest -Site $site -Path "/prepare?deployment=$([uri]::EscapeDataString($request.deployment))").Body
     if ($status) {
         $age = if ($status.age_seconds -gt 0) { ", as of $([int]($status.age_seconds / 3600)) hours ago: the master does not answer" }
-        Write-RdtLog -Level $(if ($age) { 'WARN' } else { 'INFO' }) -Message ('site agent: build data ready, {0:n1} GB, {1:n1} GB of it downloaded{2}' -f ($status.total_bytes / 1GB), ($status.download_bytes / 1GB), $age) -Path $Context.LogPath
+        Write-RdtLog -Level $(if ($age) { 'WARN' } else { 'INFO' }) -Message ('site agent: build data ready, {0:n1} GB, {1:n1} GB of it downloaded{2}' -f ($status.total_bytes / 1GB), ($seen.Downloaded / 1GB), $age) -Path $Context.LogPath
     }
 }
 

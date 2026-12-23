@@ -2,6 +2,7 @@
 
 pub mod content;
 pub mod index;
+pub mod install;
 pub mod sites;
 
 use std::fs::File;
@@ -39,6 +40,12 @@ pub struct Options {
     pub state: PathBuf,
     /// A prepared PXE folder, as `rdt pxe serve --no-run` makes it.
     pub boot: Option<PathBuf>,
+    /// Holds `rdt-linux-x64` and `rdt-linux-arm64` for new agents.
+    pub programs: PathBuf,
+    /// Where a new agent gets the program from when it is not in `programs`.
+    pub image: String,
+    /// `host:port` under which the agents find this master. Empty: the bound address.
+    pub address: String,
     /// Further names of the share that scripts use, such as `\\alias\Deploy$`.
     pub aliases: Vec<String>,
 }
@@ -118,9 +125,66 @@ impl Master {
     }
 
     /// The code an agent joins with: the certificate it must find, and a secret for one use.
-    pub fn new_code(&self, name: &str, settings: crate::protocol::SiteSettings) -> io::Result<(String, u64)> {
-        let (secret, expires) = self.sites.new_code(name, settings)?;
+    pub fn new_code(
+        &self,
+        name: &str,
+        settings: crate::protocol::SiteSettings,
+        install: install::Install,
+    ) -> io::Result<(String, u64)> {
+        let (secret, expires) = self.sites.new_code(name, settings, install)?;
         Ok((format!("{}-{secret}", self.identity.fingerprint()), expires))
+    }
+
+    /// The command that turns a fresh Linux machine into the agent of this code.
+    pub fn install_command(&self, code: &str) -> io::Result<String> {
+        let secret = code.rsplit('-').next().unwrap_or_default();
+        Ok(install::command(
+            &self.options.address,
+            &self.identity.curl_pin()?,
+            secret,
+        ))
+    }
+
+    /// Kinds of machines this server has the program for.
+    pub fn programs(&self) -> Vec<&'static str> {
+        install::MACHINES
+            .into_iter()
+            .filter(|machine| install::program(&self.options.programs, machine).is_some())
+            .collect()
+    }
+
+    pub fn image(&self) -> &str {
+        &self.options.image
+    }
+
+    fn install(&self, path: &str) -> Result<Response, Failure> {
+        let (secret, machine) = path.split_once('/').unwrap_or((path, ""));
+        let Some(wanted) = self.sites.install(secret) else {
+            std::thread::sleep(Duration::from_secs(1));
+            return Err(Response::error(403, "the code is wrong, used or older than 15 minutes").into());
+        };
+        if machine.is_empty() {
+            let text = install::script(&self.options, &self.identity, secret, &wanted)?;
+            return Ok(Response {
+                status: 200,
+                kind: "text/x-shellscript",
+                body: Body::Bytes(text.into_bytes()),
+            });
+        }
+        let found = install::MACHINES
+            .into_iter()
+            .find(|m| *m == machine)
+            .and_then(|m| install::program(&self.options.programs, m));
+        let Some(file) = found else {
+            return Err(Response::error(404, "this server has no program for that machine").into());
+        };
+        let file = File::open(file)?;
+        let size = file.metadata()?.len();
+        Ok(Response {
+            status: 200,
+            kind: "application/octet-stream",
+            body: Body::File(file, 0, size),
+        })
     }
 
     pub fn scan(&self, quick: bool, stop: &AtomicBool) -> io::Result<Scan> {
@@ -199,6 +263,9 @@ impl Master {
     }
 
     fn route(&self, request: &Request) -> Result<Response, Failure> {
+        if let ("GET", Some(path)) = (request.method.as_str(), request.path.strip_prefix("/install/")) {
+            return self.install(path);
+        }
         let path = request
             .path
             .strip_prefix("/agent/v1/")

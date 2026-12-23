@@ -78,6 +78,11 @@ impl Vault {
         crate::cert::restrict(&self.file)
     }
 
+    /// Whether this machine can encrypt at all. Ask before fetching a password to keep.
+    pub fn check(&self) -> io::Result<()> {
+        self.seal.seal(b"check").map(drop)
+    }
+
     pub fn forget(&self) -> io::Result<()> {
         match std::fs::remove_file(&self.file) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),

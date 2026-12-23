@@ -111,6 +111,25 @@ impl Identity {
         sha256(&self.certificate)
     }
 
+    /// The public key as `curl --pinnedpubkey` wants it: a new agent has nothing but curl.
+    pub fn curl_pin(&self) -> io::Result<String> {
+        let head = [
+            &[0x30, 0x59, 0x30, 0x13],
+            OID_EC_KEY,
+            OID_P256,
+            &[0x03, 0x42, 0x00, 0x04],
+        ]
+        .concat();
+        let key = self
+            .certificate
+            .windows(head.len())
+            .position(|w| w == head)
+            .and_then(|at| self.certificate.get(at..at + 91))
+            .ok_or_else(|| io::Error::other("the certificate has no P-256 key"))?;
+        let hash = ring::digest::digest(&ring::digest::SHA256, key);
+        Ok(format!("sha256//{}", base64(hash.as_ref())))
+    }
+
     pub fn server_config(&self) -> io::Result<Arc<ServerConfig>> {
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.key.clone()));
         ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
@@ -123,6 +142,23 @@ impl Identity {
             .map(Arc::new)
             .map_err(io::Error::other)
     }
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for group in bytes.chunks(3) {
+        let number = group
+            .iter()
+            .chain(&[0, 0])
+            .take(3)
+            .fold(0usize, |n, b| n << 8 | usize::from(*b));
+        for at in 0..4 {
+            let sign = SIGNS[number >> (18 - 6 * at) & 63];
+            out.push(if at > group.len() { '=' } else { char::from(sign) });
+        }
+    }
+    out
 }
 
 pub(crate) fn restrict(path: &Path) -> io::Result<()> {
@@ -198,4 +234,27 @@ pub fn client_config(fingerprint: &str) -> io::Result<Arc<ClientConfig>> {
             .with_custom_certificate_verifier(verifier)
             .with_no_client_auth(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn curl_can_pin_the_key() {
+        for (plain, encoded) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+        ] {
+            assert_eq!(base64(plain.as_bytes()), encoded);
+        }
+        let identity = Identity::generate("rdt-master").unwrap();
+        let pin = identity.curl_pin().unwrap();
+        assert!(pin.starts_with("sha256//") && pin.len() == 52);
+        assert_eq!(pin, identity.curl_pin().unwrap());
+        assert_ne!(pin, Identity::generate("rdt-master").unwrap().curl_pin().unwrap());
+    }
 }

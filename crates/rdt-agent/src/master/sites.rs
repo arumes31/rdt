@@ -9,6 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use super::index::{open_database, sql};
+use super::install::Install;
 use crate::protocol::{SiteSettings, StatusReport};
 use crate::util::{now, random_hex, same_secret, sha256};
 
@@ -27,6 +28,7 @@ struct Code {
     secret: String,
     name: String,
     settings: SiteSettings,
+    install: Install,
     expires: u64,
 }
 
@@ -104,9 +106,10 @@ impl Sites {
     }
 
     /// The secret half of a code that lets one agent join within 15 minutes.
-    pub fn new_code(&self, name: &str, mut settings: SiteSettings) -> io::Result<(String, u64)> {
+    pub fn new_code(&self, name: &str, mut settings: SiteSettings, install: Install) -> io::Result<(String, u64)> {
         let name = check_name(name)?;
         check_settings(&mut settings)?;
+        install.check()?;
         if self.list()?.iter().any(|s| s.name.eq_ignore_ascii_case(&name)) {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -122,11 +125,21 @@ impl Sites {
             secret: random_hex(16),
             name,
             settings,
+            install,
             expires: now() + CODE_SECONDS,
         };
         let answer = (code.secret.clone(), code.expires);
         codes.push(code);
         Ok(answer)
+    }
+
+    /// How to install the agent this code is for. The code stays valid.
+    pub fn install(&self, secret: &str) -> Option<Install> {
+        let codes = self.codes.lock().unwrap_or_else(|e| e.into_inner());
+        codes
+            .iter()
+            .find(|c| c.expires > now() && same_secret(&c.secret, secret))
+            .map(|c| c.install.clone())
     }
 
     pub fn join(&self, secret: &str) -> io::Result<Option<Joined>> {
@@ -252,13 +265,15 @@ mod tests {
             pins: vec![r".\Applications\A\".into(), "Applications/A".into(), " ".into()],
             ..SiteSettings::default()
         };
-        let (code, _) = sites.new_code("Branch 1", settings).unwrap();
+        let (code, _) = sites.new_code("Branch 1", settings, Install::default()).unwrap();
         assert!(sites.join("wrong").unwrap().is_none());
         let joined = sites.join(&code).unwrap().unwrap();
         assert!(sites.join(&code).unwrap().is_none());
         assert_eq!(sites.authenticate(&joined.key).unwrap(), Some(joined.id.clone()));
         assert_eq!(sites.authenticate("").unwrap(), None);
-        assert!(sites.new_code("branch 1", SiteSettings::default()).is_err());
+        assert!(sites
+            .new_code("branch 1", SiteSettings::default(), Install::default())
+            .is_err());
 
         let site = sites.get(&joined.id).unwrap().unwrap();
         assert_eq!(site.settings.pins, ["Applications/A"]);
@@ -281,17 +296,24 @@ mod tests {
     fn a_code_expires_and_bad_values_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let sites = Sites::open(&dir.path().join("sites.db")).unwrap();
-        let (code, expires) = sites.new_code("A", SiteSettings::default()).unwrap();
+        let (code, expires) = sites
+            .new_code("A", SiteSettings::default(), Install::default())
+            .unwrap();
         assert!(expires > now() + 800);
         sites.codes.lock().unwrap()[0].expires = now();
         assert!(sites.join(&code).unwrap().is_none());
         for name in ["", "a/b", "<b>", &"x".repeat(41)] {
-            assert!(sites.new_code(name, SiteSettings::default()).is_err(), "{name}");
+            assert!(
+                sites
+                    .new_code(name, SiteSettings::default(), Install::default())
+                    .is_err(),
+                "{name}"
+            );
         }
         let outside = SiteSettings {
             preload: vec!["../x".into()],
             ..SiteSettings::default()
         };
-        assert!(sites.new_code("B", outside).is_err());
+        assert!(sites.new_code("B", outside, Install::default()).is_err());
     }
 }

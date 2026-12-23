@@ -183,7 +183,7 @@ input:not([type="checkbox"]), select, textarea { width: 100%; min-width: 0; heig
 select { padding: 0 2px; }
 input:not([type="checkbox"]):hover, select:hover, textarea:hover { border-color: var(--edge); }
 input:disabled, select:disabled, textarea:disabled { background: var(--bar); color: var(--ink); opacity: 1; }
-input[type="checkbox"] { flex: none; width: 13px; height: 13px; margin: 0; accent-color: var(--act-bg); vertical-align: middle; }
+input[type="checkbox"], input[type="radio"] { flex: none; width: 13px; height: 13px; margin: 0; accent-color: var(--act-bg); vertical-align: middle; }
 input[type="file"] { height: auto; padding: 3px; }
 ::placeholder { color: var(--mute); opacity: .8; }
 textarea { height: auto; padding: 4px 6px; resize: vertical; }
@@ -259,6 +259,9 @@ legend { padding: 0 4px; }
 .splitter:hover, .splitter:focus-visible { background: var(--act); }
 .record > header h2 { overflow: hidden; text-overflow: ellipsis; }
 .record-body { flex: 1; min-height: 0; overflow: auto; }
+.site-record { padding: 8px 10px; }
+.install-steps { margin: 0 0 8px; padding-left: 20px; list-style: decimal; }
+.install-steps > li { margin-bottom: 10px; }
 .record-cols { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(0, 1.5fr); min-height: 100%; }
 .record-cols.wide-left { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
 .record-cols > * + * { border-left: 1px solid var(--line); }

@@ -454,6 +454,7 @@ impl Agent {
         if self.vault.exists() && self.store.meta("password")?.as_ref() == Some(&generation) {
             return Ok(());
         }
+        self.vault.check()?;
         let asked = SecretsRequest {
             deployment: String::new(),
         };

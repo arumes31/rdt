@@ -69,7 +69,10 @@ const actions = {
   'winget-refresh': (element) => refreshWinget(element),
   'winget-add': (element) => addFromWinget(element),
 
-  'site-new': () => siteForm(),
+  'site-new': () => {
+    if (currentRoute().name === 'sites') siteForm();
+    else location.hash = '#/sites/new';
+  },
   'machine-new': () => withMachines(() => machineForm(null)),
   'machine-delete': (element) => removeMachine(state.machines.find((m) => m.guid === element.dataset.guid)),
   'machine-import': () => machineImportModal(),

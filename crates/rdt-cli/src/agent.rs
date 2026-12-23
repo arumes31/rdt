@@ -10,6 +10,7 @@ use rdt_agent::site::{service, Agent, Tools};
 const ENV_FILE: &str = "/etc/rdt/agent.env";
 const AGENT_UNIT: &str = "rdt-agent";
 const SERVER_UNIT: &str = "rdt-server";
+const PACKAGE_UNITS: [&str; 3] = ["smbd", "nmbd", "kea-dhcp4-server"];
 
 fn fail(error: impl std::fmt::Display) -> ExitCode {
     eprintln!("rdt: {error}");
@@ -17,7 +18,7 @@ fn fail(error: impl std::fmt::Display) -> ExitCode {
 }
 
 /// The settings file of an agent. Every line names its default.
-fn env_file(range: Option<&str>, interface: Option<&str>) -> String {
+fn env_file(dhcp: &str, range: Option<&str>, interface: Option<&str>) -> String {
     let line = |name: &str, value: Option<&str>, example: &str| match value {
         Some(value) => format!("{name}={value}\n"),
         None => format!("#{name}={example}\n"),
@@ -25,7 +26,7 @@ fn env_file(range: Option<&str>, interface: Option<&str>) -> String {
     format!(
         "# Settings of the RDT site agent. Restart it after a change: systemctl restart {AGENT_UNIT}\n\
          # on: assign addresses, unless another DHCP server answers. proxy: only add the boot information. off: neither.\n\
-         RDT_AGENT_DHCP=on\n{}{}{}{}\
+         RDT_AGENT_DHCP={dhcp}\n{}{}{}{}\
          # no: never keep the administrator password here, whatever the page \"Sites\" says.\n#RDT_AGENT_KEEP_ADMIN_PASSWORD=yes\n",
         line("RDT_AGENT_DHCP_RANGE", range, "10.20.0.100-10.20.0.199"),
         line("RDT_AGENT_DHCP_ROUTER", None, "10.20.0.1"),
@@ -38,6 +39,7 @@ pub(super) fn agent_join(
     master: Option<&str>,
     code: Option<&str>,
     state: Option<&str>,
+    dhcp: Option<&str>,
     range: Option<&str>,
     interface: Option<&str>,
     force: bool,
@@ -48,6 +50,10 @@ pub(super) fn agent_join(
     if let Some(Err(error)) = range.map(parse_range) {
         return fail(error);
     }
+    let dhcp = dhcp.unwrap_or("on");
+    if !["on", "proxy", "off"].contains(&dhcp) {
+        return fail("--dhcp is on, proxy or off");
+    }
     let state = state.map(PathBuf::from).unwrap_or_else(default_state);
     let membership = match join(&state, master, code, force) {
         Ok(membership) => membership,
@@ -56,11 +62,11 @@ pub(super) fn agent_join(
     println!("joined {} as site '{}'", membership.master, membership.name);
     if cfg!(target_os = "linux") {
         let file = Path::new(ENV_FILE);
-        if file.exists() {
+        if file.exists() && range.is_none() && interface.is_none() && !force {
             println!("{ENV_FILE} exists and stays as it is");
         } else {
             let written = std::fs::create_dir_all("/etc/rdt")
-                .and_then(|()| rdt_share::mutation::write_atomic(file, env_file(range, interface).as_bytes()));
+                .and_then(|()| rdt_share::mutation::write_atomic(file, env_file(dhcp, range, interface).as_bytes()));
             match written {
                 Ok(()) => println!("settings: {ENV_FILE}"),
                 Err(error) => return fail(format!("{ENV_FILE}: {error}")),
@@ -179,7 +185,19 @@ fn install_unit(name: &str, text: &str, print: bool) -> ExitCode {
     let done = rdt_share::mutation::write_atomic(Path::new(&path), text.as_bytes())
         .map_err(|e| format!("{path}: {e}"))
         .and_then(|()| run("systemctl", &["daemon-reload"]))
-        .and_then(|()| run("systemctl", &["enable", name]))
+        .and_then(|()| {
+            if name == AGENT_UNIT {
+                // The packages start their own servers on the same ports. The agent starts these programs itself.
+                for other in PACKAGE_UNITS
+                    .iter()
+                    .filter(|other| run("systemctl", &["cat", other]).is_ok())
+                {
+                    println!("turned off: {other}, the agent takes its place");
+                    run("systemctl", &["disable", "--now", other])?;
+                }
+            }
+            run("systemctl", &["enable", name])
+        })
         .and_then(|()| run("systemctl", &["restart", name]));
     match done {
         Ok(()) => {
@@ -267,7 +285,7 @@ mod tests {
 
     #[test]
     fn the_settings_file_is_what_the_agent_reads() {
-        let text = env_file(Some("10.20.0.100-10.20.0.199"), None);
+        let text = env_file("on", Some("10.20.0.100-10.20.0.199"), None);
         let settings = Settings::read(None, |name| {
             text.lines()
                 .filter(|l| !l.starts_with('#'))

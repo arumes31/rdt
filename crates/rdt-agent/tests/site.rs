@@ -171,6 +171,9 @@ impl Site {
                 share,
                 state: dir.path().join("master"),
                 boot: Some(boot),
+                programs: dir.path().join("programs"),
+                image: "registry.example/rdt:latest".into(),
+                address: "127.0.0.1:1".into(),
                 aliases: vec![r"\\alias\Deploy$".into()],
             },
             Box::new(move |site, report| {
@@ -185,7 +188,7 @@ impl Site {
         until("the first index", || master.scan_state().scan.generation == 1);
 
         let line = Line::new(address);
-        let (code, _) = master.new_code("Branch", settings).unwrap();
+        let (code, _) = master.new_code("Branch", settings, Default::default()).unwrap();
         let state = dir.path().join("agent");
         join(&state, &line.address.to_string(), &code, false).unwrap();
         assert!(join(&state, &line.address.to_string(), &code, false).is_err());
