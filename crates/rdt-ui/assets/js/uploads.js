@@ -93,6 +93,19 @@ async function uploadForm(app = null) {
   let chosen = [];
   let session = null;
   let target = app;
+  let made = false; // By this dialog, and still without a file.
+
+  const removeMade = async () => {
+    if (!made) return;
+    made = false;
+    // The answer to the start of the upload may never have come here.
+    for (const entry of await optional('/api/uploads', [])) {
+      if (entry.application === target.guid) await api(`/api/uploads/${entry.id}`, { method: 'DELETE' }).catch(() => {});
+    }
+    await api(`/api/applications/${enc(target.guid)}`, { method: 'DELETE' });
+    undoIds.length = 0; // Made and removed again: there is nothing to take back.
+    renderWhenIdle('applications');
+  };
 
   const choose = (list) => {
     const { files, name } = namedFiles(list);
@@ -134,28 +147,34 @@ async function uploadForm(app = null) {
 
   // Closing the dialog only stops: the same files chosen again go on from there.
   form.addEventListener('dismiss', () => {
-    if (!uploadRunning) return;
+    if (!uploadRunning) {
+      if (!session) reported(removeMade()); // The server refused the files.
+      return;
+    }
     uploadRunning.abort();
     uploadRunning = null;
     toast('Upload stopped. Choose the same files again to go on.', 'info');
   });
   $('#upload-cancel').onclick = async () => {
     const started = uploadRunning;
+    const running = session;
     uploadRunning = null;
     started?.abort();
     closeModal();
-    if (!session) return;
+    if (!running) return;
     try {
-      await api(`/api/uploads/${session.id}`, { method: 'DELETE' });
+      await api(`/api/uploads/${running.id}`, { method: 'DELETE' }).catch((error) => { if (error.status !== 404) throw error; });
+      await removeMade();
       toast('Upload cancelled', 'info');
     } catch (error) {
-      if (error.status !== 404) toast(error.message, 'error');
+      toast(error.message, 'error');
     }
   };
 
   const publish = async (replace) => {
     const { files, installers } = await api(`/api/uploads/${session.id}/publish`, { method: 'POST', body: { replace } });
     session = null;
+    made = false;
     uploadRunning = null;
     toast(`${plural(files, 'file')} uploaded to ${target.name}`);
     if (!form.isConnected) return;
@@ -185,6 +204,9 @@ async function uploadForm(app = null) {
     try {
       if (!target) {
         target = await api('/api/applications', { method: 'POST', body: { name: $('#upload-name').value.trim() } });
+        made = true;
+        // Cancelled while the server made it.
+        if (controller.signal.aborted) return await removeMade();
         $('#upload-name').disabled = true;
       }
       session = await api('/api/uploads', { method: 'POST', signal: controller.signal, body: { application: target.guid,

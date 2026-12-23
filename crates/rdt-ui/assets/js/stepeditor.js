@@ -139,7 +139,8 @@ function stepRow({ node, level }) {
 
 const stepsWritable = () => allowed({ need: 'admin' });
 
-function drawStepTree(focus = false) {
+// While somebody types in a field, the page must not move: on a phone the tree lies above the fields.
+function drawStepTree(focus = false, scroll = true) {
   const tree = $('#step-tree');
   if (!tree) return;
   focus ||= tree.contains(document.activeElement);
@@ -147,7 +148,7 @@ function drawStepTree(focus = false) {
   tree.innerHTML = `<div class="node root" role="treeitem" data-key="0" aria-level="1" aria-selected="${root}" tabindex="${root ? 0 : -1}">${icon('list', 13)}<b class="name truncate">${escapeHtml(stepEdit.tree.name)}</b></div>
     ${visibleSteps().map(stepRow).join('')}`;
   if (focus) $('[tabindex="0"]', tree)?.focus();
-  $('[tabindex="0"]', tree)?.scrollIntoView({ block: 'nearest' });
+  if (scroll) $('[tabindex="0"]', tree)?.scrollIntoView({ block: 'nearest' });
   drawStepBar();
 }
 
@@ -179,7 +180,7 @@ function changeSteps(edit, field = '') {
   }
   stepEdit.field = field;
   edit();
-  drawStepTree();
+  drawStepTree(false, !field);
   if (!field) drawStepFields();
 }
 
@@ -341,8 +342,8 @@ function variableTable(variables, shown = []) {
     const secret = isSecretKey(variable.name || variable.property);
     return `<div class="var-row"><input type="text" class="mono" data-var-name="${index}" value="${escapeHtml(variable.name || variable.property)}" aria-label="Name of the variable" spellcheck="false">
       <input type="${secret ? 'password' : 'text'}" class="mono" data-var-value="${index}" value="${escapeHtml(variable.value)}" aria-label="Value of ${escapeHtml(variable.name || variable.property)}" autocomplete="off" spellcheck="false">
-      <button type="button" class="btn btn-icon" data-var-remove="${index}" title="Remove variable" aria-label="Remove variable">${icon('x', 12)}</button></div>`;
-  }).join('')}<button type="button" class="btn" data-var-add>Add variable</button></div>`;
+      ${stepsWritable() ? `<button type="button" class="btn btn-icon" data-var-remove="${index}" title="Remove variable" aria-label="Remove variable">${icon('x', 12)}</button>` : ''}</div>`;
+  }).join('')}${stepsWritable() ? '<button type="button" class="btn" data-var-add>Add variable</button>' : ''}</div>`;
 }
 
 function drawStepFields() {
@@ -387,7 +388,7 @@ function drawStepFields() {
       <div class="options"><label class="check"><input type="checkbox" data-flag="disable" ${node.disable ? '' : 'checked'}><span>Enabled</span></label>
         <label class="check"><input type="checkbox" data-flag="continueOnError" ${node.continueOnError ? 'checked' : ''}><span>Continue after an error</span></label></div>
       <fieldset><legend>Conditions</legend>${conditions.length ? `<ul class="step-conditions">${conditions.map((line) => `<li class="mono">${escapeHtml(line)}</li>`).join('')}</ul>${conditions.length > 1 ? '<span class="hint">All of them must be true.</span>' : ''}` : '<span class="hint">None: it always runs.</span>'}
-        <button type="button" class="btn" data-step="conditions">Edit conditions</button></fieldset>
+        ${stepsWritable() ? '<button type="button" class="btn" data-step="conditions">Edit conditions</button>' : ''}</fieldset>
       ${node.group ? '' : `<fieldset><legend>Variables</legend><span class="hint">Set when the step starts, for this and all later steps.</span>${variableTable(node.variables, fields.map(([name]) => name))}</fieldset>
       <fieldset><legend>When it fails</legend><div class="form-grid">
         ${stepNumber('retryCount', 'Repeat', node, 20, 'Times, 0 to 20. Empty: as the rules say.')}
@@ -397,7 +398,7 @@ function drawStepFields() {
       <details><summary>Advanced</summary><div class="form-grid">${command ? '' : action}
         ${stepInput('step-type', 'Type', `<input type="text" id="step-type" class="mono" data-field="type" value="${escapeHtml(node.type)}" spellcheck="false">`)}
         ${stepInput('step-start', 'Start in', `<input type="text" id="step-start" class="mono" data-field="startIn" value="${escapeHtml(node.startIn)}" spellcheck="false">`)}</div>
-        ${node.source ? '<button type="button" class="btn" data-step="xml">Edit this step as XML</button>' : '<span class="hint">Save the sequence to edit this step as XML.</span>'}</details>`}
+        ${!stepsWritable() ? '' : node.source ? '<button type="button" class="btn" data-step="xml">Edit this step as XML</button>' : '<span class="hint">Save the sequence to edit this step as XML.</span>'}</details>`}
       ${node.other.length ? `<fieldset><legend>Kept as it is</legend><span class="hint">This editor has no field for it.</span><pre class="code">${escapeHtml(node.other.join('\n'))}</pre></fieldset>` : ''}
     </form></div>`;
   lockForms();
@@ -598,7 +599,7 @@ async function viewStepEditor(id) {
     <section class="pane"><header><h2>Steps</h2><span class="grow"></span><span class="muted" id="step-count"></span></header>
       ${data.guided ? `<div class="banner info">${icon('list', 14)}<span>Made with the guided builder. If you change more here than the builder has fields for, only this editor and XML can edit the sequence afterwards.</span></div>` : ''}
       <div class="pane-body"><div id="step-tree" role="tree" aria-label="Steps" aria-describedby="step-keys"></div>
-        <p id="step-keys" class="pad hint">Drag a step to move it, or press Alt and an arrow key. Delete removes it.</p></div></section>
+        <p id="step-keys" class="pad hint" ${stepsWritable() ? '' : 'hidden'}>Drag a step to move it, or press Alt and an arrow key. Delete removes it.</p></div></section>
     <section class="pane" id="step-pane"></section><span id="step-status" class="sr" role="status"></span></div>`);
   wireStepTree($('#step-tree'));
   const pane = $('#step-pane');
@@ -633,21 +634,30 @@ async function saveSteps(button) {
   }
   const plain = ({ key, kind, source, other, children, ...node }) => ({ ...node, children: children.map(plain) });
   const { tree, id } = stepEdit;
+  const sent = JSON.stringify(tree);
+  // The answer has new numbers for every step, so an edit made now could not be saved after it: the
+  // editor takes none until it is back.
+  const parts = [$('.step-editor'), $('#page-actions')];
+  const focused = document.activeElement?.id;
+  parts.forEach((part) => { part.inert = true; });
   await withBusy(button, async () => {
     try {
       await api(`/api/task-sequences/${enc(id)}/steps`, { method: 'PUT', body: { ...tree, nodes: tree.nodes.map(plain) } });
-      discardSteps();
+      stepEdit.saved = sent;
       toast('Task sequence saved');
       await render();
     } catch (error) {
       toast(error.message, 'error');
+    } finally {
+      parts.forEach((part) => { part.inert = false; });
+      if (focused) document.getElementById(focused)?.focus({ preventScroll: true });
     }
   });
   if ($('#step-tree')) drawStepBar();
 }
 
 document.addEventListener('keydown', (event) => {
-  if (!stepEdit || !$('#step-tree') || !modalRoot.hidden || event.altKey || !(event.ctrlKey || event.metaKey)) return;
+  if (!stepEdit || !$('#step-tree') || !modalRoot.hidden || $('.step-editor').inert || event.altKey || !(event.ctrlKey || event.metaKey)) return;
   const key = event.key.toLowerCase();
   if (key === 's') {
     event.preventDefault();

@@ -206,13 +206,16 @@ pub(crate) fn read(text: &str) -> std::result::Result<Tree, String> {
 /// A step or group of the opened document, with what stands before it: its indentation and comments.
 struct Original {
     lead: Vec<Node>,
+    /// Of a group: what stands after its last step.
+    tail: Vec<Node>,
     depth: usize,
     element: Element,
 }
 
 /// Take every group and step out of `parent`, in document order. What is left of a group is its own:
-/// condition, unknown elements and the white space before its end.
-fn take_apart(parent: &mut Element, depth: usize, out: &mut Vec<Original>) {
+/// condition and unknown elements. The answer is what stands after its last step, up to its end.
+fn take_apart(parent: &mut Element, depth: usize, out: &mut Vec<Original>) -> Vec<Node> {
+    let before = out.len();
     let mut own = Vec::new();
     let mut lead = Vec::new();
     for node in std::mem::take(&mut parent.children) {
@@ -221,11 +224,12 @@ fn take_apart(parent: &mut Element, depth: usize, out: &mut Vec<Original>) {
                 let at = out.len();
                 out.push(Original {
                     lead: std::mem::take(&mut lead),
+                    tail: Vec::new(),
                     depth,
                     element: Element::new(&element.name),
                 });
                 if element.name == "group" {
-                    take_apart(&mut element, depth + 1, out);
+                    out[at].tail = take_apart(&mut element, depth + 1, out);
                 }
                 out[at].element = element;
             }
@@ -236,8 +240,15 @@ fn take_apart(parent: &mut Element, depth: usize, out: &mut Vec<Original>) {
             _ => lead.push(node),
         }
     }
-    own.append(&mut lead);
+    if out.len() == before {
+        own.append(&mut lead);
+    }
     parent.children = own;
+    lead
+}
+
+fn blank(node: &Node) -> bool {
+    matches!(node, Node::Text(text) if text.trim().is_empty())
 }
 
 struct Builder {
@@ -252,12 +263,11 @@ impl Builder {
         self.lines.then(|| Node::Text(format!("\n{}", "  ".repeat(depth))))
     }
 
-    /// Put the nodes into `parent`, after what is its own and before the white space at its end.
-    fn fill(&mut self, parent: &mut Element, nodes: &[StepNode], depth: usize) -> Result<()> {
+    /// Put the nodes into `parent`, after what is its own and before `tail`, or else the white space at its end.
+    fn fill(&mut self, parent: &mut Element, nodes: &[StepNode], tail: Vec<Node>, depth: usize) -> Result<()> {
         if depth > MAX_DEPTH {
             return Err(Error::Invalid(format!("groups can be nested {MAX_DEPTH} deep at most")));
         }
-        let blank = |node: &Node| matches!(node, Node::Text(text) if text.trim().is_empty());
         let end = match parent.children.last() {
             Some(last) if blank(last) => parent.children.pop(),
             _ => None,
@@ -286,6 +296,7 @@ impl Builder {
             parent.children.push(Node::Element(element));
         }
         match end {
+            _ if !tail.is_empty() => parent.children.extend(tail),
             Some(end) => parent.children.push(end),
             None if !nodes.is_empty() => parent.children.extend(self.indent(depth - 1)),
             None => {}
@@ -328,7 +339,12 @@ impl Builder {
         let before = before.unwrap_or_else(|| describe(&element, &mut 0));
         apply(&mut element, node, &before).map_err(fail)?;
         if node.group {
-            self.fill(&mut element, &node.children, depth + 1)?;
+            let mut tail = Vec::new();
+            if let Some(original) = node.reference.and_then(|number| self.originals.get_mut(number)) {
+                tail = original.tail.clone();
+                original.tail.retain(blank);
+            }
+            self.fill(&mut element, &node.children, tail, depth + 1)?;
         } else if !known && self.lines {
             lay_out(&mut element, depth);
         }
@@ -587,8 +603,8 @@ pub(crate) fn write(text: &str, tree: &Tree) -> Result<String> {
             .any(|node| matches!(node, Node::Text(t) if t.contains('\n'))),
         count: 0,
     };
-    take_apart(&mut root, 1, &mut builder.originals);
-    builder.fill(&mut root, &tree.nodes, 1)?;
+    let tail = take_apart(&mut root, 1, &mut builder.originals);
+    builder.fill(&mut root, &tree.nodes, tail, 1)?;
     xml::validate_element(&root).map_err(Error::Invalid)?;
     let out = root.write();
     // The guided builder only takes what it could have written itself, down to the last blank. Give a
@@ -780,6 +796,25 @@ mod tests {
         wrong.nodes[0].children[0].xml = None;
         wrong.nodes[0].children[0].retry_count = "often".into();
         assert!(write(IMPORTED, &wrong).unwrap_err().to_string().contains("retryCount"));
+    }
+
+    #[test]
+    fn a_comment_after_the_last_step_stays_there() {
+        let text = "<sequence name=\"S\">\n  <group name=\"G\">\n    <step name=\"A\"/>\n    <!-- end of G -->\n  </group>\n  <!-- end -->\n</sequence>";
+        let mut tree = read(text).unwrap();
+        let plain = xml::parse(text).unwrap().write();
+        assert_eq!(write(text, &tree).unwrap(), plain);
+        let new = StepNode {
+            name: "B".into(),
+            ..Default::default()
+        };
+        tree.nodes[0].children.push(new);
+        let out = write(text, &tree).unwrap();
+        let at = |part: &str| out.find(part).unwrap_or_else(|| panic!("{part}: {out}"));
+        assert!(
+            at("name=\"B\"") < at("end of G") && at("</group>") < at("<!-- end -->"),
+            "{out}"
+        );
     }
 
     #[test]

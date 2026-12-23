@@ -61,7 +61,7 @@ async function viewRun([id, line]) {
   ].join(''));
   setView(`<div class="run">
     <div class="run-side">
-      ${pane('Run', failed ? badge('Failed', 'error') : badge('Success', 'ok'), facts([
+      ${pane('This run', failed ? badge('Failed', 'error') : badge('Success', 'ok'), facts([
         ...(failed ? [['Reason', escapeHtml(summary.Message)], ['Exit code', escapeHtml(summary.ExitCode)]] : []),
         ['Site', escapeHtml(summary.Site)],
         ['Operating system', escapeHtml(summary.OperatingSystem)],
@@ -89,7 +89,7 @@ let openRun = null; // The run the buttons of the page work on.
 function runStepRow(step, index) {
   const [word, kind] = stepStates[step.status] || ['Not run', ''];
   const problems = step.errors || step.warnings;
-  return `<li data-row="${index}"><button type="button" class="open" data-step="${index}" ${step.first === null ? 'disabled title="The log has no lines of this step"' : ''}>${escapeHtml(step.name)}${step.group ? ` <span class="muted">${escapeHtml(step.group)}</span>` : ''}</button>
+  return `<li data-row="${index}"><button type="button" class="open" data-step="${index}" ${step.first === null ? 'disabled title="The log has no lines of this step"' : ''}><span translate="no">${escapeHtml(step.name)}${step.group ? ` <span class="muted">${escapeHtml(step.group)}</span>` : ''}</span></button>
     ${problems && step.first !== null ? `<button type="button" class="link ${step.errors ? 'error' : 'warn'}" data-step="${index}" data-go="problem">${step.errors ? plural(step.errors, 'error') : plural(step.warnings, 'warning')}</button>` : ''}
     ${kind ? badge(word, kind) : `<span class="muted">${word}</span>`}<span class="mono muted">${step.seconds ? stepDuration(step.seconds) : ''}</span></li>`;
 }
@@ -117,7 +117,7 @@ function logViewer(host, run) {
 
   host.innerHTML = `<header class="log-bar">
       ${logLevels.map(([level, label]) => `<button type="button" class="chip" data-level="${level}" aria-pressed="true">${label}</button>`).join('')}
-      <select id="log-step" aria-label="Show one step only"><option value="-1">All steps</option>${steps.map((step, i) => (step.first === null ? '' : `<option value="${i}">${escapeHtml(step.name)}</option>`)).join('')}</select>
+      <select id="log-step" aria-label="Show one step only"><option value="-1">All steps</option>${steps.map((step, i) => (step.first === null ? '' : `<option value="${i}" translate="no">${escapeHtml(step.name)}</option>`)).join('')}</select>
       <input type="search" id="log-query" placeholder="Search the log" aria-label="Search the log" autocomplete="off" spellcheck="false">
       <span id="log-hits" class="mono muted" role="status"></span>
       <button type="button" class="icon-btn" data-log="previous" title="Previous match" aria-label="Previous match">${icon('up', 13)}</button>
@@ -153,7 +153,7 @@ function logViewer(host, run) {
     const step = stepOf[at];
     const named = step >= 0 && (at === steps[step].first || isProblem(at, 'e') || isProblem(at, 'w'));
     return `<div class="log-line ${levels[at]} ${at === marked ? 'on' : ''}" data-at="${at}"><a href="#/run/${enc(run.id)}/L${at + 1}" data-log="mark" title="Link to this line">${at + 1}</a>
-      <span class="log-step">${named ? `<button type="button" data-log="step" title="Go to the begin of the step ${escapeHtml(steps[step].name)}">${escapeHtml(steps[step].name)}</button>` : ''}</span><span class="text">${html || ' '}</span></div>`;
+      <span class="log-step">${named ? `<button type="button" data-log="step" title="Go to the begin of the step ${escapeHtml(steps[step].name)}"><span translate="no">${escapeHtml(steps[step].name)}</span></button>` : ''}</span><span class="text">${html || ' '}</span></div>`;
   }
 
   let from = -1, to = -1;

@@ -24,8 +24,12 @@ async function viewBuiltInApps([guid]) {
       <div class="field"><label for="apps-more">Further package names, one per line</label><textarea id="apps-more" class="code" rows="3" placeholder="Contoso.Tool"></textarea></div>
     </form></div>`);
   lockForms();
+  guardInput($('#apps-form'));
   $('#apps-image').disabled = false;
-  $('#apps-image').onchange = (event) => { location.hash = `#/built-in-apps/${enc(event.target.value)}`; };
+  $('#apps-image').onchange = (event) => {
+    if (leaveRecord()) location.hash = `#/built-in-apps/${enc(event.target.value)}`;
+    else event.target.value = image.guid;
+  };
 }
 
 async function saveBuiltInApps(button) {
@@ -33,10 +37,12 @@ async function saveBuiltInApps(button) {
   if (!form) return;
   const more = $('#apps-more').value.split(/\s+/).filter(Boolean);
   const remove = [...$$('input[name="remove"]:checked', form).map((input) => input.value), ...more];
+  const sent = inputState(form);
   await withBusy(button, async () => {
     await api(`/api/built-in-apps/${enc(form.dataset.guid)}`, { method: 'PUT', body: { remove } });
+    guardInput(form, sent);
     toast(`${plural(remove.length, 'app')} to remove`);
-    render();
+    renderWhenIdle('built-in-apps');
   });
 }
 
@@ -47,6 +53,6 @@ async function scanBuiltInApps(button) {
     toast('Reading the image. That takes a minute or two.', 'info');
     const { found } = await api(`/api/built-in-apps/${enc(form.dataset.guid)}/scan`, { method: 'POST' });
     toast(`${plural(found, 'app')} found in the image`);
-    render();
+    if (form.isConnected) renderWhenIdle('built-in-apps');
   });
 }

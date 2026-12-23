@@ -40,6 +40,6 @@ async function viewCompliance() {
 
 function showCompliance(pc) {
   openModal(`Compliance of ${pc.computerName}`, `<table class="g"><thead><tr><th>Check</th><th>Result</th><th>Wanted</th><th>Found</th></tr></thead><tbody>
-    ${pc.checks.map((c) => `<tr><td>${escapeHtml(c.check)}</td><td>${complianceBadge(c.result)}</td><td>${escapeHtml(c.wanted)}</td><td>${escapeHtml(c.found)}</td></tr>`).join('')}</tbody></table>
+    ${pc.checks.map((c) => `<tr><td translate="no">${escapeHtml(c.check)}</td><td>${complianceBadge(c.result)}</td><td translate="no">${escapeHtml(c.wanted)}</td><td translate="no">${escapeHtml(c.found)}</td></tr>`).join('')}</tbody></table>
     <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Close</button></div>`, true);
 }

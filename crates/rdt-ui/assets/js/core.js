@@ -408,6 +408,33 @@ function currentRoute() {
   return { name: parts[0] || 'dashboard', rest: parts.slice(1) };
 }
 
+// ----- input that is not saved -----------------------------------------------------
+// A form or box that is guarded asks before a change of page, and is not drawn again over what was typed.
+
+const inputState = (root) => $$('input, select, textarea', root).filter((field) => !('free' in field.dataset))
+  .map((field) => (['checkbox', 'radio'].includes(field.type) ? `${field.value}=${field.checked}` : field.value)).join('\u0000');
+
+// As it is now it counts as saved. `sent` is what a request took along: typing goes on meanwhile.
+function guardInput(root, sent = inputState(root)) {
+  root.dataset.guard = '';
+  root.dataset.saved = sent;
+}
+
+const changedInputs = () => $$('[data-guard]', view).filter((root) => allowed({ need: root.dataset.edit }) && inputState(root) !== root.dataset.saved);
+
+// Before a save that draws the page again: what stands in another form of it would be lost.
+function leaveOtherInputs(own) {
+  const others = changedInputs().filter((root) => root !== own);
+  if (others.length && !confirm(t('Discard the other changes on this page?'))) return false;
+  others.forEach((root) => guardInput(root));
+  return true;
+}
+
+// The end of long work must not take away what somebody opened or typed in the meantime.
+function renderWhenIdle(page) {
+  if (currentRoute().name === page && modalRoot.hidden && !recordChanged()) render();
+}
+
 let renderedHash = null;
 // False while a page only draws itself again, for example after a save.
 let routeMoved = true;
