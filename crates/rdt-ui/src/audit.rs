@@ -80,6 +80,10 @@ pub fn technician_allowed(method: &Method, api_path: &str) -> bool {
                 && !api_path.starts_with("/audit/")
                 && api_path != "/passwords"
                 && api_path != "/settings"
+                && api_path != "/versions"
+                && !api_path.starts_with("/versions/")
+                && api_path != "/uploads"
+                && !api_path.starts_with("/uploads/")
                 && !api_path.starts_with("/settings/")
                 && !api_path.starts_with("/tools/")
         }
@@ -168,7 +172,10 @@ pub(crate) async fn middleware(State(state): State<AppState>, request: Request, 
     let response = next.run(request).await;
     // Mouse and keyboard of a remote session: its start is recorded.
     let input = api_path.starts_with("/monitoring/") && api_path.ends_with("/input");
-    let should_log = !input && api_path != "/settings/simulate" && response.status() != StatusCode::UNAUTHORIZED;
+    // Pieces of an upload: its start and its publication are recorded.
+    let piece = api_path.starts_with("/uploads/") && api_path.contains("/files/");
+    let should_log =
+        !input && !piece && api_path != "/settings/simulate" && response.status() != StatusCode::UNAUTHORIZED;
     if should_log {
         record(&state, role, &method, &api_path, response.status()).await;
     }
@@ -235,6 +242,11 @@ mod tests {
         assert!(!technician_allowed(&Method::POST, "/tools/jobs/backup"));
         assert!(technician_allowed(&Method::GET, "/task-sequences/WIN11/lint"));
         assert!(!technician_allowed(&Method::PUT, "/task-sequences/WIN11/lint"));
+        assert!(!technician_allowed(&Method::GET, "/versions"));
+        assert!(!technician_allowed(&Method::GET, "/versions/1"));
+        assert!(!technician_allowed(&Method::GET, "/uploads"));
+        assert!(!technician_allowed(&Method::PUT, "/uploads/1/files/0"));
+        assert!(!technician_allowed(&Method::POST, "/versions/1/restore"));
         assert!(!technician_allowed(&Method::GET, "/settings"));
         assert!(!technician_allowed(&Method::GET, "/settings/customsettings"));
         assert!(!technician_allowed(&Method::GET, "/settings/bootstrap"));

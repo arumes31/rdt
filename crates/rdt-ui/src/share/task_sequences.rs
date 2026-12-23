@@ -457,7 +457,7 @@ impl Share {
         Ok((normalized, apps))
     }
 
-    fn auto_ts_id(&self, doc: &Element, name: &str) -> String {
+    pub(super) fn auto_ts_id(&self, doc: &Element, name: &str) -> String {
         let base: String = name
             .chars()
             .map(|c| {

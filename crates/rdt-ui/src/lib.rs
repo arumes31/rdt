@@ -6,10 +6,12 @@
 
 mod api;
 mod audit;
+mod branding;
 mod builtinapps;
 mod compliance;
 pub mod config;
 mod diagnostics;
+mod diff;
 pub mod driver_packs;
 mod errors;
 pub mod filehash;
@@ -18,6 +20,7 @@ mod finish_page;
 mod history;
 pub mod inf;
 mod install_times;
+pub mod installers;
 mod jobs;
 mod live;
 pub mod mcp;
@@ -28,6 +31,7 @@ mod ops;
 pub mod osimport;
 pub mod osupdate;
 mod passwords;
+mod readable;
 mod run;
 mod screens;
 mod server;
@@ -36,10 +40,14 @@ mod shares;
 mod sites;
 mod statistics;
 mod status;
+mod steps;
+mod steptypes;
 mod tools;
 pub mod ts;
 mod undo;
 pub mod update_catalog;
+mod uploads;
+mod versions;
 mod webhook;
 pub mod winget;
 mod wipes;
@@ -67,6 +75,7 @@ const INDEX_HTML: &str = include_str!("../assets/index.html");
 /// The UI scripts, in the order index.html loads them.
 const SCRIPTS: &[(&str, &str)] = &[
     ("core.js", include_str!("../assets/js/core.js")),
+    ("language.js", include_str!("../assets/js/language.js")),
     ("shell.js", include_str!("../assets/js/shell.js")),
     ("grid.js", include_str!("../assets/js/grid.js")),
     ("live.js", include_str!("../assets/js/live.js")),
@@ -76,7 +85,9 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("statistics.js", include_str!("../assets/js/statistics.js")),
     ("sequences.js", include_str!("../assets/js/sequences.js")),
     ("conditions.js", include_str!("../assets/js/conditions.js")),
+    ("stepeditor.js", include_str!("../assets/js/stepeditor.js")),
     ("applications.js", include_str!("../assets/js/applications.js")),
+    ("uploads.js", include_str!("../assets/js/uploads.js")),
     ("winget.js", include_str!("../assets/js/winget.js")),
     ("machines.js", include_str!("../assets/js/machines.js")),
     ("catalog.js", include_str!("../assets/js/catalog.js")),
@@ -95,8 +106,12 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("settings.js", include_str!("../assets/js/settings.js")),
     ("alerts.js", include_str!("../assets/js/alerts.js")),
     ("access.js", include_str!("../assets/js/access.js")),
+    ("branding.js", include_str!("../assets/js/branding.js")),
+    ("versions.js", include_str!("../assets/js/versions.js")),
     ("main.js", include_str!("../assets/js/main.js")),
 ];
+/// Translations of the UI. English is in the scripts.
+const LANGUAGES: &[(&str, &str)] = &[("de.json", include_str!("../assets/lang/de.json"))];
 const APP_CSS: &str = include_str!("../assets/app.css");
 /// IBM Plex (SIL Open Font License, assets/fonts/OFL.txt), Latin subset.
 const FONTS: &[(&str, &[u8])] = &[
@@ -152,6 +167,9 @@ pub struct AppState {
     // At most one large MSIX download per share, independent of control file edits.
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
     undo: Arc<undo::Undo>,
+    uploads: Arc<uploads::Uploads>,
+    /// The version history, or why there is none.
+    versions: Result<Arc<versions::Versions>, String>,
     webhook: Option<String>,
     /// The settings `from_env` read; `None` for a state built by hand (tests, `rdt mcp`).
     started: Option<Arc<config::Started>>,
@@ -189,6 +207,8 @@ impl AppState {
             finish_cache: Arc::default(),
             refresh_lock: Arc::default(),
             undo: Arc::default(),
+            uploads: Arc::default(),
+            versions: Err("The version history is not set up on this server.".into()),
             webhook: None,
             started: None,
             links: Arc::default(),
@@ -318,6 +338,16 @@ pub fn router(state: AppState) -> Router<()> {
         )
         .route("/task-sequences/{id}/xml", put(save_task_sequence_xml))
         .route("/task-sequences/{id}/lint", get(tools::lint).put(tools::ignore_lint))
+        .route(
+            "/task-sequences/{id}/duplicate",
+            axum::routing::post(duplicate_task_sequence),
+        )
+        .route(
+            "/task-sequences/{id}/steps",
+            get(steps::get)
+                .put(steps::put)
+                .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
         .route("/applications", get(list_applications).post(create_application))
         .route(
             "/applications/{guid}",
@@ -394,6 +424,21 @@ pub fn router(state: AppState) -> Router<()> {
         )
         .route("/status", get(status::status))
         .route("/undo/{id}", axum::routing::post(undo::undo))
+        .route("/applications/{guid}/installers", get(uploads::suggestions))
+        .route(
+            "/uploads",
+            get(uploads::list)
+                .post(uploads::start)
+                .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
+        .route("/uploads/{id}", get(uploads::show).delete(uploads::cancel))
+        .route("/uploads/{id}/files/{number}", put(uploads::piece))
+        .route("/uploads/{id}/publish", axum::routing::post(uploads::publish))
+        .route("/branding", get(branding::get).put(branding::put))
+        .route("/branding/logo", put(branding::put_logo).delete(branding::delete_logo))
+        .route("/versions", get(versions::list))
+        .route("/versions/{id}", get(versions::show))
+        .route("/versions/{id}/restore", axum::routing::post(versions::restore))
         .route("/server", get(config::get).put(config::put))
         .route("/server/webhook-test", axum::routing::post(webhook::test))
         .fallback(api_fallback)
@@ -405,10 +450,13 @@ pub fn router(state: AppState) -> Router<()> {
     Router::new()
         .route("/", get(index))
         .route("/js/{file}", get(script))
+        .route("/lang/{file}", get(language))
         .route("/app.css", get(stylesheet))
         .route("/fonts/{file}", get(font))
         .route("/favicon.ico", get(|| image("image/x-icon", FAVICON_ICO)))
-        .route("/logo.png", get(|| image("image/png", LOGO_PNG)))
+        .route("/logo.png", get(branding::logo))
+        .route("/branding.css", get(branding::css))
+        .route("/branding.json", get(branding::public))
         .nest("/api", api)
         // Event-only credentials never grant editor access.
         .route("/events", axum::routing::post(verified_monitor_event))
@@ -666,6 +714,20 @@ async fn script(Path(file): Path<String>) -> Response {
     }
 }
 
+async fn language(Path(file): Path<String>) -> Response {
+    match LANGUAGES.iter().find(|(name, _)| *name == file) {
+        Some((_, body)) => (
+            [
+                (header::CONTENT_TYPE, "application/json"),
+                (header::CACHE_CONTROL, "no-cache"),
+            ],
+            *body,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn stylesheet() -> impl IntoResponse {
     (
         [
@@ -728,6 +790,8 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
             "refusing to listen on {local} without RDT_TOKEN: set a token, or bind 127.0.0.1"
         ));
     }
+    // Only for a server that may start: it creates its folder.
+    versions::start(&mut state)?;
     if !state.read_only {
         state.writable().await.map_err(|error| error.message.clone())?;
         finish::spawn_retention(state.clone());
@@ -759,6 +823,7 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
     for (link, share) in links.iter().skip(1).zip(others) {
         let mut state = AppState::from_env(share);
         state.links = links.clone();
+        versions::start(&mut state)?;
         state.link = link.id.clone();
         if !state.read_only {
             // Offline media can be write-protected: it is still worth looking at.

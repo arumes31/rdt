@@ -61,8 +61,8 @@ function Get-RdtProgressEstimate {
     $percent = if ($State -eq 'succeeded') { 100 } elseif ($total) { [Math]::Min(99, [int][Math]::Floor(100 * $finished / $total)) } else { 0 }
     $etaClock = ''
     $left = if ($State -eq 'succeeded') { '' }
-    elseif ($State -eq 'failed') { 'Stopped' }
-    elseif ($ActiveSeconds -lt 90 -or $percent -lt 5) { 'Estimating time left' }
+    elseif ($State -eq 'failed') { Get-RdtText 'Stopped' }
+    elseif ($ActiveSeconds -lt 90 -or $percent -lt 5) { Get-RdtText 'Estimating time left' }
     else {
         $seconds = if ($null -ne $stepLeft) {
             $before = $ActiveSeconds - $StepSeconds
@@ -70,7 +70,7 @@ function Get-RdtProgressEstimate {
         } else { $ActiveSeconds * ($total - $finished) / $finished }
         $minutes = [Math]::Ceiling($seconds / 60)
         $etaClock = $Now.AddSeconds($seconds).ToString('HH:mm', [Globalization.CultureInfo]::InvariantCulture)
-        if ($minutes -le 1) { 'About a minute left' } else { "About $minutes min left" }
+        if ($minutes -le 1) { Get-RdtText 'About a minute left' } else { Get-RdtText 'About {0} min left' $minutes }
     }
     [pscustomobject]@{ Percent = $percent; TimeLeft = $left; EtaClock = $etaClock; Seconds = $seconds }
 }
@@ -94,8 +94,8 @@ function ConvertTo-RdtProgressView {
             $phaseSeconds[$grp] = [int]($(if ($phaseSeconds.Contains($grp)) { $phaseSeconds[$grp] } else { 0 }) + $sec)
         }
         [pscustomobject]@{
-            Name    = $s.Name
-            Group   = $s.Group
+            Name    = Get-RdtText $s.Name
+            Group   = Get-RdtText $s.Group
             Status  = $s.Status
             Glyph   = $style.Glyph
             Color   = $style.Color
@@ -116,42 +116,39 @@ function ConvertTo-RdtProgressView {
     $estimate = Get-RdtProgressEstimate -Steps $steps -ActiveSeconds $active -State $Data.State -StepSeconds $StepSeconds -Now $Now
     $floor = [int]($Data.PSObject.Properties['PercentFloor']?.Value ?? 0)
     $percent = if ($Data.State -eq 'failed') { $estimate.Percent } else { [Math]::Max($estimate.Percent, $floor) }
-    $phase = switch ($Data.Phase) { 'WinPE' { 'WinPE' } 'FullOS' { 'Windows setup / State Restore' } default { [string]$Data.Phase } }
+    $phase = switch ($Data.Phase) { 'WinPE' { 'WinPE' } 'FullOS' { Get-RdtText 'Windows setup / State Restore' } default { [string]$Data.Phase } }
     $title = switch ($Data.State) {
-        'failed'    { 'Deployment failed' }
-        'succeeded' { 'Deployment complete' }
-        'rebooting' { 'Restarting to continue' }
-        default     { 'Deploying Windows' }
+        'failed'    { Get-RdtText 'Deployment failed' }
+        'succeeded' { Get-RdtText 'Deployment complete' }
+        'rebooting' { Get-RdtText 'Restarting to continue' }
+        default     { Get-RdtText 'Deploying Windows' }
     }
-    $doneText = if ($skippedCount -gt 0) {
-        "$finished of $($steps.Count) done $([char]0x00B7) $skippedCount skipped"
-    } else {
-        "$finished of $($steps.Count) done"
-    }
+    $doneText = Get-RdtText '{0} of {1} done' $finished, $steps.Count
+    if ($skippedCount -gt 0) { $doneText += " $([char]0x00B7) $(Get-RdtText '{0} skipped' $skippedCount)" }
     $startedRaw = [string]$Data.PSObject.Properties['Started']?.Value
     $startedText = ''
     $startedDt = [datetime]::MinValue
     if ($startedRaw -and [datetime]::TryParse($startedRaw, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal', [ref]$startedDt)) {
-        $startedText = "Started $($startedDt.ToLocalTime().ToString('HH:mm', [Globalization.CultureInfo]::InvariantCulture))"
+        $startedText = Get-RdtText 'Started {0}' $startedDt.ToLocalTime().ToString('HH:mm', [Globalization.CultureInfo]::InvariantCulture)
     }
     $rebootRaw = $Data.PSObject.Properties['RebootSeconds']?.Value
     $rebootSeconds = if ($Data.State -eq 'rebooting' -and $null -ne $rebootRaw -and "$rebootRaw" -match '^\d+$') { [int]$rebootRaw } else { $null }
     $warnings = [int]($Data.PSObject.Properties['Warnings']?.Value ?? 0)
     $errors = [int]($Data.PSObject.Properties['Errors']?.Value ?? 0)
-    $timeLeftDisplay = if ($estimate.EtaClock) { "$($estimate.TimeLeft) (done ~$($estimate.EtaClock))" } else { $estimate.TimeLeft }
+    $timeLeftDisplay = if ($estimate.EtaClock) { Get-RdtText '{0} (done ~{1})' $estimate.TimeLeft, $estimate.EtaClock } else { $estimate.TimeLeft }
 
     [pscustomobject]@{
         Title           = $title
         State           = [string]$Data.State
         Subtitle        = (@($Data.TaskSequence, $Data.ComputerName, $phase
-            if ($Data.PSObject.Properties['PhaseNumber']) { "Phase $($Data.PhaseNumber)" }
+            if ($Data.PSObject.Properties['PhaseNumber']) { Get-RdtText 'Phase {0}' $Data.PhaseNumber }
             if ($Data.PSObject.Properties['ApplicationSeconds'] -and $Data.ApplicationSeconds) {
-                "Apps ~ $([math]::Ceiling([double]$Data.ApplicationSeconds / 60)) min"
+                Get-RdtText 'Apps ~ {0} min' ([math]::Ceiling([double]$Data.ApplicationSeconds / 60))
             }
         ) | Where-Object { $_ }) -join '   |   '
-        Current         = if ($current -ge 0 -and $current -lt $steps.Count) { $steps[$current].Name } else { [string]$Data.Message }
+        Current         = Get-RdtText $(if ($current -ge 0 -and $current -lt $steps.Count) { $steps[$current].Name } else { [string]$Data.Message })
         Index           = $current
-        Counter         = if (-not $steps.Count) { '' } else { 'Step {0} of {1}' -f $position, $steps.Count }
+        Counter         = if (-not $steps.Count) { '' } else { Get-RdtText 'Step {0} of {1}' $position, $steps.Count }
         Percent         = $percent
         TimeLeft        = $estimate.TimeLeft
         EtaClock        = $estimate.EtaClock
@@ -169,7 +166,7 @@ function ConvertTo-RdtProgressView {
         LogPath         = [string]$Data.PSObject.Properties['LogPath']?.Value
         Failed          = $Data.State -eq 'failed'
         Succeeded       = $Data.State -eq 'succeeded'
-        Error           = if ($Data.State -eq 'failed') { "$($Data.Message)`nLog: $($Data.LogPath)" } else { '' }
+        Error           = if ($Data.State -eq 'failed') { "$(Get-RdtText $Data.Message)`n$(Get-RdtText 'Log: {0}' $Data.LogPath)" } else { '' }
         Rows            = @($rows)
     }
 }
@@ -196,7 +193,7 @@ function Test-RdtProgressStall {
     param([string]$State, [double]$SinceWriteSeconds, [int]$ThresholdSeconds = 300)
     if ($State -ne 'running' -or $SinceWriteSeconds -lt $ThresholdSeconds) { return '' }
     $mins = [Math]::Max(1, [int][Math]::Floor($SinceWriteSeconds / 60))
-    "No update for $mins min $([char]0x2014) check network/share"
+    Get-RdtText "No update for {0} min $([char]0x2014) check network/share" $mins
 }
 
 function Get-RdtProgressLogTail {
@@ -255,18 +252,18 @@ function Get-RdtProgressLogCounts {
 function Copy-RdtLogToRemovableMedia {
     param([string]$LogPath)
     if (-not $LogPath -or -not (Test-Path -LiteralPath $LogPath -PathType Leaf)) {
-        return [pscustomobject]@{ Ok = $false; Message = 'Log file not found.' }
+        return [pscustomobject]@{ Ok = $false; Message = Get-RdtText 'Log file not found.' }
     }
     $drive = @([IO.DriveInfo]::GetDrives() | Where-Object { $_.DriveType -eq 'Removable' -and $_.IsReady }) | Select-Object -First 1
     if (-not $drive) {
-        return [pscustomobject]@{ Ok = $false; Message = 'No removable USB drive detected.' }
+        return [pscustomobject]@{ Ok = $false; Message = Get-RdtText 'No removable USB drive detected.' }
     }
     try {
         $dest = Join-Path $drive.RootDirectory.FullName ("RDT-Failure-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
         Copy-Item -LiteralPath $LogPath -Destination $dest -Force -ErrorAction Stop
-        return [pscustomobject]@{ Ok = $true; Path = $dest; Message = "Copied to $dest" }
+        return [pscustomobject]@{ Ok = $true; Path = $dest; Message = Get-RdtText 'Copied to {0}' $dest }
     } catch {
-        return [pscustomobject]@{ Ok = $false; Message = "Copy failed: $($_.Exception.Message)" }
+        return [pscustomobject]@{ Ok = $false; Message = Get-RdtText 'Copy failed: {0}' $_.Exception.Message }
     }
 }
 
@@ -279,8 +276,8 @@ function Get-RdtProgressDisplayRows {
         $sec = $r.PSObject.Properties['Seconds']?.Value
         $pct = $r.PSObject.Properties['Percent']?.Value
         $dur = if ($null -ne $sec -and $r.Status -in 'done', 'failed') { " $([char]0x00B7) $(Format-RdtDuration ([int]$sec))" } else { '' }
-        $note = if ($items.Count -and $r.Status -eq 'running') { "$finished of $($items.Count) done" }
-        elseif ($items.Count -and $r.Status -eq 'done') { "$($items.Count) apps$dur" }
+        $note = if ($items.Count -and $r.Status -eq 'running') { Get-RdtText '{0} of {1} done' $finished, $items.Count }
+        elseif ($items.Count -and $r.Status -eq 'done') { "$(Get-RdtText '{0} apps' $items.Count)$dur" }
         elseif ($null -ne $pct -and $r.Status -eq 'running') {
             $about = [string]$r.PSObject.Properties['Note']?.Value
             if (-not $about) { $about = [string]$r.Group }
@@ -300,11 +297,11 @@ function Get-RdtProgressDisplayRows {
         foreach ($i in $indices) {
             $status = [string]$items[$i].Status
             [pscustomobject]@{ Name = "$($i + 1). $($items[$i].Name)"; Status = $status; Sub = $true; Percent = $null
-                Note = switch ($status) { 'done' { 'Installed' } 'running' { 'Installing' } 'failed' { 'Failed' } default { 'Waiting' } } }
+                Note = Get-RdtText $(switch ($status) { 'done' { 'Installed' } 'running' { 'Installing' } 'failed' { 'Failed' } default { 'Waiting' } }) }
         }
         if ($IncludeMore -and $indices.Count -lt $items.Count) {
             $more = $items.Count - $indices.Count
-            [pscustomobject]@{ Name = "and $more more"; Status = 'skipped'; Sub = $true; Note = ''; Percent = $null }
+            [pscustomobject]@{ Name = Get-RdtText 'and {0} more' $more; Status = 'skipped'; Sub = $true; Note = ''; Percent = $null }
         }
     }
 }

@@ -13,7 +13,7 @@ use crate::model::{StepDto, TaskSequenceRequest};
 
 const SCRIPTROOT: &str = "%SCRIPTROOT%";
 
-fn var(name: &str, value: &str) -> Variable {
+pub(crate) fn var(name: &str, value: &str) -> Variable {
     Variable {
         name: name.to_string(),
         property: name.to_string(),
@@ -30,7 +30,7 @@ fn var_p(name: &str, property: &str, value: &str) -> Variable {
 }
 
 #[allow(clippy::too_many_arguments)] // one positional per TS.xml step attribute
-fn step(
+pub(crate) fn step(
     step_type: Option<&str>,
     name: &str,
     action: &str,
@@ -66,7 +66,7 @@ fn uefi_condition(equal: bool) -> Condition {
 }
 
 /// BIOS layout from `Client.xml`: system reserved, OS, recovery.
-fn bios_partition_step() -> Node {
+pub(crate) fn bios_partition_step() -> Node {
     let vars = vec![
         var_p("OSDDiskIndex", "DiskIndex", "0"),
         var("OSDDiskPartitions1Type", "Recovery"),
@@ -123,7 +123,7 @@ fn bios_partition_step() -> Node {
 }
 
 /// UEFI layout from `Client.xml`: EFI, MSR, OS, recovery.
-fn uefi_partition_step() -> Node {
+pub(crate) fn uefi_partition_step() -> Node {
     let vars = vec![
         var_p("OSDDiskIndex", "DiskIndex", "0"),
         var("OSDDiskPartitions1Type", "Recovery"),
@@ -191,7 +191,7 @@ fn uefi_partition_step() -> Node {
     )
 }
 
-fn gather_step() -> Node {
+pub(crate) fn gather_step() -> Node {
     step(
         Some("BDD_Gather"),
         "Gather local only",
@@ -204,7 +204,7 @@ fn gather_step() -> Node {
     )
 }
 
-fn install_step(os_guid: &str) -> Node {
+pub(crate) fn install_step(os_guid: &str) -> Node {
     let vars = vec![
         var("OSGUID", os_guid),
         var("DestinationDisk", "0"),
@@ -226,7 +226,7 @@ fn install_step(os_guid: &str) -> Node {
     )
 }
 
-fn drivers_step(profile: &str) -> Node {
+pub(crate) fn drivers_step(profile: &str) -> Node {
     step(
         Some("BDD_InjectDrivers"),
         "Inject Drivers",
@@ -242,7 +242,7 @@ fn drivers_step(profile: &str) -> Node {
     )
 }
 
-fn offline_updates_step() -> Node {
+pub(crate) fn offline_updates_step() -> Node {
     step(
         Some("BDD_InstallUpdatesOffline"),
         "Apply Patches",
@@ -255,7 +255,7 @@ fn offline_updates_step() -> Node {
     )
 }
 
-fn reboot_step() -> Node {
+pub(crate) fn reboot_step() -> Node {
     step(
         Some("SMS_TaskSequence_RebootAction"),
         "Restart computer",
@@ -268,7 +268,7 @@ fn reboot_step() -> Node {
     )
 }
 
-fn online_updates_step() -> Node {
+pub(crate) fn online_updates_step() -> Node {
     step(
         None,
         "Windows Update",
@@ -281,7 +281,7 @@ fn online_updates_step() -> Node {
     )
 }
 
-fn application_step(name: &str, guid: &str) -> Node {
+pub(crate) fn application_step(name: &str, guid: &str) -> Node {
     step(
         Some("BDD_InstallApplication"),
         &format!("Install {name}"),
@@ -298,7 +298,7 @@ fn application_step(name: &str, guid: &str) -> Node {
 /// sign-in). It runs before the image is applied, because that step copies
 /// the prepared file into the image. Without it Windows stops at its
 /// first-run questions.
-fn configure_step() -> Node {
+pub(crate) fn configure_step() -> Node {
     step(
         None,
         "Configure",
@@ -312,7 +312,7 @@ fn configure_step() -> Node {
 }
 
 /// Removes the temporary account and the staged driver folder in the installed OS.
-fn post_apply_step() -> Node {
+pub(crate) fn post_apply_step() -> Node {
     step(
         None,
         "Post-Apply Cleanup",
@@ -332,7 +332,7 @@ pub const WIZARD_APPLICATIONS: &str = "Applications chosen in the deployment wiz
 
 /// Installs what the deployment wizard and the rules chose: the customer
 /// profile, `Applications` and `MandatoryApplications`.
-fn chosen_applications_step() -> Node {
+pub(crate) fn chosen_applications_step() -> Node {
     step(
         Some("BDD_InstallApplication"),
         "Install Applications",
@@ -347,7 +347,7 @@ fn chosen_applications_step() -> Node {
 
 /// Vendor driver/BIOS/firmware update (engine handler `RDTVendorUpdate`).
 /// Disabled; enabling it also needs `VendorUpdate=YES`.
-fn vendor_update_step() -> Node {
+pub(crate) fn vendor_update_step() -> Node {
     let mut node = step(
         Some("RDTVendorUpdate"),
         "Vendor driver and firmware updates",
@@ -382,7 +382,7 @@ fn engine_step(step_type: &str, name: &str, continue_on_error: bool) -> Node {
     node
 }
 
-fn capture_step() -> Node {
+pub(crate) fn capture_step() -> Node {
     step(
         None,
         "Capture image",

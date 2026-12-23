@@ -33,9 +33,9 @@ function Format-RdtNetworkStatus {
     <# Two short lines for a sidebar: address and how it came, then speed and gateway. An adapter with a gateway goes first. #>
     param([object[]]$Status)
     $nic = @($Status | Sort-Object { -not $_.Gateway }) | Select-Object -First 1
-    if (-not $nic) { return @('No network connection') }
-    $how = if ($nic.Address -like '169.254.*') { 'no DHCP answer' } elseif ($nic.Dhcp) { 'DHCP' } else { 'static' }
-    $speed = if ($nic.Speed -ge 1e9) { '{0:0.#} Gbit/s' -f ($nic.Speed / 1e9) } elseif ($nic.Speed -gt 0) { '{0:0} Mbit/s' -f ($nic.Speed / 1e6) } else { 'speed unknown' }
-    $gateway = if ($nic.Gateway) { "gateway $($nic.Gateway)" } else { 'no gateway' }
+    if (-not $nic) { return @(Get-RdtText 'No network connection') }
+    $how = Get-RdtText $(if ($nic.Address -like '169.254.*') { 'no DHCP answer' } elseif ($nic.Dhcp) { 'DHCP' } else { 'static' })
+    $speed = if ($nic.Speed -ge 1e9) { '{0:0.#} Gbit/s' -f ($nic.Speed / 1e9) } elseif ($nic.Speed -gt 0) { '{0:0} Mbit/s' -f ($nic.Speed / 1e6) } else { Get-RdtText 'speed unknown' }
+    $gateway = if ($nic.Gateway) { Get-RdtText 'gateway {0}' $nic.Gateway } else { Get-RdtText 'no gateway' }
     @("IP $($nic.Address)/$($nic.Prefix) $([char]0x00B7) $how", "$speed $([char]0x00B7) $gateway")
 }

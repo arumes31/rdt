@@ -7,6 +7,7 @@
 const permissions = [
   ['Read inventory, monitoring and history', 'GET /api/*', 1, 1, 0],
   ['Read the audit trail', 'GET /api/audit', 1, 0, 0],
+  ['Compare and restore versions', '/api/versions', 1, 0, 0],
   ['Manage pre-staged machines', '/api/machines', 1, 1, 0],
   ['Import and export machine CSV', '/api/machines/import', 1, 1, 0],
   ['Queue models in Models.txt', '/api/ops/models', 1, 1, 0],
@@ -26,6 +27,7 @@ const permissions = [
   ['Check, clean up, back up and import', '/api/tools', 1, 0, 0],
   ['Edit task sequences', '/api/task-sequences', 1, 0, 0],
   ['Edit applications, images, drivers', '/api/applications …', 1, 0, 0],
+  ['Upload installers', '/api/uploads', 1, 0, 0],
   ['Report deployment progress', 'POST /events', 0, 0, 1],
 ];
 

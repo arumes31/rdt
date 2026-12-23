@@ -14,6 +14,8 @@ param(
     [int]$EnginePid
 )
 
+. (Join-Path $PSScriptRoot 'Rdt\Language.ps1')
+. (Join-Path $PSScriptRoot 'Rdt\Branding.ps1')
 . (Join-Path $PSScriptRoot 'Rdt\NetworkStatus.ps1')
 . (Join-Path $PSScriptRoot 'Rdt\SystemLoad.ps1')
 . (Join-Path $PSScriptRoot 'Rdt\ProgressView.ps1')
@@ -123,9 +125,9 @@ foreach ($entry in @('retry', 'Retry this step'), @('skip', 'Skip this step'), @
             if (-not $ask -or -not $ask.Open) { return }
             $choice = [string]$this.Tag
             if ($choice -eq 'retry' -and $ask.Erases -and
-                [System.Windows.Forms.MessageBox]::Show($form, $ask.Question, 'RDT deployment', 'YesNo', 'Warning', 'Button2') -ne 'Yes') { return }
+                [System.Windows.Forms.MessageBox]::Show($form, (Get-RdtText $ask.Question), 'RDT deployment', 'YesNo', 'Warning', 'Button2') -ne 'Yes') { return }
             $problem = Write-RdtFailureAnswer -ProgressPath $ProgressPath -Id $ask.Id -Choice $choice -Confirmed:($choice -eq 'retry' -and $ask.Erases)
-            if ($problem) { $copyStatus.Text = $problem; $copyStatus.ForeColor = $amber; return }
+            if ($problem) { $copyStatus.Text = Get-RdtText $problem; $copyStatus.ForeColor = $amber; return }
             $script:choiceSent = $ask.Id
             foreach ($b in $choiceButtons.Values) { $b.Enabled = $false }
         })
@@ -178,6 +180,27 @@ $script:sweepBlend.Positions = @(0.0, 0.5, 1.0)
 
 $logoPath = Join-Path $PSScriptRoot 'Rdt\logo.png'
 $script:logo = if (Test-Path -LiteralPath $logoPath) { [System.Drawing.Image]::FromFile($logoPath) }
+$script:look = ''; $script:brand = ''
+
+function Set-RdtProgressLook {
+    <# Language, name, accent and logo from the progress file. It repeats them: only a change does something. #>
+    param($Look)
+    $key = $Look | ConvertTo-Json -Compress
+    if ($key -eq $script:look) { return }
+    $script:look = $key
+    Set-RdtLanguage $Look.Language
+    $script:brand = [string]$Look.Name
+    $colors = Get-RdtAccentColors ([string]$Look.Accent)
+    $script:accent = & $c $colors.Accent; $script:accentHi = & $c $colors.Hover; $script:accentLo = & $c $colors.Down; $script:sel = & $c $colors.Selected
+    $copyUsbBtn.Text = Get-RdtText 'Copy log to USB'
+    foreach ($entry in @('retry', 'Retry this step'), @('skip', 'Skip this step'), @('stop', 'Stop')) { $choiceButtons[$entry[0]].Text = Get-RdtText $entry[1] }
+    if ($Look.Logo -and (Test-Path -LiteralPath $Look.Logo -PathType Leaf)) {
+        # Through memory: an open file would stay behind when the cleanup removes its folder.
+        try { $image = [System.Drawing.Image]::FromStream([IO.MemoryStream]::new([IO.File]::ReadAllBytes($Look.Logo))) } catch { return }
+        if ($script:logo) { $script:logo.Dispose() }
+        $script:logo = $image
+    }
+}
 
 $drawBar = {
     param($g, $v, $k, $x, $w)
@@ -225,7 +248,7 @@ $drawLoad = {
     $g.FillRectangle((& $brush $paper), $x - 1, $ly - 1, $w + 2, $lh + 2)
     $wellPath = New-RdtRoundedPath $x $ly $w $lh ([float](22 * $k))
     try { $g.FillPath((& $brush $well), $wellPath) } finally { $wellPath.Dispose() }
-    & $text $g 'SYSTEM LOAD' (& $font 13 'Bold') $muted ($x + $pad) ($ly + [int](14 * $k))
+    & $text $g (Get-RdtText 'SYSTEM LOAD') (& $font 13 'Bold') $muted ($x + $pad) ($ly + [int](14 * $k))
     $ry = $ly + [int](46 * $k); $pitch = [int](54 * $k)
     $bh = [Math]::Max(5, [int](10 * $k)); $br = [float]($bh / 2.0)
     $bw = $w - 2 * $pad
@@ -274,13 +297,19 @@ $left.Add_Paint({
 
         $g.DrawLine((& $pen $border 1), $s.Width - 1, 0, $s.Width - 1, $s.Height)
         if ($script:logo) {
+            # A wide logo keeps its shape and takes up to a third of the panel.
             $g.InterpolationMode = 'HighQualityBicubic'
-            $g.DrawImage($script:logo, $x, [int](40 * $k), [int](56 * $k), [int](56 * $k))
+            $scale = [Math]::Min(56 * $k / $script:logo.Height, [Math]::Max(56 * $k, $w * 0.36) / $script:logo.Width)
+            $lw = [int]($script:logo.Width * $scale); $lh = [int]($script:logo.Height * $scale)
+            $g.DrawImage($script:logo, $x, [int](40 * $k + (56 * $k - $lh) / 2), $lw, $lh)
         } else {
+            $lw = [int](32 * $k)
             foreach ($i in 0..3) { $g.FillRectangle((& $brush $accent), $x + ($i % 2) * 16 * $k, 52 * $k + [Math]::Floor($i / 2) * 16 * $k, 14 * $k, 14 * $k) }
         }
-        & $text $g 'RDT Setup' (& $font 26 'Bold') $fg ($x + [int](68 * $k)) ([int](42 * $k))
-        & $text $g 'Windows Deployment' (& $font 15) $muted ($x + [int](68 * $k)) ([int](76 * $k))
+        $tx = $x + $lw + [int](12 * $k)
+        [System.Windows.Forms.TextRenderer]::DrawText($g, $(if ($script:brand) { $script:brand } else { 'RDT Setup' }), (& $font $(if ($script:brand.Length -gt 16) { 20 } else { 26 }) 'Bold'),
+            [System.Drawing.Rectangle]::new($tx, [int](42 * $k), $x + $w - $tx, [int](34 * $k)), $fg, [System.Windows.Forms.TextFormatFlags]'EndEllipsis, NoPadding, NoPrefix, SingleLine')
+        & $text $g (Get-RdtText 'Windows Deployment') (& $font 15) $muted $tx ([int](76 * $k))
 
         # Bottom-anchored footer: network lines highlight amber/red when DHCP or gateway is missing.
         $netColor = if ($script:networkDegraded) { $amber } else { $muted }
@@ -292,21 +321,21 @@ $left.Add_Paint({
             $ny += [int](24 * $k)
         }
         if ($script:screenStarted -and [RdtScreenView]::Viewed) {
-            & $text $g $(if ([RdtScreenView]::Controlled) { 'An administrator controls this computer' } else { 'An administrator is viewing this screen' }) (& $font 14 'Bold') $amber $x ($s.Height - [int](122 * $k))
+            & $text $g (Get-RdtText $(if ([RdtScreenView]::Controlled) { 'An administrator controls this computer' } else { 'An administrator is viewing this screen' })) (& $font 14 'Bold') $amber $x ($s.Height - [int](122 * $k))
         }
         if (-not $v) { return }
 
         $color = if ($v.Failed) { $red } elseif ($v.Succeeded) { $green } else { $accent }
-        & $text $g 'WINDOWS SETUP' (& $font 14 'Bold') $muted $x ([int](124 * $k))
+        & $text $g (Get-RdtText 'WINDOWS SETUP') (& $font 14 'Bold') $muted $x ([int](124 * $k))
         $big = & $font $(if ($v.Percent -ge 100) { 96 } else { 116 }) 'Bold'
         & $text $g "$($v.Percent)%" $big $color ($x - [int](4 * $k)) ([int](140 * $k))
 
         $current = if ($v.Failed) { $v.Title }
         elseif ($v.State -eq 'rebooting' -and $null -ne $v.RebootSeconds) {
             $leftSec = [Math]::Max(0, [int]$v.RebootSeconds - [int][Math]::Floor($(if ($script:rebootClock) { $script:rebootClock.Elapsed.TotalSeconds } else { 0 })))
-            "Restarting in ${leftSec}s$([char]0x2026)"
+            Get-RdtText "Restarting in {0}s$([char]0x2026)" $leftSec
         }
-        elseif ($v.Succeeded -or $v.Percent -ge 100) { 'Deployment complete' }
+        elseif ($v.Succeeded -or $v.Percent -ge 100) { Get-RdtText 'Deployment complete' }
         else { $v.Current }
         [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$current, (& $font 24 'Bold'),
             [System.Drawing.Rectangle]::new($x, [int](266 * $k), $w, [int](58 * $k)), $fg,
@@ -322,7 +351,7 @@ $left.Add_Paint({
         }
         if ($v.StartedText) { & $text $g $v.StartedText (& $font 14) $muted $x ([int](380 * $k)) }
         if ($v.Warnings -gt 0 -or $v.Errors -gt 0) {
-            $badgeParts = @(if ($v.Errors -gt 0) { "$($v.Errors) error" }; if ($v.Warnings -gt 0) { "$($v.Warnings) warn" })
+            $badgeParts = @(if ($v.Errors -gt 0) { Get-RdtText '{0} error' $v.Errors }; if ($v.Warnings -gt 0) { Get-RdtText '{0} warn' $v.Warnings })
             $badgeText = $badgeParts -join " $([char]0x00B7) "
             $badgeColor = if ($v.Errors -gt 0) { $red } else { $amber }
             $bw = [System.Windows.Forms.TextRenderer]::MeasureText($g, $badgeText, (& $font 13 'Bold')).Width
@@ -339,9 +368,9 @@ $left.Add_Paint({
             $dot = [Math]::Max(8, [int](10 * $k))
             $script:dotRect = [System.Drawing.Rectangle]::new($x + $pad - 1, [int]($by + $pad + 2 * $k) - 1, $dot + 2, $dot + 2)
             & $drawDot $g
-            & $text $g 'LIVE' (& $font 13 'Bold') $muted ($x + $pad + $dot + [int](10 * $k)) ($by + $pad - 1)
+            & $text $g (Get-RdtText 'LIVE') (& $font 13 'Bold') $muted ($x + $pad + $dot + [int](10 * $k)) ($by + $pad - 1)
             $sec = [int]($script:stepOffset + $script:dataClock.Elapsed.TotalSeconds)
-            $for = 'this step {0}' -f (Format-RdtDuration $sec)
+            $for = Get-RdtText 'this step {0}' (Format-RdtDuration $sec)
             $fw = [System.Windows.Forms.TextRenderer]::MeasureText($g, $for, (& $font 13 -Mono)).Width
             & $text $g $for (& $font 13 -Mono) $muted ($x + $w - $pad - $fw) ($by + $pad - 1)
             $stall = Test-RdtProgressStall -State $v.State -SinceWriteSeconds $script:dataClock.Elapsed.TotalSeconds
@@ -355,7 +384,7 @@ $left.Add_Paint({
         $keepY = $s.Height - [int](172 * $k)
         $hostY = $s.Height - [int](130 * $k)
         if ($keepY -gt [int](640 * $k) -or ($v.Failed -and $keepY -gt [int](450 * $k))) {
-            & $text $g 'Keep the PC powered on.' (& $font 16) $muted $x $keepY
+            & $text $g (Get-RdtText 'Keep the PC powered on.') (& $font 16) $muted $x $keepY
             [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$v.ComputerName, (& $font 18 'Bold' -Mono),
                 [System.Drawing.Rectangle]::new($x, $hostY, $w, [int](28 * $k)), $fg,
                 [System.Windows.Forms.TextFormatFlags]'EndEllipsis, NoPadding, SingleLine')
@@ -390,7 +419,7 @@ $right.Add_Paint({
         if (-not $v) { return }
 
         $x = [int](64 * $k); $w = $s.Width - 2 * $x
-        & $text $g 'Installation steps' (& $font 34 'Bold') $fg $x ([int](52 * $k))
+        & $text $g (Get-RdtText 'Installation steps') (& $font 34 'Bold') $fg $x ([int](52 * $k))
         $dw = [System.Windows.Forms.TextRenderer]::MeasureText($g, $v.DoneText, (& $font 20)).Width
         & $text $g $v.DoneText (& $font 20) $muted ($x + $w - $dw) ([int](62 * $k))
         [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$v.Subtitle, (& $font 18),
@@ -415,7 +444,7 @@ $right.Add_Paint({
             # Skip rows outside inner card bounds so GDI DrawText never escapes the rounded card.
             if ($y -ge $innerTop -and ($y + $h) -le $innerBottom) {
                 $style = Get-RdtProgressStatusStyle -Status $r.Status
-                $color = & $c $style.Color
+                $color = if ($r.Status -eq 'running') { $accent } else { & $c $style.Color }
                 if ($r.Sub) {
                     $sx = $x + [int](84 * $k); $cy = [float]($y + $h / 2.0)
                     $g.DrawLine((& $pen ([System.Drawing.Color]::FromArgb(80, $muted)) 2), $sx - [int](26 * $k), $cy, $sx - [int](10 * $k), $cy)
@@ -533,6 +562,7 @@ $timer.Add_Tick({
             if ($stamp -ne $script:stamp) {
                 $data = Get-Content -LiteralPath $ProgressPath -Raw | ConvertFrom-Json
                 $script:stamp = $stamp; $script:data = $data; $script:dataClock.Restart()
+                if ($data.PSObject.Properties['Look']?.Value) { Set-RdtProgressLook $data.Look }
                 # Not for a deployment that had failed before this screen opened: after a restart, the PC may be somebody's again.
                 if ($null -eq $script:screenAllowed) { $script:screenAllowed = $data.State -ne 'failed' }
                 if ($script:screenAllowed -and $data.PSObject.Properties['Screen']?.Value) {
@@ -576,8 +606,8 @@ $timer.Add_Tick({
                 $choiceButtons['skip'].Visible = $ask.CanSkip
                 $choiceBar.Visible = $ask.Open
                 $failPanel.Height = if ($ask.Open) { 290 } else { 220 }
-                $choiceHint.Text = if ($ask.Open -and $script:choiceSent -eq $ask.Id) { 'Sent. One moment.' } else { $ask.Hint }
-                $failTitle.Text = if ($ask.Open) { $ask.Title } elseif ($v.LogPath) { "Deployment failed $([char]0x2014) log is at $($v.LogPath)" } else { 'Deployment failed' }
+                $choiceHint.Text = if ($ask.Open -and $script:choiceSent -eq $ask.Id) { Get-RdtText 'Sent. One moment.' } else { Get-RdtText $ask.Hint }
+                $failTitle.Text = if ($ask.Open) { Get-RdtText $ask.Title } elseif ($v.LogPath) { Get-RdtText "Deployment failed $([char]0x2014) log is at {0}" $v.LogPath } else { Get-RdtText 'Deployment failed' }
                 Show-RdtRecordBox -Box $recordBox -Data $d
                 $logStamp = "$($v.LogPath)|$($script:stamp)"
                 if ($logStamp -ne $script:failLogStamp) {

@@ -24,12 +24,16 @@ const RETENTION: &str = "RDT_FINISH_RETENTION_DAYS";
 const REQUIRE: &str = diagnostics::REQUIRE;
 /// Shown, never changed here: a path must not come from a request, and a wrong address or a
 /// read-only switch would lock the admin out of this page.
-const SHOWN: [&str; 5] = [
+const SHOWN: [&str; 9] = [
     "RDT_BIND",
     "RDT_READ_ONLY",
     "RDT_ISO_DIR",
     "RDT_SHARES",
     history::FOLDER,
+    "RDT_VERSIONS_DIR",
+    "RDT_VERSIONS_KEEP",
+    "RDT_VERSIONS_DAYS",
+    "RDT_UPLOAD_LIMIT_GB",
 ];
 const MIN_TOKEN: usize = 16;
 

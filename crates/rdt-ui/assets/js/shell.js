@@ -170,6 +170,7 @@ const menus = {
     '-',
     { label: 'Add application', need: 'admin', sub: [
       { label: 'Installer from the share', run: () => appForm() },
+      { label: 'Upload an installer', run: () => uploadForm() },
       { label: 'From the winget catalog', href: '#/winget' },
       { label: 'Customer profile', hint: 'bundle', run: () => withApps(() => profileForm()) },
     ] },
@@ -219,6 +220,7 @@ function shareMenu() {
     ...(roles ? ['-', { heading: 'View as' },
       { label: 'Admin', hint: 'RDT_TOKEN', checked: !state.view, run: () => viewAs('') },
       { label: 'Technician', hint: 'RDT_TECH_TOKEN', checked: state.view === 'technician', run: () => viewAs('technician') }] : []),
+    ...languageItems(),
     ...(state.token ? ['-', { label: 'Lock this browser', icon: 'lock', run: lockBrowser }] : []),
   ];
 }
@@ -230,7 +232,7 @@ async function viewAs(role) {
   else sessionStorage.removeItem('rdt-view');
   await refreshShell();
   // A page the technician has no access to would only show an error.
-  if (role && ['settings', 'passwords', 'audit', 'jobs', 'new-task-sequence', ...Object.keys(shareToolRoutes)].includes(currentRoute().name)) location.hash = '#/dashboard';
+  if (role && ['settings', 'passwords', 'audit', 'jobs', 'versions', 'new-task-sequence', ...Object.keys(shareToolRoutes)].includes(currentRoute().name)) location.hash = '#/dashboard';
   else render();
 }
 
@@ -279,6 +281,7 @@ const treeItems = [
   { label: 'Passwords', page: 'passwords', child: true, need: 'read' },
   { label: 'Autopilot hashes', icon: 'key', page: 'autopilot', count: () => state.ops?.autopilotCount },
   { label: 'Audit trail', icon: 'eye', page: 'audit', need: 'read' },
+  { label: 'Version history', icon: 'clock', page: 'versions', need: 'read' },
 ];
 const closedGroups = new Set(JSON.parse(localStorage.getItem('rdt-tree') || '[]'));
 const dotTitles = { error: 'Needs attention', warn: 'Needs attention', info: 'Unsaved draft' };
@@ -392,6 +395,7 @@ const paletteCommands = () => [
   { label: 'New task sequence', hint: 'Guided builder', icon: 'plus', href: '#/new-task-sequence', need: 'admin' },
   { label: 'New machine', hint: 'Machines.xml', icon: 'laptop', run: () => withMachines(() => machineForm(null)), need: 'any' },
   { label: 'New application', hint: 'Installer from the share', icon: 'box', run: () => appForm(), need: 'admin' },
+  { label: 'Upload an installer', hint: 'New application', icon: 'upload', run: () => uploadForm(), need: 'admin' },
   { label: 'New customer profile', hint: 'Bundle', icon: 'layers', run: () => withApps(() => profileForm()), need: 'admin' },
   { label: 'Import machines from CSV', hint: 'Machines.xml', icon: 'laptop', run: () => machineImportModal(), need: 'any' },
   { label: 'Import operating system from ISO', hint: 'RDT_ISO_DIR', icon: 'disc', run: () => osImportForm(), need: 'admin' },

@@ -26,6 +26,7 @@ const effects = {
   UILanguage: 'Display language.',
   UserLocale: 'Formats for dates and numbers.',
   KeyboardLocale: 'Keyboard layout.',
+  RdtLanguage: 'Language of the wizard and the progress screen: de or en.',
   EventService: 'Address of this server. PCs report their progress to it.',
   EventToken: 'Must match RDT_EVENT_TOKEN. Sent over HTTPS only.',
   ApplicationTimeoutMinutes: 'An installer still running then is stopped. 0 turns it off.',
@@ -216,6 +217,10 @@ const serverEffects = {
   RDT_ISO_DIR: 'Folder with Windows ISO files for the import.',
   RDT_SHARES: 'Further shares for the switcher.',
   RDT_STATE_DIR: 'Folder on this server for the monitoring list and the statistics.',
+  RDT_VERSIONS_DIR: 'Folder of the version history. Must be outside the share.',
+  RDT_VERSIONS_KEEP: 'Versions kept of each file. 100 when empty.',
+  RDT_VERSIONS_DAYS: 'Versions are deleted after this many days. 365 when empty.',
+  RDT_UPLOAD_LIMIT_GB: 'Largest upload of installers. 30 when empty.',
 };
 
 function serverRow(setting) {
@@ -421,18 +426,19 @@ function discardSettings() {
 }
 
 async function viewSettings() {
-  const [, winget, data, ops] = await Promise.all([loadSettings(), optional('/api/winget', null), api('/api/state'), api('/api/ops/status')]);
+  const [, winget, data, ops, branding] = await Promise.all([loadSettings(), optional('/api/winget', null), api('/api/state'), api('/api/ops/status'), optional('/api/branding', null)]);
   state.ops = ops;
   updateShell(data);
   setPage('Settings', '', [
     tool('sim-run', 'play', 'Simulate', { main: true }),
     tool('retry', 'refresh', 'Reload files'),
     tool('settings-backup', 'download', 'Download files'),
+    tool('', 'clock', 'Versions', { href: '#/versions/Control/CustomSettings.ini' }),
   ].join(''));
   setView(`<div class="settings">
     <div class="settings-main">
       ${pane('Property grid', '<span class="muted" id="settings-count"></span>', '<div id="settings-grid"></div>')}
-      <div class="settings-side">${accessPane()}${integrationsPane(winget)}${alertsPane()}${simulatorPane()}</div>
+      <div class="settings-side">${accessPane()}${integrationsPane(winget)}${branding ? brandingPane(branding) : ''}${alertsPane()}${simulatorPane()}</div>
     </div>
     <div id="save-bar" role="region" aria-label="Unsaved changes" hidden><b id="save-count" role="status"></b><span id="save-list" class="mono"></span>
       <button type="button" class="btn" data-action="sim-run">Simulate draft</button><button type="button" class="btn" data-action="settings-discard">Discard</button>
@@ -450,4 +456,5 @@ async function viewSettings() {
   };
   loadAlerts();
   wireSimulator();
+  if (branding) wireBranding(branding);
 }

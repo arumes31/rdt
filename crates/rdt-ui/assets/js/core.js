@@ -56,9 +56,12 @@ const icons = {
   check: 'M5 12.5l4.5 4.5L19 7.5',
   warn: 'M12 4l9 16H3zM12 10v4.5M12 17.2h.01',
   copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
+  undo: 'M4 9h10.5a5.5 5.5 0 0 1 0 11H8M4 9l4.5-4.5M4 9l4.5 4.5',
+  redo: 'M20 9H9.5a5.5 5.5 0 0 0 0 11H16M20 9l-4.5-4.5M20 9l-4.5 4.5',
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
   refresh: 'M20 11a8 8 0 0 0-14-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14 4.5L20 16M20 20v-4h-4',
   download: 'M12 4v11M7 10.5l5 5 5-5M4 20h16',
+  upload: 'M12 15V4M7 8.5l5-5 5 5M4 20h16',
 };
 
 const icon = (name, size = 14, weight = 1.75) =>
@@ -113,10 +116,10 @@ function formatBytes(bytes) {
 }
 
 function formatDate(unixSeconds) {
-  return unixSeconds ? new Date(unixSeconds * 1000).toLocaleString() : '—';
+  return unixSeconds ? new Date(unixSeconds * 1000).toLocaleString(dateLocale) : '—';
 }
 
-const formatTime = (unixSeconds) => new Date(unixSeconds * 1000).toLocaleTimeString();
+const formatTime = (unixSeconds) => new Date(unixSeconds * 1000).toLocaleTimeString(dateLocale);
 const ageInDays = (unixSeconds) => Math.max(0, Math.floor((Date.now() / 1000 - unixSeconds) / 86400));
 
 const authHeaders = () => ({
@@ -211,14 +214,17 @@ async function copyText(text, what = 'Copied') {
   }
 }
 
+let brand = 'RDT'; // The name that the share gives itself, see branding.js.
+
 function setPage(title, subtitle = '', actionsHtml = '') {
   $('#page-title').textContent = title;
   $('#page-sub').textContent = subtitle;
   $('#page-actions').innerHTML = actionsHtml;
-  document.title = title === 'Dashboard' ? 'RDT · Deployment Toolkit' : `${title} · RDT`;
+  document.title = title === 'Dashboard' && brand === 'RDT' ? 'RDT · Deployment Toolkit' : `${t(title)} · ${brand}`;
 }
 
-// A tool bar button. `need` is who may use it: `admin`, or `any` for changes a technician may make.
+// A tool bar button. `need` is who may use it: `admin`, `read` for what only an admin may see, or `any` for
+// changes a technician may make.
 const tool = (action, iconName, label, { main = false, need = '', href = '' } = {}) => {
   const attributes = `class="btn ${main ? 'btn-primary' : 'btn-tool'}" ${need ? `data-need="${need}"` : ''}`;
   return href
@@ -235,7 +241,7 @@ function toast(message, kind = 'ok', undo = null) {
   if (!undo && ids.length) undo = () => undoChanges(ids);
   const element = document.createElement('div');
   element.className = `toast ${kind}`;
-  element.innerHTML = `${kind === 'info' ? '' : icon(kind === 'error' ? 'x' : 'check', 14, 2.2)}<span>${escapeHtml(message)}</span><time class="mono">${new Date().toLocaleTimeString()}</time>`;
+  element.innerHTML = `${kind === 'info' ? '' : icon(kind === 'error' ? 'x' : 'check', 14, 2.2)}<span>${escapeHtml(message)}</span><time class="mono">${new Date().toLocaleTimeString(dateLocale)}</time>`;
   if (undo) {
     // Only the newest change can be taken back safely.
     $$('.toast .undo', toastRoot).forEach((button) => button.remove());
@@ -322,7 +328,7 @@ function openModal(title, html, wide = false, danger = false) {
 }
 
 function closeModal() {
-  $('#os-import-form')?.dispatchEvent(new Event('dismiss'));
+  $('#os-import-form, #upload-form')?.dispatchEvent(new Event('dismiss'));
   modalRoot.hidden = true;
   modalRoot.innerHTML = '';
   modalInvoker?.focus();

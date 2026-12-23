@@ -25,9 +25,9 @@ function Get-RdtWizardPanes {
     $type = (Get-RdtVariable $v 'DeploymentType').ToUpperInvariant()
     $server = (Get-RdtVariable $v 'IsServerOS') -ieq 'TRUE'
     $field = { param($Name, $Prompt, [switch]$Secret, $Choices, [switch]$Multi, [string[]]$Notice)
-        [pscustomobject]@{ Name = $Name; Prompt = $Prompt; Secret = [bool]$Secret; Choices = $Choices; Multi = [bool]$Multi; Notice = $Notice } }
+        [pscustomobject]@{ Name = $Name; Prompt = Get-RdtText $Prompt; Secret = [bool]$Secret; Choices = $Choices; Multi = [bool]$Multi; Notice = $Notice } }
     $panes = [System.Collections.Generic.List[object]]::new()
-    $add = { param($Id, $Title, $Fields) $f = @($Fields | Where-Object { $_ }); if ($f.Count) { $panes.Add([pscustomobject]@{ Id = $Id; Title = $Title; Fields = $f }) } }
+    $add = { param($Id, $Title, $Fields) $f = @($Fields | Where-Object { $_ }); if ($f.Count) { $panes.Add([pscustomobject]@{ Id = $Id; Title = Get-RdtText $Title; Fields = $f }) } }
 
     if (-not (Test-RdtYes $v 'SkipTaskSequence')) {
         $tsField = & $field 'TaskSequenceID' 'Operating system and task sequence to install' -Choices $TaskSequences
@@ -71,7 +71,7 @@ function Get-RdtWizardPanes {
             # The Windows language must be one the image has: without a choice the image keeps its own (the graphical
             # wizard preselects German only for an image that lists it, see Get-RdtWizardLanguageDefault).
             # Windows ships language packs per language, not per region: de-AT or fr-CH are formats and keyboards only.
-            $fields += & $field 'UILanguage' 'Windows language' -Choices @(@([pscustomobject]@{ Value = ''; Label = 'Image default' }) +
+            $fields += & $field 'UILanguage' 'Windows language' -Choices @(@([pscustomobject]@{ Value = ''; Label = Get-RdtText 'Image default' }) +
                 @($locales | Where-Object Value -NotIn 'de-AT', 'de-CH', 'fr-CH', 'it-CH'))
             $fields += & $field 'UserLocale' 'Time and currency format' -Choices $locales
             $fields += & $field 'KeyboardLocale' 'Keyboard layout' -Choices $locales
@@ -82,7 +82,7 @@ function Get-RdtWizardPanes {
     $mandatory = @(Get-RdtMandatoryApplicationIds $v)
     if ($type -ne 'REPLACE' -and -not (Test-RdtYes $v 'SkipApplications') -and ($Applications.Count -or $Profiles.Count -or $mandatory.Count)) {
         # A customer profile is an application bundle; single applications come on top of it.
-        $none = [pscustomobject]@{ Value = ''; Label = '(no profile)' }
+        $none = [pscustomobject]@{ Value = ''; Label = Get-RdtText '(no profile)' }
         $choices = @(foreach ($app in $Applications) {
                 $choice = $app.PSObject.Copy()
                 $choice | Add-Member -NotePropertyName Mandatory -NotePropertyValue ($choice.Value -in $mandatory) -Force
@@ -98,8 +98,8 @@ function Get-RdtWizardPanes {
     if ($type -notin 'REPLACE', 'CUSTOM' -and -not (Test-RdtYes $v 'SkipWindowsUpdate')) {
         # The first choice is the default: updates are on unless the rules or the technician say NO.
         & $add 'WindowsUpdate' 'Updates' @(& $field 'WindowsUpdate' 'Windows updates' -Choices @(
-                [pscustomobject]@{ Value = 'YES'; Label = 'Install all Windows updates (restarts as often as needed)' }
-                [pscustomobject]@{ Value = 'NO'; Label = 'Do not install updates' }))
+                [pscustomobject]@{ Value = 'YES'; Label = Get-RdtText 'Install all Windows updates (restarts as often as needed)' }
+                [pscustomobject]@{ Value = 'NO'; Label = Get-RdtText 'Do not install updates' }))
     }
     if ($type -notin 'REPLACE', 'CUSTOM' -and -not (Test-RdtYes $v 'SkipDriverSelection')) {
         $pack = Get-RdtDriverPackKey $v
@@ -110,9 +110,9 @@ function Get-RdtWizardPanes {
         # The model has no pack of its own: a pack of a similar model in the share can stand in.
         $packs = @(if ($found -notlike '*driver pack found') { Get-RdtWizardDriverPacks ([string](Get-RdtVariable $v 'DEPLOYROOT')) })
         & $add 'Drivers' 'Drivers' @(& $field 'InstallDrivers' 'Drivers for this PC' -Choices @(
-                [pscustomobject]@{ Value = 'YES'; Label = "Automatic ($found)" }
-                [pscustomobject]@{ Value = 'NO'; Label = 'Do not install drivers' })
-            if ($packs.Count) { & $field 'DriverPack' 'Driver pack' -Choices (@([pscustomobject]@{ Value = ''; Label = 'None: drivers of the task sequence by device ID' }) + $packs) })
+                [pscustomobject]@{ Value = 'YES'; Label = Get-RdtText 'Automatic ({0})' (Get-RdtText $found) }
+                [pscustomobject]@{ Value = 'NO'; Label = Get-RdtText 'Do not install drivers' })
+            if ($packs.Count) { & $field 'DriverPack' 'Driver pack' -Choices (@([pscustomobject]@{ Value = ''; Label = Get-RdtText 'None: drivers of the task sequence by device ID' }) + $packs) })
     }
     if ($type -ne 'REPLACE' -and -not (Test-RdtYes $v 'SkipAdminPassword')) {
         & $add 'AdministratorPassword' 'Administrator password' @(& $field 'AdminPassword' 'Local Administrator password' -Secret)
@@ -189,11 +189,11 @@ function Invoke-RdtWizard {
             }
             if ($f.Multi) { $current = (Get-RdtListVariable $Variables $f.Name) -join ',' }
             do {
-                $prompt = if ($f.Name -eq 'ApplicationProfile') { "$($f.Prompt) (number or /search)" } else { $f.Prompt }
+                $prompt = if ($f.Name -eq 'ApplicationProfile') { Get-RdtText '{0} (number or /search)' $f.Prompt } else { $f.Prompt }
                 $answer = ([string](& $Reader $prompt $current $f.Secret)).Trim()
                 if ($f.Name -eq 'ApplicationProfile' -and $answer.StartsWith('/')) {
                     & $showChoices $answer.Substring(1).Trim()
-                    $problem = 'Choose a profile by number.'
+                    $problem = Get-RdtText 'Choose a profile by number.'
                     continue
                 }
                 $picked = @()
@@ -221,8 +221,8 @@ function Invoke-RdtWizard {
                 if ($f.Name -eq 'OSDTargetDiskIndex') {
                     $choice = $f.Choices | Where-Object Value -EQ $answer | Select-Object -First 1
                     foreach ($line in $choice.Details) { & $Writer $line }
-                    $confirm = [string](& $Reader "Erase disk $answer and all volumes shown? (Y/N)" 'N' $false)
-                    if ($confirm.Trim() -notin @('Y', 'YES')) { throw 'disk erase cancelled in the wizard' }
+                    $confirm = [string](& $Reader (Get-RdtText 'Erase disk {0} and all volumes shown? (Y/N)' $answer) 'N' $false)
+                    if ($confirm.Trim() -notin @('Y', 'YES', (Get-RdtText 'Y'), (Get-RdtText 'YES'))) { throw 'disk erase cancelled in the wizard' }
                     $Variables['OSDTargetDiskIdentity'] = [string]$choice.PSObject.Properties['Identity']?.Value
                 }
             }
@@ -234,23 +234,28 @@ function Invoke-RdtWizard {
         throw 'Cannot join a domain and capture an image in the same deployment.'
     }
     if (-not (Test-RdtYes $Variables 'SkipSummary')) {
-        & $Writer "`n== Ready to begin =="
+        & $Writer "`n== $(Get-RdtText 'Ready to begin') =="
         foreach ($f in @($panes | ForEach-Object Fields)) {
             $value = if ($f.Multi) { (Get-RdtListVariable $Variables $f.Name) -join ', ' } else { Get-RdtVariable $Variables $f.Name }
             if ($f.Secret -and $value) { $value = '********' }
             if ($value) { & $Writer "  $($f.Prompt): $value" }
         }
-        $go = [string](& $Reader 'Begin the deployment? (Y/N)' 'Y' $false)
-        if ($go.Trim() -and $go.Trim() -notmatch '^(?i)y') { throw 'deployment cancelled in the wizard' }
+        $go = [string](& $Reader (Get-RdtText 'Begin the deployment? (Y/N)') (Get-RdtText 'Y') $false)
+        if ($go.Trim() -and $go.Trim() -notmatch '^(?i)y' -and $go.Trim() -notin (Get-RdtText 'Y'), (Get-RdtText 'YES')) { throw 'deployment cancelled in the wizard' }
     }
     return $Variables
 }
 
 function Get-RdtWizardLocales {
     <# Language and keyboard choices, German first: the default when nothing is set. #>
-    foreach ($name in 'de-DE', 'de-AT', 'de-CH', 'en-US', 'en-GB', 'fr-FR', 'fr-CH', 'it-IT', 'it-CH', 'nl-NL', 'es-ES', 'pl-PL', 'cs-CZ', 'hu-HU') {
-        [pscustomobject]@{ Value = $name; Label = "$([cultureinfo]::GetCultureInfo($name).DisplayName) $([char]0x00B7) $name" }
-    }
+    # .NET names a culture in the language of the thread, and an English WinPE would name them in English.
+    $before = [cultureinfo]::CurrentUICulture
+    try {
+        if ($script:RdtLanguage -ne 'en') { [cultureinfo]::CurrentUICulture = [cultureinfo]::GetCultureInfo($script:RdtLanguage) }
+        foreach ($name in 'de-DE', 'de-AT', 'de-CH', 'en-US', 'en-GB', 'fr-FR', 'fr-CH', 'it-IT', 'it-CH', 'nl-NL', 'es-ES', 'pl-PL', 'cs-CZ', 'hu-HU') {
+            [pscustomobject]@{ Value = $name; Label = "$([cultureinfo]::GetCultureInfo($name).DisplayName) $([char]0x00B7) $name" }
+        }
+    } finally { [cultureinfo]::CurrentUICulture = $before }
 }
 
 function Get-RdtWizardLanguageDefault {
@@ -332,7 +337,7 @@ function Get-RdtWizardChoices {
             }
         }
     }
-    if (-not $ts.Count) { $ts.Add([pscustomobject]@{ Value = ''; Label = 'No task sequences available'; DisabledReason = 'No enabled task sequence matches this computer.'; Details = @('No enabled task sequence matches this computer.') }) }
+    if (-not $ts.Count) { $ts.Add([pscustomobject]@{ Value = ''; Label = Get-RdtText 'No task sequences available'; DisabledReason = 'No enabled task sequence matches this computer.'; Details = @('No enabled task sequence matches this computer.') }) }
     $appDoc = & $read 'Applications.xml'
     if ($appDoc) {
         $times = Get-RdtInstallTimes -DeployRoot $DeployRoot
@@ -432,31 +437,31 @@ function Test-RdtWizardValue {
     <# Why a wizard answer is invalid, or '' when it is fine. Shared by both wizards. #>
     param([string]$Name, [string]$Value)
     if ($Name -eq 'OSDComputerName' -and $Value -notmatch '%') {
-        if ($Value.Length -gt 15) { return 'Computer name: at most 15 characters' }
-        if ($Value -notmatch '^[A-Za-z0-9-]+$') { return 'Computer name: only letters, digits and hyphens' }
-        if ($Value -match '^\d+$') { return 'Computer name: cannot be only digits' }
+        if ($Value.Length -gt 15) { return Get-RdtText 'Computer name: at most 15 characters' }
+        if ($Value -notmatch '^[A-Za-z0-9-]+$') { return Get-RdtText 'Computer name: only letters, digits and hyphens' }
+        if ($Value -match '^\d+$') { return Get-RdtText 'Computer name: cannot be only digits' }
     }
     if ($Value -and $Value -notmatch '%') {
         switch ($Name) {
             'BackupShare' {
-                if ($Value -match '^[Xx]:') { return 'Capture share: cannot point to WinPE RAM drive (X:)' }
+                if ($Value -match '^[Xx]:') { return Get-RdtText 'Capture share: cannot point to WinPE RAM drive (X:)' }
                 if ($Value -notmatch '^\\\\[^\\/:*?"<>|\s]+\\[^\\/:*?"<>|]+' -and $Value -notmatch '^[A-Za-z]:\\.+') {
-                    return 'Capture share: enter a UNC path (\\server\share) or drive path (D:\Captures)'
+                    return Get-RdtText 'Capture share: enter a UNC path (\\server\share) or drive path (D:\Captures)'
                 }
             }
             'BackupDir' {
                 if ($Value -match '^[/\\]' -or $Value -match '[<>:"|?*]' -or ($Value -split '[/\\]') -contains '..') {
-                    return 'Capture folder: must be a relative folder name without .. or invalid characters'
+                    return Get-RdtText 'Capture folder: must be a relative folder name without .. or invalid characters'
                 }
             }
             'BackupFile' {
-                if ($Value -match '^[Xx]:') { return 'Capture file: cannot point to WinPE RAM drive (X:)' }
+                if ($Value -match '^[Xx]:') { return Get-RdtText 'Capture file: cannot point to WinPE RAM drive (X:)' }
                 if ([IO.Path]::IsPathRooted($Value)) {
-                    if ($Value -match '[<>"|?*]') { return 'Capture file: contains invalid path characters' }
+                    if ($Value -match '[<>"|?*]') { return Get-RdtText 'Capture file: contains invalid path characters' }
                 } elseif ($Value -match '[/\\<>:"|?*]') {
-                    return 'Capture file: file name must not contain slashes or invalid characters'
+                    return Get-RdtText 'Capture file: file name must not contain slashes or invalid characters'
                 }
-                if ($Value -notmatch '\.wim$') { return 'Capture file: must end with .wim' }
+                if ($Value -notmatch '\.wim$') { return Get-RdtText 'Capture file: must end with .wim' }
             }
         }
     }
@@ -491,7 +496,7 @@ function Get-RdtWizardChoiceText {
         if ($Choice.PSObject.Properties['Hidden'] -and $Choice.Hidden) { 'hidden' }
         if ($Choice.PSObject.Properties['Enabled'] -and -not $Choice.Enabled) { 'disabled' }
         if ($Choice.PSObject.Properties['Mandatory']?.Value) { 'required' }
-        if ($Choice.PSObject.Properties['DisabledReason']?.Value) { $Choice.DisabledReason })
+        if ($Choice.PSObject.Properties['DisabledReason']?.Value) { $Choice.DisabledReason }) | ForEach-Object { Get-RdtText $_ }
     if ($tags) { "$($Choice.Label)  [$($tags -join ', ')]" } else { [string]$Choice.Label }
 }
 
@@ -502,8 +507,8 @@ function Get-RdtWizardChoiceProblem {
     if (-not $match -and $Field.PSObject.Properties['DisabledChoices']) {
         $match = @($Field.DisabledChoices) | Where-Object Value -EQ $Value | Select-Object -First 1
     }
-    if (-not $match) { return "Select an available option for $($Field.Prompt)." }
-    return [string]$match.PSObject.Properties['DisabledReason']?.Value
+    if (-not $match) { return Get-RdtText 'Select an available option for {0}.' $Field.Prompt }
+    return Get-RdtText ([string]$match.PSObject.Properties['DisabledReason']?.Value)
 }
 
 function Set-RdtWizardAnswers {
@@ -526,7 +531,7 @@ function Set-RdtWizardAnswers {
     $joinDomain = if ($Answers.ContainsKey('JoinDomain')) { ([string]$Answers['JoinDomain']).Trim() } else { Get-RdtVariable $Variables 'JoinDomain' }
     $doCapture = if ($Answers.ContainsKey('DoCapture')) { ([string]$Answers['DoCapture']).Trim() } else { Get-RdtVariable $Variables 'DoCapture' }
     if ($joinDomain -and $doCapture -in 'YES', 'PREPARE', 'SYSPREP') {
-        $problems += 'Cannot join a domain and capture an image in the same deployment.'
+        $problems += Get-RdtText 'Cannot join a domain and capture an image in the same deployment.'
     }
     if ($doCapture -ieq 'YES') {
         $shareAns = if ($Answers.ContainsKey('BackupShare')) { ([string]$Answers['BackupShare']).Trim() } else { '' }
@@ -534,13 +539,13 @@ function Set-RdtWizardAnswers {
         $fileAns = if ($Answers.ContainsKey('BackupFile')) { ([string]$Answers['BackupFile']).Trim() } else { '' }
         $file = if ($fileAns) { $fileAns } else { Get-RdtVariable $Variables 'BackupFile' }
         if (-not $share -and -not ($file -and [IO.Path]::IsPathRooted($file))) {
-            $problems += 'Capture requires a BackupShare or a rooted BackupFile.'
+            $problems += Get-RdtText 'Capture requires a BackupShare or a rooted BackupFile.'
         }
     }
     if ($Answers.ContainsKey('ImageIndex') -and ([string]$Answers['ImageIndex']).Trim()) {
         $idxNum = 0
         if (-not [int]::TryParse(([string]$Answers['ImageIndex']).Trim(), [ref]$idxNum) -or $idxNum -lt 1) {
-            $problems += 'Image edition index must be a positive integer.'
+            $problems += Get-RdtText 'Image edition index must be a positive integer.'
         }
     }
     if ($problems) { return $problems }

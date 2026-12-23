@@ -34,8 +34,11 @@ async function viewSequences() {
     ],
     menu: (ts) => [
       { label: 'Open', href: `#/task-sequences/${enc(ts.id)}` },
+      ...(ts.parseable ? [{ label: 'Edit steps', need: 'admin', href: `#/task-sequences/${enc(ts.id)}/steps` }] : []),
       { label: 'Copy row', run: () => copyRow(sequenceColumns, ts) },
       { label: 'Show its deployments', run: () => filterPage('monitoring', 'monitoring', 'sequence', ts.id) },
+      { label: 'Duplicate', need: 'admin', run: () => duplicateSequence(ts.id, ts.name) },
+      { label: 'Versions', need: 'read', href: versionLink(`Control/${ts.id}`) },
       '-',
       { label: 'Delete', danger: true, need: 'admin', run: () => deleteSequence(ts.id) },
     ],
@@ -66,6 +69,27 @@ async function deleteSequence(id) {
       else location.hash = '#/task-sequences';
     },
   });
+}
+
+function duplicateSequence(id, name = $('#page-title').textContent) {
+  openModal('Duplicate task sequence', `<form id="duplicate-form"><p>The copy gets the steps, the answer file and the settings of <b>${escapeHtml(id)}</b>. Machine records and rules keep using the original.</p>
+    <div class="form-grid"><div class="field"><label for="copy-name">Name</label><input id="copy-name" type="text" required maxlength="120" value="${escapeHtml(`${name} (copy)`)}"></div>
+      <div class="field"><label for="copy-id">Task sequence ID</label><input id="copy-id" type="text" maxlength="80" placeholder="Generated from the name"><span class="hint">Folder name under Control\\.</span></div></div>
+    <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Cancel</button><button class="btn btn-primary" type="submit">Duplicate</button></div></form>`);
+  $('#copy-name').select();
+  $('#duplicate-form').onsubmit = (event) => {
+    event.preventDefault();
+    withBusy($('[type="submit"]', event.currentTarget), async () => {
+      try {
+        const copy = await api(`/api/task-sequences/${enc(id)}/duplicate`, { method: 'POST', body: { id: $('#copy-id').value.trim(), name: $('#copy-name').value.trim() } });
+        toast('Task sequence duplicated');
+        closeModal();
+        location.hash = `#/task-sequences/${enc(copy.id)}`;
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
+  };
 }
 
 function stepsList(steps) {
@@ -218,7 +242,7 @@ async function viewSequenceForm(id) {
     isNew ? 'New task sequence' : detail.name || detail.id,
     isNew ? 'Guided builder · standard task sequence' : `Control/${detail.id}/TS.xml`,
     `<button class="btn btn-primary" type="submit" form="sequence-form" data-need="admin" ${systems.length ? '' : 'disabled'}>${icon('check', 13)}${isNew ? 'Create task sequence' : 'Save changes'}</button>
-     ${isNew ? '' : tool('delete-ts', 'trash', 'Delete sequence', { need: 'admin' })}
+     ${isNew ? '' : sequenceTools(detail)}
      ${tool('', 'list', 'Back to list', { href: '#/task-sequences' })}`,
   );
 
@@ -336,6 +360,11 @@ async function viewSequenceForm(id) {
   });
 }
 
+const sequenceTools = (detail) => `${detail.parseable ? tool('', 'sliders', 'Edit steps', { need: 'read', href: `#/task-sequences/${enc(detail.id)}/steps` }) : ''}
+  ${tool('duplicate-ts', 'copy', 'Duplicate', { need: 'admin' })}
+  ${tool('', 'clock', 'Versions', { need: 'read', href: versionLink(`Control/${detail.id}`) })}
+  ${tool('delete-ts', 'trash', 'Delete sequence', { need: 'admin' })}`;
+
 const stepsPane = (detail) => pane('Steps', badge(plural(detail.steps.filter((step) => step.kind !== 'group').length, 'step')), lintHost(detail.id) + stepsList(detail.steps));
 
 function xmlEditor(detail) {
@@ -351,7 +380,7 @@ async function viewRawSequence(detail) {
     detail.name || detail.id,
     `Control/${detail.id}/TS.xml`,
     `<button class="btn btn-primary" type="button" data-need="admin" data-action="save-xml" data-id="${escapeHtml(detail.id)}">${icon('check', 13)}Save XML</button>
-     ${tool('delete-ts', 'trash', 'Delete sequence', { need: 'admin' })}
+     ${sequenceTools(detail)}
      ${tool('', 'list', 'Back to list', { href: '#/task-sequences' })}`,
   );
   setView(`<div class="editor">

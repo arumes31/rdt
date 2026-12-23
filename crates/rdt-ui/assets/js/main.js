@@ -6,7 +6,7 @@
 const routes = {
   dashboard: () => viewDashboard(),
   'new-task-sequence': () => viewSequenceForm(null),
-  'task-sequences': ([id]) => (id ? viewSequenceForm(id) : viewSequences()),
+  'task-sequences': ([id, part]) => (part === 'steps' ? viewStepEditor(id) : id ? viewSequenceForm(id) : viewSequences()),
   machines: (rest) => viewMachines(rest),
   monitoring: (rest) => viewMonitoring(rest),
   history: () => viewHistory(),
@@ -29,6 +29,7 @@ const routes = {
   wipes: () => viewWipes(),
   autopilot: () => viewAutopilot(),
   audit: () => viewAudit(),
+  versions: (rest) => viewVersions(rest),
   ...shareToolRoutes,
 };
 const pageTitles = {
@@ -37,7 +38,7 @@ const pageTitles = {
   'driver-packs': 'Driver packs', packages: 'Updates & packages', jobs: 'Jobs', sites: 'Sites', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
   run: 'Deployment run', hardware: 'Hardware',
   ...shareToolTitles,
-  passwords: 'Passwords', 'built-in-apps': 'Built-in apps', 'domain-join': 'Offline domain join', compliance: 'Compliance', wipes: 'Wipe certificates',
+  versions: 'Version history', passwords: 'Passwords', 'built-in-apps': 'Built-in apps', 'domain-join': 'Offline domain join', compliance: 'Compliance', wipes: 'Wipe certificates',
 };
 
 const reported = (work) => work.catch((error) => toast(error.message, 'error'));
@@ -77,6 +78,8 @@ const actions = {
   'run-ai': (element) => draftCause(element),
 
   'app-new': () => appForm(),
+  'app-upload': () => uploadForm(),
+  'app-files': (element) => { if (leaveRecord()) uploadForm(appByGuid(element.dataset.guid)); },
   'profile-new': () => withApps(() => profileForm()),
   'app-delete': (element) => removeApps([appByGuid(element.dataset.guid)]),
   'app-remove': () => removeApps(selectionGrid.picked()),
@@ -133,6 +136,12 @@ const actions = {
     });
   },
   'delete-ts': () => deleteSequence(currentRoute().rest[0]),
+  'duplicate-ts': () => duplicateSequence(currentRoute().rest[0]),
+  'steps-save': (element) => saveSteps(element),
+  'steps-undo': () => travelSteps(stepEdit.past, stepEdit.future),
+  'steps-redo': () => travelSteps(stepEdit.future, stepEdit.past),
+  'step-add': (element) => stepAddMenu(element),
+  'step-add-group': () => addGroup(),
 
   'apps-save': (element) => reported(saveBuiltInApps(element)),
   'apps-scan': (element) => reported(scanBuiltInApps(element)),
@@ -242,5 +251,9 @@ $('#menus').addEventListener('pointerover', (event) => {
 $('#nav-toggle').innerHTML = icon('list', 15);
 $('#palette-open').innerHTML = `${icon('search', 13)}<span>Search or run</span><kbd>Ctrl K</kbd>`;
 
-refreshShell();
-render();
+loadBrand();
+// The first page waits for its language, so that it does not change under the eyes.
+loadLanguage().finally(() => {
+  refreshShell();
+  render();
+});

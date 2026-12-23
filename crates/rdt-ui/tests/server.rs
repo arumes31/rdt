@@ -35,6 +35,8 @@ fn an_env_file_supplies_the_tokens_and_further_shares_have_their_own_address() {
     std::env::set_var("RDT_SHARES", format!("Lab={}", lab.path().display()));
     let kept = tempfile::tempdir().unwrap();
     std::env::set_var("RDT_STATE_DIR", kept.path());
+    let versions = tempfile::tempdir().unwrap();
+    std::env::set_var("RDT_VERSIONS_DIR", versions.path());
 
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()

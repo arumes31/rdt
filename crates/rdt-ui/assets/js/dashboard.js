@@ -72,7 +72,7 @@ function runsChart(runs) {
   const peak = Math.max(...days.map((day) => day.ok + day.failed));
   if (!peak) return emptyState('No run in the last 14 days', 'Finished deployments appear here with their finish summary.');
   const total = (day) => day.ok + day.failed;
-  const name = (day) => day.date.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' });
+  const name = (day) => day.date.toLocaleDateString(dateLocale, { weekday: 'short', day: 'numeric', month: 'short' });
   const top = days.findLastIndex((day) => total(day) === peak);
   return `<div class="chart">
     <div class="bars">${days.map((day, i) => `<div class="day ${i < 3 ? 'first' : i > days.length - 4 ? 'last' : ''}" tabindex="0" role="img" aria-label="${name(day)}: ${day.ok} succeeded, ${day.failed} failed" data-tip="${name(day)}: ${day.ok} succeeded, ${day.failed} failed">
