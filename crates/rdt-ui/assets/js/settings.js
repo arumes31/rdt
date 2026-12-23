@@ -209,6 +209,7 @@ const serverEffects = {
   RDT_VERSIONS_DIR: 'Folder of the version history. Must be outside the share.',
   RDT_VERSIONS_KEEP: 'Versions kept of each file. 100 when empty.',
   RDT_VERSIONS_DAYS: 'Versions are deleted after this many days. 365 when empty.',
+  RDT_UPLOAD_LIMIT_GB: 'Largest upload of installers. 30 when empty.',
 };
 
 function serverRow(setting) {

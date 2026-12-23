@@ -11,6 +11,7 @@ mod diff;
 mod finish;
 mod finish_page;
 pub mod inf;
+pub mod installers;
 pub mod mcp;
 pub mod model;
 pub mod monitor;
@@ -29,6 +30,7 @@ mod steptypes;
 pub mod ts;
 mod undo;
 pub mod update_catalog;
+mod uploads;
 mod versions;
 mod webhook;
 pub mod winget;
@@ -64,6 +66,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("conditions.js", include_str!("../assets/js/conditions.js")),
     ("stepeditor.js", include_str!("../assets/js/stepeditor.js")),
     ("applications.js", include_str!("../assets/js/applications.js")),
+    ("uploads.js", include_str!("../assets/js/uploads.js")),
     ("winget.js", include_str!("../assets/js/winget.js")),
     ("machines.js", include_str!("../assets/js/machines.js")),
     ("catalog.js", include_str!("../assets/js/catalog.js")),
@@ -125,6 +128,7 @@ pub struct AppState {
     // At most one large MSIX download per share, independent of control file edits.
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
     undo: Arc<undo::Undo>,
+    uploads: Arc<uploads::Uploads>,
     /// The version history, or why there is none.
     versions: Result<Arc<versions::Versions>, String>,
     webhook: Option<String>,
@@ -157,6 +161,7 @@ impl AppState {
             finish_cache: Arc::default(),
             refresh_lock: Arc::default(),
             undo: Arc::default(),
+            uploads: Arc::default(),
             versions: Err("The version history is not set up on this server.".into()),
             webhook: None,
             started: None,
@@ -347,6 +352,16 @@ pub fn router(state: AppState) -> Router<()> {
         .nest("/sites", sites::routes())
         .route("/status", get(status::status))
         .route("/undo/{id}", axum::routing::post(undo::undo))
+        .route("/applications/{guid}/installers", get(uploads::suggestions))
+        .route(
+            "/uploads",
+            get(uploads::list)
+                .post(uploads::start)
+                .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
+        .route("/uploads/{id}", get(uploads::show).delete(uploads::cancel))
+        .route("/uploads/{id}/files/{number}", put(uploads::piece))
+        .route("/uploads/{id}/publish", axum::routing::post(uploads::publish))
         .route("/versions", get(versions::list))
         .route("/versions/{id}", get(versions::show))
         .route("/versions/{id}/restore", axum::routing::post(versions::restore))

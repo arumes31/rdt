@@ -311,3 +311,108 @@ async fn steps_are_edited_as_a_tree_and_saved_only_from_the_state_they_were_open
         "created, and one edit"
     );
 }
+
+async fn send(app: &Router, path: &str, data: &[u8]) -> (u16, Value) {
+    let request = Request::put(path)
+        .header("authorization", "Bearer admin")
+        .body(Body::from(data.to_vec()))
+        .unwrap();
+    let response = tower::ServiceExt::oneshot(app.clone(), request).await.unwrap();
+    let status = response.status().as_u16();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn an_upload_goes_on_after_a_break_and_appears_only_when_it_is_complete() {
+    let dir = share();
+    let app = router(state(dir.path()));
+    let guid = ok(
+        &app,
+        "POST",
+        "/api/applications",
+        json!({"name":"Tool","commandLine":"x"}),
+    )
+    .await["guid"]
+        .clone();
+    let files = json!([{"path":"tool.msi","size":10,"modified":5},{"path":"data/empty.txt","size":0},{"path":"data/b.bin","size":4}]);
+    let start = json!({"application":guid,"files":files});
+    let upload = ok(&app, "POST", "/api/uploads", start.clone()).await;
+    let base = format!("/api/uploads/{}", upload["id"].as_str().unwrap());
+    let piece = |number: usize, offset: usize| format!("{base}/files/{number}?offset={offset}");
+    assert_eq!(send(&app, &piece(0, 0), b"012345").await, (200, json!({"received":6})));
+    assert_eq!(send(&app, &piece(0, 0), b"012345").await.0, 409, "sent twice");
+    assert_eq!(send(&app, &piece(0, 6), b"678901").await.0, 400, "more than announced");
+    assert_eq!(send(&app, &piece(9, 0), b"0").await.0, 404);
+    let target = dir.path().join("share/Applications/Tool");
+    assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+    let publish = format!("{base}/publish");
+    assert_eq!(
+        call(&app, "admin", "POST", &publish, json!({})).await.0,
+        409,
+        "not complete"
+    );
+
+    // Another process, as after a restart, and the same files chosen again.
+    let app = router(state(dir.path()));
+    let again = ok(&app, "POST", "/api/uploads", start).await;
+    assert_eq!((&again["id"], &again["received"]), (&upload["id"], &json!([6, 0, 0])));
+    assert_eq!(send(&app, &piece(0, 6), b"6789").await.0, 200);
+    assert_eq!(send(&app, &piece(2, 0), b"abcd").await.0, 200);
+    let done = ok(&app, "POST", &publish, json!({})).await;
+    assert_eq!(done["files"], 3);
+    assert_eq!(
+        done["installers"][0]["commandLine"],
+        "msiexec.exe /i \"tool.msi\" /qn /norestart"
+    );
+    assert_eq!(std::fs::read(target.join("tool.msi")).unwrap(), b"0123456789");
+    assert!(target.join("data/empty.txt").is_file());
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("share/Applications"))
+            .unwrap()
+            .count(),
+        1
+    );
+    let found = ok(
+        &app,
+        "GET",
+        &format!("/api/applications/{}/installers", guid.as_str().unwrap()),
+        Value::Null,
+    )
+    .await;
+    assert_eq!(
+        (&found["folder"], &found["installers"][0]["sure"]),
+        (&json!(".\\Applications\\Tool"), &json!(true))
+    );
+
+    // A second upload over existing files asks first; a cancelled one leaves nothing.
+    let one = json!({"application":guid,"files":[{"path":"TOOL.msi","size":1}]});
+    let upload = ok(&app, "POST", "/api/uploads", one).await;
+    let base = format!("/api/uploads/{}", upload["id"].as_str().unwrap());
+    assert_eq!(send(&app, &format!("{base}/files/0?offset=0"), b"x").await.0, 200);
+    let (status, answer) = call(&app, "admin", "POST", &format!("{base}/publish"), json!({})).await;
+    assert_eq!(status, 409, "{answer}");
+    assert!(answer["error"].as_str().unwrap().contains("already there"));
+    let waiting = ok(&app, "GET", "/api/uploads", Value::Null).await;
+    assert_eq!(waiting.as_array().unwrap().len(), 1);
+    ok(&app, "DELETE", &base, Value::Null).await;
+    assert_eq!(ok(&app, "GET", "/api/uploads", Value::Null).await, json!([]));
+    assert_eq!(std::fs::read(target.join("tool.msi")).unwrap(), b"0123456789");
+
+    // Only an admin, only into a folder of the share, and no piece in the audit trail.
+    let bad = json!({"application":guid,"files":[{"path":"../x","size":1}]});
+    assert_eq!(call(&app, "admin", "POST", "/api/uploads", bad).await.0, 400);
+    let audit = ok(&app, "GET", "/api/audit", Value::Null).await.to_string();
+    assert!(audit.contains("/publish") && !audit.contains("/files/"));
+    for (method, path) in [
+        ("GET", "/api/uploads"),
+        ("POST", "/api/uploads"),
+        ("DELETE", base.as_str()),
+    ] {
+        assert_eq!(
+            call(&app, "tech", method, path, json!({})).await.0,
+            403,
+            "{method} {path}"
+        );
+    }
+}

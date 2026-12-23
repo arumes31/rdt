@@ -169,6 +169,7 @@ const menus = {
     '-',
     { label: 'Add application', need: 'admin', sub: [
       { label: 'Installer from the share', run: () => appForm() },
+      { label: 'Upload an installer', run: () => uploadForm() },
       { label: 'From the winget catalog', href: '#/winget' },
       { label: 'Customer profile', hint: 'bundle', run: () => withApps(() => profileForm()) },
     ] },
@@ -378,6 +379,7 @@ const paletteCommands = () => [
   { label: 'New task sequence', hint: 'Guided builder', icon: 'plus', href: '#/new-task-sequence', need: 'admin' },
   { label: 'New machine', hint: 'Machines.xml', icon: 'laptop', run: () => withMachines(() => machineForm(null)), need: 'any' },
   { label: 'New application', hint: 'Installer from the share', icon: 'box', run: () => appForm(), need: 'admin' },
+  { label: 'Upload an installer', hint: 'New application', icon: 'upload', run: () => uploadForm(), need: 'admin' },
   { label: 'New customer profile', hint: 'Bundle', icon: 'layers', run: () => withApps(() => profileForm()), need: 'admin' },
   { label: 'Import machines from CSV', hint: 'Machines.xml', icon: 'laptop', run: () => machineImportModal(), need: 'any' },
   { label: 'Import operating system from ISO', hint: 'RDT_ISO_DIR', icon: 'disc', run: () => osImportForm(), need: 'admin' },

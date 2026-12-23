@@ -35,6 +35,31 @@ A deployment that is running notices a changed sequence at its next restart and 
 - `PUT /api/task-sequences/{id}/steps` (admin only) - Save the edited tree. Each node names the element it came from in
   `ref`. 409 when the revision is no longer the current one
 
+## Upload installers
+
+**Upload installer** on the page Applications makes a new application from files or a folder on your computer.
+**Upload files** in the record of an application adds files to it or replaces them. Only an admin can do that.
+
+- The files wait in a hidden folder beside the applications until all have arrived. Only then they move into the folder of
+  the application, all or none. PCs, other shares, media and sites never see half an upload.
+- After a broken connection the browser tries again by itself. After closing the page, choose the same files again: the
+  upload goes on where it stopped. An upload that nobody continues is removed after seven days, when the next one starts.
+- RDT asks before it replaces files, and keeps the old ones when a move fails. An upload has no undo.
+- The volume of the share must have space for the whole upload and 512 MB more. `RDT_UPLOAD_LIMIT_GB` sets the largest
+  upload, default 30. A path in the folder can have 200 characters.
+- Afterwards RDT suggests a silent command line: for MSI, MSP, MSU, app packages and scripts, and for programs made with Inno
+  Setup, NSIS, WiX, InstallShield, Advanced Installer, Squirrel, Wise or InstallBuilder. For an unknown program it is a
+  guess and marked as one. Test it once. **Suggest a command line** in the menu of an application does the same later.
+
+A proxy in front of the console must let requests of 8 MB through (`client_max_body_size 10m` in nginx).
+
+- `POST /api/uploads` (admin only, like all of these) - `{"application": "{...}", "files": [{"path": "setup.exe", "size": 1234, "modified": 0}]}`.
+  The answer has the `id`, the size of a `chunk` and what was `received` of each file. The same list again returns the same upload
+- `PUT /api/uploads/{id}/files/{number}?offset=0` - The next piece of a file, as it is. 409 when another offset is next
+- `POST /api/uploads/{id}/publish` - `{"replace": false}`. 409 when a file is missing or already there
+- `GET /api/uploads`, `GET` and `DELETE /api/uploads/{id}` - Uploads that are not finished
+- `GET /api/applications/{guid}/installers` - Installers in the folder of an application and their command lines
+
 ## Version history
 
 Every change of a control file through RDT keeps the version before it: rules, catalogs, sequences with their answer

@@ -113,6 +113,7 @@ async function viewApplications([part]) {
   }
   setPage('Applications', '', [
     tool('app-new', 'plus', 'New', { main: true, need: 'admin' }),
+    tool('app-upload', 'upload', 'Upload installer', { need: 'admin' }),
     tool('', 'box', 'Add from winget', { need: 'admin', href: '#/winget' }),
     tool('profile-new', 'layers', 'New customer profile', { need: 'admin' }),
     tool('winget-refresh', 'refresh', 'Refresh catalog', { need: 'admin' }),
@@ -145,6 +146,8 @@ async function viewApplications([part]) {
     menu: (app) => [
       { label: 'Open record', run: () => appGrid.openRow(app) },
       { label: 'Add to sequence', need: 'admin', run: () => addToSequences([app]) },
+      ...(isProfile(app) ? [] : [{ label: 'Upload files', need: 'admin', run: () => uploadForm(app) }]),
+      ...(app.folderExists ? [{ label: 'Suggest a command line', need: 'admin', run: () => suggestCommand(app) }] : []),
       ...(canUpdate(app) ? [{ label: 'Update from winget', need: 'admin', run: () => updateFromWinget([app]) }] : []),
       '-',
       ...(app.commandLine ? [{ label: 'Copy command line', run: () => copyText(app.commandLine, 'Command line copied') }] : []),
@@ -155,7 +158,8 @@ async function viewApplications([part]) {
     record: {
       title: (app) => app.name,
       note: (app) => app.guid,
-      actions: (app) => `<button type="button" class="btn" data-need="admin" data-action="app-delete" data-guid="${escapeHtml(app.guid)}">Remove</button>
+      actions: (app) => `${isProfile(app) ? '' : `<button type="button" class="btn" data-need="admin" data-action="app-files" data-guid="${escapeHtml(app.guid)}">Upload files</button>`}
+        <button type="button" class="btn" data-need="admin" data-action="app-delete" data-guid="${escapeHtml(app.guid)}">Remove</button>
         <button type="submit" class="btn btn-primary" data-need="admin" form="app-record">Save</button>`,
       html: appRecord,
       wire: wireAppRecord,

@@ -60,6 +60,7 @@ const icons = {
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
   refresh: 'M20 11a8 8 0 0 0-14-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14 4.5L20 16M20 20v-4h-4',
   download: 'M12 4v11M7 10.5l5 5 5-5M4 20h16',
+  upload: 'M12 15V4M7 8.5l5-5 5 5M4 20h16',
 };
 
 const icon = (name, size = 14, weight = 1.75) =>
@@ -324,7 +325,7 @@ function openModal(title, html, wide = false, danger = false) {
 }
 
 function closeModal() {
-  $('#os-import-form')?.dispatchEvent(new Event('dismiss'));
+  $('#os-import-form, #upload-form')?.dispatchEvent(new Event('dismiss'));
   modalRoot.hidden = true;
   modalRoot.innerHTML = '';
   modalInvoker?.focus();

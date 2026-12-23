@@ -19,6 +19,7 @@ const permissions = [
   ['Change tokens and the webhook', '/api/server', 1, 0, 0],
   ['Edit task sequences', '/api/task-sequences', 1, 0, 0],
   ['Edit applications, images, drivers', '/api/applications …', 1, 0, 0],
+  ['Upload installers', '/api/uploads', 1, 0, 0],
   ['Report deployment progress', 'POST /events', 0, 0, 1],
 ];
 

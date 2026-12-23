@@ -59,6 +59,8 @@ const actions = {
   'finish-view': (element) => openFinishSummary(element.dataset.id),
 
   'app-new': () => appForm(),
+  'app-upload': () => uploadForm(),
+  'app-files': (element) => { if (leaveRecord()) uploadForm(appByGuid(element.dataset.guid)); },
   'profile-new': () => withApps(() => profileForm()),
   'app-delete': (element) => removeApps([appByGuid(element.dataset.guid)]),
   'app-remove': () => removeApps(selectionGrid.picked()),
