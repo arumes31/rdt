@@ -211,7 +211,7 @@ pub(crate) struct Failure {
     last: u64,
     codes: Vec<i64>,
     models: Vec<String>,
-    /// Another entry says more precisely why these runs failed.
+    /// More precise entries say why these runs failed: without them it would not be in the list.
     covered: bool,
     examples: Vec<Example>,
 }
@@ -268,9 +268,11 @@ fn failures(runs: &[Run], least: usize, kept: u64) -> Vec<Failure> {
                     .take(10)
                     .map(str::to_string)
                     .collect(),
-                covered: groups
-                    .iter()
-                    .any(|((other, _), more)| other < kind && members.is_subset(more)),
+                covered: {
+                    let precise = || groups.iter().filter(|((other, _), _)| other < kind);
+                    let explained = |run: &&usize| precise().any(|(_, more)| more.contains(*run));
+                    members.iter().filter(|run| !explained(run)).count() < least
+                },
                 examples: members
                     .iter()
                     .take(MAX_EXAMPLES)
@@ -712,6 +714,14 @@ mod tests {
         let links: Vec<&str> = tool.examples.iter().map(|e| e.summary.as_str()).collect();
         assert_eq!(links, ["s700", "s600", ""], "a deleted summary has no link");
         assert!(failures(&runs, 4, 0).is_empty());
+
+        // A run without a finish summary names its step only. That is no second problem.
+        runs.push(failing(400, "PC-3", "Install Tool", 1603));
+        let list = failures(&runs, 3, 0);
+        assert_eq!(
+            (list[0].name.as_str(), list[0].failures, list[0].covered),
+            ("Install Tool", 4, true)
+        );
 
         // Different steps on one model: only the model says what they share.
         let runs = [

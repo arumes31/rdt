@@ -25,7 +25,7 @@ const DEFAULT_DAYS: u64 = 730;
 pub(crate) const MAX_DAYS: u64 = 3650;
 const DAY: u64 = 86_400;
 
-/// Several reports within this time are one write.
+/// Between two writes. What is reported meanwhile is one write.
 const PAUSE: Duration = Duration::from_secs(1);
 const PURGE_EVERY: Duration = Duration::from_secs(3600);
 /// Between two tries while the disk does not take the changes.
@@ -122,17 +122,20 @@ pub(crate) fn stop(state: &AppState) {
     }
 }
 
-/// A finish summary was stored under `id`.
+/// A finish summary was stored under `id`. Open pages hear of it once the statistics have it too.
 pub(crate) fn finished(state: &AppState, site: &str, id: &str, time: u64, summary: &Value) {
+    let mut queued = false;
     if let Ok(history) = &state.history {
         let unique = summary.get("UniqueId").and_then(Value::as_str).unwrap_or_default();
         let deployment = state
             .monitor
             .get(&format!("verified:{}", unique.trim()))
             .filter(|d| d.site == site);
-        history.add(Run::from_summary(id, time, summary, site, deployment.as_ref()));
+        queued = history.add(Run::from_summary(id, time, summary, site, deployment.as_ref()));
     }
-    state.monitor.summary_stored();
+    if !queued {
+        state.monitor.summary_stored();
+    }
 }
 
 impl History {
@@ -220,9 +223,9 @@ impl History {
         self.add(Run::from_deployment(deployment));
     }
 
-    fn add(&self, run: Run) {
+    fn add(&self, run: Run) -> bool {
         if !self.writable || self.days == 0 {
-            return;
+            return false;
         }
         let mut queue = self.queue();
         if queue.runs.len() >= MAX_WAITING {
@@ -230,6 +233,7 @@ impl History {
         }
         queue.runs.push(run);
         self.wake.notify_one();
+        true
     }
 
     fn stop(&self) {
@@ -273,6 +277,7 @@ impl History {
     fn work(&self, monitor: &Monitor) {
         let mut purge = Instant::now();
         let mut failing = false;
+        let mut next = Instant::now();
         loop {
             if Instant::now() >= purge {
                 purge = Instant::now() + PURGE_EVERY;
@@ -281,8 +286,13 @@ impl History {
                     eprintln!("WARN monitoring history: {error}");
                 }
             }
-            let work = self.wait(purge);
-            if let Err(error) = self.write(monitor, &work) {
+            let work = self.wait(purge, next);
+            let written = self.write(monitor, &work);
+            next = Instant::now() + PAUSE;
+            if work.runs.iter().any(|run| !run.summary.is_empty()) {
+                monitor.summary_stored();
+            }
+            if let Err(error) = written {
                 if !failing {
                     eprintln!("WARN monitoring history: {error}; trying again");
                 }
@@ -303,17 +313,18 @@ impl History {
         }
     }
 
-    /// What there is to write, collected for a moment. The end of a remote access does not wait.
-    fn wait(&self, until: Instant) -> Queue {
+    /// What there is to write, but not before `next`. The end of a remote access does not wait for that.
+    fn wait(&self, until: Instant, next: Instant) -> Queue {
         let left = until.saturating_duration_since(Instant::now());
         let queue = self
             .wake
             .wait_timeout_while(self.queue(), left, |q| q.is_empty() && !q.stop)
             .unwrap_or_else(PoisonError::into_inner)
             .0;
+        let left = next.saturating_duration_since(Instant::now());
         let mut queue = self
             .wake
-            .wait_timeout_while(queue, PAUSE, |q| !q.is_empty() && q.closed.is_empty() && !q.stop)
+            .wait_timeout_while(queue, left, |q| !q.is_empty() && q.closed.is_empty() && !q.stop)
             .unwrap_or_else(PoisonError::into_inner)
             .0;
         let stop = queue.stop;

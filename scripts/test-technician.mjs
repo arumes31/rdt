@@ -11,6 +11,7 @@ import assert from 'node:assert/strict';
 import { createInterface } from 'node:readline';
 
 const share = await mkdtemp(join(tmpdir(), 'rdt-web-'));
+const kept = await mkdtemp(join(tmpdir(), 'rdt-kept-'));
 const token = randomUUID();
 const techToken = randomUUID();
 const reporter = randomUUID();
@@ -23,7 +24,7 @@ try {
   await writeFile(join(share, 'Autopilot', 'SN42.csv'), 'Device Serial Number,Hardware Hash\r\nSN42,HASH42\r\n');
   await writeFile(join(share, 'Control', 'CustomSettings.ini'), '; site rules\r\n[Settings]\r\nPriority=Default\r\n\r\n[Default]\r\nJoinDomain=corp.example\r\nSkipSummary=NO\r\n');
   server = spawn(process.argv[2] || 'rdt', ['serve', share, '--bind', '127.0.0.1:0'], {
-    env: { ...process.env, RDT_ISO_DIR: iso ? dirname(iso) : share, RDT_READ_ONLY: '0', RDT_TOKEN: token, RDT_TECH_TOKEN: techToken, RDT_LEGACY_EVENTS: '1', RDT_EVENT_TOKEN: reporter },
+    env: { ...process.env, RDT_STATE_DIR: kept, RDT_ISO_DIR: iso ? dirname(iso) : share, RDT_READ_ONLY: '0', RDT_TOKEN: token, RDT_TECH_TOKEN: techToken, RDT_LEGACY_EVENTS: '1', RDT_EVENT_TOKEN: reporter },
     windowsHide: true, stdio: ['ignore', 'pipe', 'inherit'],
   });
   const reader = createInterface({ input: server.stdout });
@@ -147,6 +148,10 @@ try {
   await page.getByText('Deployment history & timing').waitFor();
   await page.getByText('PC-HIST').waitFor();
   await page.getByText('Image: 120s | Apps: 65s').waitFor();
+  // The record of the same run is in the statistics.
+  await page.goto(url + '/#/statistics');
+  await page.locator('.stats .weeks .day').first().waitFor();
+  await page.locator('.stats-low').getByText('Apply image').waitFor();
   await page.goto(url + '/#/monitoring');
   await page.getByText('Restarting', { exact: true }).waitFor();
   const computers = () => page.locator('#monitor-list tbody [data-g="open"]').allTextContents().then(x => x.join());
@@ -154,7 +159,10 @@ try {
   // The event log stays open and keeps the focus while the list refreshes.
   await page.locator('#monitor-list tbody [data-g="open"]').first().click();
   await page.locator('.record .event-log').waitFor();
-  await page.waitForResponse(r => r.url().endsWith('/api/monitoring'));
+  // The server pushes a new report: nothing asks for the list.
+  await page.waitForFunction(() => document.querySelector('#page-sub').textContent === 'live');
+  await fetch(url + '/MDTMonitorEvent/PostEvent?uniqueID=a&computerName=PC1&messageID=41014&severity=3&message=pushed');
+  await page.locator('.record .event-log').getByText('pushed').waitFor();
   await page.waitForFunction(() => document.querySelector('.record') && document.activeElement?.matches('[data-g="open"]'));
   await page.getByText('Legacy · unverified').waitFor();
   await page.click('[data-chip="warnings"]');
@@ -348,4 +356,5 @@ try {
     await exited;
   }
   await rm(share, { recursive: true, force: true });
+  await rm(kept, { recursive: true, force: true });
 }

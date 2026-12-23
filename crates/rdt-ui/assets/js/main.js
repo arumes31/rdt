@@ -10,6 +10,7 @@ const routes = {
   machines: (rest) => viewMachines(rest),
   monitoring: (rest) => viewMonitoring(rest),
   history: () => viewHistory(),
+  statistics: (rest) => viewStatistics(rest),
   applications: (rest) => viewApplications(rest),
   winget: () => viewWinget(),
   'operating-systems': () => viewOperatingSystems(),
@@ -23,7 +24,7 @@ const routes = {
 };
 const pageTitles = {
   dashboard: 'Dashboard', 'new-task-sequence': 'New task sequence', 'task-sequences': 'Task sequences', machines: 'Machines', monitoring: 'Monitoring',
-  history: 'Deployment history & timing', applications: 'Applications', winget: 'winget catalog', 'operating-systems': 'Operating systems', drivers: 'Drivers',
+  history: 'Deployment history & timing', statistics: 'Statistics', applications: 'Applications', winget: 'winget catalog', 'operating-systems': 'Operating systems', drivers: 'Drivers',
   'driver-packs': 'Driver packs', packages: 'Updates & packages', sites: 'Sites', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
 };
 
@@ -56,6 +57,8 @@ const actions = {
   conditions: () => editConditions(),
   'screen-view': (element) => { const d = state.live.find((entry) => entry.id === element.dataset.id); if (d) viewScreen(d); },
   'finish-view': (element) => openFinishSummary(element.dataset.id),
+  'statistics-runs': () => exportStatistics('runs.csv'),
+  'statistics-durations': () => exportStatistics('durations.csv'),
 
   'app-new': () => appForm(),
   'profile-new': () => withApps(() => profileForm()),

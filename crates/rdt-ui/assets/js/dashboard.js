@@ -15,7 +15,7 @@ function plainPath(entry) {
 const OLD_IMAGE_DAYS = 35; // One month of cumulative updates plus a few days to roll it out.
 
 // Failures first, then silent PCs, health checks and pending updates: one list, most urgent first.
-function workQueue({ live = [], checks = [], ops = null, apps = [], versions = [], now = Date.now() / 1000 }) {
+function workQueue({ live = [], checks = [], ops = null, apps = [], versions = [], repeated = [], now = Date.now() / 1000 }) {
   const items = [];
   const add = (kind, title, detail, action) => items.push({ kind, title, detail, action });
   for (const d of live) {
@@ -24,7 +24,9 @@ function workQueue({ live = [], checks = [], ops = null, apps = [], versions = [
     const log = { label: 'Open log', href: `#/monitoring/${enc(d.id)}` };
     if (word === 'Failed') add('error', `${d.computerName || d.id} failed${d.stepName ? ` at ${d.stepName}` : ''}`, event, log);
     if (word === 'Contact overdue') add('warn', `${d.computerName || d.id} silent since ${formatTime(d.lastSeen)}`, event, log);
+    else if (isSlow(d)) add('warn', `${d.computerName || d.id} is slow at ${d.stepName}`, slowText(d), log);
   }
+  repeated.forEach((failure) => add(...repeatedFailure(failure)));
   for (const check of checks) {
     if (check.level !== 'ok') add(check.level, check.message, check.page ? 'Health check of the share' : 'Fix it on the server', check.page && (isAdmin() || check.page !== 'settings') && { label: 'Open', href: `#/${check.page}` });
   }
@@ -76,7 +78,7 @@ function runsChart(runs) {
     <div class="bars">${days.map((day, i) => `<div class="day ${i < 3 ? 'first' : i > days.length - 4 ? 'last' : ''}" tabindex="0" role="img" aria-label="${name(day)}: ${day.ok} succeeded, ${day.failed} failed" data-tip="${name(day)}: ${day.ok} succeeded, ${day.failed} failed">
       ${i === top ? `<span class="mono">${peak}</span>` : ''}${day.failed ? `<i class="failed" style="flex-grow:${day.failed}"></i>` : ''}${day.ok ? `<i class="ok" style="flex-grow:${day.ok}"></i>` : ''}<i class="rest" style="flex-grow:${peak - total(day)}"></i></div>`).join('')}</div>
     <div class="days mono" aria-hidden="true">${days.map((day) => `<span>${day.date.getDate()}</span>`).join('')}</div>
-    <p class="legend"><span><i class="ok"></i>Success</span><span><i class="failed"></i>Failed</span><a href="#/history">Open as a table</a></p></div>`;
+    <p class="legend"><span><i class="ok"></i>Success</span><span><i class="failed"></i>Failed</span><a href="#/statistics">Statistics</a><a href="#/history">Open as a table</a></p></div>`;
 }
 
 const table = (heads, rows, none) => `<table class="g"><thead><tr>${heads.map(([label, num]) => `<th class="${num ? 'num' : ''}">${escapeHtml(label)}</th>`).join('')}</tr></thead>
@@ -144,9 +146,12 @@ async function viewDashboard() {
   });
   exportGrid = () => grid.export('rdt-deployments.csv');
   let queue = '', figures = '';
+  let repeated = [];
   await watchDeployments((runsChanged) => {
     grid.update(state.live);
-    $('#live-note').textContent = `${state.live.length} reporting, contact limit ${monitorOptions.minutes} min`;
+    $('#live-note').textContent = `${state.live.length} reporting, contact limit ${monitorOptions.minutes} min, ${liveNote()}`;
+    // Shown with the next draw, a moment later.
+    if (runsChanged) api('/api/statistics/repeated').then((list) => { repeated = list; }, () => {});
     const overdue = state.live.filter((d) => deploymentStatus(d)[0] === 'Contact overdue').length;
     const complete = packs().filter((p) => p.complete).length;
     const current = kpis([
@@ -158,7 +163,7 @@ async function viewDashboard() {
       ['Image backups', state.ops?.previousBackups ?? 0],
     ]);
     if (current !== figures) $('#kpis').innerHTML = figures = current;
-    const next = queueHtml(workQueue({ live: state.live, checks: data.checks, ops: state.ops, apps: apps.error ? [] : apps, versions: versions.error ? [] : versions }));
+    const next = queueHtml(workQueue({ live: state.live, checks: data.checks, ops: state.ops, apps: apps.error ? [] : apps, versions: versions.error ? [] : versions, repeated }));
     if (next !== queue) $('#work-queue').innerHTML = queue = next;
     if (runsChanged) $('#runs-chart').innerHTML = runsChart(finishSummaries);
   }, showPollError);

@@ -6,6 +6,7 @@
 - [Share writes and offline media](share.md) covers recovery and resuming interrupted copies.
 - [Other sites](sites.md) covers rdt-anywhere, the agent that boots and deploys PCs at a branch office.
 - [Browser and HTTP API](04-WEB-UI.md) covers authorization, endpoints and logging.
+- [Monitoring history and statistics](statistics.md) covers what the server keeps, slow steps and learned install times.
 - [Local MCP setup](guide.md#mcp-server) connects a client over standard input and output.
 - [Security policy](../SECURITY.md) explains access boundaries and private reporting.
 
