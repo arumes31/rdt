@@ -9,6 +9,7 @@ for 30 days and serves it on the local network. The commands are part of the `rd
 ## What the agent needs
 
 - Debian 13, Ubuntu 24.04 or a similar system with systemd, on x64 or arm64, with a wired network
+- `sudo` and `curl`, which a minimal Debian does not have
 - An SSD with room for the images and packs of the site. An SD card is too slow.
 - A connection to the master on one TCP port, for example through a VPN. The master never connects to the agent.
 
@@ -81,6 +82,7 @@ Settings are in `/etc/rdt/anywhere.env`. Restart the agent after a change.
 | `RDT_AGENT_DHCP_RANGE` | None | Addresses for PCs. Without a range the agent works as `proxy`. |
 | `RDT_AGENT_DHCP_ROUTER` | The agent's gateway | Gateway for the PCs |
 | `RDT_AGENT_DHCP_DNS` | The agent's DNS servers | DNS servers for the PCs |
+| `RDT_AGENT_KEEP_ADMIN_PASSWORD` | `yes` | `no` keeps the administrator password off this agent, whatever the page **Sites** says |
 | `RDT_AGENT_INTERFACE` | The one with the default route | Network the agent serves |
 
 Before it assigns addresses, the agent asks the network for another DHCP server, and again every five minutes. When one

@@ -15,6 +15,9 @@ const LOOKING: Duration = Duration::from_secs(10);
 pub const MAX_PICTURE: usize = 2 * 1024 * 1024;
 /// More than a PC takes in a second is not worth keeping: the admin sees that it does not answer.
 const MAX_INPUTS: usize = 256;
+/// A PC that was silent this long restarts or shows something else by now. What was clicked and typed
+/// for the old screen must not run on the new one.
+const SILENT: Duration = Duration::from_secs(8);
 /// Finished deployments that must not be opened again.
 const MAX_CLOSED: usize = 5000;
 
@@ -44,6 +47,14 @@ pub struct Look {
     pub age: Option<u64>,
     /// The PC takes mouse and keyboard.
     pub controllable: bool,
+    /// An admin has control.
+    pub controlled: bool,
+}
+
+impl View {
+    fn silent(&self) -> bool {
+        self.heard.is_none_or(|t| t.elapsed() > SILENT)
+    }
 }
 
 type Key = (String, String);
@@ -110,6 +121,7 @@ impl Screens {
             note: view.note.clone(),
             age: view.heard.map(|t| t.elapsed().as_secs()),
             controllable: view.controllable,
+            controlled: view.controlled && !view.silent(),
         })
     }
 
@@ -131,7 +143,7 @@ impl Screens {
         let mut views = self.views();
         let Some(view) = views
             .get_mut(&(site.to_string(), deployment.to_string()))
-            .filter(|v| v.controllable && v.controlled && v.inputs.len() + inputs.len() <= MAX_INPUTS)
+            .filter(|v| v.controllable && v.controlled && !v.silent() && v.inputs.len() + inputs.len() <= MAX_INPUTS)
         else {
             return false;
         };
@@ -163,6 +175,10 @@ impl Screens {
         let Some(view) = views.get_mut(&(site.to_string(), deployment.to_string())) else {
             return ScreenWanted::default();
         };
+        if view.silent() {
+            view.inputs.clear();
+            view.controlled = false;
+        }
         view.controllable = controllable;
         view.heard = Some(Instant::now());
         view.note = note.chars().filter(|c| !c.is_control()).take(200).collect();
@@ -229,7 +245,14 @@ mod tests {
         );
         assert!(!screens.control("a", "1", vec![Input::Wheel { d: 1 }; MAX_INPUTS + 1]));
 
+        // The PC restarts: what was meant for the old screen is dropped, and control must be taken again.
         screens.control("a", "1", click());
+        screens.views.lock().unwrap().values_mut().for_each(|v| v.heard = None);
+        assert!(!screens.control("a", "1", click()) && !screens.look("a", "1", 0).unwrap().controlled);
+        assert!(screens.put("a", "1", b"", "", true).inputs.is_empty());
+        assert!(!screens.control("a", "1", click()));
+
+        screens.take("a", "1", true);
         screens.close("a", "1");
         let answer = screens.put("a", "1", b"", "", true);
         assert!(answer.finished && !answer.wanted && answer.inputs.is_empty());

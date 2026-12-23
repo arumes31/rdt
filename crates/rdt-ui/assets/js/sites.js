@@ -4,6 +4,7 @@
 // Classic scripts loaded in order by index.html: they share one global scope.
 
 let siteData = { sites: [] };
+let refreshSites = async () => {};
 
 const siteState = (site) => {
   if (site.blocked) return ['Blocked', 'error'];
@@ -52,7 +53,7 @@ function siteRecord(site) {
   const hour = (id, value) => `<input type="number" id="${id}" min="0" max="24" value="${value}">`;
   return `<div class="site-record">${status.problems.map((text) => banner('warn', text)).join('')}
     ${status.preloadMissingBytes ? banner('info', `${formatBytes(status.preloadMissingBytes)} of the preload and the pinned content are still to be downloaded.`) : ''}
-    <form id="site-form"><div class="form-grid">
+    <form id="site-form" data-edit="admin"><div class="form-grid">
       <div class="field"><label for="site-limit">Bandwidth limit (KB/s, 0 for none)</label><input type="number" id="site-limit" min="0" value="${settings.limitKbps}"></div>
       <div class="field"><label for="site-from">Limit from hour</label>${hour('site-from', settings.limitFrom)}</div>
       <div class="field"><label for="site-to">Limit until hour</label>${hour('site-to', settings.limitTo)}<span class="hint">Equal hours: always</span></div>
@@ -75,8 +76,17 @@ async function approveSite(site) {
   }
 }
 
+const siteFormText = (form) => $$('input, textarea', form).map((field) => (field.type === 'checkbox' ? field.checked : field.value)).join('\u0000');
+const siteChanged = () => {
+  const form = $('#site-form');
+  return Boolean(form) && allowed({ need: 'admin' }) && siteFormText(form) !== form.dataset.saved;
+};
+
 function wireSite(root, site) {
   if (!site.approved) return;
+  const saved = $('#site-form', root);
+  saved.dataset.saved = siteFormText(saved);
+  lockForms();
   $('#site-form', root).onsubmit = (event) => {
     event.preventDefault();
     withBusy($('[type="submit"]', event.currentTarget), async () => {
@@ -89,6 +99,7 @@ function wireSite(root, site) {
           preload: siteLines('#site-preload'),
           pins: siteLines('#site-pins'),
         } });
+        saved.dataset.saved = siteFormText(saved);
         toast(`${site.name} saved. The agent takes it over within a minute.`);
         render();
       } catch (error) {
@@ -164,7 +175,7 @@ function siteForm() {
 function siteSteps(name, answer) {
   const source = answer.programs.length === 2 ? 'from this server' : `from ${answer.programs.length ? `this server (${answer.programs[0]}) or ` : ''}${answer.image}, which needs internet access there`;
   openModal(`Install rdt-anywhere for ${name}`, `<ol class="install-steps">
-      <li>Install <b>Debian 13</b> or <b>Ubuntu Server 24.04</b> on the device, with an SSD and a network cable. ${siteData.bootConfigured ? '' : 'Set RDT_SITES_BOOT on this server too, or PCs cannot start there.'}</li>
+      <li>Install <b>Debian 13</b> or <b>Ubuntu Server 24.04</b> on the device, with an SSD and a network cable. On Debian, also install <span class="mono">sudo</span> and <span class="mono">curl</span>. ${siteData.bootConfigured ? '' : 'Set RDT_SITES_BOOT on this server too, or PCs cannot start there.'}</li>
       <li>Make sure the device reaches <span class="mono">${escapeHtml(siteData.address)}</span>, for example through the VPN.</li>
       <li>Sign in on the device and run this command within 15 minutes. It works once.
         <pre class="code" id="site-command">${escapeHtml(answer.install)}</pre>
@@ -177,7 +188,12 @@ function siteSteps(name, answer) {
       <p>With rdt already in place, these two commands do the same:</p>
       <pre class="code">${escapeHtml(`${answer.command}\nsudo rdt service install agent`)}</pre></details>
     <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Close</button></div>`, true);
-  $('#site-copy').onclick = () => copyText(answer.install, 'Command copied');
+  $('#site-copy').onclick = () => {
+    // Without https there is no clipboard, and another dialog would replace these steps.
+    if (navigator.clipboard) return copyText(answer.install, 'Command copied');
+    getSelection().selectAllChildren($('#site-command'));
+    toast('Press Ctrl+C to copy the selected command.', 'info');
+  };
   const wait = $('#site-wait');
   const look = async () => {
     if (!wait.isConnected) return;
@@ -226,7 +242,7 @@ async function viewSites([id]) {
   ].filter(Boolean);
   if (id && id !== 'new') rememberOpen('sites', id);
   setView(`${notes.map((text) => banner('warn', text)).join('')}<div id="site-list" class="fill"></div>`);
-  createGrid($('#site-list'), {
+  const grid = createGrid($('#site-list'), {
     id: 'sites',
     label: 'Sites',
     rows: siteData.sites,
@@ -234,7 +250,7 @@ async function viewSites([id]) {
     cols: siteColumns,
     bar: $('#page-filters'),
     chips: [{ id: 'trouble', label: 'Needs attention', test: (s) => siteState(s)[1] !== 'ok' }],
-    record: { title: (s) => s.name, note: (s) => (s.status.version ? `rdt ${s.status.version}` : ''), html: siteRecord, wire: wireSite },
+    record: { title: (s) => s.name, note: (s) => (s.status.version ? `rdt ${s.status.version}` : ''), html: siteRecord, wire: wireSite, dirty: siteChanged },
     menu: (s) => [
       ...(s.approved ? [] : [{ label: 'Approve', need: 'admin', run: () => approveSite(s).then(render) }]),
       { label: 'Copy row', run: () => copyRow(siteColumns, s) },
@@ -249,4 +265,19 @@ async function viewSites([id]) {
     },
   });
   if (id === 'new' && routeMoved && isAdmin()) siteForm();
+  refreshSites = async () => {
+    const next = await api('/api/sites');
+    if (!$('#site-list')) return;
+    siteData = next;
+    grid.update(siteData.sites);
+    $('#page-sub').textContent = siteIndexText(siteData);
+  };
+  // The state of agents and boot images changes without anybody here doing something.
+  const list = $('#site-list');
+  const again = async () => {
+    if (!list.isConnected) return;
+    await refreshSites().catch(() => {});
+    setTimeout(again, 10000);
+  };
+  setTimeout(again, 10000);
 }

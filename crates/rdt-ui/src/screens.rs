@@ -79,6 +79,7 @@ pub(crate) async fn look(
             "note": look.note,
             "age": look.age,
             "controllable": look.controllable,
+            "controlled": look.controlled,
             "online": online,
         })))
     })

@@ -188,6 +188,7 @@ async fn add(State(state): State<AppState>, Json(input): Json<NewSite>) -> Resul
     state.check_writable()?;
     let sites = sites(&state)?;
     blocking(move || {
+        let options = input.install.options().map_err(failed)?;
         let (code, expires) = sites
             .master
             .new_code(&input.name, input.settings, input.install)
@@ -200,7 +201,7 @@ async fn add(State(state): State<AppState>, Json(input): Json<NewSite>) -> Resul
                 "install": sites.master.install_command(&code).map_err(failed)?,
                 "programs": sites.master.programs(),
                 "image": sites.master.image(),
-                "command": format!("sudo rdt agent join --master {} --code {code}", sites.address),
+                "command": format!("sudo rdt agent join --master {} --code {code} {options}", sites.address).trim_end(),
             })),
         ))
     })

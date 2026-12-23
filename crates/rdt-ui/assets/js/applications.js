@@ -95,6 +95,7 @@ async function loadApps() {
 
 // Something else was saved while the open record holds unsaved text: the rows follow, the text stays.
 async function refreshRows() {
+  if ($('#site-form')) return refreshSites().catch(() => {});
   try {
     await loadApps();
     appGrid.update(state.apps);
@@ -174,6 +175,7 @@ async function viewApplications([part]) {
 const formText = (form) => new URLSearchParams(new FormData(form)).toString();
 // A form that is for reading only has its fields disabled, which FormData leaves out.
 const recordChanged = () => {
+  if (siteChanged()) return true;
   const form = $('#app-record');
   return Boolean(form) && allowed({ need: 'admin' }) && formText(form) !== form.dataset.saved;
 };
@@ -181,9 +183,9 @@ const recordChanged = () => {
 function leaveRecord() {
   if (!recordChanged()) return () => {};
   if (!confirm('Discard the changes to this record?')) return false;
-  const form = $('#app-record');
+  const form = $('#site-form') || $('#app-record');
   const { saved } = form.dataset;
-  form.dataset.saved = formText(form); // Given up: the next redraw need not keep it.
+  form.dataset.saved = form.id === 'site-form' ? siteFormText(form) : formText(form); // Given up: the next redraw need not keep it.
   return () => { form.dataset.saved = saved; };
 }
 const newApp = { guid: '', name: '', shortName: '', version: '', publisher: '', language: '', commandLine: '', workingDirectory: '', uninstallKey: '', comments: '', reboot: false, platforms: ['x86', 'x64'], dependencies: [], contentPaths: [] };

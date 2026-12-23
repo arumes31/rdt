@@ -13,12 +13,16 @@ const windowsKeys = {
   ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`F${i + 1}`, 112 + i])),
 };
 
+const isMac = /Mac/.test(navigator.platform);
+
 // A key press for the PC, or null for a key it does not need, such as Shift alone.
 function keyInput(event) {
   const altGr = event.getModifierState('AltGraph');
   const held = altGr ? [] : [event.ctrlKey && 'ctrl', event.altKey && 'alt', event.metaKey && 'win'].filter(Boolean);
   const special = windowsKeys[event.key];
-  if (event.key.length === 1 && !held.length) return { t: 'text', s: event.key };
+  // A Mac types @ and brackets with Alt. As text the space would press no button.
+  const typed = event.key.length === 1 && event.key !== ' ' && (!held.length || (isMac && held.join() === 'alt'));
+  if (typed) return { t: 'text', s: event.key };
   const letter = /^[a-z0-9]$/i.test(event.key) ? event.key.toUpperCase().charCodeAt(0) : 0;
   const code = special || (held.length ? letter : 0);
   return code ? { t: 'key', k: code, m: event.shiftKey ? [...held, 'shift'] : held } : null;
@@ -42,10 +46,11 @@ function viewScreen(d) {
         <button type="button" class="btn" data-key="aside" aria-pressed="false">Show desktop</button>
         <button type="button" class="btn" data-key="alt-tab">Alt+Tab</button>
         <button type="button" class="btn" data-key="win">Windows key</button>
+        <input type="text" id="screen-text" aria-label="Text for the PC" placeholder="Text for the PC, then Enter" autocomplete="off" spellcheck="false">
       </span>
       <button type="button" class="btn btn-primary" id="screen-control" disabled>Take control</button></div>
-    <div id="screen-area" class="screen" tabindex="0" aria-label="Screen of ${escapeHtml(name)}"><img id="screen-picture" alt="" draggable="false" hidden></div>
-    <p class="hint">The PC shows a note while you look. When the deployment is finished, the access ends and nothing of it stays on the PC.</p>`, true);
+    <div id="screen-area" class="screen" tabindex="0" role="application" aria-label="Screen of ${escapeHtml(name)}" aria-describedby="screen-hint"><img id="screen-picture" alt="" draggable="false" hidden></div>
+    <p class="hint" id="screen-hint">With control, every key goes to the PC. Ctrl+Alt+End gives the keyboard back. The PC shows a note while you look. When the deployment is finished, the access ends and nothing of it stays on the PC.</p>`, true);
   $('#modal .modal-card').classList.add('huge');
   const picture = $('#screen-picture');
   const area = $('#screen-area');
@@ -76,7 +81,8 @@ function viewScreen(d) {
     const inputs = queue.splice(0, 60);
     if (inputs.length) {
       try {
-        await api(`${path}/input`, { method: 'POST', body: inputs });
+        // Not through api(): that would reload the counts of the whole console after each click.
+        await request(`${path}/input`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(inputs) });
       } catch (error) {
         if (picture.isConnected) text.textContent = error.message;
       }
@@ -88,6 +94,14 @@ function viewScreen(d) {
     try {
       const answer = await api(`${path}/screen?have=${have}`, { signal: AbortSignal.timeout(15000) });
       if (!picture.isConnected) return;
+      // The server forgot the view while nobody asked, and counts from the start again.
+      if (answer.number < have) have = 0;
+      if (controls && !answer.controlled) {
+        queue = [];
+        resetAside();
+        showControl(false);
+        toast(`Control of ${name} ended: the PC did not answer, or another administrator took it.`, 'info');
+      }
       if (answer.picture) {
         picture.src = answer.picture;
         picture.hidden = false;
@@ -112,14 +126,20 @@ function viewScreen(d) {
     try {
       await api(`${path}/control`, { method: 'POST', body: { on: !controls } });
       queue = [];
-      if (controls) aside = false;
       showControl(!controls);
     } catch (error) {
       toast(error.message, 'error');
     }
   });
+  const resetAside = () => {
+    aside = false;
+    const toggle = $('[data-key="aside"]', keys);
+    toggle.setAttribute('aria-pressed', 'false');
+    toggle.textContent = 'Show desktop';
+  };
   keys.onclick = (event) => {
     const key = event.target.dataset.key;
+    if (!key) return;
     if (key === 'aside') {
       aside = !aside;
       event.target.setAttribute('aria-pressed', String(aside));
@@ -128,6 +148,15 @@ function viewScreen(d) {
     }
     if (key === 'alt-tab') send({ t: 'key', k: 9, m: ['alt'] });
     if (key === 'win') send({ t: 'key', k: 91, m: [] });
+    area.focus();
+  };
+  // For characters this keyboard makes in two steps, such as ^ and `, and for pasted text.
+  $('#screen-text').onkeydown = (event) => {
+    if (event.key !== 'Enter' || event.isComposing) return;
+    event.preventDefault();
+    const words = [...event.target.value];
+    for (let at = 0; at < words.length; at += 200) send({ t: 'text', s: words.slice(at, at + 200).join('') });
+    event.target.value = '';
     area.focus();
   };
 
@@ -157,12 +186,19 @@ function viewScreen(d) {
   }, { passive: false });
   area.addEventListener('keydown', (event) => {
     if (!controls) return;
+    if (event.ctrlKey && event.altKey && event.key === 'End') {
+      event.preventDefault();
+      event.stopPropagation();
+      button.focus();
+      return;
+    }
     const input = keyInput(event);
     // Keys belong to the PC now, also those that close dialogs or open the search here.
     event.preventDefault();
     event.stopPropagation();
     if (input) send(input);
   });
+  area.focus();
   look();
   flush();
 }

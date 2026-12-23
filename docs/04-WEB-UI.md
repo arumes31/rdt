@@ -160,6 +160,7 @@ keyboard. Only an admin can do that, and only during the deployment:
 - When the deployment is finished, the server refuses further access, the progress screen closes, and the cleanup removes
   its files. After a failure the access stays until the progress screen is closed or the PC restarts.
 - The PC shows a note on its progress screen while somebody looks or controls it.
+- With control, every key goes to the PC. **Ctrl+Alt+End** gives the keyboard back. Control ends when the PC restarts.
 - The audit trail has who was looked at and controlled, but not what was typed. Pictures are not stored.
 - There is no picture while the PC restarts, during Windows Setup, and on the sign-in or lock screen.
 

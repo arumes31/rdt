@@ -54,7 +54,7 @@ async function openFinishSummary(id) {
 
 const liveColumns = [
   { key: 'computer', label: 'Computer', width: 130, value: (d) => d.computerName, html: (d) => `<strong>${escapeHtml(d.computerName || '—')}</strong>` },
-  { key: 'site', label: 'Site', width: 100, value: (d) => d.site, html: (d) => (d.site ? escapeHtml(d.site) : '<span class="muted">Main</span>') },
+  { key: 'site', label: 'Site', width: 100, value: (d) => d.site || 'Main', html: (d) => (d.site ? escapeHtml(d.site) : '<span class="muted">Main</span>') },
   { key: 'sequence', label: 'Sequence', width: 110, value: (d) => d.taskSequence },
   { key: 'status', label: 'Status', width: 116, value: (d) => deploymentStatus(d)[0], html: (d) => badge(...deploymentStatus(d)) },
   { key: 'stepName', label: 'Current step', width: 190, value: (d) => d.stepName, html: (d) => d.stepName && `<span class="truncate" title="${escapeHtml(d.stepName)}">${escapeHtml(d.stepName)}</span>` },
@@ -258,7 +258,7 @@ const runKpis = (runs) => {
 
 const historyColumns = [
   { key: 'computer', label: 'Computer', width: 130, value: (s) => s.computerName, html: (s) => `<strong>${escapeHtml(s.computerName || '—')}</strong>` },
-  { key: 'site', label: 'Site', width: 100, value: (s) => s.site, html: (s) => (s.site ? escapeHtml(s.site) : '<span class="muted">Main</span>') },
+  { key: 'site', label: 'Site', width: 100, value: (s) => s.site || 'Main', html: (s) => (s.site ? escapeHtml(s.site) : '<span class="muted">Main</span>') },
   { key: 'sequence', label: 'Task sequence', width: 170, value: (s) => s.taskSequence },
   { key: 'os', label: 'Operating system', width: 170, value: (s) => s.operatingSystem },
   { key: 'result', label: 'Result', width: 90, value: (s) => (s.result === 'Success' ? 'Success' : 'Failed'), html: (s) => (s.result === 'Success' ? badge('Success', 'ok') : badge('Failed', 'error')) },

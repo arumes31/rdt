@@ -43,7 +43,8 @@ impl Install {
         Ok(())
     }
 
-    fn options(&self) -> io::Result<String> {
+    /// The choices as options of `rdt agent join`.
+    pub fn options(&self) -> io::Result<String> {
         self.check()?;
         let mut words = Vec::new();
         if !self.dhcp.is_empty() {
