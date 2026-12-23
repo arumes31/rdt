@@ -5,6 +5,7 @@
 - [Deployment runtime](runtime.md) covers network, updates, application retries and simulated restarts.
 - [Failed steps, image check and firmware](recovery.md) covers retries, time limits, error codes, BIOS updates and settings.
 - [Share writes and offline media](share.md) covers recovery and resuming interrupted copies.
+- [Look after a share](share-tools.md) covers checks, cleanup, backup and the import of an MDT share.
 - [Other sites](sites.md) covers rdt-anywhere, the agent that boots and deploys PCs at a branch office.
 - [Jobs](jobs.md) covers what the server does at set times.
 - [Browser and HTTP API](04-WEB-UI.md) covers authorization, endpoints and logging.

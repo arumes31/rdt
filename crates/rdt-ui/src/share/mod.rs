@@ -22,6 +22,7 @@ use crate::xml::{Element, Node};
 mod applications;
 mod catalog;
 mod detach;
+mod lint;
 mod machines;
 mod restore;
 mod task_sequences;

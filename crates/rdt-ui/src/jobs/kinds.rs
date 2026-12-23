@@ -12,7 +12,7 @@
 //! ```
 
 use super::{Kind, Run, Setting};
-use crate::{driver_packs, winget, AppState};
+use crate::{driver_packs, tools, winget, AppState};
 
 pub(super) static KINDS: &[Kind] = &[
     Kind {
@@ -46,6 +46,14 @@ pub(super) static KINDS: &[Kind] = &[
         name: "winget catalog refresh",
         about: "Downloads the public winget catalog, so that new versions of applications show up.",
         run: refresh_winget,
+        ..Kind::NEW
+    },
+    Kind {
+        id: tools::BACKUP,
+        name: "Backup",
+        about: "Saves rules, catalogs and sequences outside the share. The page Backups lists them; old ones are removed.",
+        settings: tools::BACKUP_SETTINGS,
+        run: tools::scheduled_backup,
         ..Kind::NEW
     },
 ];

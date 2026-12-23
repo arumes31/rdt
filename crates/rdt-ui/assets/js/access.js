@@ -20,6 +20,7 @@ const permissions = [
   ['Set up alerts and the AI summary', '/api/server/alerts, /api/server/ai', 1, 0, 0],
   ['Download a support bundle, draft a cause', '/api/finish/{id}/bundle, /ai', 1, 0, 0],
   ['Change tokens and the webhook', '/api/server', 1, 0, 0],
+  ['Check, clean up, back up and import', '/api/tools', 1, 0, 0],
   ['Edit task sequences', '/api/task-sequences', 1, 0, 0],
   ['Edit applications, images, drivers', '/api/applications …', 1, 0, 0],
   ['Report deployment progress', 'POST /events', 0, 0, 1],

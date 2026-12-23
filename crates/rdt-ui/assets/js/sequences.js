@@ -294,6 +294,7 @@ async function viewSequenceForm(id) {
     </section>
     ${isNew ? '' : stepsPane(detail) + xmlEditor(detail)}</div>`);
   lockForms();
+  showLint();
 
   syncAppOrder($('#ts-apps'));
 
@@ -329,7 +330,7 @@ async function viewSequenceForm(id) {
   });
 }
 
-const stepsPane = (detail) => pane('Steps', badge(plural(detail.steps.filter((step) => step.kind !== 'group').length, 'step')), stepsList(detail.steps));
+const stepsPane = (detail) => pane('Steps', badge(plural(detail.steps.filter((step) => step.kind !== 'group').length, 'step')), lintHost(detail.id) + stepsList(detail.steps));
 
 function xmlEditor(detail) {
   return pane('Raw XML', `${badge(detail.parseable ? 'Standard TS XML' : 'Custom expressions', detail.parseable ? 'ok' : 'warn')}
@@ -353,6 +354,7 @@ async function viewRawSequence(detail) {
       ${facts([['ID', `<span class="mono">${escapeHtml(detail.id)}</span>`], ['Operating system', escapeHtml(detail.osName)], ['Template', escapeHtml(detail.template)], ['Description', escapeHtml(detail.description)]])}</div>`)}
     ${stepsPane(detail)}${xmlEditor(detail)}</div>`);
   lockForms();
+  showLint();
 
   const editor = $('#ts-xml');
   if (editor && !detail.xml) editor.placeholder = 'The TS.xml body is missing. Paste a sequence document and save to recreate it.';

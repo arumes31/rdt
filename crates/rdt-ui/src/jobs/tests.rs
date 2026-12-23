@@ -104,6 +104,26 @@ fn a_run_is_kept_with_its_outcome_and_log() {
 }
 
 #[test]
+fn the_backup_job_fills_the_folder_of_the_page_backups() {
+    let dir = tempfile::tempdir().unwrap();
+    let (share, safe) = (dir.path().join("share"), dir.path().join("safe"));
+    std::fs::create_dir_all(share.join("Control")).unwrap();
+    std::fs::write(
+        share.join("Control/CustomSettings.ini"),
+        "[Settings]\nPriority=Default\n",
+    )
+    .unwrap();
+    std::env::set_var("RDT_BACKUP_DIR", &safe);
+    let state = state(&share);
+    let kind = Kind::find("backup").unwrap();
+    let id = start(&state, kind, Vec::new(), false).unwrap();
+    let run = finished(&state, kind, &id);
+    assert_eq!((run.outcome, run.text.as_str()), (Outcome::Done, "1 files"), "{run:?}");
+    let made = rdt_share::tools::backup::list(&safe).unwrap();
+    assert_eq!(made.len(), 1);
+}
+
+#[test]
 fn one_lane_runs_one_job_and_a_cancel_reaches_both() {
     let dir = tempfile::tempdir().unwrap();
     let state = state(dir.path());
@@ -334,7 +354,7 @@ async fn the_page_sets_schedules_and_refuses_what_is_no_choice() {
         .iter()
         .map(|j| j["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["drivers", "driver-catalogs", "os-update", "winget"]);
+    assert_eq!(ids, ["drivers", "driver-catalogs", "os-update", "winget", "backup"]);
 
     let plan = |time: &str, release: &str| json!({"schedule": {"enabled": true, "every": "patchDay", "days": 3, "time": time, "idle": true}, "settings": {"release": release}});
     let (status, job) = call(&state, "PUT", "/api/jobs/drivers", plan("02:30", "26H2")).await;

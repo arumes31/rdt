@@ -391,7 +391,10 @@ mod tests {
         assert_eq!(told(&asked), [(Kind::Failed, "A".into())]);
         assert!(asked[0].text.contains("waits for a decision"));
         list[0].status = "Failed".into();
-        assert!(watch.deployments(&list, now).is_empty(), "nobody answered: known already");
+        assert!(
+            watch.deployments(&list, now).is_empty(),
+            "nobody answered: known already"
+        );
         // A retry that fails again is a new question.
         list[0].status = "Running".into();
         let waiting = list[0].failure.take();
