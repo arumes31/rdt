@@ -7,6 +7,7 @@ function Select-RdtProfileItems {
         <Include path>/<Exclude path> folder rules, the last rule naming the
         item's folder or one of its parents decides, no rule excludes. An
         item's folder is its <Source> (.\Out-of-Box Drivers\Print\HP).
+        MDT drivers can also be organized in logical DriverGroups.xml folders.
         Everything and All Drivers/All Packages keep every item, also without
         SelectionProfiles.xml (rdt offers them without one). A profile that
         is not in the file (Nothing on a bare share) selects nothing.
@@ -40,12 +41,39 @@ function Select-RdtProfileItems {
         }
         return
     }
+    $driverFolders = @{}
+    $groupsPath = Join-Path $Root 'Control\DriverGroups.xml'
+    if ($Kind -eq 'Drivers' -and (Test-Path -LiteralPath $groupsPath -PathType Leaf)) {
+        [xml]$groups = Get-Content -LiteralPath $groupsPath -Raw
+        foreach ($group in $groups.SelectNodes('/groups/group')) {
+            $name = ([string]$group.SelectSingleNode('Name')?.InnerText).Trim()
+            if (!$name) { continue }
+            $folderPath = 'Out-of-Box Drivers\' + $name.Replace('/', '\').Trim('\')
+            foreach ($member in $group.SelectNodes('Member')) {
+                $id = $member.InnerText.Trim()
+                if (!$driverFolders.ContainsKey($id)) {
+                    $driverFolders[$id] = [System.Collections.Generic.List[string]]::new()
+                }
+                $driverFolders[$id].Add($folderPath)
+            }
+        }
+    }
+    # The last rule that names the folder or one of its parents decides.
+    $ruleFor = {
+        param([string]$Folder)
+        $rules | Where-Object {
+            !$_.Path -or $_.Path -eq '.' -or $Folder -ieq $_.Path -or $Folder.StartsWith("$($_.Path)\", 'OrdinalIgnoreCase')
+        } | Select-Object -Last 1
+    }
     foreach ($item in $Items) {
         $source = (([string]$item.SelectSingleNode('Source')?.InnerText).Replace('/', '\') -replace '^\.\\', '').Trim('\')
-        $included = $false
-        foreach ($rule in $rules) {
-            if (-not $rule.Path -or $rule.Path -eq '.' -or $source -ieq $rule.Path -or $source.StartsWith("$($rule.Path)\", 'OrdinalIgnoreCase')) { $included = $rule.Include }
+        $deciding = & $ruleFor $source
+        $folders = $driverFolders[$item.GetAttribute('guid')]
+        # As in MDT, a driver is in when one of its logical folders is: excluding one of them must not
+        # drop a driver that another one brings. A rule below the root can still name the source folder.
+        if ($folders -and [string]${deciding}?.Path -notlike '*\*') {
+            $deciding = $folders | ForEach-Object { & $ruleFor $_ } | Where-Object Include | Select-Object -First 1
         }
-        if ($included) { $item }
+        if (${deciding}?.Include) { $item }
     }
 }

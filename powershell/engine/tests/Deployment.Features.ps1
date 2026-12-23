@@ -50,7 +50,9 @@ try {
         $stateDir = Join-Path $root 'RDT\state'
         $statePath = Join-Path $stateDir 'handoff.json'
         $plant = {
-            Write-TestFile (Join-Path $stateDir 'TS.xml') '<sequence version="3.00" name="R"><step type="SMS_TaskSequence_SetVariableAction" name="A"><defaultVarList><variable name="VariableName">A</variable><variable name="VariableValue">1</variable></defaultVarList><action>legacy</action></step><step type="SMS_TaskSequence_SetVariableAction" name="B"><defaultVarList><variable name="VariableName">B</variable><variable name="VariableValue">1</variable></defaultVarList><action>legacy</action></step></sequence>'
+            New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
+            '<sequence version="3.00" name="R"><step type="SMS_TaskSequence_SetVariableAction" name="A"><defaultVarList><variable name="VariableName">A</variable><variable name="VariableValue">1</variable></defaultVarList><action>legacy</action></step><step type="SMS_TaskSequence_SetVariableAction" name="B"><defaultVarList><variable name="VariableName">B</variable><variable name="VariableValue">1</variable></defaultVarList><action>legacy</action></step></sequence>' |
+                Set-Content -LiteralPath (Join-Path $stateDir 'TS.xml') -Encoding utf8
             @{ Phase = 'WinPE'; NextPhase = 'FullOS'; TaskSequence = (Join-Path $stateDir 'TS.xml'); DeployRoot = $root; Completed = @('1'); Variables = @{} } |
                 ConvertTo-Json | Set-Content -LiteralPath $statePath -Encoding utf8
             $tasks.Clear()

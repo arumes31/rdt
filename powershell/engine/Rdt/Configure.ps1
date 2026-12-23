@@ -67,6 +67,7 @@ function Get-RdtXmlNamespaceManager {
     # Stock unattend templates qualify attributes (wcm:action, xsi:type).
     $ns.AddNamespace('wcm', 'http://schemas.microsoft.com/WMIConfig/2002/State')
     $ns.AddNamespace('xsi', 'http://www.w3.org/2001/XMLSchema-instance')
+    $ns.AddNamespace('cpi', 'urn:schemas-microsoft-com:cpi')
     # XmlNamespaceManager is IEnumerable; prevent the pipeline from unrolling it
     return ,$ns
 }

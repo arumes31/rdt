@@ -1442,6 +1442,19 @@ Set-Content -LiteralPath '$postApplyMarker' -Value 'ran'
     $firstElement = @($cfgDoc2.DocumentElement.ChildNodes | Where-Object { $_.NodeType -eq 'Element' })[0]
     Assert-Equal 'servicing' $firstElement.LocalName 'servicing is the first element child'
 
+    $legacyMergeXml = @'
+<unattend xmlns="urn:schemas-microsoft-com:unattend">
+  <cpi:offlineImage xmlns:cpi="urn:schemas-microsoft-com:cpi" cpi:source="wim:c:/images/install.wim#Windows" />
+</unattend>
+'@
+    $legacyMerge = Get-RdtConfigurePlan -Variables @{} -MappingsXml '<mappings />' `
+        -UnattendXml $legacyMergeXml -MergeXml $legacyMergeXml
+    $legacyMergeDoc = [xml]$legacyMerge.Xml
+    $offlineImageNodes = $legacyMergeDoc.GetElementsByTagName('offlineImage', 'urn:schemas-microsoft-com:cpi')
+    Assert-Equal 1 $offlineImageNodes.Count 'merge preserves Windows SIM metadata without duplicating it'
+    Assert-Equal 'wim:c:/images/install.wim#Windows' `
+        $offlineImageNodes[0].GetAttribute('source', 'urn:schemas-microsoft-com:cpi') 'merge preserves the source attribute'
+
     $osdXml = @'
 <unattend xmlns="urn:schemas-microsoft-com:unattend">
   <settings pass="oobeSystem">
@@ -2356,7 +2369,7 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
 <drivers>
 <driver guid="{A}"><Name>Nic</Name><Source>.\Out-of-Box Drivers\Net\Nic</Source><PNPID>PCI\VEN_8086&amp;DEV_15F3</PNPID></driver>
 <driver guid="{B}"><Name>Wifi</Name><Source>.\Out-of-Box Drivers\Net\Wifi</Source></driver>
-<driver guid="{C}"><Name>Audio</Name><Source>.\Out-of-Box Drivers\Audio</Source><PNPID>HDAUDIO\FUNC_01</PNPID></driver>
+<driver guid="{C}"><Name>Audio</Name><Source>.\Out-of-Box Drivers\Audio</Source><PNPId>HDAUDIO\FUNC_01</PNPId></driver>
 <driver guid="{D}"><Name>Old</Name><Source>.\Out-of-Box Drivers\Old</Source><Platform>x86</Platform><PNPID>PCI\VEN_8086&amp;DEV_15F3</PNPID></driver>
 </drivers>
 '@
@@ -2369,9 +2382,13 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     <Definition>&lt;SelectionProfile&gt;&lt;Include path="Out-of-Box Drivers" /&gt;&lt;Exclude path="Out-of-Box Drivers\Net" /&gt;&lt;Include path="out-of-box drivers/net/wifi/" /&gt;&lt;/SelectionProfile&gt;</Definition></selectionProfile>
   <selectionProfile guid="{P3}" enable="True"><Name>Prefix</Name><ReadOnly>False</ReadOnly>
     <Definition>&lt;SelectionProfile&gt;&lt;Include path="Out-of-Box Drivers\Aud" /&gt;&lt;/SelectionProfile&gt;</Definition></selectionProfile>
+  <selectionProfile guid="{P4}" enable="True"><Name>Logical</Name><ReadOnly>False</ReadOnly>
+    <Definition>&lt;SelectionProfile&gt;&lt;Include path="Out-of-Box Drivers\Logical" /&gt;&lt;Exclude path="Out-of-Box Drivers\Logical\Excluded" /&gt;&lt;/SelectionProfile&gt;</Definition></selectionProfile>
+  <selectionProfile guid="{P5}" enable="True"><Name>Without Logical</Name><ReadOnly>False</ReadOnly>
+    <Definition>&lt;SelectionProfile&gt;&lt;Include path="Out-of-Box Drivers" /&gt;&lt;Exclude path="Out-of-Box Drivers\Logical" /&gt;&lt;/SelectionProfile&gt;</Definition></selectionProfile>
 </selectionProfiles>
 '@
-    Write-TestFile (Join-Path $selShare 'Control\DriverGroups.xml') '<groups><group guid="{G}"><Name>Win11\Lenovo</Name><Member>{C}</Member></group></groups>'
+    Write-TestFile (Join-Path $selShare 'Control\DriverGroups.xml') '<groups><group guid="{G}"><Name>Win11\Lenovo</Name><Member>{C}</Member></group><group guid="{G2}"><Name>Logical\Included</Name><Member>{C}</Member></group><group guid="{G3}"><Name>Logical\Excluded</Name><Member>{A}</Member></group></groups>'
     $names = { param($v, $ids) @((& $mod { param($v, $ids) Get-RdtDriverPlan $v -HardwareIds $ids } $v $ids).Sources | ForEach-Object { Split-Path $_ -Leaf }) -join ',' }
     $sel = @{ DEPLOYROOT = $selShare; Architecture = 'x64' }
     Assert-Equal 'Nic' (& $names $sel @('PCI\VEN_8086&DEV_15F3&SUBSYS_1', 'PCI\VEN_8086&DEV_15F3')) 'Auto: only drivers whose PNPID matches'
@@ -2387,9 +2404,37 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     Assert-Equal 'Nic' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'p' }) @()) 'profile: an Exclude under an Include drops that folder'
     Assert-Equal 'Wifi,Audio' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'Q' }) @()) 'profile: the last matching rule wins, paths compare case- and slash-insensitively'
     Assert-Equal '' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'Prefix' }) @()) 'profile: a folder name prefix is not a parent folder'
+    Assert-Equal 'Audio' (& $names ($sel + @{ DriverSelectionProfile = 'Logical' }) @('PCI\VEN_8086&DEV_15F3', 'HDAUDIO\FUNC_01')) 'MDT profile: resolves logical group paths while respecting exclusions and legacy PnP IDs'
+    Assert-Equal 'Wifi,Audio' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'Without Logical' }) @()) 'MDT profile: excluding one logical folder keeps a driver that another folder brings'
     Assert-Equal 'Nic,Wifi,Audio' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'All Drivers' }) @()) 'All Drivers keeps every driver without a profile entry'
     Assert-Equal '' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'Missing' }) @()) 'a profile that is not in the file selects no driver'
     Assert-Contains ((& $mod { param($v) Get-RdtDriverPlan $v -HardwareIds @('HDAUDIO\FUNC_01') } $sel).Notes -join '|') 'Audio matches HDAUDIO\FUNC_01' 'the log says what matched'
+    $modelGroupsFile = Join-Path $selShare 'Control\DriverGroups.xml'
+    $modelGroups = [xml](Get-Content -LiteralPath $modelGroupsFile -Raw)
+    $modelGroups.DocumentElement.InnerXml += '<group><Name>ModelRoot\Lenovo\21TEST01</Name><Member>{C}</Member></group><group><Name>ModelRoot\Lenovo\21TE</Name><Member>{A}</Member></group>'
+    $modelGroups.Save($modelGroupsFile)
+    $model = $sel + @{ Make = 'LENOVO'; Model = '21TEST01'; DriverModelGroupRoot = 'ModelRoot'; DriverInjectionMode = 'All' }
+    $modelIds = @('HDAUDIO\FUNC_01', 'PCI\VEN_8086&DEV_15F3')
+    Assert-Equal 'Audio' (& $names $model $modelIds) 'the exact model group takes precedence over the machine type and unrelated catalog drivers'
+    $model['Model'] = '21TEOTHER'
+    Assert-Equal 'Nic' (& $names $model $modelIds) 'the machine-type group applies when the full model has no group'
+    $autoModel = $model.Clone()
+    $autoModel.DriverInjectionMode = 'AUTO'
+    Assert-Equal 'Audio' (& $names $autoModel @('HDAUDIO\FUNC_01')) 'no compatible model group INF falls back to hardware matches across the catalog'
+    Assert-Equal 'Nic' (& $names $model @()) 'All stages the exact model group even when a device is not yet enumerated'
+    $model['Model'] = '99XXTEST'
+    Assert-Equal 'Nic,Audio' (& $names $model $modelIds) 'unknown models fall back without injecting unmatched or wrong-architecture drivers even when All was requested'
+    $modelCatalog = Join-Path $selShare 'Control\Drivers.xml'
+    $modelDoc = [xml](Get-Content -LiteralPath $modelCatalog -Raw)
+    $modelDoc.SelectSingleNode('/drivers/driver[@guid="{C}"]').SetAttribute('rdtModelOnly', 'True')
+    $modelDoc.Save($modelCatalog)
+    Assert-Equal 'Nic' (& $names $model $modelIds) 'the fallback does not reuse an OEM driver reserved for its model group'
+    $model['Model'] = '21TEST01'
+    Assert-Equal 'Audio' (& $names $model $modelIds) 'the model-specific group can still inject its reserved driver'
+    $model['Model'] = '99XXTEST'
+    $scopedPack = Join-Path $selShare 'DriverPacks\ModelRoot\Lenovo\99XX'
+    Write-TestFile (Join-Path $scopedPack 'DriverPack.txt') 'synthetic model pack'
+    Assert-Equal '99XX' (& $names $model $modelIds) 'an OS-scoped vendor pack takes precedence over the generic catalog'
     Assert-Equal $packDir $plan.Sources[1] 'pack folder of the machine type'
     $drvLog = Join-Path $temp 'drivers-pack.log'
     $rc = & $mod { param($v, $l) Invoke-RdtInjectDrivers -Context @{ Variables = $v; LogPath = $l; Simulate = $true } } $vars $drvLog
@@ -2481,6 +2526,19 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     Assert-Equal '{C}' ($q.Queue -join ',') 'a step with ApplicationGUID installs only that application'
     $q = & $mod { param($c) Get-RdtApplicationQueue -Variables @{ ApplicationProfile = '{BUNDLE}'; Applications001 = '{A}' } -Catalog $c } $catalog
     Assert-Equal '{C},{BUNDLE},{B},{A}' ($q.Queue -join ',') 'the customer profile installs before the additional applications'
+
+    $mdtPlatformCatalog = [xml]@'
+<applications>
+  <application guid="{X86}"><SupportedPlatform>All x86 Windows 7 and Newer</SupportedPlatform></application>
+  <application guid="{X64}"><SupportedPlatform>All x64 Windows 7 and Newer</SupportedPlatform></application>
+</applications>
+'@
+    foreach ($architecture in 'x86', 'x64') {
+        $variables = @{ Architecture = $architecture; Applications001 = '{X86}'; Applications002 = '{X64}' }
+        $q = & $mod { param($v, $c) Get-RdtApplicationQueue -Variables $v -Catalog $c } $variables $mdtPlatformCatalog
+        Assert-Equal ('{' + $architecture.ToUpperInvariant() + '}') ($q.Queue -join ',') 'MDT platform labels select the matching architecture'
+        Assert-Equal 1 $q.Skipped.Count 'MDT platform labels still exclude the other architecture'
+    }
 
     Write-Host "`n-- Windows Update rounds --"
     $wuLog = Join-Path $temp 'wu.log'

@@ -146,7 +146,11 @@ impl Share {
             result => result?,
         };
         let doc = crate::xml::parse(&text).map_err(|e| Error::Xml(format!("Control/{file}: {e}")))?;
-        if doc.name != root {
+        let legacy_root = matches!(
+            (file, root, doc.name.as_str()),
+            ("TaskSequences.xml", "taskSequences", "tss") | ("OperatingSystems.xml", "operatingSystems", "oss")
+        );
+        if doc.name != root && !legacy_root {
             return Err(Error::Xml(format!(
                 "Control/{file}: root element is <{}>, expected <{root}>",
                 doc.name
@@ -288,9 +292,9 @@ pub enum SettingFile {
 
 impl SettingFile {
     pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "customsettings" => Some(SettingFile::CustomSettings),
-            "bootstrap" => Some(SettingFile::Bootstrap),
+        match name.to_ascii_lowercase().as_str() {
+            "customsettings" | "customsettings.ini" => Some(SettingFile::CustomSettings),
+            "bootstrap" | "bootstrap.ini" => Some(SettingFile::Bootstrap),
             _ => None,
         }
     }
@@ -416,6 +420,38 @@ mod tests {
             .into_iter()
             .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
             .collect()
+    }
+
+    #[test]
+    fn legacy_mdt_catalog_roots_are_read_and_preserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let control = dir.path().join("Control");
+        fs::create_dir_all(&control).unwrap();
+        fs::write(
+            control.join("TaskSequences.xml"),
+            r#"<tss><ts guid="{1}"><ID>LAB</ID><Name>Lab sequence</Name></ts></tss>"#,
+        )
+        .unwrap();
+        fs::write(
+            control.join("OperatingSystems.xml"),
+            r#"<oss><os guid="{2}"><Name>Lab image</Name><ImageIndex>1</ImageIndex></os></oss>"#,
+        )
+        .unwrap();
+        let share = Share::new(dir.path()).unwrap();
+
+        assert_eq!(share.task_sequences().unwrap()[0].id, "LAB");
+        assert_eq!(share.operating_systems().unwrap()[0].name, "Lab image");
+
+        for (file, expected, legacy) in [
+            ("TaskSequences.xml", "taskSequences", "tss"),
+            ("OperatingSystems.xml", "operatingSystems", "oss"),
+        ] {
+            let doc = share.load_doc(file, expected).unwrap();
+            share.save_doc(file, &doc).unwrap();
+            let saved = fs::read_to_string(control.join(file)).unwrap();
+            assert_eq!(crate::xml::parse(&saved).unwrap().name, legacy);
+        }
+        assert!(share.load_doc("OperatingSystems.xml", "taskSequences").is_err());
     }
 
     #[test]

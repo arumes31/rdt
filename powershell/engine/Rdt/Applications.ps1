@@ -77,7 +77,13 @@ function Get-RdtApplicationQueue {
         $Guid = $node.GetAttribute('guid')
         if ($queue -contains $Guid) { return }
         if ($Path -contains $Guid) { $cycles.Add("$Guid (cyclic dependency)"); return }
-        $platforms = @($node.SelectNodes('SupportedPlatform') | ForEach-Object { ConvertTo-RdtArchitecture $_.InnerText })
+        $platforms = @($node.SelectNodes('SupportedPlatform') | ForEach-Object {
+            switch ($_.InnerText.Trim()) {
+                'All x64 Windows 7 and Newer' { 'x64' }
+                'All x86 Windows 7 and Newer' { 'x86' }
+                default { ConvertTo-RdtArchitecture $_ }
+            }
+        })
         if ($arch -and $platforms.Count -and $arch -notin $platforms) { $skipped.Add("$Guid (unsupported platform $arch)"); return }
         if ($node.GetAttribute('enable') -eq 'False') { $skipped.Add("$Guid (disabled)"); return }
         foreach ($dep in $node.SelectNodes('Dependency')) {

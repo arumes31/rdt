@@ -174,6 +174,7 @@ fn refresh_removes_only_published_support_files() {
         "Control/.rdt-atomic-test",
         "Engine/.rdt-import-old/mod.ps1",
         "DriverPacks/.rdt-pack-old/a.inf",
+        "DriverPacks/.rdt-payloads/sha256/ab/abcd",
     ] {
         share.write(path, b"incomplete");
     }
@@ -182,6 +183,7 @@ fn refresh_removes_only_published_support_files() {
         "Control/.rdt-atomic-test",
         "Engine/.rdt-import-old/mod.ps1",
         "DriverPacks/.rdt-pack-old/a.inf",
+        "DriverPacks/.rdt-payloads/sha256/ab/abcd",
     ] {
         assert!(!media.exists(&format!("Content/Deploy/{path}")));
     }

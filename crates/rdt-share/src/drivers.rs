@@ -16,6 +16,10 @@ use quick_xml::Reader;
 
 use crate::boot::{docker_volume, Invocation, Runner};
 
+mod payloads;
+pub(crate) use payloads::PAYLOADS;
+use payloads::{check_payloads, link_driver_payload, payload_hash, prune_payloads};
+
 /// Lenovo's catalog of SCCM driver packs per machine type.
 pub const LENOVO_CATALOG_URL: &str = "https://download.lenovo.com/cdrt/td/catalogv2.xml";
 
@@ -674,6 +678,7 @@ fn install(
     }
     let mut folders = vec![stage.path().to_path_buf()];
     let mut inf = false;
+    let mut payloads = Vec::new();
     while let Some(folder) = folders.pop() {
         for entry in fs::read_dir(folder)? {
             let path = entry?.path();
@@ -683,11 +688,9 @@ fn install(
             }
             if meta.is_dir() {
                 folders.push(path);
-            } else if meta.is_file()
-                && meta.len() > 0
-                && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("inf"))
-            {
-                inf = true;
+            } else if meta.is_file() {
+                inf |= meta.len() > 0 && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("inf"));
+                payloads.push((payload_hash(&path)?, path));
             }
         }
     }
@@ -702,8 +705,18 @@ fn install(
         )
         .as_bytes(),
     )?;
-    // Lock only around the final directory swap.
+    let checked = check_payloads(share, payloads.iter().map(|(hash, _)| hash));
+    // Lock around pool publication and the final directory swap.
     let _lock = crate::mutation::ShareLock::acquire(share)?;
+    for (hash, path) in payloads {
+        if path
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case("DriverPack.txt"))
+        {
+            continue;
+        }
+        link_driver_payload(share, &path, &hash, &checked)?;
+    }
     for path in [&previous, &dest] {
         crate::mutation::ensure_plain(share, path.strip_prefix(share).unwrap())?;
     }
@@ -733,6 +746,7 @@ fn install(
                 previous.display()
             );
         }
+        prune_payloads(share);
     }
     crate::progress::checkpoint(&dest);
     Ok(Fetched { pack, dest })
@@ -887,6 +901,13 @@ pub fn sync(
                 }
             };
             report.push((vendor, key.clone(), outcome));
+        }
+    }
+    // Also what a pack deleted by hand, or an install that failed, left behind.
+    if share.join("DriverPacks").join(PAYLOADS).is_dir() && !crate::progress::interrupted() {
+        match crate::mutation::ShareLock::acquire(share) {
+            Ok(_lock) => prune_payloads(share),
+            Err(error) => eprintln!("rdt: warning: could not look for unused driver files: {error}"),
         }
     }
     report

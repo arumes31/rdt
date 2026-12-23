@@ -27,7 +27,8 @@ pub const DEFAULT_PRESERVE: [&str; 3] = [
     "control/settings.xml",
 ];
 
-const STAGING_PREFIXES: [&str; 3] = [".rdt-atomic-", ".rdt-copy-", ".rdt-media-"];
+/// The driver payload pool only holds links to files that are copied with their packs anyway.
+const STAGING_PREFIXES: [&str; 4] = [".rdt-atomic-", ".rdt-copy-", ".rdt-media-", crate::drivers::PAYLOADS];
 const MTIME_TOLERANCE: Duration = Duration::from_secs(2);
 
 /// Options controlling [`sync_share`].
@@ -393,6 +394,9 @@ mod tests {
         fs::write(src.join("Applications/AppA/install.msi"), b"msi-payload-1").unwrap();
         fs::write(src.join("Logs/Deployments/hq.log"), b"hq log").unwrap();
         fs::write(src.join("Captures/hq.wim"), b"hq capture").unwrap();
+        let pool = src.join("DriverPacks/.rdt-payloads/sha256/ab");
+        fs::create_dir_all(&pool).unwrap();
+        fs::write(pool.join("abcd"), b"driver").unwrap();
     }
 
     #[test]
@@ -407,6 +411,7 @@ mod tests {
         assert_eq!(first.control_updated, 4);
         assert!(!dst.join("Logs").exists());
         assert!(!dst.join("Captures").exists());
+        assert!(!dst.join("DriverPacks/.rdt-payloads").exists());
         assert_eq!(
             fs::read_to_string(dst.join("Control/CustomSettings.ini")).unwrap(),
             "[Default]\nRdtSite=HQ\n"

@@ -2,8 +2,8 @@
 //! bulk machine CSV import/export, and Autopilot hash CSV downloads.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
-use std::path::Path as FsPath;
+use std::fs::{self, Metadata};
+use std::path::{Path as FsPath, PathBuf};
 use std::time::UNIX_EPOCH;
 
 use axum::extract::{Path, State};
@@ -101,32 +101,44 @@ fn validate_model_token(label: &str, value: &str) -> Result<String, ApiError> {
     Ok(trimmed.to_string())
 }
 
+/// The folders in `dir`, without links and without what RDT keeps for itself (`.rdt-*`).
+fn pack_folders(dir: &FsPath) -> Vec<(String, PathBuf, Metadata)> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let meta = fs::symlink_metadata(entry.path()).ok()?;
+            let plain = meta.is_dir() && !rdt_share::mutation::is_link(&meta) && !name.starts_with('.');
+            plain.then(|| (name, entry.path(), meta))
+        })
+        .collect()
+}
+
 fn scan_driver_packs(share: &FsPath) -> Vec<DriverPackInfo> {
     let base = share.join("DriverPacks");
     let mut packs = Vec::new();
-    let Ok(makes) = fs::read_dir(&base) else {
-        return packs;
-    };
-    for make_entry in makes.flatten() {
-        let Ok(m_meta) = fs::symlink_metadata(make_entry.path()) else {
-            continue;
-        };
-        if rdt_share::mutation::is_link(&m_meta) || !m_meta.is_dir() {
-            continue;
-        }
-        let make = make_entry.file_name().to_string_lossy().into_owned();
-        let Ok(keys) = fs::read_dir(make_entry.path()) else {
-            continue;
-        };
-        for key_entry in keys.flatten() {
-            let Ok(k_meta) = fs::symlink_metadata(key_entry.path()) else {
-                continue;
-            };
-            if rdt_share::mutation::is_link(&k_meta) || !k_meta.is_dir() {
-                continue;
+    for (make, make_path, _) in pack_folders(&base) {
+        let mut folders = Vec::new();
+        for (key, path, meta) in pack_folders(&make_path) {
+            // A pack for one operating system is a level deeper: DriverPacks\<root>\<Make>\<Key>.
+            let has_marker = |path: &FsPath| path.join("DriverPack.txt").is_file();
+            let scoped = pack_folders(&path);
+            if has_marker(&path) || !scoped.iter().any(|(_, path, _)| has_marker(path)) {
+                folders.push((make.clone(), key, path, meta));
+            } else {
+                let make = format!("{make}\\{key}");
+                folders.extend(
+                    scoped
+                        .into_iter()
+                        .map(|(key, path, meta)| (make.clone(), key, path, meta)),
+                );
             }
-            let key = key_entry.file_name().to_string_lossy().into_owned();
-            let marker = key_entry.path().join("DriverPack.txt");
+        }
+        for (make, key, path, k_meta) in folders {
+            let marker = path.join("DriverPack.txt");
             let (complete, detail, modified) = match fs::metadata(&marker) {
                 Ok(meta) if meta.is_file() => {
                     let first = fs::read_to_string(&marker)
@@ -141,7 +153,7 @@ fn scan_driver_packs(share: &FsPath) -> Vec<DriverPackInfo> {
                 _ => (false, String::new(), mtime_secs(&k_meta)),
             };
             packs.push(DriverPackInfo {
-                make: make.clone(),
+                make,
                 key,
                 complete,
                 detail,
@@ -780,6 +792,11 @@ mod tests {
         fs::create_dir_all(dir.path().join("DriverPacks/Lenovo/21CB")).unwrap();
         fs::write(dir.path().join("DriverPacks/Lenovo/21CB/DriverPack.txt"), "v2.1\n").unwrap();
         fs::create_dir_all(dir.path().join("DriverPacks/Dell/0A6C")).unwrap();
+        fs::create_dir_all(dir.path().join("DriverPacks/.rdt-payloads/sha256/ab")).unwrap();
+        let scoped = dir.path().join("DriverPacks/Windows 11 x64/HP/8B41");
+        fs::create_dir_all(&scoped).unwrap();
+        fs::write(scoped.join("DriverPack.txt"), "v1\n").unwrap();
+        fs::create_dir_all(scoped.with_file_name("8B42")).unwrap();
         fs::create_dir_all(dir.path().join("Servicing/Previous")).unwrap();
         fs::write(dir.path().join("Servicing/Previous/old.wim"), b"wim").unwrap();
         fs::create_dir_all(dir.path().join("Boot/x64")).unwrap();
@@ -808,7 +825,21 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         let st: Value = serde_json::from_str(&read_body(app.clone().oneshot(st_req).await.unwrap()).await).unwrap();
-        assert_eq!(st["driverPacks"].as_array().unwrap().len(), 2);
+        let packs: Vec<_> = st["driverPacks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (&p["make"], &p["complete"]))
+            .collect();
+        assert_eq!(
+            json!(packs),
+            json!([
+                ["Dell", false],
+                ["Lenovo", true],
+                ["Windows 11 x64\\HP", true],
+                ["Windows 11 x64\\HP", false]
+            ])
+        );
         assert_eq!(st["modelQueue"][0]["hasPack"], true);
         assert_eq!(st["previousBackups"], 1);
         assert_eq!(st["bootMedia"].as_array().unwrap().len(), 1);

@@ -274,12 +274,23 @@ async fn settings_round_trip() {
     assert!(doc["content"].as_str().unwrap().contains("DefaultOS=Windows 11"));
 
     let new = serde_json::json!({ "content": "DefaultOS=Windows 11\r\nTimeZone=UTC\r\n" });
-    let res = request(&mut app, json_request("PUT", "/api/settings/customsettings", &new)).await;
+    let res = request(&mut app, json_request("PUT", "/api/settings/CustomSettings.ini", &new)).await;
     assert_eq!(res.status(), 204);
 
     let res = request(&mut app, empty_request("GET", "/api/settings/customsettings")).await;
     let doc: serde_json::Value = json_body(res).await;
     assert!(doc["content"].as_str().unwrap().contains("TimeZone=UTC"));
+
+    let bootstrap = serde_json::json!({ "content": "[Settings]\r\nPriority=Default\r\n" });
+    let res = request(&mut app, json_request("PUT", "/api/settings/bootstrap", &bootstrap)).await;
+    assert_eq!(res.status(), 204);
+    let res = request(&mut app, empty_request("GET", "/api/settings/Bootstrap.ini")).await;
+    assert_eq!(res.status(), 200);
+    let doc: serde_json::Value = json_body(res).await;
+    assert_eq!(doc, bootstrap);
+
+    let res = request(&mut app, empty_request("GET", "/api/settings/Unknown.ini")).await;
+    assert_eq!(res.status(), 404);
 
     // A save that started from an older text is refused; line ends do not count.
     for (base, status) in [

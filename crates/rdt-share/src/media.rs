@@ -22,6 +22,7 @@ pub(crate) fn staging(name: &str) -> bool {
         IMPORT_PREFIX,
         crate::mutation::ATOMIC_PREFIX,
         ".rdt-pack-",
+        crate::drivers::PAYLOADS,
         ".rdt-copy-",
         ".rdt-wim-",
         ".rdt-iso-",

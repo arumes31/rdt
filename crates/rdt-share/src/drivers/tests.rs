@@ -65,6 +65,52 @@ impl Runner for Recording {
 }
 
 #[test]
+fn driver_payload_pool_shares_only_identical_files_across_models() {
+    let temp = tempfile::tempdir().unwrap();
+    let share = temp.path();
+    let first = share.join("DriverPacks/Lenovo/21AA/network.inf");
+    let second = share.join("DriverPacks/Lenovo/21BB/net/info.inf");
+    let different = share.join("DriverPacks/Lenovo/21CC/network.inf");
+    for (path, bytes) in [(&first, "first"), (&second, "first"), (&different, "other")] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, bytes).unwrap();
+        let hash = payload_hash(path).unwrap();
+        let checked = check_payloads(share, [&hash].into_iter());
+        link_driver_payload(share, path, &hash, &checked).unwrap();
+    }
+    fs::write(&first, "shared").unwrap();
+    assert_eq!(fs::read_to_string(&second).unwrap(), "shared");
+    assert_eq!(fs::read_to_string(&different).unwrap(), "other");
+
+    // A payload leaves the pool with the last pack that uses it.
+    let pool = share.join("DriverPacks/.rdt-payloads/sha256");
+    let pooled = || {
+        fs::read_dir(&pool)
+            .unwrap()
+            .map(|folder| fs::read_dir(folder.unwrap().path()).unwrap().count())
+            .sum::<usize>()
+    };
+    for (gone, left) in [(&first, 2), (&second, 1), (&different, 0)] {
+        fs::remove_file(gone).unwrap();
+        prune_payloads(share);
+        assert_eq!(pooled(), left, "{}", gone.display());
+    }
+
+    // A pool file that changed after it was checked is not used.
+    let hash = {
+        fs::write(&first, "first").unwrap();
+        payload_hash(&first).unwrap()
+    };
+    link_driver_payload(share, &first, &hash, &Default::default()).unwrap();
+    let checked = check_payloads(share, [&hash].into_iter());
+    assert_eq!(checked.len(), 1);
+    fs::write(&first, "damaged").unwrap();
+    fs::write(&second, "first").unwrap();
+    link_driver_payload(share, &second, &hash, &checked).unwrap();
+    assert_eq!(fs::read_to_string(&second).unwrap(), "first");
+}
+
+#[test]
 fn fetch_unpacks_into_the_model_folder_and_records_the_pack() {
     let tmp = tempfile::tempdir().unwrap();
     let share = tmp.path().join("share");
