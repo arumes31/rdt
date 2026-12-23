@@ -1947,5 +1947,12 @@
   "Workshop": "Werkstatt",
   "YES copies the next applications while one installs.": "YES kopiert die nächsten Anwendungen, während eine installiert wird.",
   "YES lets PCs that deploy at the same time fetch large files from each other.": "YES lässt PCs, die gleichzeitig bereitgestellt werden, große Dateien voneinander holen.",
-  "ZPL (Zebra and compatible)": "ZPL (Zebra und kompatible)"
+  "ZPL (Zebra and compatible)": "ZPL (Zebra und kompatible)",
+  "Empty": "Leer",
+  "fetches new versions and says which architectures are kept.": "holt neue Versionen und sagt, welche Architekturen aufbewahrt werden.",
+  "is deleted.": "wird gelöscht.",
+  "prints no more labels.": "druckt keine Etiketten mehr.",
+  "{0} removed. These installers are no longer checked.": "{0} entfernt. Diese Installationsprogramme werden nicht mehr geprüft.",
+  "This template is still used by {0}.": "Diese Vorlage wird noch benutzt von {0}.",
+  "{0}. Undo takes all of it back.": "{0}. „Rückgängig“ nimmt alles zurück."
 }

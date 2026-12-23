@@ -90,7 +90,7 @@ function removePrinter(id) {
 function removeTemplate(id) {
   const template = templateOf(id);
   const users = labelData.printers.filter((printer) => printer.template === id);
-  if (users.length) return toast(`${users.map((printer) => printer.name).join(', ')} still ${users.length === 1 ? 'uses' : 'use'} this template.`, 'error');
+  if (users.length) return toast(`This template is still used by ${users.map((printer) => printer.name).join(', ')}.`, 'error');
   if (labelData.templates.length === 1) return toast('The last template stays. Edit it instead.', 'error');
   confirmRemove({
     title: 'Remove template',
