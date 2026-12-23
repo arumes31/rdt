@@ -188,6 +188,17 @@ pub fn private_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Start a program in a process group of its own, so that signals to one group miss the other.
+pub fn own_group(command: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(not(unix))]
+    let _ = command;
+}
+
 /// Free and total bytes of the volume that holds `path`.
 pub fn disk_space(path: &Path) -> io::Result<(u64, u64)> {
     #[cfg(windows)]

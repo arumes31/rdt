@@ -189,7 +189,9 @@ say "the share is encrypted, read-only and needs the account"
 smb() { pc smbclient '//10.20.0.2/Deploy$' -m SMB3 -U "rdt-site%$password" --client-protection="$1" -c "$2"; }
 listed() { smb encrypt 'ls Scripts\a.cmd'; }
 until_true "the share" listed
-smb encrypt "get Scripts\\a.cmd $work/a.cmd; get .rdt-anywhere\\client.json $work/client.json" >/dev/null
+smb encrypt "get Scripts\\a.cmd $work/a.cmd"
+smb encrypt "ls .rdt-agent\\*"
+smb encrypt "get .rdt-agent\\client.json $work/client.json"
 grep -q '\\\\10.20.0.2\\Deploy\$\\Applications\\Tool' "$work/a.cmd"
 if smb encrypt "put $work/a.cmd Scripts\\b.cmd" >/dev/null 2>&1; then echo "the share can be written"; exit 1; fi
 if smb off 'ls' >/dev/null 2>&1; then echo "the share works without encryption"; exit 1; fi

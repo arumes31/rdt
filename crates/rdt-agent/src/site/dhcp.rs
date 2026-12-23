@@ -224,8 +224,9 @@ pub fn start_kea(config: &Value) -> io::Result<Child> {
         }
     }
     let rights = "+net_bind_service,+net_raw";
-    Command::new("setpriv")
-        .args(["--reuid", &user, "--regid", &user, "--init-groups"])
+    let mut kea = Command::new("setpriv");
+    crate::util::own_group(&mut kea);
+    kea.args(["--reuid", &user, "--regid", &user, "--init-groups"])
         .args(["--inh-caps", rights, "--ambient-caps", rights])
         .args(["kea-dhcp4", "-c", KEA_CONFIG])
         .envs(environment)

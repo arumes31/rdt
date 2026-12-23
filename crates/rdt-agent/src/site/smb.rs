@@ -88,11 +88,13 @@ pub fn start(state: &Path, interface: &str, password: &str) -> io::Result<Child>
         .expect("piped")
         .write_all(format!("{password}\n{password}\n").as_bytes())?;
     check("smbpasswd", child.wait_with_output())?;
-    Command::new("smbd")
-        .args(["--foreground", "--no-process-group", "--debug-stdout"])
+    let mut smbd = Command::new("smbd");
+    smbd.args(["--foreground", "--no-process-group", "--debug-stdout"])
         .arg(format!("--configfile={}", file.display()))
-        .stdin(Stdio::null())
-        .spawn()
+        .stdin(Stdio::null());
+    // When Samba ends, it signals its whole group: the agent must not be in it.
+    crate::util::own_group(&mut smbd);
+    smbd.spawn()
         .map_err(|e| io::Error::new(e.kind(), format!("smbd (package samba): {e}")))
 }
 
