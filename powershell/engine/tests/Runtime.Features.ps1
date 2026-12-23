@@ -305,7 +305,6 @@ Start-Sleep 120
             [pscustomobject]@{ CurrentUpdateIndex = [int]($this.State.Polls -eq 4); CurrentUpdatePercentComplete = 10 * $this.State.Polls - 7 }
         }
         $job | Add-Member ScriptMethod CleanUp { }
-        function Start-Sleep { }
         $report = { param($u, $percent, $stage, $number, $count) $reports.Add("$u $stage $percent $number/$count") }
         $result = Invoke-RdtWuaJob -Label 'install' -Timeout ([timespan]::FromMinutes(1)) -Start { $job } -Finish { 'installed' } `
             -OnWait (Get-RdtInstallProgressReporter -Updates $updates -Progress $report)
