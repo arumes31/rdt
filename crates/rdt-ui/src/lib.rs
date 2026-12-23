@@ -707,7 +707,6 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
     let links = Arc::new(links);
     let mut state = AppState::from_env(share);
     state.links = links.clone();
-    versions::start(&mut state)?;
     let listener = tokio::net::TcpListener::bind(bind)
         .await
         .map_err(|e| format!("cannot bind {bind}: {e}"))?;
@@ -719,6 +718,8 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
             "refusing to listen on {local} without RDT_TOKEN: set a token, or bind 127.0.0.1"
         ));
     }
+    // Only for a server that may start: it creates its folder.
+    versions::start(&mut state)?;
     if !state.read_only {
         state.writable().await.map_err(|error| error.message.clone())?;
         finish::spawn_retention(state.clone());
