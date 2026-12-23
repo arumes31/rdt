@@ -179,33 +179,33 @@ function Get-RdtFirmwareObjects {
 
 function Get-RdtFirmwareCall {
     <# The WMI calls that change one setting, in order: Namespace, Class, Method and Arguments. The arguments can hold the password: never log them. #>
-    param([Parameter(Mandatory)][string]$Vendor, [Parameter(Mandatory)]$Row, [string]$Password, [bool]$Opcode)
+    param([Parameter(Mandatory)][string]$Vendor, [Parameter(Mandatory)]$Row, [string]$Secret, [bool]$Opcode)
     $call = { param($namespace, $class, $method, $arguments) [pscustomobject]@{ Namespace = $namespace; Class = $class; Method = $method; Arguments = $arguments } }
     switch ($Vendor) {
         'Lenovo' {
             # Since 2020 the password goes to its own class; older models take it behind the value.
-            if ($Password -and $Opcode) {
+            if ($Secret -and $Opcode) {
                 & $call 'root/wmi' 'Lenovo_SetBiosSetting' 'SetBiosSetting' @{ parameter = "$($Row.Name),$($Row.To)" }
-                & $call 'root/wmi' 'Lenovo_WmiOpcodeInterface' 'WmiOpcodeInterface' @{ parameter = "WmiOpcodePasswordAdmin:$Password" }
+                & $call 'root/wmi' 'Lenovo_WmiOpcodeInterface' 'WmiOpcodeInterface' @{ parameter = "WmiOpcodePasswordAdmin:$Secret" }
                 & $call 'root/wmi' 'Lenovo_SaveBiosSettings' 'SaveBiosSettings' @{}
             } else {
-                $suffix = if ($Password) { "$Password,ascii,us" } else { '' }
+                $suffix = if ($Secret) { "$Secret,ascii,us" } else { '' }
                 & $call 'root/wmi' 'Lenovo_SetBiosSetting' 'SetBiosSetting' @{ parameter = "$($Row.Name),$($Row.To)$(if ($suffix) { ",$suffix" })" }
                 & $call 'root/wmi' 'Lenovo_SaveBiosSettings' 'SaveBiosSettings' $(if ($suffix) { @{ parameter = $suffix } } else { @{} })
             }
         }
         'Dell' {
-            $bytes = [Text.Encoding]::UTF8.GetBytes($Password)
-            $secret = @{ SecType = [uint32]$(if ($Password) { 1 } else { 0 }); SecHndCount = [uint32]$bytes.Length; SecHandle = $(if ($Password) { [byte[]]$bytes } else { [byte[]]@(0) }) }
+            $bytes = [Text.Encoding]::UTF8.GetBytes($Secret)
+            $proof = @{ SecType = [uint32]$(if ($Secret) { 1 } else { 0 }); SecHndCount = [uint32]$bytes.Length; SecHandle = $(if ($Secret) { [byte[]]$bytes } else { [byte[]]@(0) }) }
             if ($Row.Name -eq 'BootOrder') {
                 $entries = [string[]]$Row.Entries
-                & $call 'root/dcim/sysman/biosattributes' 'BootOrderInterface' 'Set' ($secret + @{ BootListType = 'UEFI'; BootOrderCount = [uint32]$entries.Count; BootOrder = $entries })
+                & $call 'root/dcim/sysman/biosattributes' 'BootOrderInterface' 'Set' ($proof + @{ BootListType = 'UEFI'; BootOrderCount = [uint32]$entries.Count; BootOrder = $entries })
             } else {
-                & $call 'root/dcim/sysman/biosattributes' 'BIOSAttributeInterface' 'SetAttribute' ($secret + @{ AttributeName = $Row.Name; AttributeValue = $Row.To })
+                & $call 'root/dcim/sysman/biosattributes' 'BIOSAttributeInterface' 'SetAttribute' ($proof + @{ AttributeName = $Row.Name; AttributeValue = $Row.To })
             }
         }
         'HP' {
-            & $call 'root/HP/InstrumentedBIOS' 'HP_BIOSSettingInterface' 'SetBIOSSetting' @{ Name = $Row.Name; Value = $Row.To; Password = "<utf-16/>$Password" }
+            & $call 'root/HP/InstrumentedBIOS' 'HP_BIOSSettingInterface' 'SetBIOSSetting' @{ Name = $Row.Name; Value = $Row.To; Password = "<utf-16/>$Secret" }
         }
     }
 }
@@ -238,13 +238,13 @@ function Set-RdtFirmwareSettings {
         Changes the rows marked 'change' and gives each its result. After the first refused password nothing more is
         tried: the firmware locks itself after a few wrong ones. $Call runs one planned WMI call.
     #>
-    param([Parameter(Mandatory)][string]$Vendor, [object[]]$Rows, [string]$Password, [bool]$Opcode, [Parameter(Mandatory)][scriptblock]$Call)
+    param([Parameter(Mandatory)][string]$Vendor, [object[]]$Rows, [string]$Secret, [bool]$Opcode, [Parameter(Mandatory)][scriptblock]$Call)
     $locked = $false
     foreach ($row in $Rows) {
         if ($row.State -ne 'change') { continue }
         if ($locked) { $row.State = 'not tried'; $row.Reason = 'the password was refused before'; continue }
         $problem = ''
-        foreach ($step in Get-RdtFirmwareCall -Vendor $Vendor -Row $row -Password $Password -Opcode $Opcode) {
+        foreach ($step in Get-RdtFirmwareCall -Vendor $Vendor -Row $row -Secret $Secret -Opcode $Opcode) {
             # An error message of WMI can repeat the arguments, and with them the password.
             try { $problem = Get-RdtFirmwareCallProblem -Vendor $Vendor -Result (& $Call $step) }
             catch { $problem = "the call failed ($($_.Exception.GetBaseException().GetType().Name))" }
@@ -300,7 +300,7 @@ function Invoke-RdtFirmwareSettings {
         }
         if ($ready) {
             $opcode = $vendor -eq 'Lenovo' -and [bool](Get-CimInstance -Namespace 'root/wmi' -ClassName 'Lenovo_WmiOpcodeInterface' -ErrorAction SilentlyContinue | Select-Object -First 1)
-            Set-RdtFirmwareSettings -Vendor $vendor -Rows $rows -Password (Get-RdtVariable $v 'BIOSPassword') -Opcode $opcode -Call {
+            Set-RdtFirmwareSettings -Vendor $vendor -Rows $rows -Secret (Get-RdtVariable $v 'BIOSPassword') -Opcode $opcode -Call {
                 param($step)
                 $target = Get-CimInstance -Namespace $step.Namespace -ClassName $step.Class -ErrorAction Stop | Select-Object -First 1
                 Invoke-CimMethod -InputObject $target -MethodName $step.Method -Arguments $step.Arguments -ErrorAction Stop

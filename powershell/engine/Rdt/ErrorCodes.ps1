@@ -84,7 +84,7 @@ function Set-RdtStepError {
     $Context.StepError = [ordered]@{ Source = $Source; Code = $shown }
     $why = Resolve-RdtErrorCode -Source $Source -Code $shown
     if ($why -and -not $Quiet) {
-        Write-RdtLog -Message "what $(if ($why.SourceName) { "$($why.SourceName) " })$shown means: $($why.Cause) $($why.Action)" -Level WARN -Path $Context.LogPath
+        Write-RdtLog -Message "what $(if ($why.SourceName) { "$($why.SourceName) " })$shown means: $($why.Cause) $($why.Action)" -Path $Context.LogPath
     }
 }
 
