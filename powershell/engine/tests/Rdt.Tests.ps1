@@ -9,6 +9,14 @@ $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path (Split-Path -Parent $PSScriptRoot) 'Rdt.psm1') -Force
 
+# Sequences run for real here. The power plan of the PC that runs the tests is not theirs to change.
+& (Get-Module Rdt) {
+    function script:powercfg.exe {
+        $global:LASTEXITCODE = 0
+        'Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)'
+    }
+}
+
 $script:Passed = 0
 $script:Failed = 0
 
