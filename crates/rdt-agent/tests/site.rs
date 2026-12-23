@@ -167,7 +167,7 @@ impl Site {
         write(&share, "DriverPacks/Lenovo/21AB/net/e.inf", b"inf");
         write(&share, "DriverPacks/Lenovo/21AB/net/e.sys", &content(100_000, 4));
         write(&boot, "bootmgfw.efi", b"manager");
-        write(&boot, "sources/boot.wim", b"image 1");
+        write(&boot, "sources/boot.wim", b"image 1 Example-5");
 
         let (reports, audit) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
         let (sink, log) = (reports.clone(), audit.clone());
@@ -201,7 +201,9 @@ impl Site {
         let tools = Tools {
             seal: Box::new(Mirror),
             patch: Box::new(|image, settings| {
-                let mut bytes = std::fs::read(image)?;
+                // Like the real tool, it leaves nothing of the replaced file in the image.
+                let text = String::from_utf8(std::fs::read(image)?).unwrap();
+                let mut bytes = text.replace("Example-5", "").into_bytes();
                 bytes.extend(std::fs::read(settings)?);
                 std::fs::write(image, bytes)
             }),
@@ -398,7 +400,7 @@ fn passwords_come_from_the_master_and_only_one_is_kept() {
 
     let mut disk = Vec::new();
     all_bytes(&site.dir.path().join("agent"), &mut disk);
-    for password in ["Example-1", "Example-2", "Example-3", "Example-4"] {
+    for password in ["Example-1", "Example-2", "Example-3", "Example-4", "Example-5"] {
         assert!(!disk.windows(9).any(|w| w == password.as_bytes()), "{password}");
     }
 

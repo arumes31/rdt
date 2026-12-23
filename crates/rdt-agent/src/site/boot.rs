@@ -103,6 +103,10 @@ pub fn version(files: &[Needed], bootstrap: &str) -> String {
     sha256(format!("{list}{bootstrap}").as_bytes())
 }
 
+pub fn is_image(path: &str) -> bool {
+    path.to_lowercase().ends_with(".wim")
+}
+
 /// Build the new version from `files` and switch to it. Running transfers keep the old files open.
 pub fn activate(
     state: &Path,
@@ -123,9 +127,16 @@ pub fn activate(
     for file in files {
         // The TFTP server looks up lower-case names only.
         let target = crate::util::under(&next, &file.path.to_lowercase())?;
-        if target.extension().is_some_and(|e| e == "wim") {
+        if is_image(&file.path) {
             std::fs::create_dir_all(target.parent().expect("a file has a folder"))?;
-            std::fs::copy(object(&file.hash), &target)?;
+            // The original is deleted once it was used. A new address goes into the copy made from it.
+            let original = object(&file.hash);
+            let source = if original.is_file() {
+                original
+            } else {
+                crate::util::under(&current, &file.path.to_lowercase())?
+            };
+            std::fs::copy(source, &target)?;
             rdt_share::mutation::write_atomic(&settings, bootstrap.as_bytes())?;
             crate::cert::restrict(&settings)?;
             let patched = patch(&target, &settings);
@@ -214,5 +225,9 @@ mod tests {
         let previous = state.join(PRIVATE).join("boot-previous/sources/boot.wim");
         assert_eq!(std::fs::read_to_string(previous).unwrap(), "image 1+ini");
         assert!(activate(state, &first[..1], &object, "ini", &patch).is_err());
+        // The original is gone. A new address still finds its way into the image.
+        std::fs::remove_file(object("c")).unwrap();
+        activate(state, &second, &object, "new", &patch).unwrap();
+        assert_eq!(std::fs::read_to_string(&image).unwrap(), "image 2+ini+new");
     }
 }

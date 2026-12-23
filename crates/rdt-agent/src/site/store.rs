@@ -28,7 +28,8 @@ CREATE TABLE IF NOT EXISTS manifest (
   always INTEGER NOT NULL, PRIMARY KEY (area, key)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS manifest_hash ON manifest (hash);
 CREATE TABLE IF NOT EXISTS objects (
-  hash TEXT PRIMARY KEY, size INTEGER NOT NULL, downloaded INTEGER NOT NULL, deployed INTEGER NOT NULL) WITHOUT ROWID;
+  hash TEXT PRIMARY KEY, size INTEGER NOT NULL, downloaded INTEGER NOT NULL, deployed INTEGER NOT NULL,
+  spent INTEGER NOT NULL DEFAULT 0) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS links (
   key TEXT PRIMARY KEY, path TEXT NOT NULL, hash TEXT NOT NULL, rewrite TEXT NOT NULL) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS links_hash ON links (hash);
@@ -263,6 +264,18 @@ impl Store {
             .map_err(sql)
     }
 
+    /// Delete the content of a boot image that is in use in its own form: the original holds the account
+    /// of the main share. It counts as present, so that it is not fetched again.
+    pub fn spend(&self, hash: &str) -> io::Result<()> {
+        self.db()
+            .execute("UPDATE objects SET spent = 1 WHERE hash = ?1", [hash])
+            .map_err(sql)?;
+        match std::fs::remove_file(self.object(hash)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+
     pub fn has(&self, hash: &str) -> io::Result<bool> {
         self.db()
             .query_row("SELECT 1 FROM objects WHERE hash = ?1", [hash], |_| Ok(()))
@@ -462,7 +475,7 @@ impl Store {
         Ok(all.into_iter().filter(|o| !pinned.contains(&o.hash)).collect())
     }
 
-    fn drop_object(&self, hash: &str) -> io::Result<()> {
+    pub fn drop_object(&self, hash: &str) -> io::Result<()> {
         let db = self.db();
         let paths: Vec<String> = {
             let mut statement = db.prepare("SELECT path FROM links WHERE hash = ?1").map_err(sql)?;
@@ -551,7 +564,7 @@ impl Store {
 
     pub fn cached_bytes(&self) -> io::Result<u64> {
         self.db()
-            .query_row("SELECT COALESCE(SUM(size), 0) FROM objects", [], |row| {
+            .query_row("SELECT COALESCE(SUM(size), 0) FROM objects WHERE spent = 0", [], |row| {
                 row.get::<_, i64>(0)
             })
             .map(|n| n as u64)
@@ -650,7 +663,9 @@ impl Store {
     pub fn check(&self) -> io::Result<()> {
         let objects: Vec<(String, i64)> = {
             let db = self.db();
-            let mut statement = db.prepare("SELECT hash, size FROM objects").map_err(sql)?;
+            let mut statement = db
+                .prepare("SELECT hash, size FROM objects WHERE spent = 0")
+                .map_err(sql)?;
             let rows = statement
                 .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
                 .map_err(sql)?;
@@ -946,9 +961,13 @@ mod tests {
         deploy(&store, "one", "Applications/A", T);
         std::fs::write(store.partial(&sha256(b"unknown")), b"x").unwrap();
         std::fs::write(store.partial(&sha256(b"app b")), b"ap").unwrap();
+        fetch(&store, "image 1", T);
+        store.spend(&sha256(b"image 1")).unwrap();
         std::fs::remove_file(store.object(&sha256(b"app a"))).unwrap();
         store.check().unwrap();
         assert!(!store.has(&sha256(b"app a")).unwrap());
+        // A spent boot image is gone on purpose.
+        assert!(store.has(&sha256(b"image 1")).unwrap() && !store.object(&sha256(b"image 1")).exists());
         assert!(!store.partial(&sha256(b"unknown")).exists() && store.partial(&sha256(b"app b")).exists());
         assert_eq!(shown(&store, "Applications/A/setup.exe"), None);
     }

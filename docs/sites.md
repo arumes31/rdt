@@ -143,5 +143,5 @@ mouse and keyboard, go through the agent.
   start a PC from the agent can read that account out of the boot image.
 - The kept administrator password is encrypted with `systemd-creds`: with the TPM chip if there is one, or else with a
   key on the same disk. After a theft, block the agent and change the default password.
-- The boot image comes with the account of the main share, and the agent removes it. To never send it, build a boot
-  image without `UserID` and `UserPassword` for `RDT_SITES_BOOT`.
+- The boot image comes with the account of the main share. The agent puts its own there and deletes the original. To never
+  send it, build a boot image without `UserID` and `UserPassword` for `RDT_SITES_BOOT`.

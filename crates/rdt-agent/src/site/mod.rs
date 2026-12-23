@@ -328,9 +328,22 @@ impl Agent {
         if active == version && boot::folder(&self.settings.state).is_dir() {
             return Ok(());
         }
+        let current = boot::folder(&self.settings.state);
+        let images = || files.iter().filter(|f| boot::is_image(&f.path));
+        for file in images() {
+            let used = crate::util::under(&current, &file.path.to_lowercase())?;
+            if !self.store.object(&file.hash).is_file() && !used.is_file() {
+                // Neither the original nor the copy: fetch it again.
+                self.store.drop_object(&file.hash)?;
+                return Ok(());
+            }
+        }
         let object = |hash: &str| self.store.object(hash);
         boot::activate(&self.settings.state, &files, &object, &text, &*self.patch)?;
         self.store.set_meta("boot", &version)?;
+        for file in images() {
+            self.store.spend(&file.hash)?;
+        }
         eprintln!("rdt-anywhere: boot files {} are active", &version[..12]);
         Ok(())
     }
