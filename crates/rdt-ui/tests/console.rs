@@ -414,3 +414,40 @@ async fn status_roles_and_refused_calls() {
         403
     );
 }
+
+/// The scripts share one global scope: a second function of the same name silently replaces the first.
+#[test]
+fn every_script_is_loaded_and_no_global_name_is_used_twice() {
+    let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets");
+    let index = std::fs::read_to_string(assets.join("index.html")).unwrap();
+    let mut owners = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(assets.join("js")).unwrap() {
+        let path = entry.unwrap().path();
+        let file = path.file_name().unwrap().to_string_lossy().into_owned();
+        assert_eq!(
+            index.matches(&format!("\"js/{file}\"")).count(),
+            1,
+            "{file} in index.html"
+        );
+        for line in std::fs::read_to_string(&path).unwrap().lines() {
+            let line = line.strip_prefix("async ").unwrap_or(line);
+            let Some(rest) = ["function ", "function* ", "const ", "let ", "var ", "class "]
+                .iter()
+                .find_map(|word| line.strip_prefix(word))
+            else {
+                continue;
+            };
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '$')
+                .collect();
+            if name.is_empty() {
+                continue;
+            }
+            if let Some(other) = owners.insert(name.clone(), file.clone()) {
+                panic!("{name} is in {other} and in {file}");
+            }
+        }
+    }
+    assert!(owners.len() > 500);
+}

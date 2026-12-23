@@ -14,7 +14,7 @@ services:
       RDT_TOKEN: ${RDT_TOKEN:?Set RDT_TOKEN in .env}
     volumes:
       - rdt_data:/data # Persist share files
-      - rdt_state:/var/lib/rdt # Version history, outside the share
+      - rdt_state:/var/lib/rdt # Settings, history and passwords, outside the share
 volumes:
   rdt_data:
     name: rdt_data

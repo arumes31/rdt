@@ -69,7 +69,7 @@ async function viewRun([id, line]) {
         ['Deployment time', Number(summary.ActiveSeconds) > 0 && stepDuration(Number(summary.ActiveSeconds))],
         ['Warnings, errors', `${escapeHtml(summary.Warnings ?? 0)}, ${escapeHtml(summary.Errors ?? 0)}`],
       ].filter(([, value]) => value)))}
-      ${pane('Steps', `<span class="muted">${run.steps.length}</span>`, `<ol class="run-steps">${run.steps.map(stepRow).join('') || '<li class="muted">The PC reported no steps.</li>'}</ol>`)}
+      ${pane('Steps', `<span class="muted">${run.steps.length}</span>`, `<ol class="run-steps">${run.steps.map(runStepRow).join('') || '<li class="muted">The PC reported no steps.</li>'}</ol>`)}
       ${summary.Hardware ? pane('Hardware', '', facts(hardwareRows(summary.Hardware).filter(([, value]) => value))) : ''}
     </div>
     <section class="pane" id="run-viewer" aria-label="Deployment log"></section></div>`);
@@ -86,7 +86,7 @@ async function viewRun([id, line]) {
 
 let openRun = null; // The run the buttons of the page work on.
 
-function stepRow(step, index) {
+function runStepRow(step, index) {
   const [word, kind] = stepStates[step.status] || ['Not run', ''];
   const problems = step.errors || step.warnings;
   return `<li data-row="${index}"><button type="button" class="open" data-step="${index}" ${step.first === null ? 'disabled title="The log has no lines of this step"' : ''}>${escapeHtml(step.name)}${step.group ? ` <span class="muted">${escapeHtml(step.group)}</span>` : ''}</button>

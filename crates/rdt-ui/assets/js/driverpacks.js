@@ -50,7 +50,7 @@ const packColumns = [
   { key: 'key', label: 'Model key', width: 90, value: (p) => p.key, html: (p) => `<span class="mono">${escapeHtml(p.key)}</span>` },
   { key: 'model', label: 'Model', width: 210, value: (p) => p.record?.model ?? '', html: (p) => p.record && `<span class="truncate" title="${escapeHtml(p.record.model)}">${escapeHtml(p.record.model)}</span>` },
   { key: 'state', label: 'State', width: 120, value: (p) => p.state, html: (p) => badge(p.state, packStates[p.state]) },
-  { key: 'release', label: 'Version', width: 120, value: (p) => (p.record ? `${p.record.os} ${p.record.release.replace('*', '')}`.trim() : '') },
+  { key: 'release', label: 'Version', width: 120, value: (p) => (p.record ? `${p.record.os} ${p.record.release.replaceAll('*', '')}`.trim() : '') },
   { key: 'date', label: 'Pack date', width: 96, value: (p) => p.record?.date ?? '', html: (p) => p.record && `<span class="mono">${escapeHtml(p.record.date)}</span>` },
   { key: 'size', label: 'Size', width: 80, num: true, filter: false, value: (p) => p.record?.bytes ?? 0, html: (p) => (p.record?.bytes ? formatBytes(p.record.bytes) : '') },
   { key: 'modified', label: 'Downloaded', width: 150, filter: false, value: (p) => p.modified, html: (p) => p.modified && `<span class="mono">${escapeHtml(formatDate(p.modified))}</span>` },
@@ -61,7 +61,7 @@ const packColumns = [
   } },
 ];
 
-function packRows({ packs, queue, active }) {
+function vendorPackRows({ packs, queue, active }) {
   const queued = new Set(queue.map(packKey));
   // A run without items updates everything.
   const wanted = new Set(active.flatMap((run) => run.items).map((item) => item.toLowerCase()));
@@ -107,7 +107,7 @@ async function viewDriverPacks([part]) {
   const grid = createGrid($('#pack-list'), {
     id: 'driver-packs',
     label: 'Driver packs',
-    rows: packRows(data),
+    rows: vendorPackRows(data),
     key: packKey,
     cols: packColumns,
     bar: $('#page-filters'),
@@ -146,7 +146,7 @@ async function viewDriverPacks([part]) {
   keepLoading(async () => {
     const before = data.active.length;
     data = await api('/api/driver-packs');
-    grid.update(packRows(data));
+    grid.update(vendorPackRows(data));
     draw();
     if (data.active.length < before) {
       const { last } = data;

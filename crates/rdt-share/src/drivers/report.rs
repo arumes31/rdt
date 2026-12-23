@@ -2,7 +2,7 @@
 //! deployments and of the queue against the packs and the vendors' catalogs.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::{pack_dir, record, select_pack, sync_models, valid_model_key, Options, Vendor};
 
@@ -128,6 +128,14 @@ fn folder_key(model: &str) -> String {
         .replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_")
 }
 
+/// The folder of that name whatever its case: PCs come by SMB, where it does not matter.
+fn child(parent: &Path, name: &str) -> Option<PathBuf> {
+    let mut entries = std::fs::read_dir(parent).ok()?.flatten();
+    entries
+        .find(|entry| entry.file_name().to_string_lossy().eq_ignore_ascii_case(name))
+        .map(|entry| entry.path())
+}
+
 #[derive(Default)]
 struct Found {
     model: String,
@@ -240,7 +248,7 @@ fn judge(share: &Path, make: String, key: String, found: Found, catalogs: &Catal
         {
             None
         }
-        None => Some(share.join("DriverPacks").join(folder_key(&make)).join(folder_key(&key))),
+        None => child(&share.join("DriverPacks"), &folder_key(&make)).and_then(|dir| child(&dir, &folder_key(&key))),
     };
     let have = folder.and_then(|dir| record(&dir));
     // Dell's packs are for every release (`*`).
