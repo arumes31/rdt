@@ -75,6 +75,7 @@ pub fn technician_allowed(method: &Method, api_path: &str) -> bool {
         Method::GET | Method::HEAD => {
             api_path != "/audit"
                 && api_path != "/server"
+                && !api_path.starts_with("/jobs")
                 && !api_path.starts_with("/audit/")
                 && api_path != "/settings"
                 && !api_path.starts_with("/settings/")
@@ -219,6 +220,11 @@ mod tests {
         assert!(!technician_allowed(&Method::POST, "/server/webhook-test"));
         assert!(!technician_allowed(&Method::POST, "/applications/remove"));
         assert!(!technician_allowed(&Method::POST, "/applications/sequences"));
+        assert!(technician_allowed(&Method::GET, "/driver-packs/report"));
+        assert!(!technician_allowed(&Method::POST, "/driver-packs/update"));
+        assert!(!technician_allowed(&Method::POST, "/driver-packs/remove"));
+        assert!(!technician_allowed(&Method::GET, "/jobs"));
+        assert!(!technician_allowed(&Method::PUT, "/jobs/drivers"));
         assert!(!technician_allowed(&Method::GET, "/audit"));
         assert!(!technician_allowed(&Method::GET, "/audit/recent"));
         assert!(!technician_allowed(&Method::GET, "/settings"));

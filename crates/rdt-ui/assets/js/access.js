@@ -14,6 +14,8 @@ const permissions = [
   ['Undo an own change', 'POST /api/undo', 1, 1, 0],
   ['View and control a PC during its deployment', '/api/monitoring/{id}/screen, /control', 1, 0, 0],
   ['Edit rules and simulate them', '/api/settings', 1, 0, 0],
+  ['Update and remove driver packs', '/api/driver-packs', 1, 0, 0],
+  ['Run and schedule jobs', '/api/jobs', 1, 0, 0],
   ['Add, change and block sites', '/api/sites', 1, 0, 0],
   ['Change tokens and the webhook', '/api/server', 1, 0, 0],
   ['Edit task sequences', '/api/task-sequences', 1, 0, 0],

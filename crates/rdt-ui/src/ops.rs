@@ -22,20 +22,20 @@ const MAX_IMPORT_CSV: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct DriverPackInfo {
-    make: String,
-    key: String,
-    complete: bool,
+pub(crate) struct DriverPackInfo {
+    pub make: String,
+    pub key: String,
+    pub complete: bool,
     detail: String,
-    modified: u64,
+    pub modified: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ModelQueueEntry {
-    make: String,
-    key: String,
-    has_pack: bool,
+pub(crate) struct ModelQueueEntry {
+    pub make: String,
+    pub key: String,
+    pub has_pack: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -59,8 +59,8 @@ pub(crate) struct FileEntry {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ModelQueueInput {
-    make: String,
-    key: String,
+    pub make: String,
+    pub key: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -117,7 +117,7 @@ fn pack_folders(dir: &FsPath) -> Vec<(String, PathBuf, Metadata)> {
         .collect()
 }
 
-fn scan_driver_packs(share: &FsPath) -> Vec<DriverPackInfo> {
+pub(crate) fn scan_driver_packs(share: &FsPath) -> Vec<DriverPackInfo> {
     let base = share.join("DriverPacks");
     let mut packs = Vec::new();
     for (make, make_path, _) in pack_folders(&base) {
@@ -170,7 +170,7 @@ fn scan_driver_packs(share: &FsPath) -> Vec<DriverPackInfo> {
     packs
 }
 
-fn read_model_queue(share: &FsPath, packs: &[DriverPackInfo]) -> Vec<ModelQueueEntry> {
+pub(crate) fn read_model_queue(share: &FsPath, packs: &[DriverPackInfo]) -> Vec<ModelQueueEntry> {
     let complete: BTreeSet<(String, String)> = packs
         .iter()
         .filter(|p| p.complete)
@@ -274,7 +274,7 @@ pub(crate) async fn status(State(state): State<AppState>) -> Result<Json<Value>,
     ))
 }
 
-async fn update_models(state: AppState, input: ModelQueueInput, add: bool) -> Result<Json<Value>, ApiError> {
+pub(crate) async fn update_models(state: AppState, input: ModelQueueInput, add: bool) -> Result<Json<Value>, ApiError> {
     let make = validate_model_token("make", &input.make)?;
     let key = validate_model_token("key", &input.key)?;
     let lock = state.writable().await?;

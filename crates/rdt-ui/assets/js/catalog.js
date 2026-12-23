@@ -1,6 +1,6 @@
 'use strict';
 
-// Operating systems, drivers, driver packs and packages.
+// Operating systems, drivers and packages.
 // Classic scripts loaded in order by index.html: they share one global scope.
 
 const stateCell = (present) => badge(present ? 'Available' : 'Missing', present ? 'ok' : 'error');
@@ -115,86 +115,6 @@ async function viewPackages() {
       action: '<button type="button" class="btn btn-primary" data-need="admin" data-action="package-new">Register package</button>',
     },
   });
-}
-
-// ----- driver packs and the Models.txt queue ---------------------------------
-
-const packColumns = [
-  { key: 'make', label: 'Make', width: 110, value: (p) => p.make, html: (p) => `<strong>${escapeHtml(p.make)}</strong>` },
-  { key: 'key', label: 'Model key', width: 160, value: (p) => p.key, html: (p) => `<span class="mono">${escapeHtml(p.key)}</span>` },
-  { key: 'state', label: 'State', width: 130, value: (p) => p.state, html: (p) => badge(p.state, { Complete: 'ok', Incomplete: 'error' }[p.state] || 'warn') },
-  { key: 'queued', label: 'In Models.txt', width: 100, filter: false, value: (p) => (p.queued ? 'Yes' : 'No'), html: (p) => (p.queued ? 'Yes' : '<span class="muted">No</span>') },
-  { key: 'modified', label: 'Downloaded', width: 160, filter: false, value: (p) => p.modified, html: (p) => p.modified && `<span class="mono">${escapeHtml(formatDate(p.modified))}</span>` },
-  { key: 'detail', label: 'Detail', width: 260, value: (p) => p.detail },
-];
-
-const packKey = (entry) => `${entry.make} ${entry.key}`.toLowerCase();
-
-async function viewDriverPacks([part]) {
-  const ops = state.ops = await api('/api/ops/status');
-  const queued = new Set(ops.modelQueue.map(packKey));
-  const rows = [
-    ...ops.driverPacks.map((p) => ({ ...p, state: p.complete ? 'Complete' : 'Incomplete', queued: queued.has(packKey(p)) })),
-    ...ops.modelQueue.filter((m) => !m.hasPack).map((m) => ({ make: m.make, key: m.key, state: 'Pending sync', queued: true, detail: '', modified: 0 })),
-  ];
-  if (routeMoved && part === 'queue') rememberOpen('driver-packs', null, 'queue');
-  setPage('Driver packs', 'DriverPacks\\ and its Models.txt queue', `${tool('model-queue', 'plus', 'Queue model', { main: true, need: 'any' })}${tool('driver-sync', 'refresh', 'Sync packs')}${tool('grid-export', 'download', 'Export grid')}`);
-  setView('<div id="pack-list" class="fill"></div>');
-  const grid = createGrid($('#pack-list'), {
-    id: 'driver-packs',
-    label: 'Driver packs',
-    rows,
-    key: packKey,
-    cols: packColumns,
-    bar: $('#page-filters'),
-    chips: [
-      { id: 'queue', label: 'In Models.txt', test: (p) => p.queued },
-      { id: 'open', label: 'Not complete', test: (p) => p.state !== 'Complete' },
-    ],
-    menu: (p) => [
-      { label: 'Copy row', run: () => copyRow(packColumns, p) },
-      ...(p.queued ? ['-', { label: 'Remove from Models.txt', danger: true, need: 'any', run: () => changeQueue(p.make, p.key, false) }]
-        : [{ label: 'Add to Models.txt', need: 'any', run: () => changeQueue(p.make, p.key, true) }]),
-    ],
-    empty: {
-      title: 'No models queued for rdt drivers sync.',
-      text: 'Queue the models you deploy. rdt drivers sync then downloads the driver pack of each from Lenovo, Dell or HP.',
-      action: '<button type="button" class="btn btn-primary" data-need="any" data-action="model-queue">Queue model</button>',
-    },
-  });
-  exportGrid = () => grid.export('rdt-driver-packs.csv');
-}
-
-async function changeQueue(make, key, add) {
-  const send = (on) => api(`/api/ops/models${on ? '' : '/remove'}`, { method: 'POST', body: { make, key } });
-  try {
-    const { modelQueue, changed } = await send(add);
-    if (state.ops) state.ops.modelQueue = modelQueue;
-    if (changed) toast(`${make} ${key} ${add ? 'queued' : 'removed from Models.txt'}`, 'ok', () => send(!add));
-    else toast(`${make} ${key} ${add ? 'is already in' : 'is not in'} Models.txt`);
-    if (['dashboard', 'driver-packs'].includes(currentRoute().name)) render();
-    else closeModal();
-    return true;
-  } catch (error) {
-    toast(error.message, 'error');
-    return false;
-  }
-}
-
-function queueForm() {
-  openModal('Queue model for driver sync', `<form id="model-add-form">
-    <div class="form-grid">
-      <div class="field"><label for="model-make">Manufacturer</label><select id="model-make"><option>Lenovo</option><option>Dell</option><option>HP</option></select></div>
-      <div class="field"><label for="model-key">Model key</label><input type="text" id="model-key" class="mono" required placeholder="21NX"><span class="hint">Lenovo machine type, Dell system SKU or HP board ID.</span></div>
-    </div>
-    <p class="hint">The entry goes to DriverPacks\\Models.txt. The pack is downloaded by the next rdt drivers sync on the server.</p>
-    <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Cancel</button><button class="btn btn-primary" type="submit">Queue model</button></div></form>`);
-  $('#model-key').focus();
-  $('#model-add-form').onsubmit = (event) => {
-    event.preventDefault();
-    const key = $('#model-key').value.trim();
-    if (key) withBusy($('#model-add-form [type="submit"]'), () => changeQueue($('#model-make').value, key, true));
-  };
 }
 
 // ----- dialogs ---------------------------------------------------------------
