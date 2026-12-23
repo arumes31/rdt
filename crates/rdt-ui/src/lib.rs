@@ -13,6 +13,7 @@ mod errors;
 pub mod filehash;
 mod finish;
 mod finish_page;
+mod image_updates;
 pub mod inf;
 mod jobs;
 pub mod mcp;
@@ -30,6 +31,7 @@ mod status;
 pub mod ts;
 mod undo;
 pub mod update_catalog;
+pub mod update_products;
 mod webhook;
 pub mod winget;
 mod xml;
@@ -68,6 +70,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("catalog.js", include_str!("../assets/js/catalog.js")),
     ("driverpacks.js", include_str!("../assets/js/driverpacks.js")),
     ("osimport.js", include_str!("../assets/js/osimport.js")),
+    ("imageupdate.js", include_str!("../assets/js/imageupdate.js")),
     ("jobs.js", include_str!("../assets/js/jobs.js")),
     ("bootimages.js", include_str!("../assets/js/bootimages.js")),
     ("screen.js", include_str!("../assets/js/screen.js")),
@@ -341,6 +344,7 @@ pub fn router(state: AppState) -> Router<()> {
         .nest("/driver-packs", driver_packs::routes())
         .nest("/jobs", jobs::routes())
         .nest("/boot", bootimage::routes())
+        .nest("/os-update", image_updates::routes())
         .nest("/sites", sites::routes())
         .route("/status", get(status::status))
         .route("/undo/{id}", axum::routing::post(undo::undo))

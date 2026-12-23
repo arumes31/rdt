@@ -33,6 +33,8 @@ const DRIVER_FOLDERS: [(&str, usize); 3] = [("Boot/Drivers", 1), ("Out-of-Box Dr
 /// The files of the builds, in a folder that only administrators can read: the image holds the account of the share.
 struct Files {
     folder: PathBuf,
+    /// Where TFTP and the sites read.
+    publish: Option<PathBuf>,
 }
 
 impl Files {
@@ -43,6 +45,7 @@ impl Files {
         };
         Files {
             folder: config::path("RDT_BOOT_DIR").unwrap_or_else(usual),
+            publish: config::path("RDT_PXE_ROOT").or_else(|| config::path("RDT_SITES_BOOT")),
         }
     }
 
@@ -65,11 +68,6 @@ impl Files {
     fn work(&self) -> PathBuf {
         self.folder.join("work")
     }
-}
-
-/// The folder TFTP and the sites read.
-fn publish_folder() -> Option<PathBuf> {
-    config::path("RDT_PXE_ROOT").or_else(|| config::path("RDT_SITES_BOOT"))
 }
 
 fn powershell() -> Option<PathBuf> {
@@ -124,7 +122,7 @@ fn facts(state: &AppState, settings: &Settings, files: &Files) -> Facts {
         base: files.base().is_file(),
         powershell: powershell(),
         engine: state.share.root().join("Engine").join("Start-Rdt.ps1").is_file(),
-        publish: publish_folder(),
+        publish: files.publish.clone(),
     }
 }
 
@@ -371,7 +369,10 @@ impl Build<'_> {
                 .retain(|step| !step.args.iter().any(|arg| arg == "/Add-Package"));
             if self.settings.slim && !folders.is_empty() {
                 let found = boot_slim::drivers(&folders, Platform::X64)?;
-                self.run.log(&format!("{} drivers for network, storage and keyboard", found.infs.len()));
+                self.run.log(&format!(
+                    "{} drivers for network, storage and keyboard",
+                    found.infs.len()
+                ));
                 for (class, count) in &found.skipped {
                     self.run.log(&format!("left out: {count} of class {class}"));
                 }
@@ -392,8 +393,12 @@ impl Build<'_> {
         fs::create_dir_all(&content)?;
         boot::stage_media_boot(&self.adk, &image, &content)?;
         match pxe_loader::stage_media(&content, &image, self.settings.ca())? {
-            Ok(place) => self.run.log(&format!("boot manager signed by Windows UEFI CA 2023: found in {place}")),
-            Err(why) => self.run.log(&format!("no boot manager signed by Windows UEFI CA 2023: {why}")),
+            Ok(place) => self.run.log(&format!(
+                "boot manager signed by Windows UEFI CA 2023: found in {place}"
+            )),
+            Err(why) => self
+                .run
+                .log(&format!("no boot manager signed by Windows UEFI CA 2023: {why}")),
         }
         Ok(())
     }
@@ -416,7 +421,8 @@ impl Build<'_> {
     }
 
     fn publish(&self) -> io::Result<()> {
-        let root = publish_folder().ok_or_else(|| io::Error::other("no folder to publish to"))?;
+        let root = self.files.publish.as_ref();
+        let root = root.ok_or_else(|| io::Error::other("no folder to publish to"))?;
         let version = Version {
             built: crate::jobs::now(),
             note: match (self.settings.drivers.len(), self.settings.slim) {
@@ -427,10 +433,13 @@ impl Build<'_> {
             report: boot_size::report(&self.files.image()).ok(),
             files: Vec::new(),
         };
-        boot_publish::publish(&root, version, |next| {
+        boot_publish::publish(root, version, |next| {
             pxe::stage_root(&self.files.content(), &self.files.image(), next).map(drop)
         })?;
         self.run.log(&format!("published in {}", root.display()));
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -94,7 +94,8 @@ impl Step {
 }
 
 const ADK: &str = "Install the Windows ADK (Deployment Tools) and its Windows PE add-on on this server, or set RDT_ADK_ROOT to its folder.";
-const ELEVATED: &str = "Start the server from an elevated terminal, or as the system account with: rdt service install server <share>";
+const ELEVATED: &str =
+    "Start the server from an elevated terminal, or as the system account with: rdt service install server <share>";
 
 /// Why DISM cannot work here.
 fn no_dism(facts: &Facts) -> Option<String> {
@@ -111,7 +112,9 @@ fn no_dism(facts: &Facts) -> Option<String> {
 pub(crate) fn steps(facts: &Facts, settings: &Settings, new_base: bool) -> Result<Vec<Step>, Vec<String>> {
     let (mut steps, mut missing) = (Vec::new(), Vec::new());
     if !facts.engine {
-        missing.push("The share has no Engine folder. Run: rdt share update <share> --templates <template directory>".into());
+        missing.push(
+            "The share has no Engine folder. Run: rdt share update <share> --templates <template directory>".into(),
+        );
     }
     if facts.powershell.is_none() {
         missing.push("PowerShell 7 for WinPE was not found. Install PowerShell 7 on this server, or unpack its win-x64 zip file and set RDT_BOOT_POWERSHELL to that folder.".into());
@@ -142,7 +145,9 @@ pub(crate) fn steps(facts: &Facts, settings: &Settings, new_base: bool) -> Resul
     if settings.iso {
         steps.push(Step::Iso);
         if !facts.windows || !facts.oscdimg {
-            missing.push(format!("An ISO needs oscdimg of the Windows ADK, which runs on Windows only. {ADK} Or turn the ISO off."));
+            missing.push(format!(
+                "An ISO needs oscdimg of the Windows ADK, which runs on Windows only. {ADK} Or turn the ISO off."
+            ));
         } else if !facts.efisys {
             missing.push(format!(
                 "This ADK has no ISO boot file for CA {}. Install a newer ADK (10.1.26100.2454 or later) or choose the other CA.",
@@ -208,16 +213,19 @@ mod tests {
             ..windows()
         };
         let mut settings = Settings::default();
-        assert_eq!(steps(&facts, &settings, false).unwrap(), [Step::Docker, Step::Stage, Step::Publish]);
+        assert_eq!(
+            steps(&facts, &settings, false).unwrap(),
+            [Step::Docker, Step::Stage, Step::Publish]
+        );
         let missing = steps(&facts, &settings, true).unwrap_err();
-        assert!(missing[0].contains("administrator") && missing[0].contains("rdt boot base"), "{missing:?}");
+        assert!(
+            missing[0].contains("administrator") && missing[0].contains("rdt boot base"),
+            "{missing:?}"
+        );
         settings.drivers.push("x".into());
         assert!(steps(&facts, &settings, false).unwrap_err()[0].contains("Drivers need DISM"));
         settings.drivers.clear();
-        let nothing = Facts {
-            docker: false,
-            ..facts
-        };
+        let nothing = Facts { docker: false, ..facts };
         assert!(steps(&nothing, &settings, false).unwrap_err()[0].contains("Docker"));
     }
 
@@ -228,7 +236,15 @@ mod tests {
             ..Settings::default()
         };
         let missing = steps(&Facts::default(), &settings, false).unwrap_err();
-        for word in ["Engine", "PowerShell 7", "DISM runs on Windows", "wimtools", "add-on", "oscdimg", "RDT_PXE_ROOT"] {
+        for word in [
+            "Engine",
+            "PowerShell 7",
+            "DISM runs on Windows",
+            "wimtools",
+            "add-on",
+            "oscdimg",
+            "RDT_PXE_ROOT",
+        ] {
             assert!(missing.iter().any(|text| text.contains(word)), "{word}: {missing:?}");
         }
         let linux = Facts {

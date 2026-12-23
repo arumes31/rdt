@@ -1,5 +1,5 @@
 //! `rdt os update`: brings every Windows image of a share to the newest
-//! cumulative update, offline with DISM, so a deployment does not spend its
+//! cumulative update (and .NET update when asked), offline with DISM, so a deployment does not spend its
 //! time (and restarts) in Windows Update.
 //!
 //! Each distinct WIM that `OperatingSystems.xml` points to is copied into the
@@ -17,11 +17,15 @@ use rdt_share::mutation::ensure_plain;
 use crate::filehash;
 use crate::osimport::{wim_images, WimImage};
 use crate::update_catalog::{self, Release};
+use crate::update_products::{self, Product};
 
 /// One WIM file of the share and the images in it.
 #[derive(Debug, Clone)]
 pub struct Target {
     pub wim: PathBuf,
+    /// Names and GUIDs of the operating systems that use it.
+    pub names: Vec<String>,
+    pub product: &'static Product,
     pub images: Vec<WimImage>,
     pub platform: String,
     pub build: u32,
@@ -32,6 +36,9 @@ pub struct Target {
 pub struct Source<'a> {
     pub page: &'a dyn Fn(&str) -> Result<String, String>,
     pub download: &'a dyn Fn(&str, &Path) -> Result<(), String>,
+    /// The Update Catalog's results for a search, and its download window for one of them.
+    pub search: &'a dyn Fn(&str) -> Result<String, String>,
+    pub details: &'a dyn Fn(&str) -> Result<String, String>,
 }
 
 impl Source<'static> {
@@ -39,6 +46,8 @@ impl Source<'static> {
         Source {
             page: &update_catalog::fetch_page,
             download: &update_catalog::download,
+            search: &update_products::search,
+            details: &update_products::details,
         }
     }
 }
@@ -86,10 +95,12 @@ pub fn targets(share: &Path) -> (Vec<Target>, Vec<String>) {
             continue;
         }
         let key = fs::canonicalize(&wim).unwrap_or_else(|_| wim.clone());
-        if targets
-            .iter()
-            .any(|t| fs::canonicalize(&t.wim).unwrap_or_else(|_| t.wim.clone()) == key)
+        let names = vec![name.clone(), os.attr("guid").unwrap_or_default().to_string()];
+        if let Some(known) = targets
+            .iter_mut()
+            .find(|t| fs::canonicalize(&t.wim).unwrap_or_else(|_| t.wim.clone()) == key)
         {
+            known.names.extend(names);
             continue;
         }
         let images = match wim_images(&wim) {
@@ -104,27 +115,28 @@ pub fn targets(share: &Path) -> (Vec<Target>, Vec<String>) {
             }
         };
         let build_of = |i: &WimImage| i.version.rsplit('.').next().and_then(|b| b.parse::<u32>().ok());
-        if images
-            .iter()
-            .any(|i| i.installation_type.to_ascii_lowercase().starts_with("server"))
-        {
-            notes.push(format!(
-                "{name}: {file} is a Windows Server image (only Windows 11 Client updates are serviced)"
-            ));
-            continue;
-        }
+        let server = |i: &WimImage| i.installation_type.to_ascii_lowercase().starts_with("server");
         let first = &images[0];
         let same = images
             .iter()
-            .all(|i| build_of(i) == build_of(first) && i.platform == first.platform);
+            .all(|i| build_of(i) == build_of(first) && i.platform == first.platform && server(i) == server(first));
         match build_of(first) {
-            Some(build) if same && !first.platform.is_empty() => targets.push(Target {
-                wim,
-                platform: first.platform.clone(),
-                build,
-                revision: images.iter().map(|i| i.revision).min().unwrap_or(0),
-                images,
-            }),
+            Some(build) if same && !first.platform.is_empty() => {
+                let Some(product) = update_products::product(build, &first.installation_type) else {
+                    let why = update_products::unsupported(build, &first.installation_type);
+                    notes.push(format!("{name}: {file}: {why}"));
+                    continue;
+                };
+                targets.push(Target {
+                    wim,
+                    names,
+                    product,
+                    platform: first.platform.clone(),
+                    build,
+                    revision: images.iter().map(|i| i.revision).min().unwrap_or(0),
+                    images,
+                });
+            }
             _ => notes.push(format!(
                 "{name}: {file} mixes builds or architectures, or does not name them"
             )),
@@ -157,89 +169,131 @@ fn discard(dism: &Path, mount: &Path) -> Invocation {
     )
 }
 
-/// The DISM steps that service every image of `wim` with the release's `package` into `out`. DISM finds the
-/// checkpoint updates the image still needs in the package's folder and skips those it already has (adding
-/// one it has on its own fails and leaves the image unserviceable: 552, then 14099).
-/// Only `service` gets the package (an edition already at the release has nothing to add); `all` are exported.
-pub fn plan(
-    dism: &Path,
-    wim: &Path,
-    mount: &Path,
-    package: &Path,
-    out: &Path,
-    service: &[u32],
-    all: &[u32],
-) -> Vec<Invocation> {
-    let run = |args: Vec<String>| dism_call(dism, mount, args);
+/// An update file to add. `optional` ones may not fit the image: the .NET update comes as one file per version,
+/// and an old servicing stack update may be in already.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Package {
+    pub file: PathBuf,
+    pub optional: bool,
+}
+
+/// What to do with one image of a WIM.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Work {
+    pub index: u32,
+    /// In this order: what the release needs first, then the release.
+    pub updates: Vec<Package>,
+    /// After the cleanup, which .NET updates would block.
+    pub dotnet: Vec<Package>,
+}
+
+/// A DISM call and what the run goes on without.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub call: Invocation,
+    pub optional: bool,
+}
+
+/// The DISM steps that service the images of `wim` into `out`. DISM finds the checkpoint updates an image still
+/// needs in the folder of the package and skips those it already has (adding one it has on its own fails and
+/// leaves the image unserviceable: 552, then 14099).
+/// An image without `work` has nothing to add and is only exported, like all of them.
+pub fn plan(dism: &Path, wim: &Path, mount: &Path, out: &Path, work: &[Work], all: &[u32]) -> Vec<Step> {
+    let step = |args: Vec<String>, optional: bool| Step {
+        call: dism_call(dism, mount, args),
+        optional,
+    };
     let image = format!("/Image:{}", mount.display());
+    let add = |package: &Package| {
+        step(
+            vec![
+                image.clone(),
+                "/Add-Package".into(),
+                format!("/PackagePath:{}", package.file.display()),
+            ],
+            package.optional,
+        )
+    };
     let mut steps = Vec::new();
-    for index in service {
-        steps.push(run(vec![
-            "/Mount-Image".into(),
-            format!("/ImageFile:{}", wim.display()),
-            format!("/Index:{index}"),
-            format!("/MountDir:{}", mount.display()),
-        ]));
-        steps.push(run(vec![
-            image.clone(),
-            "/Add-Package".into(),
-            format!("/PackagePath:{}", package.display()),
-        ]));
-        steps.push(run(vec![
-            image.clone(),
-            "/Cleanup-Image".into(),
-            "/StartComponentCleanup".into(),
-            "/ResetBase".into(),
-        ]));
-        steps.push(run(vec![
-            "/Unmount-Image".into(),
-            format!("/MountDir:{}", mount.display()),
-            "/Commit".into(),
-        ]));
+    for Work { index, updates, dotnet } in work {
+        steps.push(step(
+            vec![
+                "/Mount-Image".into(),
+                format!("/ImageFile:{}", wim.display()),
+                format!("/Index:{index}"),
+                format!("/MountDir:{}", mount.display()),
+            ],
+            false,
+        ));
+        steps.extend(updates.iter().map(add));
+        if !updates.is_empty() {
+            steps.push(step(
+                vec![
+                    image.clone(),
+                    "/Cleanup-Image".into(),
+                    "/StartComponentCleanup".into(),
+                    "/ResetBase".into(),
+                ],
+                false,
+            ));
+        }
+        steps.extend(dotnet.iter().map(add));
+        steps.push(step(
+            vec![
+                "/Unmount-Image".into(),
+                format!("/MountDir:{}", mount.display()),
+                "/Commit".into(),
+            ],
+            false,
+        ));
     }
     for index in all {
-        steps.push(run(vec![
-            "/Export-Image".into(),
-            format!("/SourceImageFile:{}", wim.display()),
-            format!("/SourceIndex:{index}"),
-            format!("/DestinationImageFile:{}", out.display()),
-            "/Compress:max".into(),
-        ]));
+        steps.push(step(
+            vec![
+                "/Export-Image".into(),
+                format!("/SourceImageFile:{}", wim.display()),
+                format!("/SourceIndex:{index}"),
+                format!("/DestinationImageFile:{}", out.display()),
+                "/Compress:max".into(),
+            ],
+            false,
+        ));
     }
     steps
 }
 
-/// Download the .msu files of `release` for `arch` into `dir` once and return the release's own package. The
-/// folder holds only them, as DISM wants; `<dir>.complete` lists a finished set.
-fn packages(release: &Release, arch: &str, dir: &Path, source: &Source) -> Result<PathBuf, String> {
+/// The links to the files of `kb` in the Update Catalog.
+fn catalog_links(kb: &str, product: &Product, arch: &str, source: &Source) -> Result<Vec<String>, String> {
+    let found = update_products::results(&(source.search)(kb)?);
+    let entry = update_products::pick(&found, kb, product, arch).ok_or_else(|| {
+        format!(
+            "{kb}: the Microsoft Update Catalog lists none for {} {arch}",
+            product.name
+        )
+    })?;
+    let links = update_products::files(&(source.details)(&entry.id)?);
+    if links.is_empty() {
+        return Err(format!("{kb}: the Microsoft Update Catalog offers no .msu file"));
+    }
+    Ok(links)
+}
+
+/// Download the .msu files that `links` finds into `dir` once and return them in the order given.
+/// `<dir>.complete` lists a finished set. The folder of a release holds only its files, as DISM wants.
+fn load(
+    dir: &Path,
+    source: &Source,
+    links: impl FnOnce() -> Result<Vec<String>, String>,
+) -> Result<Vec<PathBuf>, String> {
     let done = dir.with_extension("complete");
-    let own = |names: Vec<String>| {
-        let kb = format!("-{}-", release.kb.to_ascii_lowercase());
-        names
-            .iter()
-            .find(|n| n.to_ascii_lowercase().contains(&kb))
-            .map(|n| dir.join(n))
-            .ok_or_else(|| format!("{}: no package of its own among {}", release.kb, names.join(", ")))
-    };
     if let Ok(list) = fs::read_to_string(&done) {
-        let names: Vec<String> = list
-            .lines()
-            .map(str::trim)
-            .filter(|n| !n.is_empty())
-            .map(String::from)
-            .collect();
-        if !names.is_empty()
-            && names
-                .iter()
-                .all(|n| fs::metadata(dir.join(n)).is_ok_and(|m| m.is_file() && m.len() > 0))
-        {
-            return own(names);
+        let names: Vec<&str> = list.lines().map(str::trim).filter(|n| !n.is_empty()).collect();
+        let whole = |n: &&str| fs::metadata(dir.join(n)).is_ok_and(|m| m.is_file() && m.len() > 0);
+        if !names.is_empty() && names.iter().all(whole) {
+            return Ok(names.iter().map(|n| dir.join(n)).collect());
         }
     }
-    let links = update_catalog::msu_links(&(source.page)(&release.url)?, arch);
-    if links.is_empty() {
-        return Err(format!("{}: no {arch} .msu file on {}", release.kb, release.url));
-    }
+    let links = links()?;
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut names = Vec::new();
     for url in &links {
@@ -252,7 +306,160 @@ fn packages(release: &Release, arch: &str, dir: &Path, source: &Source) -> Resul
     }
     rdt_share::mutation::write_atomic(&done, names.join("\n").as_bytes())
         .map_err(|e| format!("{}: {e}", done.display()))?;
-    own(names)
+    Ok(names.iter().map(|n| dir.join(n)).collect())
+}
+
+/// The file of `kb` itself among its files. The others are checkpoint updates.
+fn own_file(kb: &str, files: &[PathBuf]) -> Result<PathBuf, String> {
+    let marker = format!("-{}-", kb.to_ascii_lowercase());
+    let name = |file: &PathBuf| {
+        file.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_ascii_lowercase()
+    };
+    files
+        .iter()
+        .find(|f| name(f).contains(&marker))
+        .cloned()
+        .ok_or_else(|| {
+            let names: Vec<String> = files.iter().map(name).collect();
+            format!("{kb}: no package of its own among {}", names.join(", "))
+        })
+}
+
+fn package_folder(work: &Path, kb: &str, product: &Product, arch: &str) -> PathBuf {
+    // The catalog can have other files for a server than for a client under one KB.
+    let server = if product.server { "-server" } else { "" };
+    work.join("packages").join(format!("{kb}-{arch}{server}"))
+}
+
+/// The package of a release: from its page, or from the catalog when the page links none.
+fn release_package(
+    release: &Release,
+    product: &Product,
+    arch: &str,
+    work: &Path,
+    source: &Source,
+) -> Result<Package, String> {
+    let dir = package_folder(work, &release.kb, product, arch);
+    let files = load(&dir, source, || {
+        let links = update_catalog::msu_links(&(source.page)(&release.url)?, arch);
+        let marker = format!("-{}-", release.kb.to_ascii_lowercase());
+        if links.iter().any(|url| url.to_ascii_lowercase().contains(&marker)) {
+            return Ok(links);
+        }
+        catalog_links(&release.kb, product, arch, source)
+            .map_err(|e| format!("{} links no {arch} .msu file. {e}", release.url))
+    })?;
+    Ok(Package {
+        file: own_file(&release.kb, &files)?,
+        optional: false,
+    })
+}
+
+/// Everything an image of `revision` needs for `release`, oldest first: a release can ask for an older one, and
+/// that one for a servicing stack update.
+fn chain(
+    release: &Release,
+    revision: u32,
+    target: &Target,
+    releases: &[Release],
+    work: &Path,
+    source: &Source,
+) -> Result<Vec<Package>, String> {
+    const MOST: usize = 6;
+    let (product, arch) = (target.product, target.platform.as_str());
+    let mut wanted: Vec<&Release> = vec![release];
+    let mut stacks: Vec<String> = Vec::new();
+    let mut at = 0;
+    while at < wanted.len() {
+        let page = (source.page)(&wanted[at].url)?;
+        let needed = update_products::prerequisites(&page, &wanted[at].kb);
+        for stack in needed.iter().filter(|n| n.stack) {
+            if !stacks.contains(&stack.kb) {
+                stacks.push(stack.kb.clone());
+            }
+        }
+        for older in update_products::missing(&needed, releases, target.build, revision) {
+            if !wanted.iter().any(|r| r.kb == older.kb) {
+                wanted.push(older);
+            }
+        }
+        at += 1;
+        if wanted.len() > MOST {
+            return Err(format!("{}: too many updates must be installed before it", release.kb));
+        }
+    }
+    wanted.sort_by_key(|r| r.revision(target.build));
+    let mut packages = Vec::new();
+    for kb in &stacks {
+        println!("  first {kb}, a servicing stack update");
+        let dir = package_folder(work, kb, product, arch);
+        let files = load(&dir, source, || catalog_links(kb, product, arch, source))?;
+        packages.push(Package {
+            file: own_file(kb, &files)?,
+            optional: true,
+        });
+    }
+    for older in wanted {
+        if older.kb != release.kb {
+            println!(
+                "  first {} ({}.{})",
+                older.kb,
+                target.build,
+                older.revision(target.build).unwrap_or_default()
+            );
+        }
+        packages.push(release_package(older, product, arch, work, source)?);
+    }
+    Ok(packages)
+}
+
+/// The newest .NET Framework update for an image: its KB and its files.
+fn dotnet(target: &Target, source: &Source) -> Result<(String, String), String> {
+    let (product, arch) = (target.product, target.platform.as_str());
+    let found = update_products::results(&(source.search)(&update_products::dotnet_query(product, arch))?);
+    let (entry, kb) = update_products::newest_dotnet(&found, product, arch).ok_or_else(|| {
+        format!(
+            "no .NET Framework update for {} {arch} in the Microsoft Update Catalog",
+            product.name
+        )
+    })?;
+    Ok((kb, entry.id.clone()))
+}
+
+/// Which .NET update went into which image, by the hash of the file: the image itself does not say.
+const DOTNET: &str = ".rdt-state/image-dotnet.json";
+
+fn dotnet_notes(share: &Path) -> std::collections::BTreeMap<String, String> {
+    let read = ensure_plain(share, Path::new(DOTNET)).and_then(|()| fs::read(share.join(DOTNET)));
+    read.ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+/// The .NET update that went into this image, as far as anybody noted it.
+pub fn noted_dotnet(share: &Path, wim: &Path) -> Option<String> {
+    let hash = filehash::current(wim)?;
+    dotnet_notes(share).remove(&hash.sha256)
+}
+
+fn note_dotnet(share: &Path, sha256: &str, kb: &str) -> Result<(), String> {
+    let mut notes = dotnet_notes(share);
+    // Only images that are still there: the others never come back with the same hash.
+    let (now, _) = targets(share);
+    let hashes: Vec<String> = now
+        .iter()
+        .filter_map(|t| Some(filehash::current(&t.wim)?.sha256))
+        .collect();
+    notes.retain(|hash, _| hashes.contains(hash));
+    notes.insert(sha256.into(), kb.into());
+    ensure_plain(share, Path::new(DOTNET)).map_err(|e| e.to_string())?;
+    let path = share.join(DOTNET);
+    fs::create_dir_all(path.parent().expect("a file has a folder")).map_err(|e| e.to_string())?;
+    let text = serde_json::to_vec_pretty(&notes).map_err(|e| e.to_string())?;
+    rdt_share::mutation::write_atomic(&path, &text).map_err(|e| e.to_string())
 }
 
 /// Replace `wim` with `serviced`, keeping the replaced file at `previous` (one generation). The share's image
@@ -329,6 +536,12 @@ fn pending_operations(error: &str) -> bool {
     error.contains("0x800f0806") || error.contains("-2146498554")
 }
 
+/// DISM's 0x800f081e (CBS_E_NOT_APPLICABLE): the update is for something this image does not have.
+fn not_applicable(error: &str) -> bool {
+    let error = error.to_ascii_lowercase();
+    error.contains("0x800f081e") || error.contains("-2146498530")
+}
+
 /// Hold `work` for this run: two runs on one folder would discard each other's mounts and downloads. The OS
 /// drops the lock when the process ends, so a crash leaves nothing to clean up.
 fn lock_work(work: &Path) -> Result<fs::File, String> {
@@ -351,13 +564,46 @@ fn lock_work(work: &Path) -> Result<fs::File, String> {
     }
 }
 
-/// Service every WIM of `share` that has a newer cumulative update. Returns one line per WIM and note.
+/// Which images to update, and with what.
+#[derive(Debug, Clone, Default)]
+pub struct Choice {
+    /// Names or GUIDs of operating systems, or image files relative to the share. Empty for all.
+    pub images: Vec<String>,
+    /// Also the newest .NET Framework update.
+    pub dotnet: bool,
+}
+
+fn plain_path(text: &str) -> String {
+    text.trim()
+        .replace('\\', "/")
+        .trim_start_matches("./")
+        .to_ascii_lowercase()
+}
+
+/// The chosen ones of `targets`. A name that fits none is an error: it would be updated in vain otherwise.
+fn chosen(targets: Vec<Target>, share: &Path, images: &[String]) -> Result<Vec<Target>, String> {
+    let fits = |target: &Target, wanted: &str| {
+        let file = target.wim.strip_prefix(share).unwrap_or(&target.wim);
+        target.names.iter().any(|name| name.eq_ignore_ascii_case(wanted.trim()))
+            || plain_path(&file.to_string_lossy()) == plain_path(wanted)
+    };
+    if let Some(unknown) = images.iter().find(|wanted| !targets.iter().any(|t| fits(t, wanted))) {
+        return Err(format!("no image to update is called '{unknown}'"));
+    }
+    Ok(targets
+        .into_iter()
+        .filter(|t| images.is_empty() || images.iter().any(|wanted| fits(t, wanted)))
+        .collect())
+}
+
+/// Service the chosen WIMs of `share` that have newer updates. Returns one line per WIM and note.
 pub fn update(
     share: &Path,
     work: &Path,
     dism: &Path,
     runner: &dyn Runner,
     source: &Source,
+    choice: &Choice,
 ) -> Result<Vec<String>, String> {
     let _work = lock_work(work)?;
     if let Ok(entries) = fs::read_dir(work) {
@@ -370,6 +616,10 @@ pub fn update(
         }
     }
     let (targets, mut report) = targets(share);
+    let targets = chosen(targets, share, &choice.images).map_err(|e| format!("{e}\n{}", report.join("\n")))?;
+    if !choice.images.is_empty() {
+        report.clear();
+    }
     if targets.is_empty() {
         return Err(format!(
             "no WIM image to service in {}\n{}",
@@ -377,11 +627,7 @@ pub fn update(
             report.join("\n")
         ));
     }
-    let history = (source.page)(update_catalog::HISTORY_URL)?;
-    let releases = update_catalog::releases(&history, update_catalog::HISTORY_URL);
-    if releases.is_empty() {
-        return Err(format!("no release found on {}", update_catalog::HISTORY_URL));
-    }
+    let mut histories: Vec<(&str, Vec<Release>)> = Vec::new();
     let mut failed = false;
     for (n, target) in targets.iter().enumerate() {
         let shown = target
@@ -390,27 +636,17 @@ pub fn update(
             .unwrap_or(&target.wim)
             .display()
             .to_string();
-        let Some(release) = update_catalog::newest_for(&releases, target.build, target.revision) else {
-            let known = releases.iter().any(|r| r.revision(target.build).is_some());
-            report.push(match known {
-                true => format!("{shown}: current ({}.{})", target.build, target.revision),
-                false => format!(
-                    "{shown}: build {} has no Windows 11 update listed, left as it is",
-                    target.build
-                ),
-            });
-            continue;
-        };
-        let wanted = release.revision(target.build).unwrap_or_default();
-        println!(
-            "{shown}: {}.{} -> {}.{wanted} ({})",
-            target.build, target.revision, target.build, release.kb
-        );
-        match service(share, work, dism, runner, source, n, target, release, wanted) {
-            Ok(()) => report.push(format!(
-                "{shown}: updated to {}.{wanted} ({})",
-                target.build, release.kb
-            )),
+        let url = target.product.history;
+        if !histories.iter().any(|(known, _)| *known == url) {
+            let releases = update_catalog::releases(&(source.page)(url)?, url);
+            if releases.is_empty() {
+                return Err(format!("no release found on {url}"));
+            }
+            histories.push((url, releases));
+        }
+        let releases = &histories.iter().find(|(known, _)| *known == url).expect("just read").1;
+        match look(share, work, dism, runner, source, n, target, releases, choice.dotnet) {
+            Ok(done) => report.push(format!("{shown}: {done}")),
             Err(e) => {
                 failed = true;
                 report.push(format!("{shown}: failed: {e}"));
@@ -424,8 +660,9 @@ pub fn update(
     }
 }
 
+/// Bring one WIM up to date, if there is something newer, and say what came of it.
 #[allow(clippy::too_many_arguments)]
-fn service(
+fn look(
     share: &Path,
     work: &Path,
     dism: &Path,
@@ -433,14 +670,96 @@ fn service(
     source: &Source,
     n: usize,
     target: &Target,
-    release: &Release,
+    releases: &[Release],
+    with_dotnet: bool,
+) -> Result<String, String> {
+    let release = update_catalog::newest_for(releases, target.build, target.revision);
+    let net = if with_dotnet {
+        let (kb, id) = dotnet(target, source)?;
+        let has = noted_dotnet(share, &target.wim);
+        Some((kb, id)).filter(|(kb, _)| has.as_ref() != Some(kb))
+    } else {
+        None
+    };
+    if release.is_none() && net.is_none() {
+        let known = releases.iter().any(|r| r.revision(target.build).is_some());
+        return Ok(match known {
+            true => format!("current ({}.{})", target.build, target.revision),
+            false => format!(
+                "Microsoft lists no update for build {} ({}), left as it is",
+                target.build, target.product.name
+            ),
+        });
+    }
+    let wanted = release
+        .and_then(|r| r.revision(target.build))
+        .unwrap_or(target.revision);
+    let kbs: Vec<&str> = release
+        .map(|r| r.kb.as_str())
+        .into_iter()
+        .chain(net.as_ref().map(|(kb, _)| kb.as_str()))
+        .collect();
+    let kbs = kbs.join(", ");
+    println!(
+        "{} ({}): {}.{} -> {}.{wanted} ({kbs})",
+        target.wim.strip_prefix(share).unwrap_or(&target.wim).display(),
+        target.product.name,
+        target.build,
+        target.revision,
+        target.build
+    );
+    let updates = match release {
+        Some(release) => chain(release, target.revision, target, releases, work, source)?,
+        None => Vec::new(),
+    };
+    let mut dotnet = Vec::new();
+    if let Some((kb, id)) = &net {
+        let dir = package_folder(work, kb, target.product, &target.platform);
+        let files = load(&dir, source, || {
+            let links = update_products::files(&(source.details)(id)?);
+            match links.is_empty() {
+                true => Err(format!("{kb}: the Microsoft Update Catalog offers no .msu file")),
+                false => Ok(links),
+            }
+        })?;
+        dotnet.extend(files.into_iter().map(|file| Package { file, optional: true }));
+    }
+    let steps: Vec<Work> = target
+        .images
+        .iter()
+        .filter(|image| image.revision < wanted || !dotnet.is_empty())
+        .map(|image| Work {
+            index: image.index,
+            updates: if image.revision < wanted {
+                updates.clone()
+            } else {
+                Vec::new()
+            },
+            dotnet: dotnet.clone(),
+        })
+        .collect();
+    let hash = service(share, work, dism, runner, n, target, &steps, wanted)?;
+    if let Some((kb, _)) = &net {
+        if let Err(error) = note_dotnet(share, &hash, kb) {
+            println!("  the .NET update is in, but not noted: {error}");
+        }
+    }
+    Ok(format!("updated to {}.{wanted} ({kbs})", target.build))
+}
+
+/// Service a copy of the WIM and publish it. Returns the hash of the new file.
+#[allow(clippy::too_many_arguments)]
+fn service(
+    share: &Path,
+    work: &Path,
+    dism: &Path,
+    runner: &dyn Runner,
+    n: usize,
+    target: &Target,
+    steps: &[Work],
     wanted: u32,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
-    let msu = work
-        .join("packages")
-        .join(format!("{}-{}", release.kb, target.platform));
-    let msu = packages(release, &target.platform, &msu, source)?;
     let dir = work.join(format!("image{n}"));
     let (copy, mount, out) = (dir.join("install.wim"), dir.join("mount"), dir.join("serviced.wim"));
     if dir.exists() {
@@ -458,16 +777,14 @@ fn service(
         rdt_share::share::copy_file(&target.wim, &copy).map_err(|e| io(&copy, e))?;
         let _ = rdt_share::share::make_writable(&copy);
         let all: Vec<u32> = target.images.iter().map(|i| i.index).collect();
-        let behind: Vec<u32> = target
-            .images
-            .iter()
-            .filter(|i| i.revision < wanted)
-            .map(|i| i.index)
-            .collect();
-        for step in plan(dism, &copy, &mount, &msu, &out, &behind, &all) {
-            if let Err(e) = runner.run(&step) {
+        for step in plan(dism, &copy, &mount, &out, steps, &all) {
+            if let Err(e) = runner.run(&step.call) {
                 let error = e.to_string();
-                if step.args.iter().any(|a| a == "/Cleanup-Image") && pending_operations(&error) {
+                if step.optional && not_applicable(&error) {
+                    println!("  not for this image, skipped: {}", step.call.args[2]);
+                    continue;
+                }
+                if step.call.args.iter().any(|a| a == "/Cleanup-Image") && pending_operations(&error) {
                     println!("  component cleanup skipped: the image has pending operations ({error})");
                     continue;
                 }
@@ -504,368 +821,12 @@ fn service(
         if identity(&target.wim)? != source_identity {
             return Err("the share's image changed while it was serviced; the share keeps it, run again".into());
         }
-        swap_recorded(&target.wim, &staged, &share.join(previous), hash)
+        let sha256 = hash.sha256.clone();
+        swap_recorded(&target.wim, &staged, &share.join(previous), hash).map(|()| sha256)
     })();
     let _ = fs::remove_dir_all(&dir);
     result
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::cell::RefCell;
-    use std::io;
-
-    fn wim(revision: u32, images: u32) -> Vec<u8> {
-        wim_of(26300, revision, images)
-    }
-
-    fn wim_of(build: u32, revision: u32, images: u32) -> Vec<u8> {
-        let mut xml = String::from("<WIM>");
-        for i in 1..=images {
-            xml.push_str(&format!(
-                "<IMAGE INDEX=\"{i}\"><NAME>Windows 11 Pro</NAME><WINDOWS><ARCH>9</ARCH><VERSION><MAJOR>10</MAJOR><MINOR>0</MINOR>\
-                 <BUILD>{build}</BUILD><SPBUILD>{revision}</SPBUILD></VERSION></WINDOWS></IMAGE>"
-            ));
-        }
-        xml.push_str("</WIM>");
-        let text: Vec<u8> = xml.encode_utf16().flat_map(u16::to_le_bytes).collect();
-        let mut bytes = vec![0u8; 96];
-        bytes[..8].copy_from_slice(b"MSWIM\0\0\0");
-        bytes[72..80].copy_from_slice(&(text.len() as u64).to_le_bytes());
-        bytes[80..88].copy_from_slice(&96u64.to_le_bytes());
-        bytes.extend(text);
-        bytes
-    }
-
-    fn share_with(dir: &Path, entries: &[(&str, &str)]) {
-        let mut xml = String::from("<operatingSystems>");
-        for (name, file) in entries {
-            xml.push_str(&format!(
-                "<os guid=\"{{x}}\"><Name>{name}</Name><ImageFile>{file}</ImageFile><ImageIndex>1</ImageIndex></os>"
-            ));
-        }
-        xml.push_str("</operatingSystems>");
-        fs::create_dir_all(dir.join("Control")).unwrap();
-        fs::write(dir.join("Control/OperatingSystems.xml"), xml).unwrap();
-    }
-
-    /// Plays DISM: the export writes a WIM at `revision`; a step named in `fail` fails with `error`; the
-    /// export changes the file `change` (another run publishing meanwhile).
-    struct FakeDism {
-        revision: u32,
-        fail: Option<&'static str>,
-        error: &'static str,
-        change: Option<PathBuf>,
-        seen: RefCell<Vec<String>>,
-    }
-
-    impl FakeDism {
-        fn new(revision: u32, fail: Option<&'static str>) -> Self {
-            FakeDism {
-                revision,
-                fail,
-                error: "dism failed",
-                change: None,
-                seen: RefCell::new(Vec::new()),
-            }
-        }
-    }
-
-    impl Runner for FakeDism {
-        fn run(&self, inv: &Invocation) -> io::Result<()> {
-            let verb = inv
-                .args
-                .iter()
-                .find(|a| a.starts_with('/') && !a.starts_with("/Image:"))
-                .cloned()
-                .unwrap_or_default();
-            self.seen.borrow_mut().push(verb.clone());
-            if self.fail.is_some_and(|f| inv.args.join(" ").contains(f)) {
-                return Err(io::Error::other(self.error));
-            }
-            if verb == "/Export-Image" {
-                let out = inv
-                    .args
-                    .iter()
-                    .find_map(|a| a.strip_prefix("/DestinationImageFile:"))
-                    .unwrap();
-                fs::write(out, wim(self.revision, 2)).unwrap();
-                if let Some(path) = &self.change {
-                    fs::write(path, wim(10300, 2)).unwrap();
-                }
-            }
-            Ok(())
-        }
-    }
-
-    const HISTORY: &str = r#"<a href="../../2026/12/kb5143899-update" class="learnRenderLeftNavLink">December 11, 2026—KB5143899 (OS Builds 26300.10253 and 26200.10253) Out-of-band</a>"#;
-    const PAGE: &str = r#"<a href="https://catalog.sf.dl.delivery.mp.microsoft.com/f/a/public/windows11.0-kb5043080-x64_95.msu">checkpoint</a>
-        <a href="https://catalog.sf.dl.delivery.mp.microsoft.com/f/b/public/windows11.0-kb5143899-x64_d8.msu">target</a>"#;
-
-    fn run(dir: &Path, dism: &FakeDism) -> (Result<Vec<String>, String>, RefCell<Vec<String>>) {
-        let downloads = RefCell::new(Vec::new());
-        let page = |url: &str| {
-            Ok(if url == update_catalog::HISTORY_URL {
-                HISTORY.to_string()
-            } else {
-                PAGE.to_string()
-            })
-        };
-        let download = |url: &str, dest: &Path| {
-            downloads.borrow_mut().push(url.rsplit('/').next().unwrap().to_string());
-            fs::write(dest, b"msu").map_err(|e| e.to_string())
-        };
-        let source = Source {
-            page: &page,
-            download: &download,
-        };
-        let result = update(
-            &dir.join("share"),
-            &dir.join("work"),
-            Path::new("dism.exe"),
-            dism,
-            &source,
-        );
-        (result, downloads)
-    }
-
-    #[test]
-    fn rejects_external_catalog_paths_and_explains_skipped_entries() {
-        let dir = tempfile::tempdir().unwrap();
-        let share = dir.path().join("share");
-        fs::write(dir.path().join("outside.wim"), wim(9457, 2)).unwrap();
-        share_with(&share, &[("escape", "../outside.wim"), ("split", "install.esd")]);
-        let error = run(dir.path(), &FakeDism::new(10253, None)).0.unwrap_err();
-        assert!(
-            error.contains("unsafe image path") && error.contains("install.esd"),
-            "{error}"
-        );
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(dir.path(), share.join("link")).unwrap();
-            share_with(&share, &[("linked", "link/outside.wim")]);
-            assert!(targets(&share).0.is_empty());
-        }
-    }
-
-    #[test]
-    fn failed_publication_keeps_both_generations() {
-        let dir = tempfile::tempdir().unwrap();
-        let live = dir.path().join("live.wim");
-        let previous = dir.path().join("previous.wim");
-        fs::write(&live, b"current").unwrap();
-        fs::write(&previous, b"older").unwrap();
-        assert!(swap(&live, &dir.path().join("missing.wim"), &previous).is_err());
-        assert_eq!(fs::read(previous).unwrap(), b"older");
-        assert_eq!(fs::read(live).unwrap(), b"current");
-    }
-
-    #[test]
-    fn services_each_wim_once_and_keeps_the_replaced_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let share = dir.path().join("share");
-        share_with(
-            &share,
-            &[
-                ("A", ".\\Operating Systems\\W11\\install.wim"),
-                ("B", ".\\Operating Systems\\W11\\install.wim"),
-                ("C", ".\\Operating Systems\\X\\install.esd"),
-            ],
-        );
-        fs::create_dir_all(share.join("Operating Systems/W11")).unwrap();
-        fs::write(share.join("Operating Systems/W11/install.wim"), wim(9457, 2)).unwrap();
-        let dism = FakeDism::new(10253, None);
-        let (result, downloads) = run(dir.path(), &dism);
-        let report = result.unwrap();
-        assert!(
-            report
-                .iter()
-                .any(|l| l.contains("install.esd") && l.contains("not a WIM")),
-            "{report:?}"
-        );
-        assert!(
-            report.iter().any(|l| l.contains("updated to 26300.10253 (KB5143899)")),
-            "{report:?}"
-        );
-        assert_eq!(downloads.borrow().len(), 2, "checkpoint and target, once");
-        let folder = dir.path().join("work/packages/KB5143899-x64");
-        let names: Vec<String> = fs::read_dir(&folder)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        assert!(
-            names.iter().all(|n| n.ends_with(".msu")),
-            "the package folder holds only the packages: {names:?}"
-        );
-        let seen = dism.seen.borrow().join(" ");
-        assert_eq!(
-            seen.matches("/Mount-Image").count(),
-            2,
-            "both images of the one WIM: {seen}"
-        );
-        let images = wim_images(&share.join("Operating Systems/W11/install.wim")).unwrap();
-        assert!(images.iter().all(|i| i.revision == 10253));
-        let kept = wim_images(&share.join("Servicing/Previous/Operating Systems/W11/install.wim")).unwrap();
-        assert_eq!(kept[0].revision, 9457, "the replaced image is kept");
-        let live = share.join("Operating Systems/W11/install.wim");
-        assert_eq!(
-            filehash::current(&live).unwrap().sha256,
-            filehash::compute(&live, &|| false).unwrap().sha256,
-            "the new image has its own hash"
-        );
-
-        // A second run finds the image current and downloads nothing.
-        let again = FakeDism::new(10253, None);
-        let (result, downloads) = run(dir.path(), &again);
-        assert!(result.unwrap().iter().any(|l| l.contains("current (26300.10253)")));
-        assert!(downloads.borrow().is_empty() && again.seen.borrow().is_empty());
-
-        // A build the update history does not list (Windows 10) is named, not called current.
-        fs::write(share.join("Operating Systems/W11/install.wim"), wim_of(19045, 6456, 1)).unwrap();
-        let (result, _) = run(dir.path(), &again);
-        assert!(result
-            .unwrap()
-            .iter()
-            .any(|l| l.contains("build 19045 has no Windows 11 update")));
-    }
-
-    #[test]
-    fn a_failed_or_short_servicing_leaves_the_share_image_alone() {
-        for (fail, revision) in [(Some("kb5143899"), 10253), (None, 9999)] {
-            let dir = tempfile::tempdir().unwrap();
-            let share = dir.path().join("share");
-            share_with(&share, &[("A", ".\\Operating Systems\\W11\\install.wim")]);
-            fs::create_dir_all(share.join("Operating Systems/W11")).unwrap();
-            fs::write(share.join("Operating Systems/W11/install.wim"), wim(9457, 2)).unwrap();
-            let dism = FakeDism::new(revision, fail);
-            let (result, _) = run(dir.path(), &dism);
-            let error = result.unwrap_err();
-            assert!(error.contains("failed"), "{error}");
-            assert_eq!(
-                wim_images(&share.join("Operating Systems/W11/install.wim")).unwrap()[0].revision,
-                9457
-            );
-            assert!(!share.join("Servicing").exists());
-            if fail.is_some() {
-                assert!(
-                    dism.seen.borrow().last().unwrap() == "/Unmount-Image",
-                    "a failed step discards the mount"
-                );
-            }
-        }
-    }
-
-    fn one_wim_share(dir: &Path, revision: u32) -> PathBuf {
-        let share = dir.join("share");
-        let image = share.join("Operating Systems/W11/install.wim");
-        share_with(&share, &[("A", ".\\Operating Systems\\W11\\install.wim")]);
-        fs::create_dir_all(image.parent().unwrap()).unwrap();
-        fs::write(&image, wim(revision, 2)).unwrap();
-        image
-    }
-
-    #[test]
-    fn an_edition_already_at_the_release_is_only_exported() {
-        let steps = plan(
-            Path::new("dism.exe"),
-            Path::new("w/install.wim"),
-            Path::new("w/mount"),
-            Path::new("p/target.msu"),
-            Path::new("w/out.wim"),
-            &[2],
-            &[1, 2],
-        );
-        let mounted: Vec<&String> = steps
-            .iter()
-            .filter(|s| s.args[0] == "/Mount-Image")
-            .map(|s| &s.args[2])
-            .collect();
-        assert_eq!(mounted, ["/Index:2"]);
-        assert_eq!(steps.iter().filter(|s| s.args[0] == "/Export-Image").count(), 2);
-    }
-
-    #[test]
-    fn pending_operations_skip_only_the_cleanup() {
-        let dir = tempfile::tempdir().unwrap();
-        let image = one_wim_share(dir.path(), 9457);
-        let mut dism = FakeDism::new(10253, Some("/Cleanup-Image"));
-        dism.error = "dism.exe exited with exit code: 0x800f0806";
-        let (result, _) = run(dir.path(), &dism);
-        assert!(result.is_ok(), "{result:?}");
-        assert_eq!(wim_images(&image).unwrap()[0].revision, 10253);
-        // Any other cleanup failure still discards the image.
-        let dir = tempfile::tempdir().unwrap();
-        let image = one_wim_share(dir.path(), 9457);
-        assert!(run(dir.path(), &FakeDism::new(10253, Some("/Cleanup-Image")))
-            .0
-            .is_err());
-        assert_eq!(wim_images(&image).unwrap()[0].revision, 9457);
-    }
-
-    #[test]
-    fn a_share_image_changed_meanwhile_is_not_replaced() {
-        let dir = tempfile::tempdir().unwrap();
-        let image = one_wim_share(dir.path(), 9457);
-        let mut dism = FakeDism::new(10253, None);
-        dism.change = Some(image.clone());
-        let error = run(dir.path(), &dism).0.unwrap_err();
-        assert!(error.contains("changed while it was serviced"), "{error}");
-        assert_eq!(wim_images(&image).unwrap()[0].revision, 10300, "the newer image stays");
-    }
-
-    #[test]
-    fn a_second_run_on_the_same_work_folder_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let _first = lock_work(dir.path()).unwrap();
-        let error = lock_work(dir.path()).unwrap_err();
-        assert!(error.contains("another rdt os update"), "{error}");
-    }
-
-    #[test]
-    fn the_plan_services_every_image_then_exports_them() {
-        let steps = plan(
-            Path::new("dism.exe"),
-            Path::new("w/install.wim"),
-            Path::new("w/mount"),
-            Path::new("p/target.msu"),
-            Path::new("w/out.wim"),
-            &[1, 2],
-            &[1, 2],
-        );
-        let verbs: Vec<&str> = steps
-            .iter()
-            .map(|s| s.args.iter().find(|a| !a.starts_with("/Image:")).unwrap().as_str())
-            .collect();
-        assert_eq!(
-            verbs,
-            [
-                "/Mount-Image",
-                "/Add-Package",
-                "/Cleanup-Image",
-                "/Unmount-Image",
-                "/Mount-Image",
-                "/Add-Package",
-                "/Cleanup-Image",
-                "/Unmount-Image",
-                "/Export-Image",
-                "/Export-Image"
-            ]
-        );
-        assert!(
-            steps[1].args.iter().any(|a| a.ends_with("target.msu")),
-            "only the target: DISM finds the checkpoints"
-        );
-        assert!(steps[3].args.contains(&"/Commit".to_string()));
-        assert!(steps[9].args.contains(&"/SourceIndex:2".to_string()));
-        let scratch = format!(
-            "/ScratchDir:{}",
-            Path::new("w/mount").with_file_name("scratch").display()
-        );
-        let log = format!("/LogPath:{}", Path::new("w/mount").with_file_name("dism.log").display());
-        assert!(
-            steps.iter().all(|s| s.args.ends_with(&[scratch.clone(), log.clone()])),
-            "every call has its scratch folder and log off the RAM disk"
-        );
-    }
-}
+mod tests;

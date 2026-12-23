@@ -110,6 +110,7 @@ fn parse_args<'a>(args: &'a [String]) -> Result<ParsedArgs<'a>, String> {
         "--block-size",
         "--window-size",
         "--root",
+        "--image",
     ];
     const SWITCHES: &[&str] = &[
         "--no-prompt",
@@ -121,8 +122,9 @@ fn parse_args<'a>(args: &'a [String]) -> Result<ParsedArgs<'a>, String> {
         "--dry-run",
         "--print",
         "--slim",
+        "--dotnet",
     ];
-    const REPEATABLE: &[&str] = &["--driver", "--preserve"];
+    const REPEATABLE: &[&str] = &["--driver", "--preserve", "--image"];
     let mut pos = Vec::new();
     let mut flags: std::collections::BTreeMap<&'static str, Vec<&'a str>> = std::collections::BTreeMap::new();
     let mut i = 0;
@@ -225,7 +227,7 @@ fn main() -> ExitCode {
         ["boot", "iso", _, _] => &["--platform", "--no-prompt", "--secure-boot-ca"],
         ["drivers", "sync" | "report", _] => &["--os", "--release", "--work", "--unpack"],
         ["drivers", "lenovo" | "dell" | "hp", _, _] => &["--os", "--release", "--work", "--catalog", "--unpack"],
-        ["os", "update", _] => &["--work"],
+        ["os", "update", _] => &["--work", "--image", "--dotnet"],
         ["os", "hash", _] => &[],
         ["pxe", "serve", _, _] => &[
             "--boot-wim",
@@ -314,7 +316,12 @@ fn main() -> ExitCode {
             one("--work"),
             one("--catalog"),
         ),
-        ["os", "update", share] => os::os_update(share, one("--work")),
+        ["os", "update", share] => os::os_update(
+            share,
+            one("--work"),
+            flags.get("--image").map_or(&[], Vec::as_slice),
+            has("--dotnet"),
+        ),
         ["os", "hash", share] => os::os_hash(share),
         ["pxe", "serve", media, root] => pxe_serve(
             media,
@@ -390,7 +397,7 @@ fn main() -> ExitCode {
             );
             println!("  rdt drivers hp <share-dir> <baseboard-product> [--os win11|win10] [--release 24H2] [--catalog <HPClientDriverPackCatalog.xml>]");
             println!("      all of them: [--unpack auto|docker|local]   (what unpacks a pack, default auto)");
-            println!("  rdt os update <share-dir> [--work <dir>]   (elevated: newest cumulative update into every Windows image)");
+            println!("  rdt os update <share-dir> [--work <dir>] [--image <name|file>]... [--dotnet]   (elevated: newest cumulative update into every Windows 11 and Server image)");
             println!("  rdt os hash <share-dir>   (record the SHA-256 of every Windows image: PCs check it before they erase their disk)");
             println!("  rdt pxe serve <media-dir> <pxe-root> --boot-wim <wim> --server <ip> [--interface <nic>] [--ipxe] [--docker] [--no-run] [--secure-boot-ca 2011|2023] [--block-size <bytes>] [--window-size <blocks>]");
             println!("  rdt pxe tftp <pxe-root> [--bind 0.0.0.0:69]   (read-only RFC 7440 TFTP server)");

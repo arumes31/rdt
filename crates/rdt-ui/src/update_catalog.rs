@@ -43,7 +43,7 @@ impl Release {
     }
 }
 
-fn decode(text: &str) -> String {
+pub(crate) fn decode(text: &str) -> String {
     text.replace("&amp;", "&")
         .replace("&#8212;", "\u{2014}")
         .replace("&nbsp;", " ")

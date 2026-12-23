@@ -138,7 +138,7 @@ const commands = {
   compare: () => showCommand('Compare with another share', `rdt share sync ${quoted(share())} <dest-share> --dry-run`, 'Lists what differs. Without --dry-run the other share is brought up to date.'),
   media: () => showCommand('Update offline media', `rdt media update ${quoted(share())} <media-dir>`, 'Copies the share, or one selection profile of it, to a USB or offline medium.'),
   drivers: () => allowed({ need: 'admin' }) ? updateAllPacks() : showCommand('Sync driver packs', `rdt drivers sync ${quoted(share())}`, 'Refreshes every driver pack and downloads the models queued in DriverPacks\\Models.txt.'),
-  images: () => showCommand('Update Windows images', `rdt os update ${quoted(share())}`, 'Installs the newest cumulative update into every Windows image. Needs an elevated terminal.'),
+  images: () => allowed({ need: 'admin' }) ? imageUpdateForm() : showCommand('Update Windows images', `rdt os update ${quoted(share())}`, 'Installs the newest cumulative update into every Windows image. Needs an elevated terminal.'),
 };
 
 const menus = {

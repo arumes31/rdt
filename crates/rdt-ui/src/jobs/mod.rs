@@ -277,6 +277,19 @@ pub(crate) struct Run {
 }
 
 impl Run {
+    #[cfg(test)]
+    pub fn for_test(state: AppState, cancelled: bool) -> Self {
+        let live = Live::default();
+        live.cancelled.store(cancelled, Ordering::Release);
+        Run {
+            state,
+            items: Vec::new(),
+            live: Arc::new(live),
+            log: Mutex::default(),
+            results: Mutex::default(),
+        }
+    }
+
     pub fn share(&self) -> String {
         self.state.share.root().display().to_string()
     }

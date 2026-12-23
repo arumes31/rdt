@@ -204,17 +204,20 @@ pub fn publish(root: &Path, mut version: Version, make: impl FnOnce(&Path) -> io
 pub fn restore(root: &Path) -> io::Result<Version> {
     plain(root)?;
     let _lock = lock(root)?;
-    let version = previous(root).ok_or_else(|| {
-        io::Error::new(io::ErrorKind::NotFound, "there is no version to go back to")
-    })?;
+    let version =
+        previous(root).ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "there is no version to go back to"))?;
     let next = root.join(NEXT);
     remove_folder(&next)?;
     let kept = root.join(PREVIOUS);
     for file in &version.files {
         // The list is a file that somebody could have changed.
-        let inside = Path::new(file).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        let inside = Path::new(file)
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
         if !inside {
-            return Err(io::Error::other(format!("the record of the version before names {file}")));
+            return Err(io::Error::other(format!(
+                "the record of the version before names {file}"
+            )));
         }
         keep(&kept.join(file), &next.join(file))?;
     }
@@ -257,18 +260,37 @@ mod tests {
     fn a_version_goes_live_whole_and_the_one_before_comes_back() {
         let dir = tempfile::tempdir().unwrap();
         let root = &dir.path().join("pxe");
-        write(root, &[("sources/boot.wim", "by hand"), ("loader.conf", "default=2023")]).unwrap();
+        write(
+            root,
+            &[("sources/boot.wim", "by hand"), ("loader.conf", "default=2023")],
+        )
+        .unwrap();
 
-        publish(root, version(1), |next| write(next, &[("bootmgfw.efi", "a"), ("sources/boot.wim", "one"), ("old/x", "x")]))
-            .unwrap();
+        publish(root, version(1), |next| {
+            write(
+                next,
+                &[("bootmgfw.efi", "a"), ("sources/boot.wim", "one"), ("old/x", "x")],
+            )
+        })
+        .unwrap();
         assert_eq!(read(root, "sources/boot.wim").unwrap(), "one");
-        assert_eq!(current(root).unwrap().files, ["bootmgfw.efi", "old/x", "sources/boot.wim"]);
-        assert_eq!(previous(root).unwrap().files, ["sources/boot.wim"], "what was made by hand");
+        assert_eq!(
+            current(root).unwrap().files,
+            ["bootmgfw.efi", "old/x", "sources/boot.wim"]
+        );
+        assert_eq!(
+            previous(root).unwrap().files,
+            ["sources/boot.wim"],
+            "what was made by hand"
+        );
         assert!(previous(root).unwrap().built > 0);
 
         // A TFTP transfer has the file open meanwhile.
         let open = fs::File::open(root.join("sources/boot.wim")).unwrap();
-        publish(root, version(2), |next| write(next, &[("bootmgfw.efi", "b"), ("sources/boot.wim", "two")])).unwrap();
+        publish(root, version(2), |next| {
+            write(next, &[("bootmgfw.efi", "b"), ("sources/boot.wim", "two")])
+        })
+        .unwrap();
         assert_eq!(io::read_to_string(open).unwrap(), "one");
         assert_eq!(read(root, "sources/boot.wim").unwrap(), "two");
         assert_eq!(read(root, "old/x"), None, "files of the version before go");
@@ -296,13 +318,19 @@ mod tests {
             Err(io::Error::other("no space"))
         });
         assert!(failed.is_err());
-        assert_eq!((read(root, "a").unwrap(), current(root).unwrap().built), ("1".into(), 1));
+        assert_eq!(
+            (read(root, "a").unwrap(), current(root).unwrap().built),
+            ("1".into(), 1)
+        );
 
         // The second file cannot be replaced: the first one comes back.
         fs::remove_file(root.join("b")).unwrap();
         fs::create_dir_all(root.join("b/in the way")).unwrap();
         assert!(publish(root, version(2), |next| write(next, &[("a", "2"), ("b", "2")])).is_err());
-        assert_eq!((read(root, "a").unwrap(), current(root).unwrap().built), ("1".into(), 1));
+        assert_eq!(
+            (read(root, "a").unwrap(), current(root).unwrap().built),
+            ("1".into(), 1)
+        );
 
         let _busy = lock(root).unwrap();
         let error = publish(root, version(3), |_| Ok(())).unwrap_err();

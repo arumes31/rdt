@@ -334,7 +334,7 @@ async fn the_page_sets_schedules_and_refuses_what_is_no_choice() {
         .iter()
         .map(|j| j["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, ["drivers", "driver-catalogs", "os-update", "winget"]);
+    assert_eq!(ids, ["drivers", "driver-catalogs", "os-update", "boot-image", "winget"]);
 
     let plan = |time: &str, release: &str| json!({"schedule": {"enabled": true, "every": "patchDay", "days": 3, "time": time, "idle": true}, "settings": {"release": release}});
     let (status, job) = call(&state, "PUT", "/api/jobs/drivers", plan("02:30", "26H2")).await;

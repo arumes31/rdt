@@ -12,7 +12,7 @@
 //! ```
 
 use super::{Kind, Run, Setting};
-use crate::{bootimage, driver_packs, winget, AppState};
+use crate::{bootimage, driver_packs, image_updates, winget, AppState};
 
 pub(super) static KINDS: &[Kind] = &[
     Kind {
@@ -33,12 +33,12 @@ pub(super) static KINDS: &[Kind] = &[
         ..Kind::NEW
     },
     Kind {
-        id: "os-update",
+        id: image_updates::JOB,
         name: "Windows image update",
-        about: "Installs the newest cumulative update into every Windows image (rdt os update). It takes an hour or more per image.",
-        settings: &[],
+        about: "Installs the newest cumulative update into every Windows 11 and Windows Server image (rdt os update). It takes an hour or more per image.",
+        settings: image_updates::SETTINGS,
         problem: needs_dism,
-        run: |run| run.rdt(&["os", "update", &run.share()]),
+        run: image_updates::run,
         ..Kind::NEW
     },
     Kind {

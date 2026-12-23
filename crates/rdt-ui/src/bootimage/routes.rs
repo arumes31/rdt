@@ -6,13 +6,13 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
+use rdt_share::boot_publish;
 use rdt_share::pxe_loader::{has_2023, Choice};
 use rdt_share::pxe_tuning::{recent, Rules};
-use rdt_share::boot_publish;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{driver_folders, facts, plan, publish_folder, settings, Files, Settings, JOB, NEW_BASE, SETTINGS};
+use super::{driver_folders, facts, plan, settings, Files, Settings, JOB, NEW_BASE, SETTINGS};
 use crate::jobs::{self, Kind, Outcome};
 use crate::{blocking, ApiError, AppState};
 
@@ -60,7 +60,7 @@ async fn show(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
         let runs = state.jobs.runs(share, JOB);
         let (active, ended): (Vec<_>, Vec<_>) = runs.iter().partition(|(run, _)| run.outcome == Outcome::Running);
         // An image that rdt pxe serve staged has no record. Its size is still worth knowing.
-        let published = publish_folder().map(|root| {
+        let published = files.publish.clone().map(|root| {
             let choice = Choice::load(&root);
             let rules = Rules::load(&root);
             let problems: Vec<String> = [choice.as_ref().err(), rules.as_ref().err()]
@@ -153,7 +153,8 @@ async fn build(State(state): State<AppState>, Json(input): Json<BuildInput>) -> 
 
 fn root(state: &AppState) -> Result<std::path::PathBuf, ApiError> {
     state.check_writable()?;
-    publish_folder()
+    Files::here()
+        .publish
         .filter(|root| root.is_dir())
         .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "nothing is published yet"))
 }
