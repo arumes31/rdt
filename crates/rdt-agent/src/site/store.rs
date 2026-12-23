@@ -564,9 +564,11 @@ impl Store {
 
     pub fn cached_bytes(&self) -> io::Result<u64> {
         self.db()
-            .query_row("SELECT COALESCE(SUM(size), 0) FROM objects WHERE spent = 0", [], |row| {
-                row.get::<_, i64>(0)
-            })
+            .query_row(
+                "SELECT COALESCE(SUM(size), 0) FROM objects WHERE spent = 0",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
             .map(|n| n as u64)
             .map_err(sql)
     }

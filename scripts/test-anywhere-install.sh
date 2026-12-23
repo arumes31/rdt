@@ -72,7 +72,7 @@ echo "--- approved"
 api "/$(api "" | jq -r '.sites[0].id')/approve" -X POST
 grep -q '^RDT_AGENT_DHCP=proxy' /etc/rdt/anywhere.env
 wait_for '.sites[0].online and (.sites[0].status.problems | length == 0) and .sites[0].status.bootImage == .bootImage and (.sites[0].status.dhcp | startswith("adds the boot information"))'
-if bash -c "$command" >/dev/null 2>&1; then
+if curl -fsSk "$(grep -o 'https://[^ ]*' <<<"$command")" >/dev/null 2>&1; then
   echo "the code works twice"
   exit 1
 fi
