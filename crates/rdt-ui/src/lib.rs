@@ -6,6 +6,7 @@
 
 mod api;
 mod audit;
+mod branding;
 pub mod config;
 mod diff;
 mod finish;
@@ -75,6 +76,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("sites.js", include_str!("../assets/js/sites.js")),
     ("settings.js", include_str!("../assets/js/settings.js")),
     ("access.js", include_str!("../assets/js/access.js")),
+    ("branding.js", include_str!("../assets/js/branding.js")),
     ("versions.js", include_str!("../assets/js/versions.js")),
     ("main.js", include_str!("../assets/js/main.js")),
 ];
@@ -362,6 +364,8 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/uploads/{id}", get(uploads::show).delete(uploads::cancel))
         .route("/uploads/{id}/files/{number}", put(uploads::piece))
         .route("/uploads/{id}/publish", axum::routing::post(uploads::publish))
+        .route("/branding", get(branding::get).put(branding::put))
+        .route("/branding/logo", put(branding::put_logo).delete(branding::delete_logo))
         .route("/versions", get(versions::list))
         .route("/versions/{id}", get(versions::show))
         .route("/versions/{id}/restore", axum::routing::post(versions::restore))
@@ -379,7 +383,9 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/app.css", get(stylesheet))
         .route("/fonts/{file}", get(font))
         .route("/favicon.ico", get(|| image("image/x-icon", FAVICON_ICO)))
-        .route("/logo.png", get(|| image("image/png", LOGO_PNG)))
+        .route("/logo.png", get(branding::logo))
+        .route("/branding.css", get(branding::css))
+        .route("/branding.json", get(branding::public))
         .nest("/api", api)
         // Event-only credentials never grant editor access.
         .route("/events", axum::routing::post(verified_monitor_event))

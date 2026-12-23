@@ -210,5 +210,6 @@ $('#menus').addEventListener('pointerover', (event) => {
 $('#nav-toggle').innerHTML = icon('list', 15);
 $('#palette-open').innerHTML = `${icon('search', 13)}<span>Search or run</span><kbd>Ctrl K</kbd>`;
 
+loadBrand();
 refreshShell();
 render();

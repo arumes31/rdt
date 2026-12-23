@@ -213,11 +213,13 @@ async function copyText(text, what = 'Copied') {
   }
 }
 
+let brand = 'RDT'; // The name that the share gives itself, see branding.js.
+
 function setPage(title, subtitle = '', actionsHtml = '') {
   $('#page-title').textContent = title;
   $('#page-sub').textContent = subtitle;
   $('#page-actions').innerHTML = actionsHtml;
-  document.title = title === 'Dashboard' ? 'RDT · Deployment Toolkit' : `${title} · RDT`;
+  document.title = title === 'Dashboard' && brand === 'RDT' ? 'RDT · Deployment Toolkit' : `${title} · ${brand}`;
 }
 
 // A tool bar button. `need` is who may use it: `admin`, `read` for what only an admin may see, or `any` for

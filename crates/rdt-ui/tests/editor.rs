@@ -416,3 +416,77 @@ async fn an_upload_goes_on_after_a_break_and_appears_only_when_it_is_complete() 
         );
     }
 }
+
+#[tokio::test]
+async fn branding_shows_before_the_sign_in_and_only_an_admin_changes_it() {
+    let dir = share();
+    let app = router(state(dir.path()));
+    let fetch = |path: &'static str| {
+        let app = app.clone();
+        async move {
+            let request = Request::get(path).body(Body::empty()).unwrap();
+            let response = tower::ServiceExt::oneshot(app, request).await.unwrap();
+            let kind = response.headers()["content-type"].to_str().unwrap().to_string();
+            (kind, to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec())
+        }
+    };
+    let default = fetch("/logo.png").await;
+    assert_eq!(fetch("/branding.css").await.1, b"");
+    ok(
+        &app,
+        "PUT",
+        "/api/branding",
+        json!({"name":" Example <IT> ","accent":"#7A0019","logo":"../x"}),
+    )
+    .await;
+    let logo = [
+        &b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR"[..],
+        &[0, 0, 0, 64, 0, 0, 0, 64],
+        b"own",
+    ]
+    .concat();
+    assert_eq!(send(&app, "/api/branding/logo", &logo).await.0, 204);
+    let shown: Value = serde_json::from_slice(&fetch("/branding.json").await.1).unwrap();
+    assert_eq!(shown, json!({"name":"Example <IT>"}));
+    assert!(String::from_utf8(fetch("/branding.css").await.1)
+        .unwrap()
+        .contains("--act: #7a0019;"));
+    assert_eq!(fetch("/logo.png").await, ("image/png".into(), logo));
+    let file = std::fs::read_to_string(dir.path().join("share/Control/Branding.json")).unwrap();
+    assert!(file.contains("\"logo\": \"BrandingLogo.png\""), "{file}");
+
+    for (data, why) in [(&b"<svg/>"[..], "SVG"), (&[0u8; 600 * 1024][..], "512 KB")] {
+        let (status, answer) = send(&app, "/api/branding/logo", data).await;
+        assert!(
+            status == 400 && answer["error"].as_str().unwrap().contains(why),
+            "{answer}"
+        );
+    }
+    assert_eq!(
+        call(&app, "admin", "PUT", "/api/branding", json!({"accent":"#ffff00"}))
+            .await
+            .0,
+        400
+    );
+    assert_eq!(call(&app, "tech", "PUT", "/api/branding", json!({})).await.0, 403);
+    assert_eq!(
+        call(&app, "tech", "GET", "/api/branding", Value::Null).await.1["logo"],
+        true
+    );
+
+    // Back to the default leaves no file, and a file somebody broke by hand breaks no page.
+    ok(&app, "DELETE", "/api/branding/logo", Value::Null).await;
+    ok(&app, "PUT", "/api/branding", json!({})).await;
+    assert_eq!(fetch("/logo.png").await, default);
+    let left: Vec<_> = std::fs::read_dir(dir.path().join("share/Control"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert!(left
+        .iter()
+        .all(|entry| !entry.file_name().to_string_lossy().starts_with("Branding")));
+    let by_hand = r##"{"accent":"red;} body{display:none","logo":"Machines.xml","name":"x"}"##;
+    std::fs::write(dir.path().join("share/Control/Branding.json"), by_hand).unwrap();
+    assert_eq!(fetch("/branding.css").await.1, b"");
+    assert_eq!(fetch("/logo.png").await, default);
+}

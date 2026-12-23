@@ -402,7 +402,7 @@ function discardSettings() {
 }
 
 async function viewSettings() {
-  const [, winget, data, ops] = await Promise.all([loadSettings(), optional('/api/winget', null), api('/api/state'), api('/api/ops/status')]);
+  const [, winget, data, ops, branding] = await Promise.all([loadSettings(), optional('/api/winget', null), api('/api/state'), api('/api/ops/status'), optional('/api/branding', null)]);
   state.ops = ops;
   updateShell(data);
   setPage('Settings', '', [
@@ -414,7 +414,7 @@ async function viewSettings() {
   setView(`<div class="settings">
     <div class="settings-main">
       ${pane('Property grid', '<span class="muted" id="settings-count"></span>', '<div id="settings-grid"></div>')}
-      <div class="settings-side">${accessPane()}${integrationsPane(winget)}${simulatorPane()}</div>
+      <div class="settings-side">${accessPane()}${integrationsPane(winget)}${branding ? brandingPane(branding) : ''}${simulatorPane()}</div>
     </div>
     <div id="save-bar" role="region" aria-label="Unsaved changes" hidden><b id="save-count" role="status"></b><span id="save-list" class="mono"></span>
       <button type="button" class="btn" data-action="sim-run">Simulate draft</button><button type="button" class="btn" data-action="settings-discard">Discard</button>
@@ -431,4 +431,5 @@ async function viewSettings() {
     } else if (event.target.dataset.ini || event.target.dataset.server) editValue(event.target);
   };
   wireSimulator();
+  if (branding) wireBranding(branding);
 }

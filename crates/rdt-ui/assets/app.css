@@ -110,8 +110,8 @@ svg { flex: none; }
 .app { display: grid; grid-template-rows: 32px 34px minmax(0, 1fr) 24px; height: 100vh; height: 100dvh; }
 .menubar { display: flex; align-items: center; background: var(--chrome); color: #fff; }
 .menubar :focus-visible { outline-color: #fff; }
-.menubar .mark { margin: 0 6px 0 10px; }
-.menubar b { margin-right: 10px; }
+.menubar .mark { max-width: 140px; margin: 0 6px 0 10px; }
+.menubar b { max-width: 260px; margin-right: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menus { display: flex; }
 .bar-btn { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border: 0; background: none; color: #fff; white-space: nowrap; }
 .bar-btn:hover { background: var(--chrome-2); }
@@ -442,6 +442,11 @@ legend { padding: 0 4px; }
 .sim { display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px; padding: 8px; border-bottom: 1px solid var(--line); }
 #sim-result details { padding: 6px 8px; }
 #sim-result pre { margin-top: 4px; }
+
+.brand-color { display: flex; align-items: center; gap: 8px; }
+.brand-color input[type="color"] { flex: none; width: 34px; padding: 1px 2px; }
+.brand-color input[type="text"] { flex: none; width: 90px; }
+.brand-color img { max-width: 120px; }
 
 #winget-search { display: flex; flex: 1; gap: 6px; max-width: 460px; margin-left: auto; }
 

@@ -91,3 +91,19 @@ versions are gone with the next image. Back up the folder like the share, and tr
 - `GET /api/versions/{id}` - The difference. With `?restore=before` or `after`: what a restore would change
 - `POST /api/versions/{id}/restore` - `{"state": "before", "files": ["Control/CustomSettings.ini"]}`. Without `files` all
   files of the change
+
+## Branding
+
+**Branding** on the Settings page sets a name, an accent colour and a logo for the share. The console, the deployment
+wizard and the progress screen show them. Leave a field empty for the default.
+
+- The logo is a PNG or JPEG picture of at most 512 KB, 32 to 1024 pixels on each side. SVG is refused, because it can hold
+  scripts.
+- White text must be readable on the colour: RDT refuses a contrast below 4.5 to 1 and names a darker shade that works.
+  Lighter and darker shades for the dark theme and the dark deployment screens are derived from it.
+- The settings are in `Control\Branding.json` and `Control\BrandingLogo.png` or `.jpg`, so offline media and other sites
+  carry them. The boot image keeps the default look until it has reached the share.
+- Every share has its own. The console loads name, colour and logo without a token, because the sign-in shows them too.
+
+- `GET /api/branding`, and for admins `PUT /api/branding` with `{"name": "...", "accent": "#0f5ea8"}`, `PUT` and `DELETE
+  /api/branding/logo` with the picture as the body
