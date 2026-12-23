@@ -11,6 +11,30 @@ keep using the original. A sequence of the guided builder stays one.
 `POST /api/task-sequences/{id}/duplicate` with `{"name": "...", "id": "..."}`. Without an ID one is made from the name.
 409 when the ID or its folder exists.
 
+## Step editor
+
+**Edit steps** on a sequence opens its groups and steps as a tree. It works for every sequence that RDT can read, also
+imported ones.
+
+- Move a step by dragging it, or with `Alt` and the arrow keys: up and down also go into and out of open groups, left
+  takes a step out of its group, right puts it into the group above. `Delete` removes it. `Ctrl Z` and `Ctrl Y` undo and
+  redo, `Ctrl S` saves.
+- **Add step** offers the kinds of step the engine knows, with fields for what they need. Every step has a name, a
+  description, the phase it runs in, success codes, **Enabled**, **Continue after an error**, conditions and variables.
+- The first line of the tree is the sequence itself: its name, description and variables.
+- Attributes, elements and comments that RDT does not know stay where they are, also when a step moves. They are listed
+  under **Kept as it is**. **Edit this step as XML** changes them.
+- Nothing is written before you save. RDT refuses a step without a name, success codes that are no numbers, broken XML,
+  and an application or image that is not in the catalog. It also refuses when somebody else changed the sequence since
+  you opened it.
+- A sequence of the guided builder stays one as long as the builder has a field for every change.
+
+A deployment that is running notices a changed sequence at its next restart and stops, as with every other edit.
+
+- `GET /api/task-sequences/{id}/steps` - The tree, its `revision` and the kinds of step
+- `PUT /api/task-sequences/{id}/steps` (admin only) - Save the edited tree. Each node names the element it came from in
+  `ref`. 409 when the revision is no longer the current one
+
 ## Version history
 
 Every change of a control file through RDT keeps the version before it: rules, catalogs, sequences with their answer

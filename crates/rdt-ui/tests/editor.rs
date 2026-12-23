@@ -256,3 +256,58 @@ async fn without_a_history_the_page_says_why() {
     assert!(list["off"].as_str().unwrap().contains("not set up"));
     assert_eq!(call(&app, "admin", "GET", "/api/versions/1", Value::Null).await.0, 409);
 }
+
+#[tokio::test]
+async fn steps_are_edited_as_a_tree_and_saved_only_from_the_state_they_were_opened_in() {
+    let dir = share();
+    let app = router(state(dir.path()));
+    let created = sequence(&app, "OFFICE").await;
+    let path = "/api/task-sequences/OFFICE/steps";
+    let opened = ok(&app, "GET", path, Value::Null).await;
+    assert_eq!(opened["guided"], true);
+    let mut tree = opened["tree"].clone();
+    for node in tree["nodes"].as_array_mut().unwrap() {
+        node.as_object_mut().unwrap().remove("xml");
+    }
+
+    // Nothing changed: the text is the same, down to the last blank, and the sequence stays guided.
+    let saved = ok(&app, "PUT", path, tree.clone()).await;
+    assert_eq!((&saved["xml"], &saved["editable"]), (&created["xml"], &json!(true)));
+
+    let kinds = opened["types"].as_array().unwrap();
+    let mut step = kinds.iter().find(|k| k["id"] == "command").unwrap()["node"].clone();
+    step["name"] = json!("Say hello");
+    step["action"] = json!("cmd /c echo hello & exit 0");
+    tree["nodes"].as_array_mut().unwrap().insert(2, step.clone());
+    let saved = ok(&app, "PUT", path, tree.clone()).await;
+    assert_eq!(saved["editable"], false, "the builder has no field for this step");
+    assert_eq!(saved["steps"][2]["name"], "Say hello");
+    let (status, answer) = call(&app, "admin", "PUT", path, tree.clone()).await;
+    assert_eq!(status, 409, "opened before the last save: {answer}");
+
+    // An application that is not in the catalog, and a value the engine cannot read.
+    let opened = ok(&app, "GET", path, Value::Null).await;
+    for (kind, change, expected) in [
+        (
+            "application",
+            json!({"variables":[{"name":"ApplicationGUID","value":"{11111111-2222-3333-4444-555555555555}"}]}),
+            409,
+        ),
+        ("command", json!({"action":"x","successCodes":"none"}), 400),
+    ] {
+        let mut tree = opened["tree"].clone();
+        let mut step = kinds.iter().find(|k| k["id"] == kind).unwrap()["node"].clone();
+        step.as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        tree["nodes"] = json!([step]);
+        assert_eq!(call(&app, "admin", "PUT", path, tree).await.0, expected, "{kind}");
+    }
+    assert_eq!(call(&app, "tech", "PUT", path, opened["tree"].clone()).await.0, 403);
+    let versions = ok(&app, "GET", "/api/versions?file=Control/OFFICE/TS.xml", Value::Null).await;
+    assert_eq!(
+        versions["changes"].as_array().unwrap().len(),
+        2,
+        "created, and one edit"
+    );
+}

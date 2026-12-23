@@ -9,6 +9,11 @@ use super::*;
 type Files<'a> = [(&'a Path, Option<&'a [u8]>)];
 
 impl Share {
+    /// Refuse a body that names an application or image which is not in the catalog, unless it did before.
+    pub(crate) fn check_sequence(&self, id: &str, xml: &str) -> Result<()> {
+        self.check_restore(&[(&self.ts_body_path(id)?, Some(xml.as_bytes()))])
+    }
+
     /// Put files back as an undo or a version of the history has them, unless that would leave a
     /// sequence or machine pointing at nothing. Call it under the write lock.
     pub(crate) fn put_back(&self, back: &Files) -> Result<()> {

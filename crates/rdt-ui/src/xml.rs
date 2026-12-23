@@ -335,6 +335,28 @@ pub(crate) fn escape_plain(value: &str) -> String {
     value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+/// Whether two elements differ in nothing but white space between elements and the order of attributes.
+pub(crate) fn same_content(a: &Element, b: &Element) -> bool {
+    let attrs = |e: &Element| {
+        let mut attrs = e.attrs.clone();
+        attrs.sort();
+        attrs
+    };
+    let parts = |e: &Element| -> Vec<Node> {
+        let blank = |node: &Node| matches!(node, Node::Text(text) if text.trim().is_empty());
+        e.children.iter().filter(|node| !blank(node)).cloned().collect()
+    };
+    let (left, right) = (parts(a), parts(b));
+    a.name == b.name
+        && attrs(a) == attrs(b)
+        && left.len() == right.len()
+        && left.iter().zip(&right).all(|pair| match pair {
+            (Node::Element(a), Node::Element(b)) => same_content(a, b),
+            (Node::Text(a), Node::Text(b)) => a.trim() == b.trim(),
+            (a, b) => a == b,
+        })
+}
+
 /// Reject characters illegal in XML 1.0 so saving cannot corrupt a control file.
 pub fn reject_control_chars(value: &str) -> Result<(), String> {
     if let Some(ch) = value.chars().find(|&c| {

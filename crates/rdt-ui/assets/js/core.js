@@ -55,6 +55,8 @@ const icons = {
   check: 'M5 12.5l4.5 4.5L19 7.5',
   warn: 'M12 4l9 16H3zM12 10v4.5M12 17.2h.01',
   copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
+  undo: 'M4 9h10.5a5.5 5.5 0 0 1 0 11H8M4 9l4.5-4.5M4 9l4.5 4.5',
+  redo: 'M20 9H9.5a5.5 5.5 0 0 0 0 11H16M20 9l-4.5-4.5M20 9l-4.5 4.5',
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
   refresh: 'M20 11a8 8 0 0 0-14-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14 4.5L20 16M20 20v-4h-4',
   download: 'M12 4v11M7 10.5l5 5 5-5M4 20h16',

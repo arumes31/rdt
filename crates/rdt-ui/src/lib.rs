@@ -24,6 +24,8 @@ pub mod share;
 mod shares;
 mod sites;
 mod status;
+mod steps;
+mod steptypes;
 pub mod ts;
 mod undo;
 pub mod update_catalog;
@@ -60,6 +62,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("dashboard.js", include_str!("../assets/js/dashboard.js")),
     ("sequences.js", include_str!("../assets/js/sequences.js")),
     ("conditions.js", include_str!("../assets/js/conditions.js")),
+    ("stepeditor.js", include_str!("../assets/js/stepeditor.js")),
     ("applications.js", include_str!("../assets/js/applications.js")),
     ("winget.js", include_str!("../assets/js/winget.js")),
     ("machines.js", include_str!("../assets/js/machines.js")),
@@ -283,6 +286,12 @@ pub fn router(state: AppState) -> Router<()> {
         .route(
             "/task-sequences/{id}/duplicate",
             axum::routing::post(duplicate_task_sequence),
+        )
+        .route(
+            "/task-sequences/{id}/steps",
+            get(steps::get)
+                .put(steps::put)
+                .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
         )
         .route("/applications", get(list_applications).post(create_application))
         .route(

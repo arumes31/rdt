@@ -6,7 +6,7 @@
 const routes = {
   dashboard: () => viewDashboard(),
   'new-task-sequence': () => viewSequenceForm(null),
-  'task-sequences': ([id]) => (id ? viewSequenceForm(id) : viewSequences()),
+  'task-sequences': ([id, part]) => (part === 'steps' ? viewStepEditor(id) : id ? viewSequenceForm(id) : viewSequences()),
   machines: (rest) => viewMachines(rest),
   monitoring: (rest) => viewMonitoring(rest),
   history: () => viewHistory(),
@@ -107,6 +107,11 @@ const actions = {
   },
   'delete-ts': () => deleteSequence(currentRoute().rest[0]),
   'duplicate-ts': () => duplicateSequence(currentRoute().rest[0]),
+  'steps-save': (element) => saveSteps(element),
+  'steps-undo': () => travelSteps(stepEdit.past, stepEdit.future),
+  'steps-redo': () => travelSteps(stepEdit.future, stepEdit.past),
+  'step-add': (element) => stepAddMenu(element),
+  'step-add-group': () => addGroup(),
 
   'sim-run': () => runSimulation(),
   'settings-save': (element) => saveSettings(element),

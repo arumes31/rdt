@@ -34,6 +34,7 @@ async function viewSequences() {
     ],
     menu: (ts) => [
       { label: 'Open', href: `#/task-sequences/${enc(ts.id)}` },
+      ...(ts.parseable ? [{ label: 'Edit steps', need: 'admin', href: `#/task-sequences/${enc(ts.id)}/steps` }] : []),
       { label: 'Copy row', run: () => copyRow(sequenceColumns, ts) },
       { label: 'Show its deployments', run: () => filterPage('monitoring', 'monitoring', 'sequence', ts.id) },
       { label: 'Duplicate', need: 'admin', run: () => duplicateSequence(ts.id, ts.name) },
@@ -349,7 +350,8 @@ async function viewSequenceForm(id) {
   });
 }
 
-const sequenceTools = (detail) => `${tool('duplicate-ts', 'copy', 'Duplicate', { need: 'admin' })}
+const sequenceTools = (detail) => `${detail.parseable ? tool('', 'sliders', 'Edit steps', { need: 'read', href: `#/task-sequences/${enc(detail.id)}/steps` }) : ''}
+  ${tool('duplicate-ts', 'copy', 'Duplicate', { need: 'admin' })}
   ${tool('', 'clock', 'Versions', { need: 'read', href: versionLink(`Control/${detail.id}`) })}
   ${tool('delete-ts', 'trash', 'Delete sequence', { need: 'admin' })}`;
 
