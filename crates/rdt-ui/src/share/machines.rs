@@ -26,12 +26,23 @@ impl Share {
                 .child("applications")
                 .map(|a| a.children_named("application").map(Element::text).collect())
                 .unwrap_or_default(),
+            stored: Vec::new(),
         }
     }
 
     pub fn machines(&self) -> Result<Vec<MachineDto>> {
         let doc = self.load_doc(MACHINES, "machines")?;
-        Ok(doc.children_named("machine").map(Self::machine_dto).collect())
+        let mut machines: Vec<MachineDto> = doc.children_named("machine").map(Self::machine_dto).collect();
+        // Without the store the list still opens. A save says why it fails.
+        if let Ok(Some(store)) = self.store() {
+            for (section, name) in store.names("Control/Machines.xml")? {
+                let guid = section.trim_start_matches("machine:");
+                if let Some(machine) = machines.iter_mut().find(|m| m.guid.eq_ignore_ascii_case(guid)) {
+                    machine.stored.push(name);
+                }
+            }
+        }
+        Ok(machines)
     }
 
     pub fn machine(&self, guid: &str) -> Result<MachineDto> {
@@ -108,7 +119,7 @@ impl Share {
             None => doc.children.push(Node::Element(element)),
         }
         self.save_doc(MACHINES, &doc)?;
-        Ok(record)
+        self.machine(&record.guid)
     }
 
     pub fn delete_machine(&self, guid: &str) -> Result<()> {
@@ -186,6 +197,7 @@ fn normalize_machine(input: &MachineDto) -> Result<MachineDto> {
         mac_addresses: macs,
         variables,
         applications,
+        stored: Vec::new(),
     };
     if record.serial_number.is_empty() && record.uuid.is_empty() && record.mac_addresses.is_empty() {
         return Err(Error::Invalid(

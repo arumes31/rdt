@@ -669,6 +669,12 @@ pub struct SettingsDoc {
     /// On a save: the text the edits started from. Without it the file is replaced as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// On a read: `section\nname` of the values that are in the store of the server and empty here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stored: Vec<String>,
+    /// On a save: lines with a stored value may go, and the value with them.
+    #[serde(default, skip_serializing)]
+    pub forget: bool,
 }
 
 pub(crate) async fn get_settings(
@@ -678,10 +684,17 @@ pub(crate) async fn get_settings(
     let file =
         SettingFile::parse(&file).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "unknown settings file"))?;
     let share = state.share.clone();
-    Ok(Json(SettingsDoc {
-        content: blocking(move || Ok(share.settings(file)?)).await?,
-        base: None,
-    }))
+    Ok(Json(
+        blocking(move || {
+            Ok(SettingsDoc {
+                content: share.settings(file)?,
+                base: None,
+                stored: share.stored_settings(file)?,
+                forget: false,
+            })
+        })
+        .await?,
+    ))
 }
 
 pub(crate) async fn put_settings(
@@ -701,6 +714,15 @@ pub(crate) async fn put_settings(
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
                     "somebody else changed this file since you opened it",
+                ));
+            }
+        }
+        if !doc.forget {
+            let lost = share.lost_settings(file, &doc.content)?;
+            if !lost.is_empty() {
+                return Err(ApiError::new(
+                    StatusCode::PRECONDITION_FAILED,
+                    format!("this save also deletes the stored password of {}", lost.join(", ")),
                 ));
             }
         }

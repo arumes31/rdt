@@ -76,6 +76,7 @@ pub fn technician_allowed(method: &Method, api_path: &str) -> bool {
             api_path != "/audit"
                 && api_path != "/server"
                 && !api_path.starts_with("/audit/")
+                && api_path != "/passwords"
                 && api_path != "/settings"
                 && !api_path.starts_with("/settings/")
         }
@@ -224,6 +225,8 @@ mod tests {
         assert!(!technician_allowed(&Method::GET, "/settings"));
         assert!(!technician_allowed(&Method::GET, "/settings/customsettings"));
         assert!(!technician_allowed(&Method::GET, "/settings/bootstrap"));
+        assert!(!technician_allowed(&Method::GET, "/passwords"));
+        assert!(!technician_allowed(&Method::PUT, "/passwords"));
 
         assert!(technician_allowed(&Method::POST, "/machines"));
         assert!(technician_allowed(&Method::POST, "/machines/import"));

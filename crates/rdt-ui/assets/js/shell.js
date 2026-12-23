@@ -227,7 +227,7 @@ async function viewAs(role) {
   else sessionStorage.removeItem('rdt-view');
   await refreshShell();
   // A page the technician has no access to would only show an error.
-  if (role && ['settings', 'audit', 'new-task-sequence'].includes(currentRoute().name)) location.hash = '#/dashboard';
+  if (role && ['settings', 'passwords', 'audit', 'new-task-sequence'].includes(currentRoute().name)) location.hash = '#/dashboard';
   else render();
 }
 
@@ -262,6 +262,7 @@ const treeItems = [
   { group: 'Share' },
   { label: 'Sites', icon: 'server', page: 'sites' },
   { label: 'Settings', icon: 'sliders', page: 'settings', need: 'read', dot: () => (settingsDirty() ? 'info' : attention('settings')) },
+  { label: 'Passwords', page: 'passwords', child: true, need: 'read' },
   { label: 'Autopilot hashes', icon: 'key', page: 'autopilot', count: () => state.ops?.autopilotCount },
   { label: 'Audit trail', icon: 'eye', page: 'audit', need: 'read' },
 ];

@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use rdt_share::passwords::Store;
 use serde_json::Value;
 
 use crate::cert::Identity;
@@ -43,6 +44,8 @@ pub struct Options {
     pub share: PathBuf,
     /// Holds the key, the index and the sites. Never inside the share.
     pub state: PathBuf,
+    /// Holds the passwords a share keeps out of its files.
+    pub passwords: PathBuf,
     /// A prepared PXE folder, as `rdt pxe serve --no-run` makes it.
     pub boot: Option<PathBuf>,
     /// Holds `rdt-linux-x64` and `rdt-linux-arm64` for new agents.
@@ -448,7 +451,7 @@ impl Master {
     fn secrets(&self) -> io::Result<Vec<Secret>> {
         // Whatever the filter takes out of a file must be handed out here, or a deployment misses it.
         let mut secrets = Vec::new();
-        for name in self.filtered()? {
+        for name in rdt_share::passwords::files(&self.options.share)? {
             let found = match std::fs::read(self.options.share.join(Path::new(&name))) {
                 Ok(bytes) => content::filter(&name, bytes)?.1,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -469,34 +472,11 @@ impl Master {
                     }),
             );
         }
-        Ok(secrets)
-    }
-
-    /// The files agents get without their passwords.
-    fn filtered(&self) -> io::Result<Vec<String>> {
-        let mut names = Vec::new();
-        for top in ["Control", "Task Sequences"] {
-            let mut folders = vec![top.to_string()];
-            while let Some(folder) = folders.pop() {
-                let entries = match std::fs::read_dir(self.options.share.join(&folder)) {
-                    Ok(entries) => entries,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                    Err(error) => return Err(error),
-                };
-                for entry in entries {
-                    let entry = entry?;
-                    let path = format!("{folder}/{}", entry.file_name().to_string_lossy());
-                    let kind = entry.file_type()?;
-                    if kind.is_dir() {
-                        folders.push(path);
-                    } else if kind.is_file() && content::is_filtered(&path) {
-                        names.push(path);
-                    }
-                }
-            }
+        // With passwords on request the files are empty, and the values are in the store of the server.
+        if let Some(store) = Store::open(&self.options.share, &self.options.passwords)? {
+            secrets.extend(store.secrets(|_| true)?);
         }
-        names.sort();
-        Ok(names)
+        Ok(secrets)
     }
 }
 

@@ -300,6 +300,9 @@ pub struct MachineDto {
     pub variables: Vec<MachineVariable>,
     #[serde(default)]
     pub applications: Vec<String>,
+    /// Names of the variables whose value is in the store of the server and empty here.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
+    pub stored: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

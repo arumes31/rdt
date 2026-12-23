@@ -16,6 +16,7 @@ pub mod monitor;
 mod ops;
 pub mod osimport;
 pub mod osupdate;
+mod passwords;
 mod screens;
 mod server;
 pub mod share;
@@ -64,6 +65,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("osimport.js", include_str!("../assets/js/osimport.js")),
     ("screen.js", include_str!("../assets/js/screen.js")),
     ("sites.js", include_str!("../assets/js/sites.js")),
+    ("passwords.js", include_str!("../assets/js/passwords.js")),
     ("settings.js", include_str!("../assets/js/settings.js")),
     ("access.js", include_str!("../assets/js/access.js")),
     ("main.js", include_str!("../assets/js/main.js")),
@@ -325,6 +327,10 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/finish/{id}", get(finish::admin_view))
         .route("/audit", get(audit::list))
         .nest("/sites", sites::routes())
+        .route(
+            "/passwords",
+            get(passwords::get).post(passwords::switch).put(passwords::replace),
+        )
         .route("/status", get(status::status))
         .route("/undo/{id}", axum::routing::post(undo::undo))
         .route("/server", get(config::get).put(config::put))
@@ -346,6 +352,7 @@ pub fn router(state: AppState) -> Router<()> {
         // Event-only credentials never grant editor access.
         .route("/events", axum::routing::post(verified_monitor_event))
         .route("/events/screen", get(screens::pc).post(screens::pc))
+        .route("/events/passwords", axum::routing::post(passwords::pc))
         // Reads its body only once the event token checks out, up to finish::UPLOAD_LIMIT.
         .route("/events/summary", axum::routing::post(finish::upload))
         // The key in the URL opens one deployment's finish page, nothing else.

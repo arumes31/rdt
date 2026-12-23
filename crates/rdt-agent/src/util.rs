@@ -83,8 +83,13 @@ pub fn same_secret(a: &str, b: &str) -> bool {
 /// Opens the screen of one deployment and nothing else. `key` never leaves server and engine: the
 /// progress screen, which uses the token, runs as the signed-in user.
 pub fn screen_token(key: &str, deployment: &str) -> String {
+    deployment_token(key, "screen", deployment)
+}
+
+/// Proves that the caller knows `key`, for one purpose and one deployment only.
+pub fn deployment_token(key: &str, purpose: &str, deployment: &str) -> String {
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key.as_bytes());
-    hex(ring::hmac::sign(&key, format!("screen:{deployment}").as_bytes()).as_ref())
+    hex(ring::hmac::sign(&key, format!("{purpose}:{deployment}").as_bytes()).as_ref())
 }
 
 /// A SHA-256 that is fed piece by piece.
@@ -161,32 +166,7 @@ pub fn key(path: &str) -> String {
     path.to_lowercase()
 }
 
-/// Create a folder that only its owner and administrators can open.
-pub fn private_dir(path: &Path) -> io::Result<()> {
-    if path.is_dir() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(path)?;
-    #[cfg(windows)]
-    {
-        // SYSTEM, administrators and the owner. Folders below ProgramData are readable for everyone otherwise.
-        let done = std::process::Command::new("icacls.exe")
-            .arg(path)
-            .args(["/inheritance:r", "/grant:r"])
-            .args(["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*S-1-3-4:(OI)(CI)F"])
-            .output()?;
-        if !done.status.success() {
-            let _ = std::fs::remove_dir(path);
-            return Err(io::Error::other(format!("cannot protect {}", path.display())));
-        }
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
-}
+pub use rdt_share::passwords::private_dir;
 
 /// Start a program in a process group of its own, so that signals to one group miss the other.
 pub fn own_group(command: &mut std::process::Command) {

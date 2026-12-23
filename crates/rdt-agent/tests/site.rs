@@ -175,6 +175,7 @@ impl Site {
             Options {
                 share,
                 state: dir.path().join("master"),
+                passwords: dir.path().join("passwords"),
                 boot: Some(boot),
                 programs: dir.path().join("programs"),
                 image: "registry.example/rdt:latest".into(),

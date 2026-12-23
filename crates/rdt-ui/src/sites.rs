@@ -68,6 +68,7 @@ pub(crate) fn start(state: &mut AppState) -> Result<(), String> {
         address: address.clone(),
         screens: state.screens.clone(),
         state: folder,
+        passwords: state.share.password_folder().to_path_buf(),
         boot,
         aliases: aliases.split(',').map(|a| a.trim().to_string()).collect(),
     };
@@ -297,6 +298,7 @@ mod tests {
         let options = Options {
             share: share.clone(),
             state: dir.path().join("state"),
+            passwords: dir.path().join("passwords"),
             boot: None,
             programs: dir.path().join("programs"),
             image: IMAGE.into(),

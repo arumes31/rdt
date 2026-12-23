@@ -1,0 +1,802 @@
+//! Passwords in the files of a share: find them, take them out, put them back.
+//!
+//! Site agents get copies without them. With "passwords on request" the share itself has none: they
+//! are in a [`Store`] outside the share that only the server reads. The files keep their empty
+//! places, and a PC asks the server for the values of its deployment.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::mutation::{ensure_plain, write_atomic};
+use crate::settings::decode_text;
+
+/// One value that was taken out of a file: section, name, value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Secret {
+    pub section: String,
+    pub name: String,
+    pub value: String,
+}
+
+/// Section of a password from an answer file: this, and the path of the file.
+pub const ANSWER: &str = "answer:";
+/// Section of a password from `Bootstrap.ini`: this, and the section there.
+pub const BOOTSTRAP: &str = "bootstrap:";
+/// Tells a PC to ask for the passwords, and the server which store belongs to the share.
+pub const MARKER: &str = "Control/PasswordStore.json";
+
+/// Names of rules whose value is a secret.
+pub fn is_secret_name(name: &str) -> bool {
+    let name = name.trim().to_ascii_lowercase();
+    if name.starts_with("skip") || name == "osdbitlockercreaterecoverypassword" {
+        return false;
+    }
+    [
+        "password",
+        "secret",
+        "token",
+        "productkey",
+        "userdatakey",
+        "api_key",
+        "private_key",
+    ]
+    .iter()
+    .any(|part| name.contains(part))
+        || name.ends_with("pin")
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Rules,
+    Bootstrap,
+    Machines,
+    Unattend,
+}
+
+fn kind_of(path: &str) -> Option<Kind> {
+    let key = path.to_lowercase();
+    let rest = key
+        .strip_prefix("control/")
+        .or_else(|| key.strip_prefix("task sequences/"))?;
+    let top = key.matches('/').count() == 1;
+    match rest.rsplit('/').next()? {
+        // Only the files the engine gets the passwords back into. Others stay as they are.
+        "customsettings.ini" if top => Some(Kind::Rules),
+        "bootstrap.ini" if top => Some(Kind::Bootstrap),
+        "machines.xml" if top => Some(Kind::Machines),
+        name if name.starts_with("unattend") && name.ends_with(".xml") => Some(Kind::Unattend),
+        _ => None,
+    }
+}
+
+/// Whether the passwords of this file are known by their place.
+pub fn is_filtered(path: &str) -> bool {
+    kind_of(path).is_some()
+}
+
+/// A place for a password in a file, with or without a value.
+struct Place {
+    /// Finds it again after other parts of the file changed.
+    key: String,
+    /// What the engine looks for.
+    section: String,
+    name: String,
+    /// What an admin reads.
+    label: String,
+    value: String,
+    /// `false` for a line somebody commented out: no PC needs it, but it is still a password.
+    active: bool,
+    at: Range<usize>,
+    /// An element without an end tag needs one around the value.
+    closing: Option<String>,
+}
+
+/// Number equal keys, so that each place has its own.
+fn numbered(mut places: Vec<Place>) -> Vec<Place> {
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    for place in &mut places {
+        let count = seen.entry(place.key.clone()).or_default();
+        *count += 1;
+        if *count > 1 {
+            place.key = format!("{}#{count}", place.key);
+        }
+    }
+    places
+}
+
+fn places(path: &str, text: &str) -> io::Result<Vec<Place>> {
+    Ok(numbered(match kind_of(path) {
+        Some(kind @ (Kind::Rules | Kind::Bootstrap)) => rule_places(text, kind == Kind::Bootstrap),
+        Some(Kind::Machines) => machine_places(text)?,
+        Some(Kind::Unattend) => answer_places(text, path)?,
+        None => Vec::new(),
+    }))
+}
+
+fn rule_places(text: &str, bootstrap: bool) -> Vec<Place> {
+    let mut section = String::new();
+    let mut found = Vec::new();
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim().trim_start_matches('\u{feff}');
+        if let Some(name) = trimmed.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            section = name.trim().to_string();
+        }
+        // A password somebody commented out is still a password.
+        let bare = trimmed.trim_start_matches([';', '#', ' ', '\t']);
+        if let Some((name, value)) = bare.split_once('=').filter(|(name, _)| is_secret_name(name)) {
+            let active = bare.len() == trimmed.len();
+            let name = name.trim();
+            let from = start + line.find('=').map_or(0, |at| at + 1);
+            found.push(Place {
+                key: format!("{}[{section}]{name}", if active { "" } else { ";" }).to_lowercase(),
+                section: format!("{}{section}", if bootstrap { BOOTSTRAP } else { "" }),
+                name: name.to_string(),
+                label: format!("[{section}] {name}{}", if active { "" } else { " (commented out)" }),
+                value: value.trim().to_string(),
+                active,
+                at: from..start + line.trim_end_matches(['\r', '\n']).len(),
+                closing: None,
+            });
+        }
+        start += line.len();
+    }
+    found
+}
+
+fn parse(text: &str) -> io::Result<roxmltree::Document<'_>> {
+    // A document that cannot be checked for passwords is not handed on.
+    roxmltree::Document::parse(text).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error.to_string()))
+}
+
+/// The text between the tags of `node`, or where it goes.
+fn inside(text: &str, node: roxmltree::Node<'_, '_>) -> (Range<usize>, Option<String>) {
+    if let (Some(first), Some(last)) = (node.first_child(), node.last_child()) {
+        return (first.range().start..last.range().end, None);
+    }
+    let range = node.range();
+    let element = &text[range.clone()];
+    if element.ends_with("/>") {
+        let name: String = element[1..]
+            .chars()
+            .take_while(|c| !c.is_whitespace() && *c != '/')
+            .collect();
+        return (range.end - 2..range.end, Some(name));
+    }
+    let at = range.start + element.rfind("</").unwrap_or(element.len());
+    (at..at, None)
+}
+
+fn text_of(node: roxmltree::Node<'_, '_>) -> String {
+    node.descendants()
+        .filter_map(|n| n.is_text().then(|| n.text()).flatten())
+        .collect()
+}
+
+fn machine_places(text: &str) -> io::Result<Vec<Place>> {
+    let document = parse(text)?;
+    let mut found = Vec::new();
+    for machine in document.descendants().filter(|n| n.has_tag_name("machine")) {
+        let guid = machine.attribute("guid").unwrap_or_default();
+        let variables = || machine.descendants().filter(|n| n.has_tag_name("variable"));
+        let computer = variables()
+            .find(|n| {
+                n.attribute("name")
+                    .is_some_and(|n| n.eq_ignore_ascii_case("OSDComputerName"))
+            })
+            .map(text_of)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| guid.to_string());
+        for variable in variables() {
+            let name = variable.attribute("name").unwrap_or_default();
+            if !is_secret_name(name) {
+                continue;
+            }
+            let (at, closing) = inside(text, variable);
+            found.push(Place {
+                key: format!("{guid}{name}").to_lowercase(),
+                section: format!("machine:{guid}"),
+                name: name.to_string(),
+                label: format!("{} {name}", computer.trim()),
+                value: text_of(variable),
+                active: true,
+                at,
+                closing,
+            });
+        }
+    }
+    Ok(found)
+}
+
+/// The engine finds these by their number among all places for a password, in the order of the
+/// document, empty ones included. That number changes with every edit, so the key is the way there.
+fn answer_places(text: &str, path: &str) -> io::Result<Vec<Place>> {
+    let document = parse(text)?;
+    let password = |name: &str| name.to_ascii_lowercase().ends_with("password");
+    let nodes = document.descendants().filter(|n| n.is_element()).filter(|n| {
+        let name = n.tag_name().name();
+        (name == "Value" && n.parent_element().is_some_and(|p| password(p.tag_name().name())))
+            || (password(name) && !n.children().any(|c| c.is_element()))
+    });
+    let mut found = Vec::new();
+    for (number, node) in nodes.enumerate() {
+        let mut way: Vec<String> = node
+            .ancestors()
+            .filter(|n| n.is_element())
+            .map(|n| {
+                let marks: Vec<&str> = ["pass", "name", "processorArchitecture"]
+                    .into_iter()
+                    .filter_map(|a| n.attribute(a))
+                    .collect();
+                match marks.is_empty() {
+                    true => n.tag_name().name().to_string(),
+                    false => format!("{}[{}]", n.tag_name().name(), marks.join(",")),
+                }
+            })
+            .collect();
+        way.pop(); // <unattend> itself
+        way.reverse();
+        let (at, closing) = inside(text, node);
+        found.push(Place {
+            key: way.join("/").to_lowercase(),
+            section: format!("{ANSWER}{path}"),
+            name: number.to_string(),
+            label: way.join(" / "),
+            value: node
+                .children()
+                .filter_map(|n| n.is_text().then(|| n.text()).flatten())
+                .collect(),
+            active: true,
+            at,
+            closing,
+        });
+    }
+    Ok(found)
+}
+
+fn escaped(value: &str) -> String {
+    value.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+}
+
+/// Write `value(place)` into every place it names. The rest of the text stays as it is.
+fn rewrite(path: &str, text: &str, places: &[Place], value: impl Fn(&Place) -> Option<String>) -> String {
+    let xml = !matches!(kind_of(path), Some(Kind::Rules | Kind::Bootstrap));
+    let mut out = text.to_string();
+    let mut order: Vec<&Place> = places.iter().collect();
+    order.sort_by_key(|place| std::cmp::Reverse(place.at.start));
+    for place in order {
+        let Some(new) = value(place) else { continue };
+        let new = if xml { escaped(&new) } else { new };
+        let new = match &place.closing {
+            Some(_) if new.is_empty() => continue,
+            Some(name) => format!(">{new}</{name}>"),
+            None => new,
+        };
+        out.replace_range(place.at.clone(), &new);
+    }
+    out
+}
+
+/// The file without its passwords, and what was taken out.
+pub fn filter(path: &str, bytes: Vec<u8>) -> io::Result<(Vec<u8>, Vec<Secret>)> {
+    if !is_filtered(path) {
+        return Ok((bytes, Vec::new()));
+    }
+    let text = decode_text(bytes)?;
+    let places = places(path, &text)?;
+    let filled = |place: &Place| !place.value.trim().is_empty();
+    let out = rewrite(path, &text, &places, |place| filled(place).then(String::new));
+    let secrets = places
+        .iter()
+        .filter(|place| place.active && filled(place))
+        .map(|place| Secret {
+            section: place.section.trim_start_matches(BOOTSTRAP).to_string(),
+            name: place.name.clone(),
+            value: place.value.clone(),
+        })
+        .collect();
+    Ok((out.into_bytes(), secrets))
+}
+
+/// The files of a share that can hold passwords.
+pub fn files(share: &Path) -> io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for top in ["Control", "Task Sequences"] {
+        let mut folders = vec![top.to_string()];
+        while let Some(folder) = folders.pop() {
+            let entries = match std::fs::read_dir(share.join(&folder)) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            for entry in entries {
+                let entry = entry?;
+                let path = format!("{folder}/{}", entry.file_name().to_string_lossy());
+                let kind = entry.file_type()?;
+                if kind.is_dir() {
+                    folders.push(path);
+                } else if kind.is_file() && is_filtered(&path) {
+                    names.push(path);
+                }
+            }
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+// ----- passwords on request ---------------------------------------------------
+
+/// What must stay readable: the PC opens the share, and proves its deployment to the server, with these.
+fn stays(path: &str, place: &Place) -> bool {
+    place.name.eq_ignore_ascii_case("EventToken")
+        || (kind_of(path) == Some(Kind::Bootstrap) && place.name.eq_ignore_ascii_case("UserPassword"))
+}
+
+/// Text in the encoding the file had: the Deployment Workbench writes UTF-16, and says so in the XML.
+fn encoded(original: &[u8], text: &str) -> Vec<u8> {
+    let units = || text.trim_start_matches('\u{feff}').encode_utf16();
+    match original {
+        [0xFF, 0xFE, ..] => [0xFF, 0xFE]
+            .into_iter()
+            .chain(units().flat_map(u16::to_le_bytes))
+            .collect(),
+        [0xFE, 0xFF, ..] => [0xFE, 0xFF]
+            .into_iter()
+            .chain(units().flat_map(u16::to_be_bytes))
+            .collect(),
+        _ => text.as_bytes().to_vec(),
+    }
+}
+
+/// Create a folder that only its owner and administrators can open.
+pub fn private_dir(path: &Path) -> io::Result<()> {
+    if path.is_dir() {
+        return Ok(());
+    }
+    std::fs::create_dir_all(path)?;
+    #[cfg(windows)]
+    {
+        // SYSTEM, administrators and the owner. Folders below ProgramData are readable for everyone otherwise.
+        let done = std::process::Command::new("icacls.exe")
+            .arg(path)
+            .args(["/inheritance:r", "/grant:r"])
+            .args(["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*S-1-3-4:(OI)(CI)F"])
+            .output()?;
+        if !done.status.success() {
+            let _ = std::fs::remove_dir(path);
+            return Err(io::Error::other(format!("cannot protect {}", path.display())));
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+/// Where the stores are unless `RDT_PASSWORDS_DIR` says otherwise.
+pub fn default_folder() -> PathBuf {
+    if cfg!(windows) {
+        let base = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
+        PathBuf::from(base).join("RDT").join("passwords")
+    } else {
+        PathBuf::from("/var/lib/rdt/passwords")
+    }
+}
+
+/// `RDT_PASSWORDS_DIR` for commands that do not read the settings of the server.
+pub fn folder_from_env() -> PathBuf {
+    std::env::var_os("RDT_PASSWORDS_DIR")
+        .filter(|value| !value.is_empty())
+        .map_or_else(default_folder, PathBuf::from)
+}
+
+#[derive(Serialize, Deserialize)]
+struct Marker {
+    version: u32,
+    id: String,
+    /// Files with a password in the store. A PC asks only when its deployment uses one of them.
+    files: Vec<String>,
+}
+
+/// Lower-case path of a file, then the key of a place, then its value.
+type Values = BTreeMap<String, BTreeMap<String, String>>;
+
+#[derive(Default, Serialize, Deserialize)]
+struct Content {
+    version: u32,
+    /// For the administrator who finds the file.
+    share: String,
+    values: Values,
+}
+
+/// One place as the console shows it. The value itself never leaves the server this way.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Listed {
+    pub file: String,
+    pub key: String,
+    pub section: String,
+    pub name: String,
+    pub label: String,
+    /// The value is in the store.
+    pub stored: bool,
+    /// The value is in the file, for everyone who can read the share.
+    pub readable: bool,
+}
+
+/// New content of files of the share. `None` deletes one.
+pub type Changes = Vec<(PathBuf, Option<Vec<u8>>)>;
+
+/// The passwords of one share, in a file outside of it.
+pub struct Store {
+    root: PathBuf,
+    file: PathBuf,
+    id: String,
+    content: Content,
+    /// The values as they were read.
+    before: Values,
+    /// Whether a value changed since.
+    pub changed: bool,
+}
+
+fn invalid(message: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message.into())
+}
+
+fn relative(root: &Path, path: &Path) -> Option<String> {
+    let relative = path.strip_prefix(root).ok()?;
+    let parts: Vec<_> = relative.components().map(|c| c.as_os_str().to_string_lossy()).collect();
+    Some(parts.join("/"))
+}
+
+impl Store {
+    /// The store of a share, or `None` while its passwords are in its files.
+    pub fn open(root: &Path, folder: &Path) -> io::Result<Option<Self>> {
+        let bytes = match std::fs::read(root.join(MARKER)) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let marker: Marker =
+            serde_json::from_slice(&bytes).map_err(|e| invalid(format!("{MARKER} is damaged: {e}")))?;
+        if marker.version != 1 {
+            return Err(invalid(format!("{MARKER} was written by a newer version of RDT")));
+        }
+        if marker.id.len() != 32 || !marker.id.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid(format!("{MARKER} is damaged")));
+        }
+        let file = folder.join(format!("{}.json", marker.id));
+        let bytes = std::fs::read(&file).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!(
+                    "the passwords of this share are in {} on its server, which cannot be read: {e}",
+                    file.display()
+                ),
+            )
+        })?;
+        let content: Content =
+            serde_json::from_slice(&bytes).map_err(|e| invalid(format!("{} is damaged: {e}", file.display())))?;
+        Ok(Some(Store {
+            root: root.to_path_buf(),
+            file,
+            id: marker.id,
+            before: content.values.clone(),
+            content,
+            changed: false,
+        }))
+    }
+
+    /// A new, empty store. Nothing is written before [`Store::publish`].
+    pub fn create(root: &Path, folder: &Path) -> io::Result<Self> {
+        private_dir(folder)?;
+        let share = std::fs::canonicalize(root)?;
+        if std::fs::canonicalize(folder)?.starts_with(&share) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the folder for the passwords must not be inside the share: PCs could read it",
+            ));
+        }
+        let mut id = [0u8; 16];
+        ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut id)
+            .map_err(|_| io::Error::other("the system has no random numbers"))?;
+        let id: String = id.iter().map(|b| format!("{b:02x}")).collect();
+        Ok(Store {
+            root: root.to_path_buf(),
+            file: folder.join(format!("{id}.json")),
+            id,
+            content: Content {
+                version: 1,
+                share: root.display().to_string(),
+                values: Values::new(),
+            },
+            before: Values::new(),
+            changed: false,
+        })
+    }
+
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
+    fn save(&self) -> io::Result<()> {
+        write_atomic(&self.file, &serde_json::to_vec_pretty(&self.content)?)
+    }
+
+    /// Save the new values, run `write` for the files, then drop the values nobody needs any more. When
+    /// `write` fails, everything is as before.
+    pub fn publish(&mut self, write: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+        let after = self.content.values.clone();
+        for (file, values) in &self.before {
+            let kept = self.content.values.entry(file.clone()).or_default();
+            for (key, value) in values {
+                kept.entry(key.clone()).or_insert_with(|| value.clone());
+            }
+        }
+        self.save()?;
+        let done = write();
+        self.content.values = if done.is_ok() { after } else { self.before.clone() };
+        self.save()?;
+        done
+    }
+
+    fn stored(&self, path: &str, key: &str) -> Option<&String> {
+        self.content.values.get(&path.to_lowercase())?.get(key)
+    }
+
+    fn marker(&self) -> io::Result<(PathBuf, Option<Vec<u8>>)> {
+        let marker = Marker {
+            version: 1,
+            id: self.id.clone(),
+            files: self.content.values.keys().cloned().collect(),
+        };
+        Ok((self.root.join(MARKER), Some(serde_json::to_vec_pretty(&marker)?)))
+    }
+
+    /// Move the passwords of files about to be written into the store. A place that is still there and
+    /// empty keeps its stored value, a place that is gone loses it.
+    pub fn keep(&mut self, changes: Changes) -> io::Result<Changes> {
+        let names: Vec<String> = self.content.values.keys().cloned().collect();
+        let mut out = Vec::with_capacity(changes.len() + 1);
+        for (path, data) in changes {
+            let name = relative(&self.root, &path).filter(|name| is_filtered(name));
+            let (Some(name), Some(bytes)) = (&name, &data) else {
+                if let Some(name) = name {
+                    self.changed |= self.content.values.remove(&name.to_lowercase()).is_some();
+                }
+                out.push((path, data));
+                continue;
+            };
+            let text = decode_text(bytes.clone())?;
+            let found = places(name, &text)?;
+            let movable = |place: &Place| !stays(name, place) && !place.value.trim().is_empty();
+            let mut values = BTreeMap::new();
+            for place in found.iter().filter(|place| !stays(name, place)) {
+                if movable(place) {
+                    values.insert(place.key.clone(), place.value.clone());
+                } else if let Some(value) = self.stored(name, &place.key) {
+                    values.insert(place.key.clone(), value.clone());
+                }
+            }
+            let moved = rewrite(name, &text, &found, |place| movable(place).then(String::new));
+            let key = name.to_lowercase();
+            if self.content.values.get(&key) != Some(&values)
+                && (!values.is_empty() || self.content.values.contains_key(&key))
+            {
+                self.changed = true;
+                match values.is_empty() {
+                    true => self.content.values.remove(&key),
+                    false => self.content.values.insert(key, values),
+                };
+            }
+            out.push((path, Some(encoded(bytes, &moved))));
+        }
+        if !self.content.values.keys().eq(names.iter()) {
+            out.push(self.marker()?);
+        }
+        Ok(out)
+    }
+
+    /// Everything of the share that is readable now, moved. With [`Store::create`] this turns it on.
+    pub fn collect(&mut self) -> io::Result<Changes> {
+        let mut changes = Changes::new();
+        for name in files(&self.root)? {
+            ensure_plain(&self.root, Path::new(&name))?;
+            let path = self.root.join(&name);
+            let bytes = std::fs::read(&path).map_err(|e| io::Error::new(e.kind(), format!("{name}: {e}")))?;
+            let kept = self
+                .keep(vec![(path.clone(), Some(bytes.clone()))])
+                .map_err(|e| io::Error::new(e.kind(), format!("{name}: {e}")))?;
+            changes.extend(
+                kept.into_iter()
+                    .filter(|(at, data)| *at == path && data.as_deref() != Some(&bytes)),
+            );
+        }
+        // Files that somebody deleted by hand.
+        let present: Vec<String> = files(&self.root)?.iter().map(|name| name.to_lowercase()).collect();
+        self.content.values.retain(|name, _| present.contains(name));
+        changes.push(self.marker()?);
+        Ok(changes)
+    }
+
+    /// The files with their passwords, and without the marker: the way back.
+    pub fn give_back(&self) -> io::Result<Changes> {
+        let mut changes = Changes::new();
+        for name in files(&self.root)? {
+            let path = self.root.join(&name);
+            let bytes = std::fs::read(&path)?;
+            let filled = self.fill(&name, bytes.clone())?;
+            if filled != bytes {
+                changes.push((path, Some(filled)));
+            }
+        }
+        changes.push((self.root.join(MARKER), None));
+        Ok(changes)
+    }
+
+    /// Values without a place any more, such as of a line somebody deleted with an editor.
+    pub fn orphans(&self) -> io::Result<usize> {
+        let known: usize = self.content.values.values().map(BTreeMap::len).sum();
+        Ok(known - self.list()?.iter().filter(|place| place.stored).count())
+    }
+
+    /// Forget the values. After [`Store::give_back`] was written.
+    pub fn delete(self) -> io::Result<()> {
+        std::fs::remove_file(&self.file)
+    }
+
+    /// The content of a file with its stored passwords, for a copy that must work without the server.
+    pub fn fill(&self, name: &str, bytes: Vec<u8>) -> io::Result<Vec<u8>> {
+        if !self.content.values.contains_key(&name.to_lowercase()) {
+            return Ok(bytes);
+        }
+        let text = decode_text(bytes.clone())?;
+        let found = places(name, &text)?;
+        let filled = rewrite(name, &text, &found, |place| {
+            place
+                .value
+                .trim()
+                .is_empty()
+                .then(|| self.stored(name, &place.key).cloned())
+                .flatten()
+        });
+        Ok(encoded(&bytes, &filled))
+    }
+
+    /// All places of the share, without their values.
+    pub fn list(&self) -> io::Result<Vec<Listed>> {
+        list(&self.root, Some(self))
+    }
+
+    /// Section and name of the stored values of one file.
+    pub fn names(&self, name: &str) -> io::Result<Vec<(String, String)>> {
+        if !self.content.values.contains_key(&name.to_lowercase()) {
+            return Ok(Vec::new());
+        }
+        let places = list_file(&self.root, name, Some(self))?;
+        Ok(places
+            .into_iter()
+            .filter(|place| place.stored)
+            .map(|place| (place.section, place.name))
+            .collect())
+    }
+
+    /// Stored values that a new text of `name` has no place for.
+    pub fn lost(&self, name: &str, text: &str) -> io::Result<Vec<String>> {
+        let Some(values) = self.content.values.get(&name.to_lowercase()) else {
+            return Ok(Vec::new());
+        };
+        let found = places(name, text)?;
+        Ok(values
+            .keys()
+            .filter(|key| found.iter().all(|place| place.key != **key))
+            .cloned()
+            .collect())
+    }
+
+    /// Replace the value of one place. An empty value forgets it.
+    pub fn set(&mut self, name: &str, key: &str, value: &str) -> io::Result<()> {
+        let text = decode_text(std::fs::read(self.root.join(name))?)?;
+        let missing = || {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "the file has no such place for a password any more",
+            )
+        };
+        let found = places(name, &text)?;
+        let place = found
+            .iter()
+            .find(|place| place.key == key && !stays(name, place))
+            .ok_or_else(missing)?;
+        if !place.value.trim().is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the file has a readable value there: move it into the store first",
+            ));
+        }
+        let values = self.content.values.entry(name.to_lowercase()).or_default();
+        match value.is_empty() {
+            true => values.remove(key),
+            false => values.insert(key.to_string(), value.to_string()),
+        };
+        self.changed = true;
+        if values.is_empty() {
+            self.content.values.remove(&name.to_lowercase());
+        }
+        Ok(())
+    }
+
+    /// The marker as it must be after [`Store::set`].
+    pub fn marker_change(&self) -> io::Result<Changes> {
+        Ok(vec![self.marker()?])
+    }
+
+    /// What PCs get, as the engine expects it. `wanted` picks the files.
+    pub fn secrets(&self, wanted: impl Fn(&str) -> bool) -> io::Result<Vec<Secret>> {
+        let mut out: Vec<Secret> = Vec::new();
+        for name in self.content.values.keys().filter(|name| wanted(name)) {
+            // The spelling of the file on the share, which is part of the section of an answer file.
+            let Some(name) = files(&self.root)?.into_iter().find(|f| f.eq_ignore_ascii_case(name)) else {
+                continue;
+            };
+            let text = decode_text(std::fs::read(self.root.join(&name))?)?;
+            for place in places(&name, &text)? {
+                if !place.active || !place.value.trim().is_empty() {
+                    continue;
+                }
+                let Some(value) = self.stored(&name, &place.key) else {
+                    continue;
+                };
+                // Of two equal lines in a section the last one counts.
+                out.retain(|s| {
+                    !(s.section.eq_ignore_ascii_case(&place.section) && s.name.eq_ignore_ascii_case(&place.name))
+                });
+                out.push(Secret {
+                    section: place.section,
+                    name: place.name,
+                    value: value.clone(),
+                });
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// The places of a share that have a password, readable or in `store`.
+pub fn list(root: &Path, store: Option<&Store>) -> io::Result<Vec<Listed>> {
+    let mut out = Vec::new();
+    for name in files(root)? {
+        out.extend(list_file(root, &name, store)?);
+    }
+    Ok(out)
+}
+
+fn list_file(root: &Path, name: &str, store: Option<&Store>) -> io::Result<Vec<Listed>> {
+    let named = |e: io::Error| io::Error::new(e.kind(), format!("{name}: {e}"));
+    let text = std::fs::read(root.join(name)).and_then(decode_text).map_err(named)?;
+    let found = places(name, &text).map_err(named)?;
+    let listed = found.into_iter().filter(|place| !stays(name, place)).map(|place| {
+        let readable = !place.value.trim().is_empty();
+        Listed {
+            file: name.to_string(),
+            stored: !readable && store.is_some_and(|store| store.stored(name, &place.key).is_some()),
+            readable,
+            key: place.key,
+            section: place.section,
+            name: place.name,
+            label: place.label,
+        }
+    });
+    Ok(listed.filter(|place| place.readable || place.stored).collect())
+}
+
+#[cfg(test)]
+#[path = "passwords_tests.rs"]
+mod tests;

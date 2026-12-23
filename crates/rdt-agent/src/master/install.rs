@@ -104,6 +104,7 @@ mod tests {
         Options {
             share: "share".into(),
             state: "state".into(),
+            passwords: "passwords".into(),
             boot: None,
             programs: "none".into(),
             image: IMAGE.into(),

@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use crate::media_catalog::{filter_catalogs, is_catalog};
 use crate::media_copy::{CopyPlan, PENDING};
 use crate::mutation::{ensure_plain, is_link, ShareLock};
+use crate::passwords::{folder_from_env, Store};
 use crate::share::{CopyStats, CONTENT_DIRS};
 
 const MEDIA_BOOTSTRAP: &str = "[Settings]\r\nPriority=Default\r\n\r\n[Default]\r\n";
@@ -233,6 +234,12 @@ fn publish_media(share: &Path, media: &Path, profile: &Profile) -> io::Result<Me
                 plan.file(autorun_src, autorun);
             }
         }
+    }
+    if let Some(store) = Store::open(share, &folder_from_env())? {
+        plan.fill(&deploy, &store)?;
+        warnings.push(
+            "this media carries the passwords of the share in readable files: keep it as safe as the passwords".into(),
+        );
     }
     let reused_files = plan.publish(media, &deploy)?;
     Ok(MediaUpdate {
