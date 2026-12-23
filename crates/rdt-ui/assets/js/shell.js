@@ -183,6 +183,7 @@ const menus = {
     { label: 'Live deployments', hint: state.live.length, href: '#/monitoring' },
     { label: 'Deployment history', href: '#/history' },
     { label: 'Statistics', href: '#/statistics' },
+    { label: 'Hardware of deployed PCs', href: '#/hardware' },
     { label: 'Audit trail', href: '#/audit', need: 'read' },
     '-',
     { label: 'Contact timeout', sub: contactMinutes.map((n) => ({
@@ -250,6 +251,7 @@ const treeItems = [
     dot: () => { const kinds = state.live.map((d) => deploymentStatus(d)[1]); return kinds.includes('error') ? 'error' : kinds.includes('warn') ? 'warn' : ''; } },
   { label: 'History', icon: 'clock', page: 'history' },
   { label: 'Statistics', icon: 'chart', page: 'statistics' },
+  { label: 'Hardware', icon: 'chip', page: 'hardware' },
   { group: 'Catalog' },
   { label: 'Applications', icon: 'box', page: 'applications', count: () => state.ui?.counts.applications },
   { label: 'Installers', page: 'applications/installers', child: true },

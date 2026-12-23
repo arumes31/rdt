@@ -14,13 +14,14 @@ use axum::http::StatusCode;
 use axum::Json;
 use serde_json::{json, Value};
 
-use crate::{blocking, finish, history, share, webhook, ApiError, AppState};
+use crate::{blocking, diagnostics, finish, history, share, webhook, ApiError, AppState};
 
 const FILE: &str = "RDT_ENV_FILE";
 const TOKENS: [&str; 3] = ["RDT_TOKEN", "RDT_TECH_TOKEN", "RDT_EVENT_TOKEN"];
 const WEBHOOK: &str = "RDT_WEBHOOK_URL";
 const LEGACY: &str = "RDT_LEGACY_EVENTS";
 const RETENTION: &str = "RDT_FINISH_RETENTION_DAYS";
+const REQUIRE: &str = diagnostics::REQUIRE;
 /// Shown, never changed here: a path must not come from a request, and a wrong address or a
 /// read-only switch would lock the admin out of this page.
 const SHOWN: [&str; 5] = [
@@ -139,7 +140,7 @@ pub(crate) fn flag(key: &str) -> bool {
 }
 
 fn keys() -> impl Iterator<Item = &'static str> {
-    let editable = [WEBHOOK, LEGACY, RETENTION, history::DAYS];
+    let editable = [WEBHOOK, LEGACY, REQUIRE, RETENTION, history::DAYS];
     TOKENS.into_iter().chain(editable).chain(SHOWN)
 }
 
@@ -199,8 +200,8 @@ fn validate(changes: &BTreeMap<String, String>, listed: &HashMap<String, String>
                     "{WEBHOOK} must be an https address; http only works on this computer"
                 ))
             }
-            LEGACY if matches!(value.as_str(), "0" | "1") => {}
-            LEGACY => return Err(format!("{LEGACY} must be 0 or 1")),
+            LEGACY | REQUIRE if matches!(value.as_str(), "0" | "1") => {}
+            LEGACY | REQUIRE => return Err(format!("{key} must be 0 or 1")),
             RETENTION
                 if value
                     .parse::<u64>()
@@ -309,6 +310,7 @@ mod tests {
             ("RDT_STATISTICS_DAYS", "3651"),
             ("RDT_STATE_DIR", "C:\\Elsewhere"),
             ("RDT_LEGACY_EVENTS", "maybe"),
+            ("RDT_REQUIRE_PC_TOKEN", "yes"),
             ("RDT_ISO_DIR", "C:\\"),
             ("RDT_BIND", "0.0.0.0:80"),
             ("PATH", "x"),

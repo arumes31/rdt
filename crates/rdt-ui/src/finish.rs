@@ -45,10 +45,10 @@ pub struct Upload {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Stored {
-    received: u64,
+pub(crate) struct Stored {
+    pub received: u64,
     key_hash: String,
-    summary: Value,
+    pub summary: Value,
 }
 
 #[derive(Deserialize)]
@@ -207,9 +207,10 @@ pub(crate) fn spawn_retention(state: AppState) {
 
 pub(crate) async fn upload(State(state): State<AppState>, headers: HeaderMap, body: Body) -> Response {
     // Authorize and check read-only mode before reading up to 8 MiB.
-    if let Err(status) = crate::event_authorized(&state, &headers) {
-        return status.into_response();
-    }
+    let reporter = match crate::diagnostics::tokens::authorize(&state, &headers) {
+        Ok(reporter) => reporter,
+        Err(status) => return status.into_response(),
+    };
     if let Err(error) = state.check_writable() {
         return error.into_response();
     }
@@ -223,23 +224,32 @@ pub(crate) async fn upload(State(state): State<AppState>, headers: HeaderMap, bo
     if serde_json::to_vec(&upload.summary).map_or(true, |s| s.len() > MAX_SUMMARY) {
         return ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "summary too large").into_response();
     }
+    let text = |name: &str| upload.summary.get(name).and_then(Value::as_str).unwrap_or_default();
+    let (deployment, result) = (text("UniqueId").to_owned(), text("Result").to_owned());
+    if let Err(status) = reporter.may_report(&state, &deployment) {
+        return status.into_response();
+    }
     let lock = state.finish_lock.clone().lock_owned().await;
     let share = state.share.root().to_path_buf();
     let days = state.finish_days;
+    let server = state.clone();
     let stored = tokio::task::spawn_blocking(move || {
         let _lock = lock;
         let summary = Value::Object(upload.summary.clone());
         let stored = store(&share, upload, now(), MAX_STORED)?;
-        crate::history::finished(&state, "", &stored.0, now(), &summary);
+        crate::history::finished(&server, "", &stored.0, now(), &summary);
         std::io::Result::Ok(stored)
     })
     .await;
     match stored {
-        Ok(Ok((id, key))) => (
-            StatusCode::CREATED,
-            Json(json!({ "id": id, "url": format!("/finish/{id}?k={key}"), "days": days })),
-        )
-            .into_response(),
+        Ok(Ok((id, key))) => {
+            crate::diagnostics::tokens::finished(&state, &deployment, &result);
+            (
+                StatusCode::CREATED,
+                Json(json!({ "id": id, "url": format!("/finish/{id}?k={key}"), "days": days })),
+            )
+                .into_response()
+        }
         Ok(Err(error)) if error.kind() == std::io::ErrorKind::StorageFull => ApiError::new(
             StatusCode::INSUFFICIENT_STORAGE,
             format!("{MAX_STORED} summaries are kept; the hourly purge makes room"),
@@ -272,7 +282,19 @@ pub(crate) fn take(state: &AppState, site: &str, body: Value) -> Result<Value, (
     }
 }
 
-async fn load(state: &AppState, id: String, key: Option<String>) -> Option<(Stored, String)> {
+/// Every kept run with its ID, newest first. Blocks.
+pub(crate) fn newest(state: &AppState) -> Vec<(String, Stored)> {
+    let (share, time) = (state.share.root(), now());
+    let mut runs: Vec<(String, Stored)> = folders(share)
+        .into_iter()
+        .filter_map(|(id, _)| read(share, &id).map(|stored| (id, stored)))
+        .filter(|(_, stored)| !expired(stored.received, time, state.finish_days))
+        .collect();
+    runs.sort_by_key(|(_, stored)| std::cmp::Reverse(stored.received));
+    runs
+}
+
+pub(crate) async fn load(state: &AppState, id: String, key: Option<String>) -> Option<(Stored, String)> {
     let share = state.share.root().to_path_buf();
     let days = state.finish_days;
     tokio::task::spawn_blocking(move || {

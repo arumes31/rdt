@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use rdt_agent::master::screens::MAX_PICTURE;
 use rdt_agent::protocol::{Input, ScreenWanted};
-use rdt_agent::util::{base64, same_secret, screen_token};
+use rdt_agent::util::base64;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -149,15 +149,15 @@ pub(crate) async fn pc(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let Some(key) = state.event_token.as_deref() else {
+    if state.event_token.is_none() {
         return StatusCode::NOT_FOUND.into_response();
-    };
+    }
     let given = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.strip_prefix("Bearer "))
         .unwrap_or_default();
-    if query.deployment.is_empty() || !same_secret(given, &screen_token(key, &query.deployment)) {
+    if query.deployment.is_empty() || !crate::diagnostics::tokens::opens_screen(&state, &query.deployment, given) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     if method == Method::POST {

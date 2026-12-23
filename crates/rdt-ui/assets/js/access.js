@@ -17,6 +17,8 @@ const permissions = [
   ['Update and remove driver packs', '/api/driver-packs', 1, 0, 0],
   ['Run and schedule jobs', '/api/jobs', 1, 0, 0],
   ['Add, change and block sites', '/api/sites', 1, 0, 0],
+  ['Set up alerts and the AI summary', '/api/server/alerts, /api/server/ai', 1, 0, 0],
+  ['Download a support bundle, draft a cause', '/api/finish/{id}/bundle, /ai', 1, 0, 0],
   ['Change tokens and the webhook', '/api/server', 1, 0, 0],
   ['Edit task sequences', '/api/task-sequences', 1, 0, 0],
   ['Edit applications, images, drivers', '/api/applications …', 1, 0, 0],

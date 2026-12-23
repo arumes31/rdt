@@ -152,6 +152,7 @@ function Write-RdtProgress {
             if ($Context['Failure']) { $data.Failure = $Context.Failure }
             if ($Context['FailureChoice']) { $data.Choice = $Context.FailureChoice }
         }
+        $data.RecordUrl = Get-RdtRecordUrl -Variables $v
         if ($State -eq 'rebooting' -and $null -ne $RebootSeconds) { $data.RebootSeconds = [int]$RebootSeconds }
         # The share done only grows, also across a restart: a finished application step no longer carries its
         # applications then and would weigh less.

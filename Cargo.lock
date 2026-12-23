@@ -663,6 +663,7 @@ dependencies = [
  "ring",
  "roxmltree",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "tempfile",
@@ -670,6 +671,7 @@ dependencies = [
  "tower",
  "ureq",
  "uuid",
+ "webpki-roots",
  "zip",
 ]
 

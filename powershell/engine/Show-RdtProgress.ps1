@@ -19,6 +19,7 @@ param(
 . (Join-Path $PSScriptRoot 'Rdt\ProgressView.ps1')
 . (Join-Path $PSScriptRoot 'Rdt\ScreenView.ps1')
 . (Join-Path $PSScriptRoot 'Rdt\FailureView.ps1')
+. (Join-Path $PSScriptRoot 'Rdt\QrCode.ps1')
 
 if (-not $ProgressPath) { return }
 
@@ -135,6 +136,8 @@ $choiceBar.Controls.Add($choiceHint)
 $script:choiceView = $null
 $failTop.Controls.AddRange(@($failTitle, $copyUsbBtn))
 $failPanel.Controls.AddRange(@($errorBox, $copyStatus, $choiceBar, $failTop))
+$recordBox = New-RdtRecordBox
+$failPanel.Controls.Add($recordBox)
 $copyUsbBtn.Add_Click({
         $path = if ($script:view) { $script:view.LogPath } else { '' }
         $res = Copy-RdtLogToRemovableMedia -LogPath $path
@@ -532,7 +535,7 @@ $timer.Add_Tick({
                 $script:stamp = $stamp; $script:data = $data; $script:dataClock.Restart()
                 # Not for a deployment that had failed before this screen opened: after a restart, the PC may be somebody's again.
                 if ($null -eq $script:screenAllowed) { $script:screenAllowed = $data.State -ne 'failed' }
-                if ($script:screenAllowed -and -not $script:screenStarted -and $data.PSObject.Properties['Screen']?.Value) {
+                if ($script:screenAllowed -and $data.PSObject.Properties['Screen']?.Value) {
                     $script:screenStarted = $true
                     Start-RdtScreenView -Access $data.Screen
                 }
@@ -575,6 +578,7 @@ $timer.Add_Tick({
                 $failPanel.Height = if ($ask.Open) { 290 } else { 220 }
                 $choiceHint.Text = if ($ask.Open -and $script:choiceSent -eq $ask.Id) { 'Sent. One moment.' } else { $ask.Hint }
                 $failTitle.Text = if ($ask.Open) { $ask.Title } elseif ($v.LogPath) { "Deployment failed $([char]0x2014) log is at $($v.LogPath)" } else { 'Deployment failed' }
+                Show-RdtRecordBox -Box $recordBox -Data $d
                 $logStamp = "$($v.LogPath)|$($script:stamp)"
                 if ($logStamp -ne $script:failLogStamp) {
                     $script:failLogStamp = $logStamp

@@ -185,6 +185,7 @@ input:not([type="checkbox"]):hover, select:hover, textarea:hover { border-color:
 input:disabled, select:disabled, textarea:disabled { background: var(--bar); color: var(--ink); opacity: 1; }
 input[type="checkbox"], input[type="radio"] { flex: none; width: 13px; height: 13px; margin: 0; accent-color: var(--act-bg); vertical-align: middle; }
 input[type="file"] { height: auto; padding: 3px; }
+select[multiple] { height: auto; padding: 2px; }
 ::placeholder { color: var(--mute); opacity: .8; }
 textarea { height: auto; padding: 4px 6px; resize: vertical; }
 textarea.code, pre.code { font-family: var(--mono); font-size: 12px; line-height: 1.45; tab-size: 2; }
@@ -372,6 +373,38 @@ legend { padding: 0 4px; }
 .condition-rule input { flex: 1 1 100px; width: auto; min-width: 80px; }
 .condition-rule code { flex: 1; font-family: var(--mono); font-size: 12px; overflow-wrap: anywhere; }
 
+/* ----- one run and its log ----- */
+.run { display: grid; grid-template-columns: 340px minmax(0, 1fr); gap: 1px; height: 100%; }
+.run-side { display: flex; flex-direction: column; gap: 1px; min-height: 0; overflow: auto; }
+.run-side > .pane { flex: none; }
+.run-side > .pane:last-child { flex: 1 0 auto; }
+.run-steps li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto 58px; align-items: center; gap: 8px; min-height: 24px; padding: 0 8px; border-bottom: 1px solid var(--row); }
+.run-steps li.on { background: var(--pick); }
+.run-steps .open { padding: 0; overflow: hidden; border: 0; background: none; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.run-steps .open:hover:enabled { text-decoration: underline; }
+.run-steps .mono { text-align: right; }
+.link.error { color: var(--err); }
+.link.warn { color: var(--warn); }
+.pane > .log-bar { flex-wrap: wrap; padding: 3px 8px; }
+.log-bar select { width: auto; max-width: 180px; }
+.log-bar input[type="search"] { width: 220px; }
+.log-scroll { flex: 1; min-height: 0; overflow: auto; font: 12px/18px var(--mono); }
+.log-size { position: relative; }
+.log-line { display: flex; height: 18px; white-space: pre; }
+.log-line > a { flex: none; width: 62px; padding-right: 8px; border-right: 1px solid var(--row); color: var(--mute); text-align: right; text-decoration: none; user-select: none; }
+.log-line > a:hover { color: var(--act); text-decoration: underline; }
+.log-line .log-step { flex: none; width: 130px; padding: 0 8px; overflow: hidden; font-family: var(--sans); text-overflow: ellipsis; user-select: none; }
+.log-line .log-step button { max-width: 100%; padding: 0; overflow: hidden; border: 0; background: none; color: var(--mute); text-overflow: ellipsis; }
+.log-line .log-step button:hover { color: var(--act); text-decoration: underline; }
+.log-line.e { background: var(--err-soft); }
+.log-line.e .text { color: var(--err); }
+.log-line.w { background: var(--warn-soft); }
+.log-line.d .text { color: var(--mute); }
+.log-line.on { background: var(--pick); box-shadow: inset 3px 0 0 var(--act); }
+.log-line mark { background: var(--act-bg); color: #fff; }
+.ai-request { max-height: 46vh; margin-bottom: 8px; }
+.ai-answer { margin-bottom: 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+
 /* ----- settings ----- */
 .settings { display: flex; flex-direction: column; gap: 1px; height: 100%; }
 .settings-main { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr) 396px; gap: 1px; min-height: 0; }
@@ -451,6 +484,9 @@ legend { padding: 0 4px; }
 
 /* ----- smaller screens: panes stack, the tree becomes a drawer ----- */
 @media (max-width: 1399px) {
+  .run { display: flex; flex-direction: column; height: auto; min-height: 100%; }
+  .run-side { overflow: visible; }
+  #run-viewer { height: 80vh; }
   .settings { height: auto; min-height: 100%; }
   .settings-main { grid-template-columns: minmax(0, 1fr); }
   .settings-side { overflow: visible; }

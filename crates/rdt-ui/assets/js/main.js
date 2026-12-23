@@ -11,6 +11,8 @@ const routes = {
   monitoring: (rest) => viewMonitoring(rest),
   history: () => viewHistory(),
   statistics: (rest) => viewStatistics(rest),
+  run: (rest) => viewRun(rest),
+  hardware: () => viewHardware(),
   applications: (rest) => viewApplications(rest),
   winget: () => viewWinget(),
   'operating-systems': () => viewOperatingSystems(),
@@ -27,6 +29,7 @@ const pageTitles = {
   dashboard: 'Dashboard', 'new-task-sequence': 'New task sequence', 'task-sequences': 'Task sequences', machines: 'Machines', monitoring: 'Monitoring',
   history: 'Deployment history & timing', statistics: 'Statistics', applications: 'Applications', winget: 'winget catalog', 'operating-systems': 'Operating systems', drivers: 'Drivers',
   'driver-packs': 'Driver packs', packages: 'Updates & packages', jobs: 'Jobs', sites: 'Sites', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
+  run: 'Deployment run', hardware: 'Hardware',
 };
 
 const reported = (work) => work.catch((error) => toast(error.message, 'error'));
@@ -60,6 +63,10 @@ const actions = {
   'finish-view': (element) => openFinishSummary(element.dataset.id),
   'statistics-runs': () => exportStatistics('runs.csv'),
   'statistics-durations': () => exportStatistics('durations.csv'),
+  'run-summary': () => openFinishSummary(openRun.id),
+  'run-log': () => downloadRunLog(),
+  'run-bundle': (element) => downloadBundle(element),
+  'run-ai': (element) => draftCause(element),
 
   'app-new': () => appForm(),
   'profile-new': () => withApps(() => profileForm()),
@@ -125,6 +132,9 @@ const actions = {
     for (const [name, { file }] of Object.entries(iniFiles)) saveFile(new Blob([settingsDraft.ini[name].saved], { type: 'text/plain' }), file);
   },
   'copy-mcp': () => copyText(`rdt mcp ${quoted(share())}`, 'Command copied'),
+  'alert-new': () => alertForm(),
+  'alert-mail': () => mailForm(),
+  'ai-settings': () => aiForm(),
   'webhook-test': (element) => withBusy(element, async () => {
     try {
       await api('/api/server/webhook-test', { method: 'POST' });

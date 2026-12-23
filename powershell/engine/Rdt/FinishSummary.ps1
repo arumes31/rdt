@@ -83,6 +83,7 @@ function New-RdtFinishSummary {
         TaskSequence    = Get-RdtVariable $v 'TaskSequenceName' (Get-RdtVariable $v 'TaskSequenceID')
         TaskSequenceId  = Get-RdtVariable $v 'TaskSequenceID'
         Model           = Get-RdtVariable $v 'Model'
+        EngineVersion   = $script:RdtVersion
         OperatingSystem = $OperatingSystem
         DriverModel     = Get-RdtDriverModel $v
         Profile         = $ProfileName
@@ -183,7 +184,7 @@ function Send-RdtFinishSummary {
     param([Parameter(Mandatory)][hashtable]$Context, [switch]$Succeeded, [string]$Message, [string]$LogText)
     if ($Context.Simulate) { return }
     $v = $Context.Variables
-    $token = Get-RdtVariable $v 'EventToken'
+    $token = Get-RdtReportToken $v
     $site = Get-RdtSiteAgent (Get-RdtVariable $v 'DEPLOYROOT')
     if (-not $token -and -not $site) { return }
     try {
@@ -204,6 +205,8 @@ function Send-RdtFinishSummary {
         }
         $skippedAfterError = @((Get-RdtVariable $v 'RdtSkippedAfterError') -split "`n" | Where-Object { $_ })
         if ($skippedAfterError) { $summary.SkippedAfterError = $skippedAfterError }
+        $hardware = Get-RdtHardwareInventory -Variables $v -LogPath $Context.LogPath
+        if ($hardware) { $summary.Hardware = $hardware }
         if ($summary.TimingBreakdown) {
             Write-RdtLog -Message "timing breakdown: $($summary.TimingBreakdown)" -Path $Context.LogPath
         }
