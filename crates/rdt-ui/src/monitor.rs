@@ -38,6 +38,10 @@ pub struct PostEvent {
     pub message: String,
     #[serde(rename = "macAddress")]
     pub mac_address: String,
+    /// ID of the task sequence. Engines before 2026-12 send neither this nor the model.
+    #[serde(rename = "taskSequence")]
+    pub task_sequence: String,
+    pub model: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -58,6 +62,8 @@ pub struct Deployment {
     pub id: String,
     pub computer_name: String,
     pub mac_address: String,
+    pub task_sequence: String,
+    pub model: String,
     /// Running, Success or Failed.
     pub status: String,
     pub step_name: String,
@@ -80,7 +86,7 @@ fn clip(text: &str) -> String {
     text[..text.floor_char_boundary(MAX_TEXT.min(text.len()))].to_string()
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -131,6 +137,8 @@ impl Monitor {
             reboot_pending: false,
             computer_name: String::new(),
             mac_address: String::new(),
+            task_sequence: String::new(),
+            model: String::new(),
             status: "Running".into(),
             step_name: String::new(),
             current_step: 0,
@@ -158,6 +166,14 @@ impl Monitor {
             entry.percent = 0;
             entry.current_step = 0;
             entry.total_steps = 0;
+            entry.task_sequence.clear();
+            entry.model.clear();
+        }
+        if !event.task_sequence.trim().is_empty() {
+            entry.task_sequence = clip(event.task_sequence.trim());
+        }
+        if !event.model.trim().is_empty() {
+            entry.model = clip(event.model.trim());
         }
         // A download can report its own label within a named task sequence step.
         if message_id == 41001
@@ -251,6 +267,18 @@ mod tests {
     }
 
     #[test]
+    fn sequence_and_model_stay_when_a_later_report_leaves_them_out() {
+        let m = Monitor::default();
+        let mut first = event("a", "41001", "1", "2");
+        first.task_sequence = "W11".into();
+        first.model = "21ML".into();
+        m.post(&first);
+        m.post(&event("a", "41001", "2", "2"));
+        let d = &m.list()[0];
+        assert_eq!((d.task_sequence.as_str(), d.model.as_str()), ("W11", "21ML"));
+    }
+
+    #[test]
     fn update_progress_preserves_the_step() {
         let m = Monitor::default();
         m.post(&event("a", "41001", "5", "20"));
@@ -271,6 +299,19 @@ mod tests {
         next.step_name.clear();
         m.post(&next);
         assert!(m.list()[0].step_name.is_empty());
+    }
+
+    #[test]
+    fn a_new_run_forgets_the_sequence_and_model_of_the_last_one() {
+        let m = Monitor::default();
+        let mut first = event("a", "41001", "1", "2");
+        first.task_sequence = "OLD".into();
+        first.model = "Old model".into();
+        m.post(&first);
+        m.post(&event("a", "41014", "", ""));
+        m.post(&event("a", "41001", "1", "2"));
+        let list = m.list();
+        assert_eq!((list[0].task_sequence.as_str(), list[0].model.as_str()), ("", ""));
     }
 
     #[test]

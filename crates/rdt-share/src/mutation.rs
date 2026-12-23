@@ -134,6 +134,37 @@ impl ShareLock {
     }
 }
 
+/// The share lock and the control journal as they are right now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LockState {
+    pub held: bool,
+    /// A cut-off transaction that the next write completes first.
+    pub journal_pending: bool,
+}
+
+/// Look without waiting for the lock and without creating anything.
+pub fn lock_state(root: &Path) -> io::Result<LockState> {
+    let state = root.join(STATE);
+    let held = match File::open(state.join("write.lock")) {
+        // Taken for an instant; whoever waits for it retries every 25 ms. A shared try would not see a
+        // media update or share sync, which hold it shared; NFS allows only that on a read-only handle.
+        Ok(file) => match file.try_lock().or_else(|error| match error {
+            std::fs::TryLockError::Error(_) => file.try_lock_shared(),
+            busy => Err(busy),
+        }) {
+            Ok(()) => false,
+            Err(std::fs::TryLockError::WouldBlock) => true,
+            Err(std::fs::TryLockError::Error(error)) => return Err(error),
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
+    Ok(LockState {
+        held,
+        journal_pending: state.join("control").join("ready.json").try_exists()?,
+    })
+}
+
 /// Check every component below the trusted root before writing.
 pub fn ensure_plain(root: &Path, relative: &Path) -> io::Result<()> {
     let mut path = root.to_path_buf();
@@ -527,6 +558,27 @@ mod tests {
     use super::*;
     use std::process::Command;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn lock_state_reports_a_held_lock_and_a_waiting_journal() {
+        let dir = tempfile::tempdir().unwrap();
+        let free = LockState {
+            held: false,
+            journal_pending: false,
+        };
+        assert_eq!(lock_state(dir.path()).unwrap(), free);
+        assert!(!dir.path().join(STATE).exists(), "looking creates nothing");
+        let lock = ShareLock::acquire(dir.path()).unwrap();
+        assert!(lock_state(dir.path()).unwrap().held);
+        drop(lock);
+        let source = ShareLock::acquire_source(dir.path()).unwrap();
+        assert!(lock_state(dir.path()).unwrap().held);
+        drop(source);
+        let journal = dir.path().join(STATE).join("control");
+        fs::create_dir_all(&journal).unwrap();
+        fs::write(journal.join("ready.json"), "[]").unwrap();
+        assert!(lock_state(dir.path()).unwrap().journal_pending);
+    }
 
     #[test]
     fn lock_child() {

@@ -336,6 +336,16 @@ pub(crate) async fn list(State(state): State<AppState>) -> Json<Vec<Value>> {
                                 })
                                 .max_by_key(|(sec, _)| *sec)
                                 .map(|(seconds, name)| json!({ "name": name, "seconds": seconds }));
+                            // How long each application took, for the estimates in the catalog.
+                            let installs: Vec<Value> = steps
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|st| {
+                                    let name = st.get("Name").and_then(Value::as_str)?.strip_prefix("Install ")?;
+                                    let sec = st.get("Seconds").and_then(Value::as_u64).filter(|&n| n > 0)?;
+                                    Some(json!({ "name": name, "seconds": sec }))
+                                })
+                                .collect();
                             (
                                 s.received,
                                 json!({
@@ -351,6 +361,7 @@ pub(crate) async fn list(State(state): State<AppState>) -> Json<Vec<Value>> {
                                     "warnings": num("Warnings").unwrap_or(0),
                                     "errors": num("Errors").unwrap_or(0),
                                     "topStep": top_step,
+                                    "installs": installs,
                                 }),
                             )
                         });

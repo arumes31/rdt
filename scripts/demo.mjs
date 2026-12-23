@@ -54,7 +54,7 @@ try {
       await route.fulfill({response,json:{...await response.json(),share:'/data/Studio'}});
     });
     await page.goto(base);
-    await page.locator('.cards').waitFor();
+    await page.locator('#live-note').waitFor();
     await page.evaluate(()=>{
       const cursor=document.createElement('div');
       cursor.id='cursor';
@@ -86,16 +86,16 @@ try {
       if(still) await sharp(frames.at(-1)).webp({quality:90}).toFile(`${assets}/${still}-${theme}.webp`);
     }
     await frame(10);
-    await visit('[data-nav="task-sequences"]','a[href="#/task-sequences/STUDIO"]');
-    await visit('a[href="#/task-sequences/STUDIO"]','input[name="onlineUpdates"]','builder');
+    await visit('#tree a[href="#/task-sequences"]','td a[href="#/task-sequences/STUDIO"]');
+    await visit('td a[href="#/task-sequences/STUDIO"]','input[name="onlineUpdates"]','builder');
     await page.locator('#ts-name').fill('Studio workstation');
     const saved=page.waitForResponse(r=>r.request().method()==='PUT' && r.url().endsWith('/api/task-sequences/STUDIO'));
     await page.locator('#sequence-form').evaluate(form=>form.requestSubmit());
     if(!(await saved).ok()) throw Error('Could not save edited sequence');
     await page.waitForFunction(()=>location.hash==='#/task-sequences/STUDIO');
-    await visit('[data-nav="applications"]','#winget-info');
-    await visit('[data-nav="monitoring"]','td:has-text("STUDIO-01")','monitor');
-    await visit('[data-nav="dashboard"]','.cards');
+    await visit('#tree a[href="#/applications"]','#app-list td:has-text("Studio Editor")');
+    await visit('#tree a[href="#/monitoring"]','#monitor-list td:has-text("STUDIO-01")','monitor');
+    await visit('#tree a[href="#/dashboard"]','#live-note');
     await page.close();
     execFileSync(ffmpeg.path,['-loglevel','error','-y','-framerate','10','-i',join(tmp,'%d.png'),'-pix_fmt','yuv420p','-movflags','+faststart',`target/demo-${theme}.mp4`]);
     const file=`${assets}/demo-${theme}.webp`;

@@ -96,6 +96,17 @@ pub(crate) async fn list_applications(State(state): State<AppState>) -> Result<J
     Ok(Json(blocking(move || Ok(share.applications()?)).await?))
 }
 
+/// The entry as it stands in Applications.xml, with everything this API has no field for.
+pub(crate) async fn application_xml(
+    State(state): State<AppState>,
+    Path(guid): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let share = state.share.clone();
+    Ok(Json(
+        blocking(move || Ok(json!({ "xml": share.application_xml(&guid)? }))).await?,
+    ))
+}
+
 pub(crate) async fn create_application(
     State(state): State<AppState>,
     Json(input): Json<ApplicationInput>,
@@ -139,6 +150,49 @@ pub(crate) async fn delete_application(
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct AddToSequences {
+    guids: Vec<String>,
+    sequences: Vec<String>,
+}
+
+pub(crate) async fn add_to_sequences(
+    State(state): State<AppState>,
+    Json(input): Json<AddToSequences>,
+) -> Result<StatusCode, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    blocking(move || {
+        let _lock = lock;
+        Ok(share.add_to_sequences(&input.sequences, &input.guids)?)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RemoveApplications {
+    guids: Vec<String>,
+    /// Also take them out of the task sequences and machine records that name them.
+    #[serde(default)]
+    detach: bool,
+}
+
+pub(crate) async fn remove_applications(
+    State(state): State<AppState>,
+    Json(input): Json<RemoveApplications>,
+) -> Result<Json<share::Removed>, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    Ok(Json(
+        blocking(move || {
+            let _lock = lock;
+            Ok(share.remove_applications(&input.guids, input.detach)?)
+        })
+        .await?,
+    ))
 }
 
 // ----- machine records --------------------------------------------------
@@ -304,7 +358,7 @@ pub(crate) async fn winget_add(
             comments: format!("{WINGET_MARKER}{}", package.id),
             name: package.name,
             short_name: String::new(),
-            version: String::new(),
+            version: package.version,
             publisher: package.publisher,
             language: String::new(),
             working_directory: String::new(),
@@ -322,6 +376,75 @@ pub(crate) async fn winget_add(
     })
     .await?;
     Ok(Json(WingetAddResult { added, skipped }))
+}
+
+#[derive(Serialize)]
+pub(crate) struct WingetVersion {
+    guid: String,
+    id: String,
+    /// Empty when the catalog no longer lists the package.
+    latest: String,
+}
+
+/// The catalog version of every application added from winget.
+fn catalog_versions(share: &share::Share) -> Result<Vec<WingetVersion>, ApiError> {
+    let (guids, ids): (Vec<String>, Vec<String>) = share
+        .applications()?
+        .into_iter()
+        .filter_map(|app| Some((app.guid, app.comments.strip_prefix(WINGET_MARKER)?.trim().to_string())))
+        .unzip();
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let found = winget::find_many(share.root(), &ids).map_err(|e| ApiError::new(StatusCode::CONFLICT, e))?;
+    Ok(guids
+        .into_iter()
+        .zip(ids)
+        .zip(found)
+        .map(|((guid, id), package)| WingetVersion {
+            guid,
+            id,
+            latest: package.map(|p| p.version).unwrap_or_default(),
+        })
+        .collect())
+}
+
+pub(crate) async fn winget_versions(State(state): State<AppState>) -> Result<Json<Vec<WingetVersion>>, ApiError> {
+    let share = state.share.clone();
+    Ok(Json(blocking(move || catalog_versions(&share)).await?))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct WingetUpdate {
+    guids: Vec<String>,
+}
+
+/// Record the catalog version on applications added from winget; others are left alone.
+pub(crate) async fn winget_update(
+    State(state): State<AppState>,
+    Json(input): Json<WingetUpdate>,
+) -> Result<Json<Vec<ApplicationDto>>, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    Ok(Json(
+        blocking(move || {
+            let _lock = lock;
+            let wanted: Vec<String> = input.guids.iter().map(|g| share::guid_key(g)).collect();
+            let versions: Vec<(String, String)> = catalog_versions(&share)?
+                .into_iter()
+                .filter(|v| !v.latest.is_empty() && wanted.contains(&share::guid_key(&v.guid)))
+                .map(|v| (v.guid, v.latest))
+                .collect();
+            if versions.is_empty() {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "none of these applications comes from the winget catalog",
+                ));
+            }
+            Ok(share.set_application_versions(&versions)?)
+        })
+        .await?,
+    ))
 }
 
 // ----- operating systems, drivers, packages -----------------------------
@@ -378,7 +501,7 @@ pub(crate) async fn os_import_sources(State(state): State<AppState>) -> Json<ser
     let isos = tokio::task::spawn_blocking(move || osimport::list_isos(&dir_clone))
         .await
         .unwrap_or_default();
-    Json(json!({ "dir": dir.display().to_string(), "isos": isos }))
+    Json(json!({ "dir": crate::share::display_path(&dir), "isos": isos }))
 }
 
 /// Copies the image out of an ISO and lists its editions; the caller then registers the ones it wants.
@@ -542,6 +665,9 @@ pub(crate) async fn delete_package(
 #[derive(Debug, Serialize, Deserialize)]
 pub struct SettingsDoc {
     pub content: String,
+    /// On a save: the text the edits started from. Without it the file is replaced as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
 }
 
 pub(crate) async fn get_settings(
@@ -553,6 +679,7 @@ pub(crate) async fn get_settings(
     let share = state.share.clone();
     Ok(Json(SettingsDoc {
         content: blocking(move || Ok(share.settings(file)?)).await?,
+        base: None,
     }))
 }
 
@@ -567,6 +694,15 @@ pub(crate) async fn put_settings(
     let share = state.share.clone();
     blocking(move || {
         let _lock = lock;
+        let lines = |text: &str| text.replace("\r\n", "\n");
+        if let Some(base) = &doc.base {
+            if lines(base) != lines(&share.settings(file)?) {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "somebody else changed this file since you opened it",
+                ));
+            }
+        }
         Ok(share.save_settings(file, &doc.content)?)
     })
     .await?;
