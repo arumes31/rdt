@@ -373,7 +373,7 @@ fn chain(
     let mut wanted: Vec<&Release> = vec![release];
     let mut stacks: Vec<String> = Vec::new();
     let mut at = 0;
-    while at < wanted.len() {
+    while product.asks_first() && at < wanted.len() {
         let page = (source.page)(&wanted[at].url)?;
         let needed = update_products::prerequisites(&page, &wanted[at].kb);
         for stack in needed.iter().filter(|n| n.stack) {

@@ -42,6 +42,14 @@ pub fn current(root: &Path) -> Option<Version> {
     record(root)
 }
 
+/// Other files were put there by hand: the record no longer tells what is published.
+pub fn forget(root: &Path) -> io::Result<()> {
+    match fs::remove_file(root.join(RECORD)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
 /// The version to go back to.
 pub fn previous(root: &Path) -> Option<Version> {
     record(&root.join(PREVIOUS))

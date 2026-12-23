@@ -27,6 +27,14 @@ pub struct Product {
     words: &'static str,
 }
 
+impl Product {
+    /// Whether an old image needs other updates before the newest one. From build 26100 on, the update comes with
+    /// its checkpoint updates and DISM adds what is missing. The advice on those pages is for running PCs.
+    pub fn asks_first(&self) -> bool {
+        self.build < 26100
+    }
+}
+
 const fn client(name: &'static str, build: u32, words: &'static str) -> Product {
     Product {
         name,
@@ -322,6 +330,7 @@ mod tests {
         assert_eq!(product(26100, "Server Core").unwrap().name, "Windows Server 2025");
         assert_eq!(product(17763, "Client"), None);
         assert_eq!(product(19045, ""), None);
+        assert!(product(20348, "Server").unwrap().asks_first() && !product(26300, "").unwrap().asks_first());
         let list = releases(SERVER_NAV, SERVER_HISTORY);
         let newest = |build| newest_for(&list, build, 1).unwrap();
         assert_eq!(newest(26100).kb, "KB5143580");

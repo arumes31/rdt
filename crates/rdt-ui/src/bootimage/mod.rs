@@ -49,6 +49,31 @@ impl Files {
         }
     }
 
+    /// The access rights of the folder are changed: it must not be one that holds something else.
+    fn own(&self) -> io::Result<()> {
+        const NAMES: [&str; 5] = [
+            "base-x64.wim",
+            "LiteTouchPE_x64.wim",
+            "LiteTouchPE_x64.iso",
+            "media",
+            "work",
+        ];
+        let entries = match fs::read_dir(&self.folder) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            entries => entries?,
+        };
+        for entry in entries {
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            let known = NAMES.iter().any(|own| own.eq_ignore_ascii_case(&name)) || name.starts_with(".rdt-");
+            if !known {
+                return Err(io::Error::other(format!(
+                    "there is something else in it ({name}). Set RDT_BOOT_DIR to a folder of its own"
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn base(&self) -> PathBuf {
         self.folder.join("base-x64.wim")
     }
@@ -227,6 +252,10 @@ pub(crate) fn build(run: &Run) -> Result<String, String> {
         adk: adk().ok_or("the Windows ADK was not found")?,
         powershell: facts.powershell.ok_or("PowerShell 7 was not found")?,
     };
+    build
+        .files
+        .own()
+        .map_err(|e| format!("{}: {e}", build.files.folder.display()))?;
     rdt_agent::util::private_dir(&build.files.folder).map_err(|e| format!("{}: {e}", build.files.folder.display()))?;
     let result = build.all(&steps);
     // It holds the account of the share.

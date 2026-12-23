@@ -48,6 +48,11 @@ serviced before that boot manager shipped carry a PCA 2011 one in `EFI_EX`).
 rdt boot iso D:\Media D:\Media\LiteTouchPE_x64.iso --no-prompt --secure-boot-ca 2023
 ```
 
+`rdt boot stage` prepares the boot managers of both CAs for network boot. Which PC gets which one:
+[the CA of the boot manager](boot-images.md#the-ca-of-the-boot-manager).
+
+The page **Boot images** does all these steps in the browser, see [Boot images](boot-images.md).
+
 ### Out-of-Box drivers (any vendor)
 
 The engine picks Out-of-Box drivers (`Control\Drivers.xml`)
@@ -109,6 +114,7 @@ rdt pxe dhcp --server 10.0.0.5                    # standalone pure-Rust proxyDH
   0xc0000017 for a 630 MB WIM). UEFI HTTP boot of `bootmgfw.efi` (DHCP option 60
   `HTTPClient`) keeps Secure Boot but depends on firmware support and a full DHCP server
   (proxyDHCP cannot answer it), so it is not offered.
+- Block and window size per PC, a smaller image and the measured speed: [a faster start](boot-images.md#a-faster-start-from-the-network).
 - Ports: UDP 67 and 4011 (proxyDHCP), UDP 69 (TFTP), TCP 80 (iPXE path).
 
 **Network share.** Put the share in the boot image's `Bootstrap.ini`; the engine starts the
@@ -278,8 +284,8 @@ and verify the displayed image path before registration.
 
 ### Keep the Windows images current
 
-`rdt os update <share> [--work <dir>]` puts the newest cumulative update into every Windows image the share's
-`OperatingSystems.xml` names, so a new PC starts on this month's build and Windows Update has little left to do.
+`rdt os update <share> [--work <dir>]` puts the newest cumulative update into every Windows 11 and Windows Server (2019,
+2022, 23H2, 2025) image the share's `OperatingSystems.xml` names, so a new PC starts on this month's build and Windows Update has little left to do.
 It runs on Windows from an elevated prompt (DISM mounts the images; the ADK's DISM is used when installed). Each
 WIM file is serviced once, with all its editions: copied into the work folder (default `%TEMP%\rdt-os-update`,
 it needs about three times the image size), given the release's update (DISM adds the checkpoint updates the image still needs from the same folder),
@@ -292,9 +298,18 @@ schtasks /Create /TN "RDT OS update" /SC MONTHLY /MO THIRD /D WED /ST 03:00 /RL 
   /TR "\"C:\RDT\rdt.exe\" os update D:\DeploymentShare"
 ```
 
-The release comes from Microsoft's Windows 11 update history pages (preview updates are skipped) and the files
-from the Microsoft Update catalog; behind a proxy set `HTTPS_PROXY` (and `NO_PROXY`) for the task. ESD and split images are listed and left alone; Windows 10 images are not
-serviced. Run `rdt media update` afterwards to carry the new images to offline media.
+`--image <name>` (repeatable) updates only that operating system or image file. `--dotnet` also adds the newest .NET
+Framework update, after the cumulative one. The image does not say which .NET update it has, so RDT notes it by the hash
+of the file; an image that somebody else serviced gets it once more. In the browser, **Operating systems > Update images**
+offers the same choices and runs as a [job](jobs.md).
+
+Older Windows (Server 2019 and 2022, Windows 11 23H2 and before) can need an older update first. RDT reads that from the
+page of the release and adds it in the right order: servicing stack, required update, newest update. From build 26100
+on, DISM finds the checkpoint updates by itself.
+
+The release comes from Microsoft's update history pages (preview updates are skipped), and the files from these pages
+or the Microsoft Update Catalog; behind a proxy set `HTTPS_PROXY` (and `NO_PROXY`) for the task. ESD and split images are listed and left alone; Windows 10 images are not
+serviced. A server image counts as such by its installation type: Windows 11 24H2 and Server 2025 share a build number. Run `rdt media update` afterwards to carry the new images to offline media.
 
 ### Watch deployments
 

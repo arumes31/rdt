@@ -185,6 +185,15 @@ offered() { pc python3 "$work/dhcp.py" discover | tee /dev/stderr | grep -E '^10
 until_true "an address" offered
 offered
 
+say "one PC gets the boot manager of the other CA"
+printf '02:00:00:00:00:07=2023\n' >"$work/pxe/loader.conf"
+echo newer >"$work/pxe/bootmgfw-2023.efi"
+other_manager() { pc python3 "$work/dhcp.py" discover | tee /dev/stderr | grep -E '^10\.20\.0\.1[0-9][0-9] bootmgfw-2023\.efi$'; }
+# The master looks every minute, the agent asks every minute, and Kea starts again.
+until_true "the new boot files" pc curl -fsS -o /dev/null tftp://10.20.0.2/bootmgfw-2023.efi ||
+  until_true "the new boot files, once more" pc curl -fsS -o /dev/null tftp://10.20.0.2/bootmgfw-2023.efi
+until_true "the other boot manager" other_manager
+
 say "the share is encrypted, read-only and needs the account"
 smb() { pc smbclient '//10.20.0.2/Deploy$' -m SMB3 -U "rdt-site%$password" --client-protection="$1" -c "$2"; }
 listed() { smb encrypt 'ls Scripts\a.cmd'; }

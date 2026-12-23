@@ -23,7 +23,7 @@ Set these variables for `rdt serve` and restart it:
 | Variable | Meaning |
 | --- | --- |
 | `RDT_SITES_BIND` | Address and port for agents, for example `0.0.0.0:8443`. Without it, agents are off. |
-| `RDT_SITES_BOOT` | Folder with the boot files, as `rdt pxe serve <media-dir> <folder> --boot-wim <wim> --server <ip> --no-run` makes it |
+| `RDT_SITES_BOOT` | Folder with the boot files, as the page [Boot images](boot-images.md) publishes them, or as `rdt pxe serve <media-dir> <folder> --boot-wim <wim> --server <ip> --no-run` makes it |
 | `RDT_SITES_ADDRESS` | Name or address the agents use, when it is not the name of this computer |
 | `RDT_SITES_PROGRAMS` | Folder with the program for new agents, as `rdt-linux-x64` and `rdt-linux-arm64`. Default: `programs` in the folder below. |
 | `RDT_SITES_IMAGE` | Container image new agents take the program from when that folder has none. Default: `ghcr.io/arumes31/rdt:edge` |
@@ -119,6 +119,12 @@ deployment, a sync, a preload or somebody reading the share does not count.
   preparation stops before the disk is erased.
 - **Pinned** content is always there and never goes. **Preload** fetches content once, before a PC asks for it.
 - A bandwidth limit can apply all day or between two hours.
+
+## The boot manager of the site
+
+PCs get the same boot files as at the main share, with the same exceptions by MAC address. **Secure Boot CA of the boot
+manager** on the page **Sites** sets another default for one site, for example 2023 where all PCs are new.
+See [the CA of the boot manager](boot-images.md#the-ca-of-the-boot-manager).
 
 ## Without the master
 

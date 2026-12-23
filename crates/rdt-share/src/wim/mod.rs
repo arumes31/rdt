@@ -135,7 +135,7 @@ impl Wim {
             images: Vec::new(),
         };
         let table = wim.load(Resource::read(&header, 48)?)?;
-        for entry in table.chunks_exact(TABLE_ENTRY) {
+        for entry in table.as_chunks::<TABLE_ENTRY>().0 {
             let resource = Resource::read(entry, 0)?;
             if resource.flags & METADATA != 0 {
                 wim.images.push(resource);

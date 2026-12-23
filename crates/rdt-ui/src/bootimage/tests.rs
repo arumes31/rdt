@@ -140,7 +140,12 @@ fn what_was_built_is_staged_and_published() {
         run: &run,
         label: String::new(),
     };
+    build.files.own().unwrap();
     build.clear().unwrap();
+    build.files.own().unwrap();
+    fs::write(root.join("boot/letter.docx"), "x").unwrap();
+    assert!(build.files.own().unwrap_err().to_string().contains("letter.docx"));
+    fs::remove_file(root.join("boot/letter.docx")).unwrap();
     let copy = build.content().unwrap();
     assert!(copy.join("Engine/Start-Rdt.ps1").is_file() && copy.join("Control/Bootstrap.ini").is_file());
     assert!(!copy.join("DriverPacks").exists() && !copy.join("Boot").exists());

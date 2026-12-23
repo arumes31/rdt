@@ -1,6 +1,7 @@
 # RDT documentation
 
 - [Deployment guide](guide.md) covers share preparation, boot media, device rules and simulation.
+- [Boot images](boot-images.md) covers building them in the browser, the Secure Boot CA and a faster network boot.
 - [Target checks and wizard](target.md) covers disk selection, hardware compatibility and required apps.
 - [Deployment runtime](runtime.md) covers network, updates, application retries and simulated restarts.
 - [Failed steps, image check and firmware](recovery.md) covers retries, time limits, error codes, BIOS updates and settings.

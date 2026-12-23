@@ -217,6 +217,7 @@ pub(super) fn pxe_serve(
     };
     let root_path = Path::new(root);
     let staged = rdt_share::pxe::stage_root(&media.join("Content"), Path::new(boot_wim), root_path)
+        .and_then(|n| rdt_share::boot_publish::forget(root_path).map(|()| n))
         .and_then(|n| options.save(root_path).map(|()| n))
         .and_then(|n| rdt_share::pxe::write_config(root_path, server, interface, ipxe).map(|_| n));
     drop(_media_lock);
