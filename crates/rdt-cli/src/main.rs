@@ -42,6 +42,7 @@ mod drivers;
 mod os;
 mod pxe;
 mod site;
+mod tools;
 
 use agent::*;
 use boot::*;
@@ -157,6 +158,9 @@ fn check_allowed(flags: &std::collections::BTreeMap<&'static str, Vec<&str>>, al
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(status) = tools::run(&args) {
+        return status;
+    }
     let (pos, flags) = match parse_args(&args) {
         Ok(parsed) => parsed,
         Err(e) => {
@@ -364,6 +368,9 @@ fn main() -> ExitCode {
             println!("  rdt agent run [--state <dir>]");
             println!("  rdt service install agent [--state <dir>] [--print]");
             println!("  rdt mcp <share-dir>   (MCP server on stdio: create/update/build task sequences)");
+            for line in tools::HELP {
+                println!("  {line}");
+            }
             ExitCode::SUCCESS
         }
         _ => {

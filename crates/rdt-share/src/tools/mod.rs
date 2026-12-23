@@ -8,6 +8,9 @@ pub mod catalog;
 pub mod check;
 pub mod doctor;
 pub mod lint;
+pub mod mdt;
+pub mod mdt_copy;
+mod mdt_rules;
 mod references;
 pub mod restore;
 pub mod rights;
@@ -244,6 +247,11 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
         let _ = write!(out, "{byte:02x}");
         out
     })
+}
+
+/// For `--json`.
+pub fn to_json(value: &impl Serialize) -> io::Result<String> {
+    serde_json::to_string_pretty(value).map_err(io::Error::other)
 }
 
 /// Copy `from` to `to` in pieces, telling `watch` and stopping when asked. Returns size and SHA-256.

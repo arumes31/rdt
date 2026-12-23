@@ -19,7 +19,7 @@ pub(crate) const CATALOGS: [(&str, &str, &str); 5] = [
     ("Packages.xml", "PackageGroups.xml", "package"),
     ("TaskSequences.xml", "TaskSequenceGroups.xml", "ts"),
 ];
-const ROOT_GROUP: &str = "00000000-0000-0000-0000-000000000000";
+pub(crate) const ROOT_GROUP: &str = "00000000-0000-0000-0000-000000000000";
 pub(crate) const MACHINES: &str = "Machines.xml";
 
 pub(crate) fn is_catalog(name: &str) -> bool {
@@ -763,7 +763,7 @@ fn without_ranges(xml: &str, ranges: impl IntoIterator<Item = Range<usize>>) -> 
     rewrite_ranges(xml, ranges.into_iter().map(|range| (range, String::new())).collect())
 }
 
-fn rewrite_ranges(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
+pub(crate) fn rewrite_ranges(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
     edits.sort_unstable_by_key(|(range, _)| range.start);
     let mut pos = 0;
     let mut result = String::new();
