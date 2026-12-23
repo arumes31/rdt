@@ -218,9 +218,15 @@ pub(super) fn lzx(data: &[u8], size: usize, container: Container) -> io::Result<
     let mut recent = [1u32; 3];
     let (mut main, mut long) = ([0u8; MAIN], [0u8; LENGTHS]);
     let slots = slots();
+    #[cfg_attr(not(test), allow(unused_mut))]
+    let mut call_range = CALL_RANGE;
     #[cfg(test)]
     if container == Container::Cabinet {
-        assert_eq!(bits.take(1), 0, "the test cabinet has no x86 translation");
+        // A cabinet says whether calls were translated, and with which file size.
+        call_range = match bits.take(1) {
+            1 => (bits.take(16) << 16 | bits.take(16)) as i32,
+            _ => 0,
+        };
     }
     while out.len() < size {
         let kind = bits.take(3);
@@ -283,14 +289,14 @@ pub(super) fn lzx(data: &[u8], size: usize, container: Container) -> io::Result<
             copy_match(&mut out, offset as usize, length, end)?;
         }
     }
-    if container == Container::Wim {
-        relative_calls(&mut out);
+    if call_range > 0 {
+        relative_calls(&mut out, call_range);
     }
     Ok(out)
 }
 
 /// The compressor writes the targets of x86 calls (E8) as absolute addresses, which repeat more often.
-fn relative_calls(data: &mut [u8]) {
+fn relative_calls(data: &mut [u8], range: i32) {
     if data.len() <= 10 {
         return;
     }
@@ -302,8 +308,8 @@ fn relative_calls(data: &mut [u8]) {
         }
         let here = at as i32;
         let target = i32::from_le_bytes(data[at + 1..at + 5].try_into().expect("4 bytes"));
-        if target >= -here && target < CALL_RANGE {
-            let relative = if target >= 0 { target - here } else { target + CALL_RANGE };
+        if target >= -here && target < range {
+            let relative = if target >= 0 { target - here } else { target + range };
             data[at + 1..at + 5].copy_from_slice(&relative.to_le_bytes());
         }
         at += 5;
@@ -354,6 +360,12 @@ mod tests {
             out.extend_from_slice(format!("line {line}: the quick brown fox {}\r\n", line * line % 97).as_bytes());
         }
         for record in 0..600u32 {
+            if record % 3 == 0 {
+                // A call to the same function from different places.
+                let call = 5000i32.wrapping_sub(out.len() as i32);
+                out.push(0xE8);
+                out.extend_from_slice(&call.to_le_bytes());
+            }
             out.extend_from_slice(&(record * 8).to_le_bytes());
             out.extend_from_slice(&[1, 0, 0, random() & 3]);
         }

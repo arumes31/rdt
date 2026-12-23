@@ -11,6 +11,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::pxe_tuning::{Transfer, Tuning, MEASURED};
+
 const OP_RRQ: u16 = 1;
 const OP_WRQ: u16 = 2;
 const OP_DATA: u16 = 3;
@@ -81,7 +83,8 @@ pub fn resolve_path(root: &Path, requested: &str) -> io::Result<PathBuf> {
     }
     let mut current = root.to_path_buf();
     for seg in trimmed.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." || seg.contains(':') {
+        // Names with a dot in front are the server's own.
+        if seg.is_empty() || seg.starts_with('.') || seg.contains(':') {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid TFTP path"));
         }
         let lower = seg.to_ascii_lowercase();
@@ -263,8 +266,10 @@ pub fn serve_socket(root: &Path, sock: UdpSocket, stop: Arc<AtomicBool>) -> io::
     let bind_ip = sock.local_addr()?.ip();
     sock.set_read_timeout(Some(Duration::from_millis(250)))?;
     let active = Arc::new(AtomicUsize::new(0));
+    let tuning = Arc::new(Tuning::new(&root));
     let mut buf = [0u8; 2048];
     while !stop.load(Ordering::Relaxed) {
+        tuning.look(Instant::now());
         let (n, peer) = match sock.recv_from(&mut buf) {
             Ok(v) => v,
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
@@ -280,9 +285,10 @@ pub fn serve_socket(root: &Path, sock: UdpSocket, stop: Arc<AtomicBool>) -> io::
         let pkt = buf[..n].to_vec();
         let root = Arc::clone(&root);
         let stop = Arc::clone(&stop);
+        let tuning = Arc::clone(&tuning);
         thread::spawn(move || {
             let _guard = guard;
-            handle_request(&root, bind_ip, peer, &pkt, &stop);
+            handle_request(&root, bind_ip, peer, &pkt, &stop, &tuning);
         });
     }
     Ok(())
@@ -386,21 +392,46 @@ fn wait_oack_ack(sock: &UdpSocket, oack: &[u8], timeout: Duration, stop: &Atomic
     false
 }
 
-fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], stop: &AtomicBool) {
+/// What is sent: a file, or the boot settings made for one PC.
+trait Content: Read + Seek {}
+impl<T: Read + Seek> Content for T {}
+
+/// Open what the PC asks for, with its name in the root, and note that it asked.
+fn open_for(root: &Path, requested: &str, peer: IpAddr, tuning: &Tuning) -> io::Result<(Box<dyn Content>, u64, String)> {
+    let (mut file, length) = open_resolved(root, requested)?;
+    let name = requested.replace('\\', "/").trim_start_matches('/').to_ascii_lowercase();
+    tuning.asked(peer, &name);
+    if name == "boot/bcd" && length < MEASURED {
+        let mut original = Vec::new();
+        file.read_to_end(&mut original)?;
+        match tuning.boot_settings(peer, &original) {
+            Ok(Some(own)) => {
+                let length = own.len() as u64;
+                return Ok((Box::new(io::Cursor::new(own)), length, name));
+            }
+            Ok(None) => {}
+            Err(error) => eprintln!("rdt: tftp {peer}: its block and window size do not fit into the BCD: {error}"),
+        }
+        file.seek(SeekFrom::Start(0))?;
+    }
+    Ok((Box::new(file), length, name))
+}
+
+fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], stop: &AtomicBool, tuning: &Tuning) {
     let Ok(sock) = UdpSocket::bind(SocketAddr::new(bind_ip, 0)) else {
         return;
     };
     if sock.connect(peer).is_err() {
         return;
     }
-    let rrq = match parse_rrq(req) {
+    let mut rrq = match parse_rrq(req) {
         Ok(r) => r,
         Err(e) => {
             let _ = sock.send(&encode_error(e.code, &e.message));
             return;
         }
     };
-    let (mut file, file_len) = match open_resolved(root, &rrq.filename) {
+    let (mut file, file_len, name) = match open_for(root, &rrq.filename, peer.ip(), tuning) {
         Ok(v) => v,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             let _ = sock.send(&encode_error(ERR_NOT_FOUND, "file not found"));
@@ -411,6 +442,11 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
             return;
         }
     };
+    // A server may answer with less than the PC asked for, never with more.
+    if let Some(most) = tuning.sizes(peer.ip()) {
+        rrq.blksize = rrq.blksize.map(|asked| asked.min(most.block));
+        rrq.windowsize = rrq.windowsize.map(|asked| asked.min(most.window));
+    }
     let blksize = rrq.blksize.unwrap_or(DEFAULT_BLKSIZE);
     let windowsize = rrq.windowsize.unwrap_or(1);
     let timeout = Duration::from_secs(rrq.timeout.unwrap_or(DEFAULT_TIMEOUT_SECS));
@@ -559,7 +595,19 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
             }
         }
     }
-    if base_block > total_blocks && file_len >= 1024 * 1024 {
+    if base_block <= total_blocks {
+        return;
+    }
+    let transfer = Transfer {
+        file: name,
+        bytes: file_len,
+        block: blksize,
+        window: windowsize,
+        seconds: started.elapsed().as_secs_f64(),
+        resent,
+        ..Transfer::default()
+    };
+    if file_len >= MEASURED {
         let secs = started.elapsed().as_secs_f64().max(0.001);
         let mb_s = (file_len as f64 / (1024.0 * 1024.0)) / secs;
         eprintln!(
@@ -567,6 +615,7 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
             rrq.filename
         );
     }
+    tuning.done(peer.ip(), transfer);
 }
 
 #[cfg(test)]
@@ -741,6 +790,31 @@ mod tests {
         assert!(forced_partial);
         assert_eq!(received, big);
 
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+    }
+
+    #[test]
+    fn a_rule_lowers_what_a_pc_asks_for() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.bin"), b"short").unwrap();
+        fs::write(tmp.path().join("tftp.conf"), "127.0.0.1=1024,2").unwrap();
+        fs::write(tmp.path().join(".transfers.jsonl"), b"{}").unwrap();
+        let (addr, stop, handle) = spawn_server(tmp.path());
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut buf = [0u8; 2048];
+        for (asked, answered) in [(("4096", "16"), ("1024", "2")), (("512", "1"), ("512", "1"))] {
+            let options = [("blksize", asked.0), ("windowsize", asked.1)];
+            client.send_to(&build_rrq("a.bin", &options), addr).unwrap();
+            let (n, peer) = client.recv_from(&mut buf).unwrap();
+            let oack = parse_oack(&buf[..n]);
+            assert_eq!((oack[0].1.as_str(), oack[1].1.as_str()), answered);
+            client.send_to(&encode_error(0, "enough"), peer).unwrap();
+        }
+        client.send_to(&build_rrq(".transfers.jsonl", &[]), addr).unwrap();
+        client.recv_from(&mut buf).unwrap();
+        assert_eq!(u16::from_be_bytes([buf[0], buf[1]]), OP_ERROR);
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap();
     }
