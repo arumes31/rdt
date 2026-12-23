@@ -63,10 +63,10 @@ function Select-RdtProfileItems {
         $paths = @($source) + @($driverFolders[$item.GetAttribute('guid')])
         $included = $false
         foreach ($rule in $rules) {
-            $matches = !$rule.Path -or $rule.Path -eq '.' -or ($paths | Where-Object {
+            $applies = !$rule.Path -or $rule.Path -eq '.' -or ($paths | Where-Object {
                 $_ -and ($_ -ieq $rule.Path -or $_.StartsWith("$($rule.Path)\", 'OrdinalIgnoreCase'))
             } | Select-Object -First 1)
-            if ($matches) { $included = $rule.Include }
+            if ($applies) { $included = $rule.Include }
         }
         if ($included) { $item }
     }

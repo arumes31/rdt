@@ -609,6 +609,37 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
     same(&by_hand, false).then_some(by_hand)
 }
 
+/// The applications a sequence names itself, in installation order. The step for the applications
+/// chosen in the deployment wizard has no GUID.
+pub fn application_guids(nodes: &[Node]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for node in nodes {
+        match node {
+            Node::Group(group) => out.extend(application_guids(&group.nodes)),
+            Node::Step(step) => out.extend(application_guid(step)),
+        }
+    }
+    out
+}
+
+fn application_guid(step: &Step) -> Option<String> {
+    (step.step_type.as_deref() == Some("BDD_InstallApplication"))
+        .then(|| step_var(step, "ApplicationGUID"))
+        .flatten()
+        .filter(|guid| !guid.trim().is_empty())
+}
+
+/// Drop the steps that install one of `keys` (as `share::guid_key` writes them).
+pub(crate) fn remove_applications(nodes: &mut Vec<Node>, keys: &std::collections::HashSet<String>) {
+    nodes.retain_mut(|node| match node {
+        Node::Group(group) => {
+            remove_applications(&mut group.nodes, keys);
+            true
+        }
+        Node::Step(step) => !application_guid(step).is_some_and(|guid| keys.contains(&crate::share::guid_key(&guid))),
+    });
+}
+
 /// Human-readable step list for the UI. Unknown steps show their command line
 /// so imported sequences still render usefully.
 pub fn summarize(ts: &TaskSequence, apps: &HashMap<String, String>) -> Vec<StepDto> {

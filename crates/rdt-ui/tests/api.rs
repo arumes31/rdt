@@ -291,6 +291,16 @@ async fn settings_round_trip() {
 
     let res = request(&mut app, empty_request("GET", "/api/settings/Unknown.ini")).await;
     assert_eq!(res.status(), 404);
+
+    // A save that started from an older text is refused; line ends do not count.
+    for (base, status) in [
+        ("DefaultOS=Windows 11\r\n", 409),
+        ("DefaultOS=Windows 11\nTimeZone=UTC\n", 204),
+    ] {
+        let new = serde_json::json!({ "content": "DefaultOS=Windows 10\r\n", "base": base });
+        let res = request(&mut app, json_request("PUT", "/api/settings/customsettings", &new)).await;
+        assert_eq!(res.status(), status);
+    }
 }
 
 #[tokio::test]
@@ -784,9 +794,14 @@ async fn every_script_index_html_loads_is_served() {
         .map(|s| s.split('"').next().unwrap())
         .collect();
     assert!(scripts.len() > 1, "{scripts:?}");
-    for (src, kind) in [("/logo.png", "image/png"), ("/favicon.ico", "image/x-icon")] {
-        assert!(html.contains(src), "the page uses {src}");
-        let res = app.clone().oneshot(empty_request("GET", src)).await.unwrap();
+    // Relative, so the page also works below /s/<id>/.
+    for (src, kind) in [("logo.png", "image/png"), ("favicon.ico", "image/x-icon")] {
+        assert!(html.contains(&format!("\"{src}\"")), "the page uses {src}");
+        let res = app
+            .clone()
+            .oneshot(empty_request("GET", &format!("/{src}")))
+            .await
+            .unwrap();
         assert_eq!(
             (res.status().as_u16(), res.headers()["content-type"].to_str().unwrap()),
             (200, kind),
@@ -795,7 +810,11 @@ async fn every_script_index_html_loads_is_served() {
     }
     for src in scripts {
         assert_eq!(
-            app.clone().oneshot(empty_request("GET", src)).await.unwrap().status(),
+            app.clone()
+                .oneshot(empty_request("GET", &format!("/{src}")))
+                .await
+                .unwrap()
+                .status(),
             200,
             "{src}"
         );

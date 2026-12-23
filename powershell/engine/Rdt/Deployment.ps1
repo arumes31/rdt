@@ -18,6 +18,8 @@ function Get-RdtMonitorFields {
         totalSteps   = $TotalSteps
         message      = $Message
         macAddress   = Get-RdtVariable $Variables 'MacAddress001' (Get-RdtVariable $Variables 'MacAddress')
+        taskSequence = Get-RdtVariable $Variables 'TaskSequenceID' (Get-RdtVariable $Variables 'TaskSequenceName')
+        model        = Get-RdtVariable $Variables 'Model'
     }
     return $query
 }

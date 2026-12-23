@@ -7,15 +7,18 @@
 //! and no HTTP client in RDT itself.
 
 use std::collections::HashMap;
-use std::fmt::Write as _;
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
 use crate::boot::{docker_volume, Invocation, Runner};
+
+mod payloads;
+pub(crate) use payloads::PAYLOADS;
+use payloads::{link_driver_payload, payload_hash, prune_payloads};
 
 /// Lenovo's catalog of SCCM driver packs per machine type.
 pub const LENOVO_CATALOG_URL: &str = "https://download.lenovo.com/cdrt/td/catalogv2.xml";
@@ -632,70 +635,6 @@ fn recover_previous(share: &Path, vendor: Vendor, key: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn payload_hash(path: &Path) -> io::Result<String> {
-    let mut file = fs::File::open(path)?;
-    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-    let mut buffer = vec![0; 128 * 1024];
-    loop {
-        let count = file.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        hash.update(&buffer[..count]);
-    }
-    let mut hex = String::with_capacity(64);
-    for byte in hash.finish().as_ref() {
-        write!(&mut hex, "{byte:02x}").expect("writing to String cannot fail");
-    }
-    Ok(hex)
-}
-
-/// Keep every model's file layout while sharing identical bytes. The share
-/// lock serializes pool updates, and links are only installed in the unpublished
-/// pack directory. Filesystems without hard links keep their original copies.
-fn link_driver_payload(share: &Path, path: &Path, hash: &str) -> io::Result<()> {
-    let relative = Path::new("DriverPacks/.rdt-payloads/sha256").join(&hash[..2]);
-    crate::mutation::ensure_plain(share, &relative)?;
-    let folder = share.join(&relative);
-    fs::create_dir_all(&folder)?;
-    let mut shard = 0;
-    loop {
-        let name = if shard == 0 {
-            hash.to_owned()
-        } else {
-            format!("{hash}.{shard}")
-        };
-        crate::mutation::ensure_plain(share, &relative.join(&name))?;
-        let canonical = folder.join(name);
-        if !canonical.try_exists()? {
-            // The staged file is already a correct copy. A failed pool link
-            // need not prevent ordinary installation on this filesystem.
-            let _ = fs::hard_link(path, canonical);
-            return Ok(());
-        }
-        if payload_hash(&canonical)? != hash {
-            shard += 1;
-            continue;
-        }
-        let parent = path.parent().expect("a staged pack file has a parent");
-        let temp = tempfile::Builder::new().prefix(".rdt-link-").tempdir_in(parent)?;
-        let linked = temp.path().join("payload");
-        if let Err(error) = fs::hard_link(&canonical, &linked) {
-            // EMLINK on Unix, ERROR_TOO_MANY_LINKS on Windows.
-            if matches!(error.raw_os_error(), Some(31 | 1142)) {
-                shard += 1;
-                continue;
-            }
-            return Ok(());
-        }
-        #[cfg(windows)]
-        crate::share::make_writable(path)?;
-        fs::remove_file(path)?;
-        fs::rename(linked, path)?;
-        return Ok(());
-    }
-}
-
 /// Unpack `pack` into `DriverPacks\<Make>\<key>` and record it in `DriverPack.txt`.
 fn install(
     vendor: Vendor,
@@ -805,6 +744,9 @@ fn install(
                 "rdt: warning: could not remove old driver pack {}: {error}",
                 previous.display()
             );
+        }
+        if let Err(error) = prune_payloads(share) {
+            eprintln!("rdt: warning: could not remove driver files that no pack uses: {error}");
         }
     }
     crate::progress::checkpoint(&dest);

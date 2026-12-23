@@ -55,16 +55,15 @@ fn tools() -> Vec<(&'static str, &'static str, &'static str, &'static str, Value
 /// Serve MCP on stdin/stdout until stdin closes.
 pub fn serve_stdio(share: &FsPath) -> Result<(), String> {
     let share = Share::new(share).map_err(|e| e.to_string())?;
-    let read_only = std::env::var("RDT_READ_ONLY")
-        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
-        .unwrap_or(false);
+    crate::config::check()?;
+    let read_only = crate::config::flag("RDT_READ_ONLY");
     if !read_only {
         use rdt_share::mutation::{ShareLock, BUSY_TIMEOUT};
         ShareLock::acquire_within(share.root(), BUSY_TIMEOUT).map_err(|error| error.to_string())?;
     }
     // Local stdio: the client already runs as this user, so no bearer token.
     let mut state = AppState::new(share, None, read_only);
-    state.finish_days = crate::finish::retention_days(std::env::var("RDT_FINISH_RETENTION_DAYS").ok().as_deref());
+    state.finish_days = crate::finish::retention_days(crate::config::var("RDT_FINISH_RETENTION_DAYS").as_deref());
     let app = router(state);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

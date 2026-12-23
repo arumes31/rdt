@@ -21,7 +21,9 @@ use crate::xml::{Element, Node};
 
 mod applications;
 mod catalog;
+mod detach;
 mod machines;
+mod restore;
 mod task_sequences;
 
 const APPLICATIONS: &str = "Applications";
@@ -63,6 +65,15 @@ pub struct Share {
     root: PathBuf,
 }
 
+/// Canonical paths on Windows carry a `\\?\` verbatim prefix; strip it for
+/// display so the UI shows the path users recognise.
+pub(crate) fn display_path(path: &Path) -> String {
+    let text = path.display().to_string();
+    text.strip_prefix(r"\\?\UNC\")
+        .map(|rest| format!(r"\\{rest}"))
+        .unwrap_or_else(|| text.strip_prefix(r"\\?\").unwrap_or(&text).to_string())
+}
+
 impl Share {
     pub fn new(root: &Path) -> Result<Self> {
         let root = root.canonicalize()?;
@@ -76,13 +87,8 @@ impl Share {
         &self.root
     }
 
-    /// Canonical paths on Windows carry a `\\?\` verbatim prefix; strip it for
-    /// display so the UI shows the path users recognise.
     pub fn display_root(&self) -> String {
-        let text = self.root.display().to_string();
-        text.strip_prefix(r"\\?\UNC\")
-            .map(|rest| format!(r"\\{rest}"))
-            .unwrap_or_else(|| text.strip_prefix(r"\\?\").unwrap_or(&text).to_string())
+        display_path(&self.root)
     }
 
     /// Resolve a share-relative path, rejecting absolute paths, drive letters
@@ -159,8 +165,8 @@ impl Share {
         Ok(())
     }
 
-    fn write_control(&self, changes: &[(&Path, Option<&[u8]>)]) -> Result<()> {
-        rdt_share::mutation::write_control(&self.root, changes)?;
+    pub(crate) fn write_control(&self, changes: &[(&Path, Option<&[u8]>)]) -> Result<()> {
+        crate::undo::recorded(changes, || rdt_share::mutation::write_control(&self.root, changes))?;
         Ok(())
     }
 
@@ -199,24 +205,28 @@ impl Share {
         if !self.root.join("Control").is_dir() {
             checks.push(CheckDto {
                 level: "error",
+                page: "",
                 message: "Control folder is missing; this does not look like a deployment share".into(),
             });
         }
         if !self.root.join("Scripts").is_dir() {
             checks.push(CheckDto {
                 level: "warn",
+                page: "",
                 message: "Scripts folder is missing; run `rdt share update` before deploying".into(),
             });
         }
         if !self.root.join("Control").join("CustomSettings.ini").is_file() {
             checks.push(CheckDto {
                 level: "warn",
+                page: "settings",
                 message: "CustomSettings.ini is missing; default rules will be used".into(),
             });
         }
         if os.is_empty() {
             checks.push(CheckDto {
                 level: "warn",
+                page: "operating-systems",
                 message: "No operating systems are registered yet".into(),
             });
         } else {
@@ -224,6 +234,7 @@ impl Share {
             if missing > 0 {
                 checks.push(CheckDto {
                     level: "warn",
+                    page: "operating-systems",
                     message: format!("{missing} operating system image(s) are missing from the share"),
                 });
             }
@@ -231,6 +242,7 @@ impl Share {
         if ts.is_empty() {
             checks.push(CheckDto {
                 level: "warn",
+                page: "task-sequences",
                 message: "No task sequences yet. Create one to start deploying".into(),
             });
         } else {
@@ -242,6 +254,7 @@ impl Share {
                 };
                 checks.push(CheckDto {
                     level: "error",
+                    page: "task-sequences",
                     message: format!("{}: {issue}", sequence.path),
                 });
             }
@@ -253,6 +266,7 @@ impl Share {
             if old > 0 {
                 checks.push(CheckDto {
                         level: "warn",
+                        page: "task-sequences",
                         message: format!(
                             "{old} task sequence(s) do not install the applications chosen in the deployment wizard; open and save them once"
                         ),
@@ -262,6 +276,7 @@ impl Share {
         if checks.is_empty() {
             checks.push(CheckDto {
                 level: "ok",
+                page: "",
                 message: "Share layout looks healthy".into(),
             });
         }
@@ -311,7 +326,11 @@ pub(crate) fn normalize_xml_decl(text: &str) -> String {
 
 /// Read a share file that Deployment Workbench may have saved as UTF-16; RDT writes it back as UTF-8.
 fn read_text(path: &Path) -> Result<String> {
-    let text = rdt_share::settings::decode_text(fs::read(path)?)
+    decode(path, fs::read(path)?)
+}
+
+fn decode(path: &Path, bytes: Vec<u8>) -> Result<String> {
+    let text = rdt_share::settings::decode_text(bytes)
         .map_err(|e| Error::Io(io::Error::new(e.kind(), format!("{}: {e}", path.display()))))?;
     Ok(normalize_xml_decl(&text))
 }
@@ -389,6 +408,7 @@ fn push_platforms(parent: &mut Element, platforms: &[String]) -> Result<()> {
     Ok(())
 }
 
+pub use detach::Removed;
 pub use rdt_share::mutation::write_atomic;
 
 #[cfg(test)]

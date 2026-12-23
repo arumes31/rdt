@@ -176,7 +176,9 @@ Keep the separate WinPE boot image profile focused on boot-critical drivers.
 
 New and refreshed vendor packs share byte-identical payload files using hard
 links on supported filesystems. Each model retains its own pack manifest and
-the paths needed by its INF files. Update packs through import or sync so that
+the paths needed by its INF files. The shared files are in `DriverPacks\.rdt-payloads`;
+media and share sync leave that folder out, and a refresh removes what no pack uses any more.
+Update packs through import or sync so that
 the importer replaces the files instead of editing shared payloads in place.
 
 **Keeping packs current.** `rdt drivers sync <share> [--os win11] [--release 24H2]`
@@ -221,14 +223,17 @@ example in `CustomSettings.ini`:
 override with `--bind` or `RDT_BIND`). It edits deployment control files in place, so
 the share stays compatible with the Workbench and the PS7 engine.
 
+- **Dashboard and monitoring** — live deployments, a work queue, finished runs.
 - **Task sequences** — create and edit TS XML with a guided step list
   (injected drivers, offline/online updates, applications, capture).
-- **Applications / OS / drivers / packages** — inventory and metadata views
-  with folder-existence checks.
-- **Settings** — inspect and edit `CustomSettings.ini` / `Bootstrap.ini`.
+- **Applications / OS / drivers / packages** — grids with column filters, bulk
+  actions, where each application is used and folder-existence checks.
+- **Settings** — `CustomSettings.ini`, `Bootstrap.ini` and the server's tokens
+  in one grid, with a rule simulator for the unsaved draft.
 
 Environment variables: `RDT_TOKEN` enables bearer-token auth, `RDT_READ_ONLY=1`
-mounts the share read-only. The UI is a single embedded HTML/JS/CSS bundle —
+mounts the share read-only. [The console](04-WEB-UI.md#the-console) describes the
+pages, shortcuts and undo. The UI is embedded HTML, JS, CSS and fonts —
 no Node build step, no CDN.
 
 ### Import an operating system from an ISO
@@ -290,20 +295,20 @@ opens it, and that browser's history keeps the address (the link stops working w
 from the server: nothing of the summary is written on the PC, and the cleanup removes the one-shot `RDT Finish`
 task with the rest. WinPE and a PC without a desktop send the summary but open nothing; `-Simulate` sends nothing.
 A successful deployment whose `FinishAction` restarts or shuts down the PC opens no page either: the summary is
-still on the server's Monitoring page. A summary that cannot be sent is a warning in the log, never a failed
+still on the server's History page. A summary that cannot be sent is a warning in the log, never a failed
 deployment. It needs `EventToken` and HTTPS (plain HTTP only on loopback): legacy or plain-HTTP reporting shows no
 finish screen. Anyone who can read `Logs` on the share can read the kept logs.
 
 The server keeps each summary and log in `<share>\Logs\Deployments\<id>` for 14 days at most and deletes older
 ones at start and every hour; a share holding 5000 summaries refuses new ones (a warning in the client's log). `RDT_FINISH_RETENTION_DAYS` (1 to 14) shortens that, never lengthens
-it. The Monitoring page lists the kept summaries and links each finished PC to its own.
+it. The History page lists the kept summaries, and Monitoring links each finished PC to its own.
 
 ### winget applications
 
-The Applications page searches the public winget catalog. **Refresh catalog**
+**Catalog > winget catalog** searches the public winget catalog. **Refresh catalog**
 downloads `https://cdn.winget.microsoft.com/cache/source2.msix` and caches its
 SQLite index in `Control\Winget\index.db` together with the download time and URL. Search matches id, name, publisher and moniker (max 100 hits).
-**Add selected** creates normal entries in `Control\Applications.xml` with the
+**Add applications** creates normal entries in `Control\Applications.xml` with the
 command line `winget install --id <Id> --exact --source winget --silent --scope machine
 --accept-package-agreements --accept-source-agreements --disable-interactivity`
 and `Comments` set to `winget:<Id>`; packages already added are skipped. Only ids

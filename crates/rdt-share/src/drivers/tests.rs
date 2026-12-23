@@ -78,8 +78,22 @@ fn driver_payload_pool_shares_only_identical_files_across_models() {
         link_driver_payload(share, path, &hash).unwrap();
     }
     fs::write(&first, "shared").unwrap();
-    assert_eq!(fs::read_to_string(second).unwrap(), "shared");
-    assert_eq!(fs::read_to_string(different).unwrap(), "other");
+    assert_eq!(fs::read_to_string(&second).unwrap(), "shared");
+    assert_eq!(fs::read_to_string(&different).unwrap(), "other");
+
+    // A payload leaves the pool with the last pack that uses it.
+    let pool = share.join("DriverPacks/.rdt-payloads/sha256");
+    let pooled = || {
+        fs::read_dir(&pool)
+            .unwrap()
+            .map(|folder| fs::read_dir(folder.unwrap().path()).unwrap().count())
+            .sum::<usize>()
+    };
+    for (gone, left) in [(&first, 2), (&second, 1), (&different, 0)] {
+        fs::remove_file(gone).unwrap();
+        prune_payloads(share).unwrap();
+        assert_eq!(pooled(), left, "{}", gone.display());
+    }
 }
 
 #[test]

@@ -9,6 +9,13 @@ and uses [Semantic Versioning](https://semver.org/).
 
 - A finish screen: the client sends its deployment summary and log to the server, which shows them at a keyed URL
   and keeps them for up to 14 days.
+- A new web console: share tree, tool bar, grids with column filters, bulk actions, a record pane, a work queue, runs per day,
+  a status bar and `Ctrl K` search.
+- Undo for changes made in the browser, and removal of an application together with its sequence steps.
+- One settings grid for both rule files and the server settings, with a draft, the winning section and the simulator.
+- Newer winget versions are shown and applied to several applications at once.
+- Optional server settings `RDT_ENV_FILE`, `RDT_SHARES` and `RDT_WEBHOOK_URL`, and a technician view for admins.
+- Monitoring reports name the task sequence and the model of the PC.
 
 ## [0.1.0] - 2026-12-17
 
