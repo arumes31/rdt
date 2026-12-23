@@ -522,6 +522,7 @@ Remove-Item -LiteralPath $(($files | ForEach-Object { "'$_'" }) -join ', ') -For
 if (-not (Test-Path -LiteralPath '$root\LTIBootstrap.vbs')) { Remove-Item -LiteralPath $panther -Force }
 Unregister-ScheduledTask -TaskName 'RDT Deployment Progress' -Confirm:`$false
 Unregister-ScheduledTask -TaskName 'RDT Finish' -Confirm:`$false
+& netsh.exe advfirewall firewall delete rule "name=$script:RdtPeerRule" *> `$null
 Unregister-ScheduledTask -TaskPath '\RDT\' -TaskName 'Resume' -Confirm:`$false
 `$service = New-Object -ComObject Schedule.Service; `$service.Connect()
 try { `$service.GetFolder('\').DeleteFolder('RDT', 0) } catch { }

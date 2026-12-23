@@ -72,6 +72,7 @@ function Confirm-RdtImageFile {
     $why = if ((Get-RdtVariable $v 'VerifyImage') -ieq 'NO') { 'turned off (VerifyImage=NO)' }
     elseif (-not (Test-Path -LiteralPath $path -PathType Leaf)) { "$path is not there" }
     elseif (Get-RdtSiteAgent (Get-RdtVariable $v 'DEPLOYROOT')) { 'the rdt-anywhere agent checked the image when it downloaded it' }
+    elseif (Test-RdtPeerImage -Context $Context -Path $path) { 'with PeerCache=YES every piece of the image is checked while it is fetched (VerifyImage=YES also reads all of it now)' }
     elseif (-not ($record = Get-RdtRecordedHash $path)) { "no hash is recorded for $path (record it in the console or with: rdt os hash <share>)" }
     if ($why) {
         & $log $why

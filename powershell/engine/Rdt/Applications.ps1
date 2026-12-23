@@ -68,22 +68,22 @@ function Get-RdtApplicationQueue {
     if (-not $arch) { $arch = ConvertTo-RdtArchitecture ([string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture) }
     $queue = [System.Collections.Generic.List[string]]::new()
     $skipped = [System.Collections.Generic.List[string]]::new()
+    $replaced = [System.Collections.Generic.List[string]]::new()
     $cycles = [System.Collections.Generic.List[string]]::new()
     $visit = $null
     $visit = {
         param([string]$Guid, [string[]]$Path)
         $node = $byGuid[$Guid.Trim('{}')]
         if (-not $node) { $skipped.Add("$Guid (not in Applications.xml)"); return }
+        $newest = Resolve-RdtReplacedApplication -Node $node -ByGuid $byGuid -Architecture $arch
+        if ($newest -ne $node) {
+            $replaced.Add("$($node.SelectSingleNode('Name')?.InnerText) by $($newest.SelectSingleNode('Name')?.InnerText)")
+            $node = $newest
+        }
         $Guid = $node.GetAttribute('guid')
         if ($queue -contains $Guid) { return }
         if ($Path -contains $Guid) { $cycles.Add("$Guid (cyclic dependency)"); return }
-        $platforms = @($node.SelectNodes('SupportedPlatform') | ForEach-Object {
-            switch ($_.InnerText.Trim()) {
-                'All x64 Windows 7 and Newer' { 'x64' }
-                'All x86 Windows 7 and Newer' { 'x86' }
-                default { ConvertTo-RdtArchitecture $_ }
-            }
-        })
+        $platforms = @(Get-RdtApplicationPlatforms $node)
         if ($arch -and $platforms.Count -and $arch -notin $platforms) { $skipped.Add("$Guid (unsupported platform $arch)"); return }
         if ($node.GetAttribute('enable') -eq 'False') { $skipped.Add("$Guid (disabled)"); return }
         foreach ($dep in $node.SelectNodes('Dependency')) {
@@ -94,7 +94,7 @@ function Get-RdtApplicationQueue {
         $queue.Add($Guid)
     }
     foreach ($guid in $wanted) { if ($guid) { & $visit $guid.Trim() @() } }
-    [pscustomobject]@{ Queue = @($queue); Skipped = @($skipped); Cycles = @($cycles) }
+    [pscustomobject]@{ Queue = @($queue); Skipped = @($skipped); Cycles = @($cycles); Replaced = @($replaced | Select-Object -Unique) }
 }
 
 function Get-RdtMandatoryApplicationIds {
@@ -221,10 +221,12 @@ function Invoke-RdtInstallApplication {
         return 1
     }
     foreach ($reason in $plan.Skipped) { Write-RdtLog -Message "install application: skipped $reason" -Level WARN -Path $Context.LogPath }
+    foreach ($change in $plan.Replaced) { Write-RdtLog -Message "install application: replaced $change" -Path $Context.LogPath }
     if (-not $plan.Queue) {
         Write-RdtLog -Message 'install application: no applications selected' -Path $Context.LogPath
         return 0
     }
+    Start-RdtApplicationPreload -Context $Context -Catalog $catalog
     # Finish the queue before requesting a reboot or failing a required install.
     $failed = 0
     $installed = @(Get-RdtListVariable $Context.Variables 'InstalledApplications')
@@ -254,7 +256,8 @@ function Invoke-RdtInstallApplication {
             $item.Status = 'running'
             Write-RdtProgress -Context $Context -Items $items
         }
-        $code = Install-RdtApplication -Guid $guid -Context $Context -App $nodeOf[$guid]
+        $code = Install-RdtApplication -Guid $guid -Context $Context -App $nodeOf[$guid] -LocalFolder (Get-RdtPreloadedFolder -Context $Context -Guid $guid)
+        Complete-RdtPreloadedApplication -Context $Context -Guid $guid
         if ($item) {
             $item.Status = if ($code -in 0, 3010, 1641) { 'done' } else { 'failed' }
             Write-RdtProgress -Context $Context -Items $items
@@ -415,12 +418,34 @@ function Invoke-RdtInstallerProcess {
     } finally { $process.Dispose() }
 }
 
+function Expand-RdtSourceCommand {
+    <# A command that begins with .\ as the quoted file in $Folder: cmd.exe /c splits an unquoted program path at the first space. #>
+    param([string]$Command, [string]$Folder)
+    if ($Folder -and ($Command -match '^"\.\\([^"]+)"(.*)$' -or $Command -match '^\.\\([^\s<>|&]+)(.*)$')) {
+        return "`"$(Join-Path $Folder $Matches[1])`"$($Matches[2])"
+    }
+    $Command
+}
+
+function Get-RdtInstallerMinutes {
+    <# Every installer gets a time limit, so a prompt nobody answers cannot stall the deployment. #>
+    param([Parameter(Mandatory)][hashtable]$Context)
+    $minutes = 60
+    $rawLimit = Get-RdtVariable $Context.Variables 'ApplicationTimeoutMinutes'
+    if ($rawLimit -and -not ([int]::TryParse($rawLimit, [ref]$minutes) -and $minutes -ge 0)) {
+        Write-RdtLog -Message "install application: ApplicationTimeoutMinutes '$rawLimit' is not a number of minutes, using 60" -Level WARN -Path $Context.LogPath
+        $minutes = 60
+    }
+    $minutes
+}
+
 function Install-RdtApplication {
     <#
         Installs one application from Control/Applications.xml metadata:
-        runs the command line and checks success codes.
+        runs the command line and checks success codes. -LocalFolder is
+        a copy of its source folder on this PC (ApplicationPreload.ps1).
     #>
-    param([string]$Guid, [hashtable]$Context, [Xml.XmlElement]$App)
+    param([string]$Guid, [hashtable]$Context, [Xml.XmlElement]$App, [string]$LocalFolder)
 
     $appGuid = $Guid
     $shareRoot = Get-RdtVariable $Context.Variables 'DEPLOYROOT'
@@ -453,21 +478,28 @@ function Install-RdtApplication {
     if ($sourceDir -and $sourceDir.StartsWith('.\')) {
         $sourceDir = $sourceDir.Substring(2)
     }
-    if ($sourceDir) {
-        $fullSource = Join-Path $shareRoot $sourceDir
-        # Quoted: cmd.exe /c splits an unquoted program path at the first space of the share path.
-        if ($cmdLine -match '^"\.\\([^"]+)"(.*)$') {
-            $cmdLine = "`"$(Join-Path $fullSource $Matches[1])`"$($Matches[2])"
-        } elseif ($cmdLine -match '^\.\\([^\s<>|&]+)(.*)$') {
-            $cmdLine = "`"$(Join-Path $fullSource $Matches[1])`"$($Matches[2])"
-        }
-    }
+    $fullSource = if ($LocalFolder) { $LocalFolder } elseif ($sourceDir) { Join-Path $shareRoot $sourceDir } else { '' }
+    $cmdLine = Expand-RdtSourceCommand -Command $cmdLine -Folder $fullSource
     # Like <Source>, a .\ working directory is share-relative (.\Applications\<name>), not source-relative.
     if ($workDir -and $workDir.StartsWith('.\')) {
-        $workDir = Join-Path $shareRoot $workDir.Substring(2)
+        # Only a working directory in the source folder is ever copied with it (Get-RdtShareNeed).
+        $workDir = if ($LocalFolder) { "$LocalFolder$($workDir.TrimEnd('\').Substring($sourceDir.TrimEnd('\').Length + 2))" }
+            else { Join-Path $shareRoot $workDir.Substring(2) }
     }
 
+    $name = [string]$app.SelectSingleNode('Name')?.InnerText
+    $minutes = Get-RdtInstallerMinutes -Context $Context
+
     $isWinget = $cmdLine -match '^winget(\.exe)?\s'
+    $cacheMode = if ($isWinget) { ([string]$app.SelectSingleNode('WingetCache')?.InnerText).Trim() }
+    if ($cacheMode) {
+        try { $code = Install-RdtWingetCache -Context $Context -App $app -Folder $fullSource -Mode $cacheMode -Minutes $minutes }
+        catch {
+            Write-RdtLog -Message "install application: $_" -Level ERROR -Path $Context.LogPath
+            return 1
+        }
+        if ($null -ne $code) { return $code }
+    }
     if ($isWinget -and -not $Context.Simulate) {
         $winget = Resolve-RdtWingetPath
         if (-not $winget) {
@@ -482,19 +514,13 @@ function Install-RdtApplication {
     }
 
     Write-RdtLog -Message "install application: $cmdLine" -Path $Context.LogPath
-    # Every installer gets a time limit, so a prompt nobody answers cannot stall the deployment.
-    $minutes = 60
-    $rawLimit = Get-RdtVariable $Context.Variables 'ApplicationTimeoutMinutes'
-    if ($rawLimit -and -not ([int]::TryParse($rawLimit, [ref]$minutes) -and $minutes -ge 0)) {
-        Write-RdtLog -Message "install application: ApplicationTimeoutMinutes '$rawLimit' is not a number of minutes, using 60" -Level WARN -Path $Context.LogPath
-        $minutes = 60
-    }
-
     if ($Context.Simulate) {
         return 0
     }
 
     try {
+        if (-not $isWinget -and -not (Confirm-RdtInstaller -Context $Context -Name $name -Folder $fullSource)) { return 1 }
+        Remove-RdtReplacedVersions -App $app -Context $Context -Minutes $minutes
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $env:ComSpec
         if ($workDir -and $workDir.StartsWith('\\')) {

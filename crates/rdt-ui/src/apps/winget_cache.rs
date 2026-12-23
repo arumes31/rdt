@@ -468,6 +468,14 @@ pub(crate) fn follow(state: &AppState, apps: &[ApplicationDto]) {
     }
 }
 
+/// The kept installers of an application, by its folder.
+pub(super) fn files(own: &FsPath) -> Vec<PathBuf> {
+    let folder = own.join(FOLDER);
+    let cache = load(&folder);
+    let entries = cache.iter().flat_map(|cache| cache.architectures.values().flatten());
+    entries.map(|entry| folder.join(native(&entry.file))).collect()
+}
+
 // ----- the page -------------------------------------------------------------------
 
 /// What is kept for each application that asks for it.

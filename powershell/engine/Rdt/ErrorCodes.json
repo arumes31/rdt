@@ -182,6 +182,8 @@
     { "source": "rdt", "codes": ["6739"], "cause": "The PC has no TPM that Windows can use.", "action": "Turn on the TPM in the firmware setup." },
     { "source": "rdt", "codes": ["10201"], "cause": "The settings for the domain join are not complete.", "action": "Check JoinDomain, DomainAdmin, DomainAdminDomain and DomainAdminPassword in the rules." },
     { "source": "rdt", "codes": ["10901"], "cause": "The PowerShell script of the step was not found.", "action": "Copy the script to the Scripts folder of the share, and check ScriptName in the step." },
-    { "source": "rdt", "codes": ["10951"], "cause": "The Windows image is not the file whose hash was recorded, or it is damaged.", "action": "Copy or import the image again. If you replaced it on purpose, record its hash in the console or with 'rdt os hash'." }
+    { "source": "rdt", "codes": ["10951"], "cause": "The Windows image is not the file whose hash was recorded, or it is damaged.", "action": "Copy or import the image again. If you replaced it on purpose, record its hash in the console or with 'rdt os hash'." },
+    { "source": "rdt", "codes": ["10952"], "cause": "An installer is not the file whose hash was recorded, or it is damaged.", "action": "Copy the installer to the share again. If you replaced it on purpose, record its hash again on the page Applications." },
+    { "source": "rdt", "codes": ["10953"], "cause": "The share has no usable copy of the winget installer.", "action": "Run the job 'winget installers on the share' and look at its log, or allow the internet as well." }
   ]
 }

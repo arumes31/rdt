@@ -468,6 +468,10 @@ function Invoke-RdtInjectDrivers {
         Write-RdtLog -Message "inject drivers: no applied OS on '$target' yet, skipped" -Path $Context.LogPath
         return 0
     }
+    if ($plan.Offline -and $plan.PackDir -in $plan.Sources) {
+        $copy = Receive-RdtPeerContent -Context $Context -Path $plan.PackDir -Drive $target -FreeAfter 10GB
+        if ($copy) { $plan.Sources = @($plan.Sources | ForEach-Object { if ($_ -eq $plan.PackDir) { $copy } else { $_ } }) }
+    }
     $batches = @(if ($plan.Offline) {
         for ($i = 0; $i -lt $plan.Sources.Count; $i += 20) {
             $end = [Math]::Min($i + 19, $plan.Sources.Count - 1)
