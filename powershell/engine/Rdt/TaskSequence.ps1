@@ -381,6 +381,7 @@ function Invoke-RdtTaskSequence {
         if ($Phase -eq 'FullOS') {
             Set-RdtDefenderStagingExclusions -Variables $vars -LogPath $LogPath -Simulate:$Simulate
         }
+        if ($resumed) { Resume-RdtPeerCache -Context $context }
         Invoke-RdtSequencePhases -Nodes $rootChildren -Context $context -SimulateReboots:($Simulate -and $SimulateReboots)
     } catch {
         $stopped = $_
@@ -403,6 +404,10 @@ function Invoke-RdtTaskSequence {
         # Only after the key is gone: the summary needs nothing but the variables already decrypted in memory.
         Send-RdtFinishSummary -Context $context -Message $stopped.Exception.Message
         throw $stopped
+    } finally {
+        # Also after a failure: no socket, firewall rule or copy stays behind. Before a restart the copies wait for the next phase.
+        Stop-RdtApplicationPreload -Context $context -Keep:$context.RebootRequired
+        Stop-RdtPeerCache -Context $context -Keep:$context.RebootRequired
     }
 
     if ($context.ExitCode -eq 0) {

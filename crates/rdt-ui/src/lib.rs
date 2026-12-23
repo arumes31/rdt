@@ -5,6 +5,7 @@
 //! keep working. Run it with `rdt serve <share>`.
 
 mod api;
+mod apps;
 mod audit;
 mod bootimage;
 mod branding;
@@ -24,6 +25,7 @@ pub mod inf;
 mod install_times;
 pub mod installers;
 mod jobs;
+mod labels;
 mod live;
 pub mod mcp;
 pub mod model;
@@ -91,6 +93,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("stepeditor.js", include_str!("../assets/js/stepeditor.js")),
     ("applications.js", include_str!("../assets/js/applications.js")),
     ("uploads.js", include_str!("../assets/js/uploads.js")),
+    ("apptools.js", include_str!("../assets/js/apptools.js")),
     ("winget.js", include_str!("../assets/js/winget.js")),
     ("machines.js", include_str!("../assets/js/machines.js")),
     ("catalog.js", include_str!("../assets/js/catalog.js")),
@@ -99,6 +102,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("imageupdate.js", include_str!("../assets/js/imageupdate.js")),
     ("jobs.js", include_str!("../assets/js/jobs.js")),
     ("bootimages.js", include_str!("../assets/js/bootimages.js")),
+    ("labels.js", include_str!("../assets/js/labels.js")),
     ("screen.js", include_str!("../assets/js/screen.js")),
     ("sites.js", include_str!("../assets/js/sites.js")),
     ("sharetools.js", include_str!("../assets/js/sharetools.js")),
@@ -414,10 +418,12 @@ pub fn router(state: AppState) -> Router<()> {
         .merge(diagnostics::routes())
         .route("/finish/{id}/data", get(finish::data))
         .route("/audit", get(audit::list))
+        .merge(apps::routes())
         .nest("/driver-packs", driver_packs::routes())
         .nest("/jobs", jobs::routes())
         .nest("/boot", bootimage::routes())
         .nest("/os-update", image_updates::routes())
+        .nest("/labels", labels::routes())
         .nest("/sites", sites::routes())
         .nest("/tools", tools::routes())
         .nest("/built-in-apps", builtinapps::routes())

@@ -279,6 +279,7 @@ const treeItems = [
   { label: 'Share check', icon: 'check', page: 'check', need: 'read' },
   { label: 'Storage & cleanup', icon: 'box', page: 'storage', need: 'read' },
   { label: 'Backups', icon: 'download', page: 'backups', need: 'read' },
+  { label: 'Labels', icon: 'copy', page: 'labels' },
   { label: 'Settings', icon: 'sliders', page: 'settings', need: 'read', dot: () => (settingsDirty() ? 'info' : attention('settings')) },
   { label: 'Passwords', page: 'passwords', child: true, need: 'read' },
   { label: 'Autopilot hashes', icon: 'key', page: 'autopilot', count: () => state.ops?.autopilotCount },

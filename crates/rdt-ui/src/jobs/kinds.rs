@@ -12,7 +12,8 @@
 //! ```
 
 use super::{Kind, Run, Setting};
-use crate::{bootimage, driver_packs, image_updates, tools, winget, AppState};
+use crate::apps::{content, pins, winget_cache};
+use crate::{bootimage, driver_packs, image_updates, labels, tools, winget, AppState};
 
 pub(super) static KINDS: &[Kind] = &[
     Kind {
@@ -62,6 +63,35 @@ pub(super) static KINDS: &[Kind] = &[
         about: "Saves rules, catalogs and sequences outside the share. The page Backups lists them; old ones are removed.",
         settings: tools::BACKUP_SETTINGS,
         run: tools::scheduled_backup,
+        ..Kind::NEW
+    },
+    Kind {
+        id: winget_cache::JOB,
+        name: "winget installers on the share",
+        about: "Downloads the new version of every winget application that is kept on the share. Refresh the winget catalog first.",
+        settings: winget_cache::SETTINGS,
+        run: winget_cache::run,
+        ..Kind::NEW
+    },
+    Kind {
+        id: pins::CHECK,
+        name: "Installer check",
+        about: "Reads every installer whose hash is recorded and names those that were changed or damaged since. It changes nothing.",
+        run: pins::run,
+        ..Kind::NEW
+    },
+    Kind {
+        id: content::JOB,
+        name: "Hashes for peer caching",
+        about: "Records the hashes of images, driver packs and large applications, which PCs need to fetch them from each other (PeerCache=YES).",
+        run: content::run,
+        ..Kind::NEW
+    },
+    Kind {
+        id: labels::JOB,
+        name: "Labels",
+        about: "Prints the labels of finished PCs. It starts by itself. Run now prints those again that failed.",
+        run: labels::run,
         ..Kind::NEW
     },
 ];

@@ -25,6 +25,7 @@ mod detach;
 mod duplicate;
 mod lint;
 mod machines;
+mod replace;
 mod restore;
 mod task_sequences;
 mod wipes;
@@ -449,6 +450,7 @@ fn push_platforms(parent: &mut Element, platforms: &[String]) -> Result<()> {
 
 pub use detach::Removed;
 pub use rdt_share::mutation::write_atomic;
+pub use replace::Replaced;
 
 #[cfg(test)]
 mod tests {

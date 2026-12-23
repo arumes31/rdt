@@ -22,7 +22,8 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) use kinds::elevated;
 pub(crate) use routes::{routes, run_json};
-use schedule::{clock, Here, Schedule};
+pub(crate) use schedule::clock;
+use schedule::{Here, Schedule};
 
 use crate::{ApiError, AppState};
 
@@ -341,7 +342,7 @@ impl Run {
     }
 
     /// Run a program with its output in the log. A cancel ends it with everything it started.
-    fn command(&self, command: &mut Command) -> Result<String, String> {
+    pub(crate) fn command(&self, command: &mut Command) -> Result<String, String> {
         self.program(command, "", true)
     }
 
@@ -426,8 +427,9 @@ fn end_all(child: &mut std::process::Child) {
         command.args(["/PID", &id.to_string(), "/T", "/F"]);
         command
     } else {
+        // Not `-KILL`: with that form dash takes the `--` for a process.
         let mut command = Command::new("sh");
-        command.args(["-c", &format!("kill -KILL -- -{id}")]);
+        command.args(["-c", &format!("kill -s KILL -- -{id}")]);
         command
     };
     let _ = end
@@ -591,7 +593,7 @@ pub(crate) fn spawn(state: AppState) {
     });
 }
 
-fn serve(state: &AppState) {
+pub(crate) fn serve(state: &AppState) {
     let share = state.share.root();
     let mut inner = state.jobs.inner(share);
     let mut cut = false;

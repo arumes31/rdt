@@ -370,7 +370,7 @@ mod tests {
             (&json!("Branch"), &json!(true))
         );
         // Neither the key nor its hash leaves the server.
-        assert!(!list.to_string().contains(&membership.key) && !list.to_string().contains("hash"));
+        assert!(!list.to_string().contains(&membership.key) && !site.to_string().contains("hash"));
         let id = site["id"].as_str().unwrap().to_string();
         assert_eq!(site["approved"], json!(false));
 

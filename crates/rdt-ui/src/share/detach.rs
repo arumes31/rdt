@@ -116,7 +116,7 @@ impl Share {
     }
 }
 
-/// Profiles and prerequisites must not keep pointing at an application that is gone.
+/// Profiles, prerequisites and replaced applications must not keep pointing at an application that is gone.
 pub(super) fn drop_dependencies(doc: &mut Element, keys: &HashSet<String>) {
     for node in &mut doc.children {
         let Node::Element(other) = node else { continue };
@@ -124,6 +124,11 @@ pub(super) fn drop_dependencies(doc: &mut Element, keys: &HashSet<String>) {
         let kept: Vec<String> = all.iter().filter(|d| !keys.contains(&guid_key(d))).cloned().collect();
         if kept.len() != all.len() {
             other.set_child_list("Dependency", &kept);
+        }
+        if keys.contains(&guid_key(&other.child_text("ReplacedBy"))) {
+            other.children.retain(
+                |n| !matches!(n, Node::Element(e) if matches!(e.name.as_str(), "ReplacedBy" | "UninstallReplaced")),
+            );
         }
     }
 }

@@ -272,8 +272,7 @@ fn run_doctor(args: &Args) -> Outcome {
         println!("{} file(s) looked at", found.files);
         if !found.account.is_empty() {
             println!(
-                "permissions checked for {}, those of the files, not of the network share itself",
-                found.account
+                "permissions checked for the account the PCs use: those of the files, not of the network share itself"
             );
         }
     }

@@ -558,6 +558,19 @@ pub(crate) struct Publish {
     replace: bool,
 }
 
+/// Record the hashes of the new files in the background: PCs refuse an installer that differs from its record.
+fn record_hashes(state: &AppState, application: &str) {
+    let Some(kind) = crate::jobs::Kind::find(crate::apps::pins::CHECK) else {
+        return;
+    };
+    if let Err(error) = crate::jobs::start(state, kind, vec![application.to_string()], false) {
+        eprintln!(
+            "WARN the installer hashes of an upload were not recorded: {}",
+            error.message
+        );
+    }
+}
+
 pub(crate) async fn publish(
     State(state): State<AppState>,
     Path(id): Path<String>,
@@ -574,6 +587,7 @@ pub(crate) async fn publish(
         state.uploads.forget(id);
         // The files are in place: a folder that cannot be read again only costs the suggestion.
         let found = installers::scan(&folder).unwrap_or_default();
+        record_hashes(&state, &session.manifest.application);
         Ok(Json(
             json!({ "files": session.manifest.files.len(), "installers": found }),
         ))
@@ -715,5 +729,40 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join("Applications/App/a.txt")).unwrap(), "new");
         assert_eq!(fs::read_to_string(root.join("Applications/App/b.txt")).unwrap(), "two");
         assert!(!session.dir.exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_upload_records_the_hash_of_the_new_installer() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("Control")).unwrap();
+        fs::write(
+            root.join("Control/Applications.xml"),
+            r#"<applications><application guid="{1}"><Name>App</Name><ShortName>App</ShortName><Source>.\Applications\App</Source><CommandLine>setup.exe /S</CommandLine></application></applications>"#,
+        )
+        .unwrap();
+        let state = AppState::new(Share::new(root).unwrap(), None, false);
+        crate::jobs::serve(&state);
+        let record = root.join("Applications/App/setup.exe.hash.json");
+        for content in ["first", "other"] {
+            let input = NewUpload {
+                application: "{1}".into(),
+                files: vec![file("setup.exe", 5)],
+            };
+            let session = state.share.start_upload(&input, 100).unwrap();
+            fs::write(session.part(0), content).unwrap();
+            let answer = publish(
+                State(state.clone()),
+                Path(session.id.to_string()),
+                Json(Publish { replace: true }),
+            );
+            assert!(answer.await.is_ok());
+            let wanted = rdt_agent::util::sha256(content.as_bytes());
+            let started = std::time::Instant::now();
+            while !fs::read_to_string(&record).is_ok_and(|text| text.contains(&wanted)) {
+                assert!(started.elapsed().as_secs() < 30, "{:?}", fs::read_to_string(&record));
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        }
     }
 }

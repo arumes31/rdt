@@ -68,7 +68,7 @@ fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// `href` resolved against `base` (absolute, protocol-relative, root-relative or `../` relative).
-fn resolve(base: &str, href: &str) -> String {
+pub(crate) fn resolve(base: &str, href: &str) -> String {
     if href.starts_with("https://") || href.starts_with("http://") {
         return href.to_string();
     }

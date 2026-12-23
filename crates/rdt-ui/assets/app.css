@@ -593,3 +593,11 @@ legend { padding: 0 4px; }
 }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { animation: none !important; transition: none !important; } }
 @media (forced-colors: active) { .day i, .meter span, .dot { forced-color-adjust: none; } }
+
+/* Labels */
+.labels { display: grid; gap: 8px; align-content: start; }
+.label-preview { margin: 8px 0; padding: 12px; background: var(--head); text-align: center; }
+.label-preview img { max-width: 100%; max-height: 260px; border: 1px solid var(--line); background: #fff; }
+.label-row { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 4px; }
+.label-row input[type="number"] { display: block; width: 72px; }
+.label-row select { display: block; }

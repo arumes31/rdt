@@ -361,6 +361,10 @@ async fn the_page_sets_schedules_and_refuses_what_is_no_choice() {
         "boot-image",
         "winget",
         "backup",
+        "winget-cache",
+        "installers",
+        "peer-content",
+        "labels",
     ];
     assert_eq!(ids, known);
 

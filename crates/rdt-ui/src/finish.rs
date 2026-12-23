@@ -234,10 +234,11 @@ pub(crate) async fn upload(State(state): State<AppState>, headers: HeaderMap, bo
     let days = state.finish_days;
     let server = state.clone();
     let stored = tokio::task::spawn_blocking(move || {
-        let _lock = lock;
         let summary = Value::Object(upload.summary.clone());
         let stored = store(&share, upload, now(), MAX_STORED)?;
+        drop(lock);
         crate::history::finished(&server, "", &stored.0, now(), &summary);
+        crate::labels::finished(&server, &stored.0);
         std::io::Result::Ok(stored)
     })
     .await;
@@ -271,11 +272,15 @@ pub(crate) fn take(state: &AppState, site: &str, body: Value) -> Result<Value, (
     if serde_json::to_vec(&upload.summary).map_or(true, |s| s.len() > MAX_SUMMARY) {
         return Err((413, "summary too large".into()));
     }
-    let _lock = state.finish_lock.blocking_lock();
     let summary = Value::Object(upload.summary.clone());
-    match store(state.share.root(), upload, now(), MAX_STORED) {
+    let stored = {
+        let _lock = state.finish_lock.blocking_lock();
+        store(state.share.root(), upload, now(), MAX_STORED)
+    };
+    match stored {
         Ok((id, key)) => {
             crate::history::finished(state, site, &id, now(), &summary);
+            crate::labels::finished(state, &id);
             Ok(json!({ "id": id, "url": format!("/finish/{id}?k={key}"), "days": state.finish_days }))
         }
         Err(error) => Err((507, error.to_string())),
@@ -332,6 +337,11 @@ pub(crate) async fn view(State(state): State<AppState>, Path(id): Path<String>, 
         )
             .into_response(),
     }
+}
+
+/// One kept summary with the time it came.
+pub(crate) fn summary(share: &FsPath, id: &str) -> Option<(u64, Value)> {
+    read(share, id).map(|stored| (stored.received, stored.summary))
 }
 
 /// The newest kept summaries with the time they came, for reports over all deployments.

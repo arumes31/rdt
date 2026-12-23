@@ -307,6 +307,10 @@ function Invoke-RdtNativeStep {
                     throw
                 }
             }
+            if ($verifyTarget) {
+                $copy = Get-RdtPeerImage -Context $Context -ImageFile $plan.ImageFile -Drive $plan.Destination
+                if ($copy) { $plan.Commands[0].Arguments = @($plan.Commands[0].Arguments | ForEach-Object { $_ -replace '^/ImageFile:.*', "/ImageFile:$($copy.Replace('$', '$$'))" }) }
+            }
             $lastPct = @{ Value = -2 }
             $onDism = { param($line)
                 if ($line -match '\[\s*=*\s*(\d+(?:\.\d+)?)\s*%\s*\]' -or $line -match '(?<!\d)(\d+(?:\.\d+)?)%') {

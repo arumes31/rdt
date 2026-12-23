@@ -359,6 +359,7 @@ function Get-RdtWizardChoices {
                     Winget           = [bool]($comments -like 'winget:*')
                     WingetId         = $wingetId
                     Hidden           = $_.GetAttribute('hide') -eq 'True'
+                    ReplacedBy       = ([string]$_.SelectSingleNode('ReplacedBy')?.InnerText).Trim()
                     Enabled          = $_.GetAttribute('enable') -ne 'False'
                     Bundle           = $deps.Count -gt 0 -and -not $cmdLine.Trim()
                     Dependencies     = $deps
@@ -371,6 +372,11 @@ function Get-RdtWizardChoices {
             })
         $byId = @{}
         foreach ($app in $all) { $byId[$app.Value] = $app }
+        foreach ($app in $all) {
+            if (-not $app.ReplacedBy -or -not $byId.ContainsKey($app.ReplacedBy)) { continue }
+            $app.Hidden = $true
+            $app.Label = "$($app.Label), replaced by $($byId[$app.ReplacedBy].Label)"
+        }
         foreach ($app in $all) {
             if ($app.Dependencies.Count) {
                 $app.DependencyNames = @(foreach ($dep in $app.Dependencies) {

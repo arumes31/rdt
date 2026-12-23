@@ -89,6 +89,29 @@ pub(crate) fn repin(command: &str, version: &str) -> Option<String> {
     valid_id(version).then(|| format!("{}{version}{}", &command[..pin.start], &command[pin.end..]))
 }
 
+/// Whether the command line starts winget.
+pub(crate) fn is_command(command: &str) -> bool {
+    let program = arguments(command).into_iter().next();
+    program.is_some_and(|p| {
+        matches!(
+            command[p].trim_matches('"').to_ascii_lowercase().as_str(),
+            "winget" | "winget.exe"
+        )
+    })
+}
+
+/// The value of an option: `--name value` or `--name=value`, without its quotes.
+pub(crate) fn option(command: &str, names: &[&str]) -> Option<String> {
+    let parts = arguments(command);
+    parts.iter().enumerate().find_map(|(at, part)| {
+        let text = command[part.clone()].trim_matches('"');
+        let (name, value) = text.split_once('=').map_or((text, None), |(n, v)| (n, Some(v)));
+        let wanted = names.iter().any(|n| n.eq_ignore_ascii_case(name));
+        let value = value.or_else(|| parts.get(at + 1).map(|next| &command[next.clone()]));
+        value.filter(|_| wanted).map(|v| v.trim_matches('"').to_string())
+    })
+}
+
 /// Where each argument stands in the command line, its quotes included.
 fn arguments(command: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
