@@ -187,7 +187,8 @@ mod tests {
     #[test]
     fn a_password_never_shows_in_a_failed_case() {
         let catalog = Catalog {
-            rules: "[Settings]\nPriority=Default\n[Default]\nAdminPassword=sample-value\nNote=is %AdminPassword%\n".into(),
+            rules: "[Settings]\nPriority=Default\n[Default]\nAdminPassword=sample-value\nNote=is %AdminPassword%\n"
+                .into(),
             ..Catalog::default()
         };
         let case = Case {
