@@ -15,7 +15,8 @@ use std::time::Duration;
 pub const HISTORY_URL: &str =
     "https://support.microsoft.com/en-us/servicing/os/windows-11/2025/07/windows-11-version-25h2-update-history";
 const MAX_PAGE: u64 = 8 << 20;
-const MAX_MSU: u64 = 4 << 30;
+/// Bounds a runaway download. Cumulative updates grow: KB5143899 of December 2026 has 4.4 GiB.
+const MAX_MSU: u64 = 16 << 30;
 const MAX_REDIRECTS: usize = 5;
 
 const UPDATE_HOSTS: &[&str] = &["support.microsoft.com"];
@@ -303,7 +304,7 @@ pub fn download(url: &str, dest: &std::path::Path) -> Result<(), String> {
             }
             total += n as u64;
             if total > MAX_MSU {
-                return Err(fail(&"download exceeds 4 GiB limit"));
+                return Err(fail(&format!("download exceeds the {} GiB limit", MAX_MSU >> 30)));
             }
             if header.len() < 8 {
                 let take = (8 - header.len()).min(n);
