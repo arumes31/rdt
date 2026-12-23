@@ -101,6 +101,8 @@ pub struct SiteSettings {
     pub limit_to: u8,
     pub keep_admin_password: bool,
     pub update: Updates,
+    /// `2011` or `2023`: the CA of the boot manager for this site. Empty for the choice of the main server.
+    pub secure_boot_ca: String,
     /// Path prefixes that never expire.
     pub pins: Vec<String>,
     /// Paths to fetch before a PC asks for them. A preload counts as a download, not as a deployment.

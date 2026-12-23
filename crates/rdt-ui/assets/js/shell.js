@@ -138,7 +138,7 @@ const commands = {
   compare: () => showCommand('Compare with another share', `rdt share sync ${quoted(share())} <dest-share> --dry-run`, 'Lists what differs. Without --dry-run the other share is brought up to date.'),
   media: () => showCommand('Update offline media', `rdt media update ${quoted(share())} <media-dir>`, 'Copies the share, or one selection profile of it, to a USB or offline medium.'),
   drivers: () => allowed({ need: 'admin' }) ? updateAllPacks() : showCommand('Sync driver packs', `rdt drivers sync ${quoted(share())}`, 'Refreshes every driver pack and downloads the models queued in DriverPacks\\Models.txt.'),
-  images: () => showCommand('Update Windows images', `rdt os update ${quoted(share())}`, 'Installs the newest cumulative update into every Windows image. Needs an elevated terminal.'),
+  images: () => allowed({ need: 'admin' }) ? imageUpdateForm() : showCommand('Update Windows images', `rdt os update ${quoted(share())}`, 'Installs the newest cumulative update into every Windows image. Needs an elevated terminal.'),
 };
 
 const menus = {
@@ -150,6 +150,7 @@ const menus = {
     { label: 'Update scripts', hint: 'rdt share update', run: commands.update },
     { label: 'Compare with another share', hint: 'dry run', run: commands.compare },
     { label: 'Update offline media', hint: 'rdt media update', run: commands.media },
+    { label: 'Boot images', hint: 'WinPE for network boot', href: '#/boot-images', need: 'read' },
     { label: 'Install new rdt-anywhere agent', hint: 'another site', run: () => actions['site-new'](), need: 'admin' },
     { label: 'Import from MDT', hint: 'an existing share', href: '#/mdt-import', need: 'admin' },
     ...(state.token ? ['-', { label: 'Lock this browser', run: lockBrowser }] : []),
@@ -232,7 +233,7 @@ async function viewAs(role) {
   else sessionStorage.removeItem('rdt-view');
   await refreshShell();
   // A page the technician has no access to would only show an error.
-  if (role && ['settings', 'passwords', 'audit', 'jobs', 'versions', 'new-task-sequence', ...Object.keys(shareToolRoutes)].includes(currentRoute().name)) location.hash = '#/dashboard';
+  if (role && ['settings', 'passwords', 'audit', 'jobs', 'boot-images', 'versions', 'new-task-sequence', ...Object.keys(shareToolRoutes)].includes(currentRoute().name)) location.hash = '#/dashboard';
   else render();
 }
 
@@ -273,6 +274,7 @@ const treeItems = [
   { label: 'Updates & packages', icon: 'layers', page: 'packages', count: () => state.ui?.counts.packages },
   { group: 'Share' },
   { label: 'Sites', icon: 'server', page: 'sites' },
+  { label: 'Boot images', icon: 'disc', page: 'boot-images', need: 'read' },
   { label: 'Jobs', icon: 'clock', page: 'jobs', need: 'read' },
   { label: 'Share check', icon: 'check', page: 'check', need: 'read' },
   { label: 'Storage & cleanup', icon: 'box', page: 'storage', need: 'read' },

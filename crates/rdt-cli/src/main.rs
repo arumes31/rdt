@@ -59,8 +59,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use rdt_share::boot::{
-    build_wim_in_docker, execute_plan, plan_iso, plan_litertouch_wim, stage_media_boot, Adk, MountContent,
-    ProcessRunner, Runner, SecureBootCa,
+    execute_plan, plan_iso, plan_litertouch_wim, stage_media_boot, Adk, MountContent, ProcessRunner, Runner,
+    SecureBootCa,
 };
 use rdt_share::settings::Platform;
 use rdt_share::{mutation::ShareLock, progress};
@@ -111,6 +111,10 @@ fn parse_args<'a>(args: &'a [String]) -> Result<ParsedArgs<'a>, String> {
         "--env-file",
         "--unpack",
         "--key",
+        "--block-size",
+        "--window-size",
+        "--root",
+        "--image",
     ];
     const SWITCHES: &[&str] = &[
         "--no-prompt",
@@ -121,8 +125,10 @@ fn parse_args<'a>(args: &'a [String]) -> Result<ParsedArgs<'a>, String> {
         "--delete",
         "--dry-run",
         "--print",
+        "--slim",
+        "--dotnet",
     ];
-    const REPEATABLE: &[&str] = &["--driver", "--preserve"];
+    const REPEATABLE: &[&str] = &["--driver", "--preserve", "--image"];
     let mut pos = Vec::new();
     let mut flags: std::collections::BTreeMap<&'static str, Vec<&'a str>> = std::collections::BTreeMap::new();
     let mut i = 0;
@@ -220,13 +226,15 @@ fn main() -> ExitCode {
             "--powershell",
             "--engine",
             "--base",
+            "--slim",
         ],
+        ["boot", "report", _] => &[],
         ["boot", "base", _] => &["--platform", "--work", "--scratch"],
-        ["boot", "stage", _, _] => &["--platform"],
+        ["boot", "stage", _, _] => &["--platform", "--secure-boot-ca"],
         ["boot", "iso", _, _] => &["--platform", "--no-prompt", "--secure-boot-ca"],
         ["drivers", "sync" | "report", _] => &["--os", "--release", "--work", "--unpack"],
         ["drivers", "lenovo" | "dell" | "hp", _, _] => &["--os", "--release", "--work", "--catalog", "--unpack"],
-        ["os", "update", _] => &["--work"],
+        ["os", "update", _] => &["--work", "--image", "--dotnet"],
         ["os", "hash", _] => &[],
         ["pxe", "serve", _, _] => &[
             "--boot-wim",
@@ -235,9 +243,19 @@ fn main() -> ExitCode {
             "--ipxe",
             "--no-run",
             "--docker",
+            "--secure-boot-ca",
+            "--block-size",
+            "--window-size",
         ],
         ["pxe", "tftp", _] => &["--bind"],
-        ["pxe", "dhcp"] => &["--server", "--bind-dhcp", "--bind-proxy", "--ipxe"],
+        ["pxe", "dhcp"] => &[
+            "--server",
+            "--bind-dhcp",
+            "--bind-proxy",
+            "--ipxe",
+            "--root",
+            "--secure-boot-ca",
+        ],
         ["agent", "join"] => &[
             "--master",
             "--code",
@@ -291,9 +309,11 @@ fn main() -> ExitCode {
             one("--powershell"),
             one("--engine"),
             one("--base"),
+            has("--slim"),
         ),
+        ["boot", "report", wim] => boot_report(wim),
         ["boot", "base", out] => boot_base(out, platform, one("--work"), one("--scratch")),
-        ["boot", "stage", media, wim] => boot_stage(media, wim, platform),
+        ["boot", "stage", media, wim] => boot_stage(media, wim, platform, one("--secure-boot-ca")),
         ["boot", "iso", media, out] => boot_iso(media, out, platform, has("--no-prompt"), one("--secure-boot-ca")),
         ["drivers", "sync", share] => drivers_sync(share, driver_options(), one("--work")),
         ["drivers", "report", share] => drivers_report(share, driver_options(), one("--work")),
@@ -305,7 +325,12 @@ fn main() -> ExitCode {
             one("--work"),
             one("--catalog"),
         ),
-        ["os", "update", share] => os::os_update(share, one("--work")),
+        ["os", "update", share] => os::os_update(
+            share,
+            one("--work"),
+            flags.get("--image").map_or(&[], Vec::as_slice),
+            has("--dotnet"),
+        ),
         ["os", "hash", share] => os::os_hash(share),
         ["pxe", "serve", media, root] => pxe_serve(
             media,
@@ -316,9 +341,21 @@ fn main() -> ExitCode {
             has("--ipxe"),
             has("--no-run"),
             has("--docker"),
+            PxeOptions {
+                secure_boot_ca: one("--secure-boot-ca"),
+                block_size: one("--block-size"),
+                window_size: one("--window-size"),
+            },
         ),
         ["pxe", "tftp", root] => pxe_tftp(root, one("--bind")),
-        ["pxe", "dhcp"] => pxe_dhcp(one("--server"), one("--bind-dhcp"), one("--bind-proxy"), has("--ipxe")),
+        ["pxe", "dhcp"] => pxe_dhcp(
+            one("--server"),
+            one("--bind-dhcp"),
+            one("--bind-proxy"),
+            has("--ipxe"),
+            one("--root"),
+            one("--secure-boot-ca"),
+        ),
         ["agent", "join"] => agent_join(
             one("--master"),
             one("--code"),
@@ -359,8 +396,9 @@ fn main() -> ExitCode {
             println!("  rdt site init <site-dir> --server <ip|host> [--domain <fqdn>] [--share-name <name>] [--smb-user <user>] [--share-dir <dir>] [--force]");
             println!("  rdt media update <share-dir> <media-dir> [--profile <name>]");
             println!("  rdt boot base <base.wim> [--platform x86|x64] [--scratch <MB>]   (elevated, once per ADK)");
-            println!("  rdt boot wim <share-dir> <out.wim> --templates <dir> [--platform x86|x64] [--driver <dir>]... [--base <base.wim>]");
-            println!("  rdt boot stage <media-dir> <boot.wim> [--platform x86|x64]");
+            println!("  rdt boot wim <share-dir> <out.wim> --templates <dir> [--platform x86|x64] [--driver <dir>]... [--base <base.wim>] [--slim]");
+            println!("  rdt boot report <boot.wim>   (what takes the room in it)");
+            println!("  rdt boot stage <media-dir> <boot.wim> [--platform x86|x64] [--secure-boot-ca 2011|2023]");
             println!(
                 "  rdt boot iso <media-dir> <out.iso> [--platform x86|x64] [--no-prompt] [--secure-boot-ca 2011|2023]"
             );
@@ -372,11 +410,11 @@ fn main() -> ExitCode {
             );
             println!("  rdt drivers hp <share-dir> <baseboard-product> [--os win11|win10] [--release 24H2] [--catalog <HPClientDriverPackCatalog.xml>]");
             println!("      all of them: [--unpack auto|docker|local]   (what unpacks a pack, default auto)");
-            println!("  rdt os update <share-dir> [--work <dir>]   (elevated: newest cumulative update into every Windows image)");
+            println!("  rdt os update <share-dir> [--work <dir>] [--image <name|file>]... [--dotnet]   (elevated: newest cumulative update into every Windows 11 and Server image)");
             println!("  rdt os hash <share-dir>   (record the SHA-256 of every Windows image: PCs check it before they erase their disk)");
-            println!("  rdt pxe serve <media-dir> <pxe-root> --boot-wim <wim> --server <ip> [--interface <nic>] [--ipxe] [--docker] [--no-run]");
+            println!("  rdt pxe serve <media-dir> <pxe-root> --boot-wim <wim> --server <ip> [--interface <nic>] [--ipxe] [--docker] [--no-run] [--secure-boot-ca 2011|2023] [--block-size <bytes>] [--window-size <blocks>]");
             println!("  rdt pxe tftp <pxe-root> [--bind 0.0.0.0:69]   (read-only RFC 7440 TFTP server)");
-            println!("  rdt pxe dhcp --server <ip> [--bind-dhcp 0.0.0.0:67] [--bind-proxy 0.0.0.0:4011] [--ipxe]   (native proxyDHCP responder)");
+            println!("  rdt pxe dhcp --server <ip> [--bind-dhcp 0.0.0.0:67] [--bind-proxy 0.0.0.0:4011] [--ipxe] [--root <pxe-root>] [--secure-boot-ca 2011|2023]   (native proxyDHCP responder)");
             println!("  rdt serve <share-dir> [--bind 127.0.0.1:8080] [--env-file <file>]");
             println!("  rdt service install server <share-dir> [--bind <addr>] [--env-file <file>] [--print]   (start with the computer)");
             println!("  rdt agent join --master <server> --code <code> [--dhcp on|proxy|off] [--dhcp-range <from>-<to>] [--interface <nic>] [--force]   (site agent, code from the page Sites)");

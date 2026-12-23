@@ -305,10 +305,10 @@ pub fn patch_tftp_options(bcd: &[u8], blocksize: u64, windowsize: u64) -> io::Re
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn minimal_bcd_hive() -> Vec<u8> {
+    pub(crate) fn minimal_bcd_hive() -> Vec<u8> {
         let mut hdr = vec![0u8; HIVE_HEADER_LEN];
         hdr[0..4].copy_from_slice(b"regf");
         write_u32(&mut hdr, 0x04, 1);
@@ -373,7 +373,7 @@ mod tests {
         write_u32(&mut tail.hbin, cell_base + 28, lh_off);
     }
 
-    fn read_elem_u64(buf: &[u8], elem_id: &str) -> u64 {
+    pub(crate) fn read_elem_u64(buf: &[u8], elem_id: &str) -> u64 {
         let nk = find_nk_path(buf, &["Objects", RAMDISK_OPTIONS_GUID, "Elements", elem_id])
             .unwrap()
             .unwrap();

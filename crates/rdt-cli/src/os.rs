@@ -17,12 +17,16 @@ fn dism() -> PathBuf {
         })
 }
 
-pub(super) fn os_update(share: &str, work: Option<&str>) -> ExitCode {
+pub(super) fn os_update(share: &str, work: Option<&str>, images: &[&str], dotnet: bool) -> ExitCode {
+    let choice = rdt_ui::osupdate::Choice {
+        images: images.iter().map(|image| image.to_string()).collect(),
+        dotnet,
+    };
     let work = work
         .map(PathBuf::from)
         .unwrap_or_else(|| std::env::temp_dir().join("rdt-os-update"));
     let source = rdt_ui::osupdate::Source::internet();
-    match rdt_ui::osupdate::update(Path::new(share), &work, &dism(), &ProcessRunner, &source) {
+    match rdt_ui::osupdate::update(Path::new(share), &work, &dism(), &ProcessRunner, &source, &choice) {
         Ok(report) => {
             for line in report {
                 println!("{line}");

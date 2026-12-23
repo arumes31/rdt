@@ -12,7 +12,7 @@
 //! ```
 
 use super::{Kind, Run, Setting};
-use crate::{driver_packs, tools, winget, AppState};
+use crate::{bootimage, driver_packs, image_updates, tools, winget, AppState};
 
 pub(super) static KINDS: &[Kind] = &[
     Kind {
@@ -33,12 +33,20 @@ pub(super) static KINDS: &[Kind] = &[
         ..Kind::NEW
     },
     Kind {
-        id: "os-update",
+        id: image_updates::JOB,
         name: "Windows image update",
-        about: "Installs the newest cumulative update into every Windows image (rdt os update). It takes an hour or more per image.",
-        settings: &[],
+        about: "Installs the newest cumulative update into every Windows 11 and Windows Server image (rdt os update). It takes an hour or more per image.",
+        settings: image_updates::SETTINGS,
         problem: needs_dism,
-        run: |run| run.rdt(&["os", "update", &run.share()]),
+        run: image_updates::run,
+        ..Kind::NEW
+    },
+    Kind {
+        id: bootimage::JOB,
+        name: "Boot image",
+        about: "Builds the boot image with the settings of the page Boot images and publishes it for network boot.",
+        problem: bootimage::problem,
+        run: bootimage::build,
         ..Kind::NEW
     },
     Kind {
@@ -84,7 +92,7 @@ the system account with: rdt service install server <share>"
 }
 
 #[cfg(windows)]
-fn elevated() -> bool {
+pub(crate) fn elevated() -> bool {
     #[link(name = "shell32")]
     extern "system" {
         fn IsUserAnAdmin() -> i32;
@@ -94,7 +102,7 @@ fn elevated() -> bool {
 }
 
 #[cfg(not(windows))]
-fn elevated() -> bool {
+pub(crate) fn elevated() -> bool {
     false
 }
 

@@ -105,6 +105,21 @@ Create a separate sequence if you need to keep a customized answer file.
 - `DELETE /api/operating-systems/{guid}` - Remove OS
 - `POST /api/operating-systems/{guid}/hash` (admin only) - Read the image file and record its SHA-256; answers when it is done
 
+### Updates for Windows images
+- `GET /api/os-update` - Images that can be updated, with product and version, and why others cannot
+- `POST /api/os-update` (admin only) - Update them in the background: `{"files": ["Operating Systems\\W11\\install.wim"], "dotnet": true}`.
+  Progress, log and cancel are those of the [job](jobs.md) `os-update`
+
+## Boot images
+
+See [Boot images](boot-images.md). Admins only.
+- `GET /api/boot` - Settings, what is missing on this server, the published version and the one before, and the last transfers
+- `PUT /api/boot` - What to build. Driver folders must be on the list that `GET` returns
+- `POST /api/boot/build` - Build in the background: `{"newBase": false}`. 409 with the reasons when this server cannot
+- `POST /api/boot/restore` - Publish the version before
+- `PUT /api/boot/loader` - Who gets which boot manager: `{"defaultCa": "2011", "exceptions": "52:54:00:12:34:56=2023"}`
+- `PUT /api/boot/tuning` - The content of `tftp.conf`: `{"text": "default=4096,16"}`
+
 ## Drivers
 - `GET /api/drivers` - List all drivers
 - `POST /api/drivers` - Add new driver

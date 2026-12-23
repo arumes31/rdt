@@ -39,7 +39,7 @@ RUN apt-get update \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' login.defs)" ge '1:4.17.5-0+deb13u1' \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge '1.5.7+dfsg-1+deb13u1' \
     && apt-get install -y --no-install-recommends \
-    ca-certificates 7zip innoextract tzdata \
+    ca-certificates 7zip innoextract tzdata wimtools \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy binary from build stage

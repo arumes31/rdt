@@ -20,6 +20,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 
+pub(crate) use kinds::elevated;
 pub(crate) use routes::{routes, run_json};
 use schedule::{clock, Here, Schedule};
 
@@ -170,7 +171,7 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
@@ -276,6 +277,19 @@ pub(crate) struct Run {
 }
 
 impl Run {
+    #[cfg(test)]
+    pub fn for_test(state: AppState, cancelled: bool) -> Self {
+        let live = Live::default();
+        live.cancelled.store(cancelled, Ordering::Release);
+        Run {
+            state,
+            items: Vec::new(),
+            live: Arc::new(live),
+            log: Mutex::default(),
+            results: Mutex::default(),
+        }
+    }
+
     pub fn share(&self) -> String {
         self.state.share.root().display().to_string()
     }
@@ -328,6 +342,11 @@ impl Run {
 
     /// Run a program with its output in the log. A cancel ends it with everything it started.
     fn command(&self, command: &mut Command) -> Result<String, String> {
+        self.program(command, "", true)
+    }
+
+    /// The same with `label` in front of the progress. Without `ends`, a cancel lets it finish: it cleans up.
+    pub fn program(&self, command: &mut Command, label: &str, ends: bool) -> Result<String, String> {
         // A group of its own, so that a cancel reaches the programs it starts.
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(command, 0);
@@ -347,14 +366,14 @@ impl Run {
                 scope.spawn(|| {
                     self.follow(pipe, |line| {
                         *locked(&last) = line.to_string();
-                        self.progress(line, 0, 0);
+                        self.progress(&format!("{label}{line}"), 0, 0);
                     })
                 });
             }
             loop {
                 match child.try_wait() {
                     Ok(Some(status)) => return Ok(status),
-                    Ok(None) if self.cancelled() => {
+                    Ok(None) if ends && self.cancelled() => {
                         end_all(&mut child);
                         return Err("cancelled".to_string());
                     }

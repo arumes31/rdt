@@ -6,6 +6,7 @@
 
 mod api;
 mod audit;
+mod bootimage;
 mod branding;
 mod builtinapps;
 mod compliance;
@@ -18,6 +19,7 @@ pub mod filehash;
 mod finish;
 mod finish_page;
 mod history;
+mod image_updates;
 pub mod inf;
 mod install_times;
 pub mod installers;
@@ -46,6 +48,7 @@ mod tools;
 pub mod ts;
 mod undo;
 pub mod update_catalog;
+pub mod update_products;
 mod uploads;
 mod versions;
 mod webhook;
@@ -93,7 +96,9 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("catalog.js", include_str!("../assets/js/catalog.js")),
     ("driverpacks.js", include_str!("../assets/js/driverpacks.js")),
     ("osimport.js", include_str!("../assets/js/osimport.js")),
+    ("imageupdate.js", include_str!("../assets/js/imageupdate.js")),
     ("jobs.js", include_str!("../assets/js/jobs.js")),
+    ("bootimages.js", include_str!("../assets/js/bootimages.js")),
     ("screen.js", include_str!("../assets/js/screen.js")),
     ("sites.js", include_str!("../assets/js/sites.js")),
     ("sharetools.js", include_str!("../assets/js/sharetools.js")),
@@ -411,6 +416,8 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/audit", get(audit::list))
         .nest("/driver-packs", driver_packs::routes())
         .nest("/jobs", jobs::routes())
+        .nest("/boot", bootimage::routes())
+        .nest("/os-update", image_updates::routes())
         .nest("/sites", sites::routes())
         .nest("/tools", tools::routes())
         .nest("/built-in-apps", builtinapps::routes())
