@@ -204,7 +204,10 @@ pub fn dnsmasq_conf(server: &str, interface: Option<&str>, ipxe: bool, choice: &
         }
         for kind in ["BC_EFI", "x86-64_EFI"] {
             if let Some((_, ca)) = others.first() {
-                c.push_str(&format!("pxe-service=tag:other-ca,{kind},\"RDT\",{}\n", file_name(**ca)));
+                c.push_str(&format!(
+                    "pxe-service=tag:other-ca,{kind},\"RDT\",{}\n",
+                    file_name(**ca)
+                ));
                 c.push_str(&format!("pxe-service=tag:!other-ca,{kind},\"RDT\",{usual}\n"));
             } else {
                 c.push_str(&format!("pxe-service={kind},\"RDT\",{usual}\n"));

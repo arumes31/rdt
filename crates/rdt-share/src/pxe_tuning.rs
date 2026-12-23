@@ -103,7 +103,9 @@ impl Rules {
             } else if let Some(start) = mac_start(name) {
                 rules.macs.insert(start, Sizes::parse(value)?);
             } else {
-                return Err(format!("'{name}' is not default, adapt, an IPv4 address or the start of a MAC address"));
+                return Err(format!(
+                    "'{name}' is not default, adapt, an IPv4 address or the start of a MAC address"
+                ));
             }
         }
         Ok(rules)
@@ -319,7 +321,11 @@ impl Tuning {
             silent
         };
         for (address, file) in silent {
-            let (has, other) = if file == LOADER_2023 { ("2023", "2011") } else { ("2011", "2023") };
+            let (has, other) = if file == LOADER_2023 {
+                ("2023", "2011")
+            } else {
+                ("2011", "2023")
+            };
             let note = format!(
                 "the PC loaded this boot manager and did not go on. Its firmware may not trust CA {has}: try {other} for it in loader.conf"
             );
@@ -346,7 +352,9 @@ impl Tuning {
         if fs::metadata(&path).is_ok_and(|m| m.len() > MAX_LOG) {
             let _ = fs::rename(&path, path.with_extension("jsonl.1"));
         }
-        let Ok(mut line) = serde_json::to_string(&transfer) else { return };
+        let Ok(mut line) = serde_json::to_string(&transfer) else {
+            return;
+        };
         line.push('\n');
         let file = fs::File::options().create(true).append(true).open(&path);
         let _ = file.and_then(|mut file| file.write_all(line.as_bytes()));
@@ -378,13 +386,24 @@ mod tests {
         let rules = Rules::parse(text).unwrap();
         assert_eq!(Rules::parse(&rules.text()).unwrap(), rules);
         let sizes = |address: &str, mac: Option<&str>| {
-            rules.sizes(address.parse().unwrap(), || mac.map(String::from)).unwrap().block
+            rules
+                .sizes(address.parse().unwrap(), || mac.map(String::from))
+                .unwrap()
+                .block
         };
         assert_eq!(sizes("10.20.0.9", Some("52:54:00:12:34:56")), 8192);
         assert_eq!(sizes("10.20.0.8", Some("52:54:00:12:34:56")), 1024);
         assert_eq!(sizes("10.20.0.8", Some("52:54:00:00:00:01")), 1456);
         assert_eq!(sizes("10.20.0.8", None), 4096);
-        for bad in ["default=99999,16", "default=4096,0", "default=4096,65", "x=1,1", "52:54=4096,1", "adapt=maybe", "default"] {
+        for bad in [
+            "default=99999,16",
+            "default=4096,0",
+            "default=4096,65",
+            "x=1,1",
+            "52:54=4096,1",
+            "adapt=maybe",
+            "default",
+        ] {
             assert!(Rules::parse(bad).is_err(), "{bad}");
         }
     }
@@ -414,7 +433,11 @@ mod tests {
         assert_eq!(tuning.sizes(pc).unwrap().window, 8);
         tuning.done(pc, Transfer { resent: 1, ..lossy });
         assert_eq!(tuning.sizes(pc).unwrap().window, 8);
-        assert_eq!(tuning.sizes("10.20.0.7".parse().unwrap()), None, "other PCs keep theirs");
+        assert_eq!(
+            tuning.sizes("10.20.0.7".parse().unwrap()),
+            None,
+            "other PCs keep theirs"
+        );
         fs::write(dir.path().join(FILE), "nonsense").unwrap();
         assert_eq!(tuning.sizes(pc), None);
         let list = recent(dir.path(), 2);
@@ -429,8 +452,14 @@ mod tests {
         fs::write(dir.path().join(FILE), "10.20.0.8=1456,32").unwrap();
         let tuning = Tuning::new(dir.path());
         let bcd = minimal_bcd_hive();
-        let own = tuning.boot_settings("10.20.0.8".parse().unwrap(), &bcd).unwrap().unwrap();
-        assert_eq!((read_elem_u64(&own, "35000007"), read_elem_u64(&own, "35000008")), (1456, 32));
+        let own = tuning
+            .boot_settings("10.20.0.8".parse().unwrap(), &bcd)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (read_elem_u64(&own, "35000007"), read_elem_u64(&own, "35000008")),
+            (1456, 32)
+        );
         assert_eq!(tuning.boot_settings("10.20.0.9".parse().unwrap(), &bcd).unwrap(), None);
     }
 
@@ -465,7 +494,10 @@ mod tests {
         let table = "IP address       HW type     Flags       HW address            Mask     Device\n\
 10.20.0.8        0x1         0x2         52:54:00:AA:00:01     *        eth0\n\
 10.20.0.9        0x1         0x0         00:00:00:00:00:00     *        eth0\n";
-        assert_eq!(from_table(table, Ipv4Addr::new(10, 20, 0, 8)).as_deref(), Some("52:54:00:aa:00:01"));
+        assert_eq!(
+            from_table(table, Ipv4Addr::new(10, 20, 0, 8)).as_deref(),
+            Some("52:54:00:aa:00:01")
+        );
         assert_eq!(from_table(table, Ipv4Addr::new(10, 20, 0, 9)), None);
     }
 }

@@ -150,6 +150,7 @@ const menus = {
     { label: 'Update scripts', hint: 'rdt share update', run: commands.update },
     { label: 'Compare with another share', hint: 'dry run', run: commands.compare },
     { label: 'Update offline media', hint: 'rdt media update', run: commands.media },
+    { label: 'Boot images', hint: 'WinPE for network boot', href: '#/boot-images', need: 'read' },
     { label: 'Install new rdt-anywhere agent', hint: 'another site', run: () => actions['site-new'](), need: 'admin' },
     ...(state.token ? ['-', { label: 'Lock this browser', run: lockBrowser }] : []),
   ],
@@ -227,7 +228,7 @@ async function viewAs(role) {
   else sessionStorage.removeItem('rdt-view');
   await refreshShell();
   // A page the technician has no access to would only show an error.
-  if (role && ['settings', 'audit', 'jobs', 'new-task-sequence'].includes(currentRoute().name)) location.hash = '#/dashboard';
+  if (role && ['settings', 'audit', 'jobs', 'boot-images', 'new-task-sequence'].includes(currentRoute().name)) location.hash = '#/dashboard';
   else render();
 }
 
@@ -262,6 +263,7 @@ const treeItems = [
   { label: 'Updates & packages', icon: 'layers', page: 'packages', count: () => state.ui?.counts.packages },
   { group: 'Share' },
   { label: 'Sites', icon: 'server', page: 'sites' },
+  { label: 'Boot images', icon: 'disc', page: 'boot-images', need: 'read' },
   { label: 'Jobs', icon: 'clock', page: 'jobs', need: 'read' },
   { label: 'Settings', icon: 'sliders', page: 'settings', need: 'read', dot: () => (settingsDirty() ? 'info' : attention('settings')) },
   { label: 'Autopilot hashes', icon: 'key', page: 'autopilot', count: () => state.ops?.autopilotCount },

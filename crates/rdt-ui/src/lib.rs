@@ -6,6 +6,7 @@
 
 mod api;
 mod audit;
+mod bootimage;
 pub mod config;
 pub mod driver_packs;
 mod errors;
@@ -68,6 +69,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("driverpacks.js", include_str!("../assets/js/driverpacks.js")),
     ("osimport.js", include_str!("../assets/js/osimport.js")),
     ("jobs.js", include_str!("../assets/js/jobs.js")),
+    ("bootimages.js", include_str!("../assets/js/bootimages.js")),
     ("screen.js", include_str!("../assets/js/screen.js")),
     ("sites.js", include_str!("../assets/js/sites.js")),
     ("settings.js", include_str!("../assets/js/settings.js")),
@@ -338,6 +340,7 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/audit", get(audit::list))
         .nest("/driver-packs", driver_packs::routes())
         .nest("/jobs", jobs::routes())
+        .nest("/boot", bootimage::routes())
         .nest("/sites", sites::routes())
         .route("/status", get(status::status))
         .route("/undo/{id}", axum::routing::post(undo::undo))

@@ -73,7 +73,10 @@ pub fn signer(image: &[u8]) -> Option<SecureBootCa> {
 
 pub fn signer_of(file: &Path) -> Option<SecureBootCa> {
     let plain = fs::symlink_metadata(file).is_ok_and(|m| m.is_file() && m.len() <= MAX_LOADER);
-    plain.then(|| fs::read(file).ok()).flatten().and_then(|data| signer(&data))
+    plain
+        .then(|| fs::read(file).ok())
+        .flatten()
+        .and_then(|data| signer(&data))
 }
 
 fn from_image(boot_wim: &Path) -> io::Result<Vec<u8>> {
@@ -98,7 +101,9 @@ fn find_2023(boot_wim: &Path, windows: Option<&Path>) -> Result<(Vec<u8>, String
     for (place, data) in places {
         match data {
             Ok(data) if signer(&data) == Some(SecureBootCa::Uefi2023) => return Ok((data, place)),
-            Ok(_) => why.push(format!("{place}: its boot manager is not signed by Windows UEFI CA 2023")),
+            Ok(_) => why.push(format!(
+                "{place}: its boot manager is not signed by Windows UEFI CA 2023"
+            )),
             Err(error) => why.push(format!("{place}: {error}")),
         }
     }
@@ -106,7 +111,9 @@ fn find_2023(boot_wim: &Path, windows: Option<&Path>) -> Result<(Vec<u8>, String
 }
 
 fn windows_folder() -> Option<PathBuf> {
-    std::env::var_os("SystemRoot").filter(|_| cfg!(windows)).map(PathBuf::from)
+    std::env::var_os("SystemRoot")
+        .filter(|_| cfg!(windows))
+        .map(PathBuf::from)
 }
 
 /// Put the CA 2023 boot manager into a staged media tree. With `ca` 2023 the media itself starts with it.
@@ -134,7 +141,9 @@ fn stage_from(
         Err(why) if ca == SecureBootCa::Uefi2023 => {
             return Err(io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("no boot manager signed by Windows UEFI CA 2023 ({why}). Build the boot image with a newer ADK"),
+                format!(
+                    "no boot manager signed by Windows UEFI CA 2023 ({why}). Build the boot image with a newer ADK"
+                ),
             ))
         }
         Err(why) => return Ok(Err(why)),
@@ -163,7 +172,9 @@ pub(crate) fn media_loader(content: &Path) -> PathBuf {
 /// Copy the CA 2023 boot manager of a media tree into a PXE root, or remove one that is out of date.
 pub(crate) fn stage_root(content: &Path, root: &Path) -> io::Result<u64> {
     let places = [content.join(MEDIA).join(LOADER_2023), media_loader(content)];
-    let found = places.iter().find(|file| signer_of(file) == Some(SecureBootCa::Uefi2023));
+    let found = places
+        .iter()
+        .find(|file| signer_of(file) == Some(SecureBootCa::Uefi2023));
     let target = root.join(LOADER_2023);
     match found {
         Some(file) => {
@@ -262,22 +273,37 @@ pub struct Loaders {
 }
 
 impl Loaders {
-    /// The choice as it is now, reduced to what the root really has.
+    /// The choice as it is now, with a line for the log when it cannot be followed.
     pub fn choice(&self) -> Choice {
-        let mut choice = match &self.root {
-            Some(root) => Choice::load(root).unwrap_or_else(|error| {
-                eprintln!("rdt: {error}. PCs get the usual boot manager");
-                Choice::default()
-            }),
+        let (choice, problem) = self.read();
+        if let Some(problem) = problem {
+            eprintln!("rdt: {problem}");
+        }
+        choice
+    }
+
+    /// The choice, reduced to what the root really has, and what is wrong with it.
+    pub fn read(&self) -> (Choice, Option<String>) {
+        let mut choice = match self.root.as_deref().map(Choice::load) {
+            Some(Err(error)) => {
+                return (
+                    Choice::default(),
+                    Some(format!("{error}. PCs get the usual boot manager")),
+                )
+            }
+            Some(Ok(choice)) => choice,
             None => Choice::default(),
         };
         choice.default = self.default.unwrap_or(choice.default);
-        let wanted = choice.default == SecureBootCa::Uefi2023 || choice.macs.values().any(|ca| *ca == SecureBootCa::Uefi2023);
+        let wanted =
+            choice.default == SecureBootCa::Uefi2023 || choice.macs.values().any(|ca| *ca == SecureBootCa::Uefi2023);
         if wanted && self.root.as_deref().is_some_and(|root| !has_2023(root)) {
-            eprintln!("rdt: the boot files have no {LOADER_2023}: PCs get {LOADER}. Run rdt boot stage with a newer boot image");
-            return Choice::default();
+            let problem = format!(
+                "the boot files have no boot manager signed by CA 2023: PCs get {LOADER}. Stage them again from a newer boot image"
+            );
+            return (Choice::default(), Some(problem));
         }
-        choice
+        (choice, None)
     }
 }
 
@@ -361,7 +387,9 @@ pub(crate) mod tests {
 
         // Images of an older ADK have a boot manager in EFI_EX that the old CA signed.
         fs::write(&wim, image(&old)).unwrap();
-        assert!(stage_from(&content, &wim, SecureBootCa::Pca2011, None).unwrap().is_err());
+        assert!(stage_from(&content, &wim, SecureBootCa::Pca2011, None)
+            .unwrap()
+            .is_err());
         let error = stage_from(&content, &wim, SecureBootCa::Uefi2023, None).unwrap_err();
         assert!(error.to_string().contains("newer ADK"), "{error}");
         assert_eq!(fs::read(&start).unwrap(), old);
@@ -369,20 +397,29 @@ pub(crate) mod tests {
         fs::write(&wim, image(&new)).unwrap();
         let root = dir.path().join("root");
         fs::create_dir_all(&root).unwrap();
-        assert_eq!(stage_from(&content, &wim, SecureBootCa::Pca2011, None).unwrap().unwrap(), "the boot image");
+        assert_eq!(
+            stage_from(&content, &wim, SecureBootCa::Pca2011, None)
+                .unwrap()
+                .unwrap(),
+            "the boot image"
+        );
         assert_eq!(fs::read(&start).unwrap(), old, "the media start as before");
         assert_eq!(stage_root(&content, &root).unwrap(), 1);
         assert_eq!(fs::read(root.join(LOADER_2023)).unwrap(), new);
         assert_eq!(fs::read(media_loader(&content)).unwrap(), old);
 
-        stage_from(&content, &wim, SecureBootCa::Uefi2023, None).unwrap().unwrap();
+        stage_from(&content, &wim, SecureBootCa::Uefi2023, None)
+            .unwrap()
+            .unwrap();
         assert_eq!(fs::read(&start).unwrap(), new);
         assert_eq!(fs::read(media_loader(&content)).unwrap(), old, "PXE still has both");
 
         // The image is gone: so is the file that came from it.
         fs::write(&start, &old).unwrap();
         fs::remove_file(&wim).unwrap();
-        assert!(stage_from(&content, &wim, SecureBootCa::Pca2011, None).unwrap().is_err());
+        assert!(stage_from(&content, &wim, SecureBootCa::Pca2011, None)
+            .unwrap()
+            .is_err());
         assert_eq!(stage_root(&content, &root).unwrap(), 0);
         assert!(!has_2023(&root));
 

@@ -12,7 +12,7 @@
 //! ```
 
 use super::{Kind, Run, Setting};
-use crate::{driver_packs, winget, AppState};
+use crate::{bootimage, driver_packs, winget, AppState};
 
 pub(super) static KINDS: &[Kind] = &[
     Kind {
@@ -39,6 +39,14 @@ pub(super) static KINDS: &[Kind] = &[
         settings: &[],
         problem: needs_dism,
         run: |run| run.rdt(&["os", "update", &run.share()]),
+        ..Kind::NEW
+    },
+    Kind {
+        id: bootimage::JOB,
+        name: "Boot image",
+        about: "Builds the boot image with the settings of the page Boot images and publishes it for network boot.",
+        problem: bootimage::problem,
+        run: bootimage::build,
         ..Kind::NEW
     },
     Kind {
@@ -76,7 +84,7 @@ the system account with: rdt service install server <share>"
 }
 
 #[cfg(windows)]
-fn elevated() -> bool {
+pub(crate) fn elevated() -> bool {
     #[link(name = "shell32")]
     extern "system" {
         fn IsUserAnAdmin() -> i32;
@@ -86,7 +94,7 @@ fn elevated() -> bool {
 }
 
 #[cfg(not(windows))]
-fn elevated() -> bool {
+pub(crate) fn elevated() -> bool {
     false
 }
 

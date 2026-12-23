@@ -397,9 +397,17 @@ trait Content: Read + Seek {}
 impl<T: Read + Seek> Content for T {}
 
 /// Open what the PC asks for, with its name in the root, and note that it asked.
-fn open_for(root: &Path, requested: &str, peer: IpAddr, tuning: &Tuning) -> io::Result<(Box<dyn Content>, u64, String)> {
+fn open_for(
+    root: &Path,
+    requested: &str,
+    peer: IpAddr,
+    tuning: &Tuning,
+) -> io::Result<(Box<dyn Content>, u64, String)> {
     let (mut file, length) = open_resolved(root, requested)?;
-    let name = requested.replace('\\', "/").trim_start_matches('/').to_ascii_lowercase();
+    let name = requested
+        .replace('\\', "/")
+        .trim_start_matches('/')
+        .to_ascii_lowercase();
     tuning.asked(peer, &name);
     if name == "boot/bcd" && length < MEASURED {
         let mut original = Vec::new();

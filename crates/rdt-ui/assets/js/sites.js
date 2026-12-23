@@ -57,6 +57,7 @@ function siteRecord(site) {
       <div class="field"><label for="site-limit">Bandwidth limit (KB/s, 0 for none)</label><input type="number" id="site-limit" min="0" value="${settings.limitKbps}"></div>
       <div class="field"><label for="site-from">Limit from hour</label>${hour('site-from', settings.limitFrom)}</div>
       <div class="field"><label for="site-to">Limit until hour</label>${hour('site-to', settings.limitTo)}<span class="hint">Equal hours: always</span></div>
+      <div class="field"><label for="site-ca">Secure Boot CA of the boot manager</label><select id="site-ca">${[['', 'As on this server'], ['2011', 'Windows Production PCA 2011'], ['2023', 'Windows UEFI CA 2023']].map(([value, label]) => `<option value="${value}" ${value === settings.secureBootCa ? 'selected' : ''}>${label}</option>`).join('')}</select><span class="hint">Single PCs can have another one, see Boot images</span></div>
       </div>
       <label class="check"><input type="checkbox" id="site-keep" ${settings.keepAdminPassword ? 'checked' : ''}><span>Keep the default administrator password at the site<small>Encrypted, for deployments while this server cannot be reached</small></span></label>
       <div class="field"><label for="site-preload">Preload: fetch now, before a PC asks for it</label><textarea id="site-preload" class="code" rows="3" placeholder="Operating Systems\\Windows 11">${escapeHtml(settings.preload.join('\n'))}</textarea></div>
@@ -76,7 +77,7 @@ async function approveSite(site) {
   }
 }
 
-const siteFormText = (form) => $$('input, textarea', form).map((field) => (field.type === 'checkbox' ? field.checked : field.value)).join('\u0000');
+const siteFormText = (form) => $$('input, select, textarea', form).map((field) => (field.type === 'checkbox' ? field.checked : field.value)).join('\u0000');
 const siteChanged = () => {
   const form = $('#site-form');
   return Boolean(form) && allowed({ need: 'admin' }) && siteFormText(form) !== form.dataset.saved;
@@ -96,6 +97,7 @@ function wireSite(root, site) {
           limitFrom: Number($('#site-from').value) || 0,
           limitTo: Number($('#site-to').value) || 0,
           keepAdminPassword: $('#site-keep').checked,
+          secureBootCa: $('#site-ca').value,
           preload: siteLines('#site-preload'),
           pins: siteLines('#site-pins'),
         } });

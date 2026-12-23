@@ -6,6 +6,9 @@
 //! profile. Boot-image and ISO generation build on this layout later.
 
 pub mod boot;
+pub mod boot_publish;
+pub mod boot_size;
+pub mod boot_slim;
 pub mod drivers;
 pub mod media;
 mod media_catalog;

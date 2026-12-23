@@ -76,6 +76,8 @@ pub fn technician_allowed(method: &Method, api_path: &str) -> bool {
             api_path != "/audit"
                 && api_path != "/server"
                 && !api_path.starts_with("/jobs")
+                && api_path != "/boot"
+                && !api_path.starts_with("/boot/")
                 && !api_path.starts_with("/audit/")
                 && api_path != "/settings"
                 && !api_path.starts_with("/settings/")

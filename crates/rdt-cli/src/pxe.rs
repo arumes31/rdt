@@ -70,7 +70,13 @@ pub(super) fn pxe_dhcp(
     bind_dhcp: Option<&str>,
     bind_proxy: Option<&str>,
     ipxe: bool,
+    root: Option<&str>,
+    secure_boot_ca: Option<&str>,
 ) -> ExitCode {
+    let default = match parse_ca(secure_boot_ca) {
+        Ok(ca) => ca,
+        Err(code) => return code,
+    };
     let Some(server) = server else {
         eprintln!("rdt: pxe dhcp needs --server <this host's IP on the client network>");
         return ExitCode::FAILURE;
@@ -87,7 +93,15 @@ pub(super) fn pxe_dhcp(
         Ok(a) => a,
         Err(code) => return code,
     };
-    let cfg = rdt_share::pxe_dhcp::ProxyDhcpConfig { server_ip, ipxe };
+    let loaders = rdt_share::pxe_loader::Loaders {
+        root: root.map(PathBuf::from),
+        default,
+    };
+    let cfg = rdt_share::pxe_dhcp::ProxyDhcpConfig {
+        server_ip,
+        ipxe,
+        loaders,
+    };
     let (stop, watcher) = spawn_stop_watcher();
     eprintln!(
         "rdt: serving proxyDHCP ({}) for {server_ip} on {dhcp_addr} and {proxy_addr}",
@@ -109,6 +123,57 @@ pub(super) fn pxe_dhcp(
     }
 }
 
+/// Which boot manager and TFTP sizes to write into the PXE root. Without them it keeps what it has.
+#[derive(Default)]
+pub(super) struct PxeOptions<'a> {
+    pub secure_boot_ca: Option<&'a str>,
+    pub block_size: Option<&'a str>,
+    pub window_size: Option<&'a str>,
+}
+
+impl PxeOptions<'_> {
+    fn save(&self, root: &Path) -> std::io::Result<()> {
+        use rdt_share::{pxe_loader, pxe_tuning};
+        let bad = |text: String| std::io::Error::new(std::io::ErrorKind::InvalidInput, text);
+        if let Some(ca) = self.secure_boot_ca {
+            let mut choice = pxe_loader::Choice::load(root)?;
+            choice.default = ca.parse().map_err(bad)?;
+            if choice.default == SecureBootCa::Uefi2023 && !pxe_loader::has_2023(root) {
+                return Err(bad(
+                    "the media have no boot manager signed by Windows UEFI CA 2023. Run rdt boot stage with a newer boot image"
+                        .into(),
+                ));
+            }
+            choice.save(root)?;
+        }
+        if self.block_size.is_some() || self.window_size.is_some() {
+            let mut rules = pxe_tuning::Rules::load(root)?;
+            let number = |name: &str, value: Option<&str>, usual: u32| match value {
+                Some(text) => text.parse().map_err(|_| bad(format!("{name} must be a number"))),
+                None => Ok(usual),
+            };
+            let now = rules.default;
+            let block = number("--block-size", self.block_size, now.map_or(4096, |s| s.block))?;
+            let window = number(
+                "--window-size",
+                self.window_size,
+                now.map_or(16, |s| u32::from(s.window)),
+            )?;
+            let window = u16::try_from(window).unwrap_or(u16::MAX);
+            rules.default = Some(pxe_tuning::Sizes::new(block, window).map_err(bad)?);
+            rules.save(root)?;
+        }
+        Ok(())
+    }
+}
+
+fn parse_ca(text: Option<&str>) -> Result<Option<SecureBootCa>, ExitCode> {
+    text.map(str::parse).transpose().map_err(|e| {
+        eprintln!("rdt: {e}");
+        ExitCode::FAILURE
+    })
+}
+
 /// Stage a PXE root from a media tree and serve it natively (pure-Rust TFTP +
 /// proxyDHCP) for signed UEFI PXE, or via Docker/dnsmasq for `--ipxe` / `--docker`.
 #[allow(clippy::too_many_arguments)]
@@ -121,6 +186,7 @@ pub(super) fn pxe_serve(
     ipxe: bool,
     no_run: bool,
     use_docker: bool,
+    options: PxeOptions,
 ) -> ExitCode {
     let (Some(boot_wim), Some(server)) = (boot_wim, server) else {
         eprintln!("rdt: pxe serve needs --boot-wim <wim> and --server <this host's IP on the client network>");
@@ -151,6 +217,7 @@ pub(super) fn pxe_serve(
     };
     let root_path = Path::new(root);
     let staged = rdt_share::pxe::stage_root(&media.join("Content"), Path::new(boot_wim), root_path)
+        .and_then(|n| options.save(root_path).map(|()| n))
         .and_then(|n| rdt_share::pxe::write_config(root_path, server, interface, ipxe).map(|_| n));
     drop(_media_lock);
     match staged {
@@ -172,7 +239,7 @@ pub(super) fn pxe_serve(
         if no_run {
             let quoted_root = root.replace('\'', "'\\''");
             println!("rdt pxe tftp '{quoted_root}' --bind {tftp_bind} &");
-            println!("rdt pxe dhcp --server {server_ip}");
+            println!("rdt pxe dhcp --server {server_ip} --root '{quoted_root}'");
             return ExitCode::SUCCESS;
         }
         if progress::interrupted() {
@@ -223,7 +290,14 @@ pub(super) fn pxe_serve(
         });
         eprintln!("rdt: serving TFTP (RFC 7440) from {root} on {tftp_bind}");
         eprintln!("rdt: serving native proxyDHCP (signed bootmgr) for {server_ip} on {dhcp_bind} and {proxy_bind}");
-        let cfg = rdt_share::pxe_dhcp::ProxyDhcpConfig { server_ip, ipxe: false };
+        let cfg = rdt_share::pxe_dhcp::ProxyDhcpConfig {
+            server_ip,
+            ipxe: false,
+            loaders: rdt_share::pxe_loader::Loaders {
+                root: Some(root_path.to_path_buf()),
+                default: None,
+            },
+        };
         let dhcp_res = rdt_share::pxe_dhcp::serve_sockets(cfg, dhcp_sock, proxy_sock, std::sync::Arc::clone(&stop));
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         let tftp_res = tftp_thread

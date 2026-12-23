@@ -338,7 +338,11 @@ pub(crate) mod test {
     }
 
     fn write(node: &Node, out: &mut Vec<u8>) -> u64 {
-        let below: Vec<(&String, u64)> = node.folders.iter().map(|(name, node)| (name, write(node, out))).collect();
+        let below: Vec<(&String, u64)> = node
+            .folders
+            .iter()
+            .map(|(name, node)| (name, write(node, out)))
+            .collect();
         let start = out.len() as u64;
         for (name, below) in below {
             out.extend(dentry(name, true, below, &[0; 20], false));

@@ -90,6 +90,9 @@ pub fn check_settings(settings: &mut SiteSettings) -> io::Result<()> {
     if settings.limit_from > 24 || settings.limit_to > 24 {
         return Err(invalid("hours are from 0 to 24"));
     }
+    if !matches!(settings.secure_boot_ca.as_str(), "" | "2011" | "2023") {
+        return Err(invalid("the CA of the boot manager is 2011 or 2023, or empty"));
+    }
     for list in [&mut settings.pins, &mut settings.preload] {
         if list.len() > 500 {
             return Err(invalid("at most 500 paths"));

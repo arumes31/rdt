@@ -17,6 +17,7 @@ const routes = {
   'driver-packs': (rest) => viewDriverPacks(rest),
   packages: () => viewPackages(),
   jobs: (rest) => viewJobs(rest),
+  'boot-images': () => viewBootImages(),
   sites: (rest) => viewSites(rest),
   settings: () => viewSettings(),
   autopilot: () => viewAutopilot(),
@@ -25,7 +26,7 @@ const routes = {
 const pageTitles = {
   dashboard: 'Dashboard', 'new-task-sequence': 'New task sequence', 'task-sequences': 'Task sequences', machines: 'Machines', monitoring: 'Monitoring',
   history: 'Deployment history & timing', applications: 'Applications', winget: 'winget catalog', 'operating-systems': 'Operating systems', drivers: 'Drivers',
-  'driver-packs': 'Driver packs', packages: 'Updates & packages', jobs: 'Jobs', sites: 'Sites', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
+  'driver-packs': 'Driver packs', packages: 'Updates & packages', jobs: 'Jobs', 'boot-images': 'Boot images', sites: 'Sites', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
 };
 
 const reported = (work) => work.catch((error) => toast(error.message, 'error'));
@@ -97,6 +98,8 @@ const actions = {
   'job-run': (element) => runJob(jobById(element.dataset.id), element),
   'job-schedule': (element) => scheduleForm(jobById(element.dataset.id)),
   'job-log': (element) => showRunLog(element.dataset),
+  'boot-build': () => buildBootImage(),
+  'boot-restore': () => restoreBootImage(),
   'model-queue': () => queueForm(),
   'package-new': () => packageForm(),
 
