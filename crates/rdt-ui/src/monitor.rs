@@ -52,6 +52,16 @@ pub struct PostEvent {
     pub error_source: String,
 }
 
+impl PostEvent {
+    /// The deployment it speaks for: the one the monitor files it under.
+    pub(crate) fn id(&self) -> &str {
+        match self.unique_id.trim() {
+            "" => self.computer_name.trim(),
+            id => id,
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Event {
@@ -135,11 +145,7 @@ impl Monitor {
     }
 
     pub(crate) fn record_from(&self, event: &PostEvent, authenticated: bool, site: &str) -> bool {
-        let id = if event.unique_id.trim().is_empty() {
-            event.computer_name.trim()
-        } else {
-            event.unique_id.trim()
-        };
+        let id = event.id();
         if id.is_empty() || id.len() > MAX_TEXT || id.starts_with("verified:") {
             return false;
         }

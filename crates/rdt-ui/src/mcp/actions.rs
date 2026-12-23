@@ -184,10 +184,9 @@ impl Session {
                 Some((format!("replace the whole file {file}"), file.into()))
             }
             "rdt_api" => {
-                let path = word(args, "path");
-                let removes = path.split('?').next().unwrap_or(path).ends_with("/remove");
-                (word(args, "method").eq_ignore_ascii_case("DELETE") || removes)
-                    .then(|| (format!("remove {path}"), path.into()))
+                // Nobody can tell from here what an endpoint does: a PUT replaces, a POST can start a job.
+                let (method, path) = (word(args, "method").to_ascii_uppercase(), word(args, "path"));
+                (method != "GET").then(|| (format!("send {method} {path}"), path.into()))
             }
             "rdt_build" => {
                 let words: Vec<&str> = args["args"]

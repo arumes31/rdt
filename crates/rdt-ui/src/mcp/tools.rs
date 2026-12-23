@@ -184,7 +184,7 @@ pub const TOOLS: &[Tool] = &[
         [
             ("method", "string:GET,POST,PUT,DELETE", ""), ("path", TEXT, "Starts with /api/"),
             ("body", "any?", "JSON body for POST/PUT"),
-            ("confirm", TEXT_, "Needed for DELETE and for paths that end with /remove: the same path again, after the user agreed"),
+            ("confirm", TEXT_, "Needed for every method but GET: the same path again, after the user agreed"),
         ],
         "Call any RDT API endpoint directly, when no other tool fits: operating-systems, drivers, packages, os-import, autopilot, machines/import and others. path starts with /api/."),
     tool!(Destroy; "rdt_build", None,

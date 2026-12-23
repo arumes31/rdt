@@ -234,3 +234,80 @@ fn a_utf16_file_stays_utf16() {
     assert!(blank.starts_with(&[0xFF, 0xFE]) && decode_text(blank.clone()).unwrap().contains("<Password></Password>"));
     assert_eq!(store.fill("Control/W11/Unattend.xml", blank).unwrap(), bytes);
 }
+
+const ACCOUNTS: &str = "<unattend><LocalAccounts><LocalAccount><Password><Value>First-1</Value></Password><Name>one</Name></LocalAccount><LocalAccount><Password><Value>Second-2</Value></Password><Name>two</Name></LocalAccount></LocalAccounts></unattend>";
+const ONLY_TWO: &str = "<unattend><LocalAccounts><LocalAccount><Password><Value></Value></Password><Name>two</Name></LocalAccount></LocalAccounts></unattend>";
+
+#[test]
+fn an_account_keeps_its_password_when_another_one_is_deleted() {
+    let lab = lab();
+    lab.write("Control/W11/Unattend.xml", ACCOUNTS.as_bytes());
+    lab.turn_on();
+    lab.write("Control/W11/Unattend.xml", ONLY_TWO.as_bytes());
+    let answers = |lab: &Lab| -> Vec<String> {
+        lab.all()
+            .into_iter()
+            .filter(|(s, ..)| s.starts_with(ANSWER))
+            .map(|(.., v)| v)
+            .collect()
+    };
+    assert_eq!(answers(&lab), ["Second-2"]);
+    lab.save("Control/W11/Unattend.xml", Some(ONLY_TWO));
+    assert_eq!(answers(&lab), ["Second-2"]);
+}
+
+#[test]
+fn a_store_from_before_accounts_had_names_still_works() {
+    let lab = lab();
+    lab.write("Control/W11/Unattend.xml", ACCOUNTS.as_bytes());
+    let file = lab.turn_on().file().to_path_buf();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let old = text
+        .replace("localaccount[one]/password/value", "localaccount/password/value")
+        .replace("localaccount[two]/password/value", "localaccount/password/value#2");
+    assert_ne!(old, text);
+    std::fs::write(&file, old).unwrap();
+    let values = |lab: &Lab| -> Vec<String> {
+        lab.all()
+            .into_iter()
+            .filter(|(s, ..)| s.starts_with(ANSWER))
+            .map(|(.., v)| v)
+            .collect()
+    };
+    assert_eq!(values(&lab), ["First-1", "Second-2"]);
+    let blank = lab.read("Control/W11/Unattend.xml");
+    assert!(lab.store().lost("Control/W11/Unattend.xml", &blank).unwrap().is_empty());
+    // Replacing one leaves the other, and a save brings the new keys.
+    let key = lab
+        .store()
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.label.contains("[two]"))
+        .unwrap()
+        .key;
+    let mut store = lab.store();
+    store.set("Control/W11/Unattend.xml", &key, "Third-3").unwrap();
+    store.publish(|| Ok(())).unwrap();
+    assert_eq!(values(&lab), ["First-1", "Third-3"]);
+    lab.save("Control/W11/Unattend.xml", Some(&blank));
+    assert_eq!(values(&lab), ["First-1", "Third-3"]);
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("localaccount[one]/password/value"));
+}
+
+#[test]
+fn a_private_folder_never_touches_a_share() {
+    let dir = tempfile::tempdir().unwrap();
+    let share = dir.path().join("share");
+    std::fs::create_dir_all(share.join("Control")).unwrap();
+    let shares = [share.clone(), dir.path().join("offline")];
+    for bad in ["share", "share/Control", "share/new/deeper", ".", "new/../share"] {
+        assert!(outside_shares(&dir.path().join(bad), &shares).is_err(), "{bad}");
+    }
+    for good in ["other", "share-2", "new/deeper"] {
+        outside_shares(&dir.path().join(good), &shares).unwrap();
+    }
+    assert!(!share.join("new").exists() && !dir.path().join("new").exists());
+}

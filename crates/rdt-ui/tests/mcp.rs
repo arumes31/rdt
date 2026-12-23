@@ -165,6 +165,18 @@ async fn applications_and_machines_keep_what_is_not_changed() {
     client
         .refused("rdt_api", json!({ "method": "DELETE", "path": path }))
         .await;
+    // A PUT or POST changes as much as a DELETE. Only reading needs no question.
+    for method in ["PUT", "POST", "post"] {
+        let body = json!({ "on": false });
+        let asked = client
+            .refused(
+                "rdt_api",
+                json!({ "method": method, "path": "/api/passwords", "body": body }),
+            )
+            .await;
+        assert!(asked.contains("/api/passwords"), "{asked}");
+    }
+    client.ok("rdt_api", json!({ "method": "GET", "path": path })).await;
     client
         .ok("delete_machine", json!({ "guid": id, "confirm": "PC-1" }))
         .await;

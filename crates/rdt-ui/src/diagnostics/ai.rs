@@ -292,7 +292,7 @@ async fn request(state: &AppState, role: audit::Role, id: String) -> Result<Requ
         return Err(ApiError::new(StatusCode::CONFLICT, "this run did not fail"));
     }
     let state = state.clone();
-    blocking(move || Ok(build(settings, &bundle::redactor(&state), &stored.summary, &log))).await
+    blocking(move || Ok(build(settings, &bundle::redactor(&state)?, &stored.summary, &log))).await
 }
 
 /// What `ask` would send, to the letter.

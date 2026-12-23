@@ -91,6 +91,7 @@ versions are gone with the next image. Back up the folder like the share, and tr
 - `GET /api/versions/{id}` - The difference. With `?restore=before` or `after`: what a restore would change
 - `POST /api/versions/{id}/restore` - `{"state": "before", "files": ["Control/CustomSettings.ini"]}`. Without `files` all
   files of the change
+  The answer lists under `empty` the passwords that the server no longer has: `[{"file": "...", "place": "..."}]`.
 
 ## Branding
 

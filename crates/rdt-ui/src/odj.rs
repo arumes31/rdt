@@ -15,11 +15,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use rdt_share::mutation::write_atomic;
-use rdt_share::passwords::private_dir;
+use rdt_share::passwords::private_dir_outside;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::{blocking, monitor, passwords, sites, ApiError, AppState};
+use crate::{blocking, monitor, passwords, shares, sites, ApiError, AppState};
 
 /// A join a PC took but never confirmed goes after this time.
 const TAKEN: u64 = 24 * 3600;
@@ -195,8 +195,9 @@ fn join_data(bytes: Vec<u8>) -> Result<String, String> {
 fn save(state: &AppState, computer: String, domain: String, data: String) -> Result<(), ApiError> {
     let folder = folder(state);
     // Each level gets its protection when it is made.
-    private_dir(state.share.password_folder()).map_err(failed)?;
-    private_dir(&folder).map_err(failed)?;
+    let shares = shares::folders(state);
+    private_dir_outside(state.share.password_folder(), &shares).map_err(failed)?;
+    private_dir_outside(&folder, &shares).map_err(failed)?;
     let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
     let prepared = Prepared {
         computer,
@@ -214,7 +215,7 @@ async fn provision(State(state): State<AppState>, Json(input): Json<Provision>) 
     blocking(move || {
         let computer = computer_name(&input.computer).map_err(bad)?;
         let folder = state.share.password_folder().to_path_buf();
-        private_dir(&folder).map_err(failed)?;
+        private_dir_outside(&folder, &shares::folders(&state)).map_err(failed)?;
         let file = folder.join(format!("djoin-{}.tmp", uuid::Uuid::new_v4().simple()));
         let arguments = provision_arguments(&input, &file).map_err(bad)?;
         if !cfg!(windows) {

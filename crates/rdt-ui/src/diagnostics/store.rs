@@ -70,17 +70,7 @@ impl Store {
     /// The folder appears with the first save: a server that needs none leaves no trace.
     pub fn write<T: Serialize>(&self, name: &str, value: &T) -> Result<(), String> {
         let named = |error: &dyn std::fmt::Display| format!("{FOLDER} {}: {error}", self.folder.display());
-        // The part of the path that exists already tells where it is.
-        let place = self.folder.ancestors().find_map(|p| std::fs::canonicalize(p).ok());
-        if self
-            .shares
-            .iter()
-            .filter_map(|share| std::fs::canonicalize(share).ok())
-            .any(|share| place.as_ref().is_some_and(|place| place.starts_with(share)))
-        {
-            return Err(named(&"must not be inside a share, where PCs could read it"));
-        }
-        rdt_agent::util::private_dir(&self.folder).map_err(|e| named(&e))?;
+        rdt_share::passwords::private_dir_outside(&self.folder, &self.shares).map_err(|e| named(&e))?;
         let bytes = serde_json::to_vec_pretty(value).map_err(|e| named(&e))?;
         rdt_share::mutation::write_atomic(&self.path(name), &bytes).map_err(|e| named(&e))
     }

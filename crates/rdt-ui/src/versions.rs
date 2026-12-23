@@ -14,7 +14,8 @@ use std::time::Duration;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::Json;
-use rdt_agent::util::{private_dir, sha256};
+use rdt_agent::util::sha256;
+use rdt_share::passwords::{emptied, outside_shares, private_dir_outside, MARKER};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -22,7 +23,7 @@ use serde_json::{json, Value};
 use crate::audit::Role;
 use crate::readable::Mask;
 use crate::undo::Change;
-use crate::{blocking, config, diff, share, ApiError, AppState};
+use crate::{blocking, config, diff, share, shares, ApiError, AppState};
 
 /// Versions kept of each file, and for how long.
 const KEEP: usize = 100;
@@ -83,20 +84,6 @@ fn default_dir() -> PathBuf {
     }
 }
 
-fn outside(dir: &FsPath, share: &FsPath) -> io::Result<()> {
-    // A share that is offline is not served either.
-    let Ok(share) = std::fs::canonicalize(share) else {
-        return Ok(());
-    };
-    if std::fs::canonicalize(dir)?.starts_with(share) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the folder must not be inside the share: versions hold passwords, and PCs could read them",
-        ));
-    }
-    Ok(())
-}
-
 /// Open the history of a share. A folder that the operator chose must work; without the default
 /// one, for example in a container without a volume for it, the console says why there is none.
 pub(crate) fn start(state: &mut AppState) -> Result<(), String> {
@@ -111,13 +98,9 @@ pub(crate) fn start(state: &mut AppState) -> Result<(), String> {
     let keep = number("RDT_VERSIONS_KEEP", KEEP as u64)? as usize;
     let days = number("RDT_VERSIONS_DAYS", DAYS)?;
     let dir = chosen.clone().unwrap_or_else(default_dir);
-    let opened = Versions::open(&dir, state.share.root(), keep, days).and_then(|versions| {
-        // Nor in another share of this server: its PCs could read them as well.
-        for link in state.links.iter() {
-            outside(&dir, FsPath::new(&link.path))?;
-        }
-        Ok(versions)
-    });
+    // Nor in another share of this server: its PCs could read them as well.
+    let opened = outside_shares(&dir, &shares::folders(state))
+        .and_then(|()| Versions::open(&dir, state.share.root(), keep, days));
     match opened {
         Ok(versions) => state.versions = Ok(versions.into()),
         Err(error) => {
@@ -183,8 +166,7 @@ pub(crate) async fn remember(state: &AppState, role: Role, action: String, chang
 
 impl Versions {
     pub(crate) fn open(dir: &FsPath, share: &FsPath, keep: usize, days: u64) -> io::Result<Self> {
-        private_dir(dir)?;
-        outside(dir, share)?;
+        private_dir_outside(dir, &[share.to_path_buf()])?;
         let share = std::fs::canonicalize(share)?;
         // One file per share: the name must not depend on how the share is called in RDT_SHARES.
         let id = &sha256(share.to_string_lossy().to_lowercase().as_bytes())[..16];
@@ -340,11 +322,12 @@ impl Versions {
         let mut query = db
             .prepare(
                 "SELECT path, (SELECT data FROM blobs WHERE hash = before), (SELECT data FROM blobs WHERE hash = after)
-                 FROM files WHERE change = ?1 ORDER BY rowid",
+                 FROM files WHERE change = ?1 AND key <> ?2 ORDER BY rowid",
             )
             .map_err(sql)?;
+        // An older history can hold the marker of a password store. It never comes back.
         let rows = query
-            .query_map([id], |row| {
+            .query_map(params![id, key(MARKER)], |row| {
                 Ok(Stored {
                     path: row.get(0)?,
                     before: row.get(1)?,
@@ -612,7 +595,7 @@ pub(crate) async fn restore(
     State(state): State<AppState>,
     Path(id): Path<i64>,
     Json(input): Json<Restore>,
-) -> Result<StatusCode, ApiError> {
+) -> Result<Json<Value>, ApiError> {
     let versions = history(&state)?;
     let lock = state.writable().await?;
     blocking(move || {
@@ -647,7 +630,17 @@ pub(crate) async fn restore(
             .map(|(path, file)| (path.as_path(), file.after.as_deref()))
             .collect();
         state.share.put_back(&back)?;
-        Ok(StatusCode::NO_CONTENT)
+        // A password that was only on the server went with its place, and no version has it.
+        let store = state.share.store()?;
+        let mut empty = Vec::new();
+        for file in &files {
+            let Some(after) = &file.after else { continue };
+            let labels = emptied(&file.path, file.before.as_deref(), after, store.as_ref());
+            for place in labels.map_err(share::Error::from)? {
+                empty.push(json!({ "file": file.path, "place": place }));
+            }
+        }
+        Ok(Json(json!({ "empty": empty })))
     })
     .await
 }
@@ -733,7 +726,11 @@ mod tests {
         let error = Versions::open(&dir.path().join("Control").join("v"), dir.path(), 1, 1)
             .err()
             .unwrap();
-        assert!(error.to_string().contains("must not be inside the share"));
+        assert!(error.to_string().contains("must not be inside a share"));
+        assert!(
+            !dir.path().join("Control").exists(),
+            "refused before anything was created"
+        );
     }
 
     #[test]
