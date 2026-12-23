@@ -20,3 +20,4 @@ pub mod settings;
 pub mod share;
 pub mod site;
 pub mod sync;
+pub mod wim;
