@@ -5,6 +5,8 @@ if [[ ! $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo 'Expected a stable vX.Y.Z tag' >&2
   exit 1
 fi
+# Files to attach. gh publishes the release only after all of them are there.
+assets=("${@:2}")
 
 notes=$(mktemp)
 trap 'rm -f "$notes"' EXIT
@@ -24,7 +26,7 @@ for delay in 0 5 15 30; do
     echo "Review the existing draft for $tag" >&2
     exit 1
   fi
-  if gh release create "$tag" --verify-tag --title "RDT $tag" --notes-file "$notes" --generate-notes; then
+  if gh release create "$tag" "${assets[@]}" --verify-tag --title "RDT $tag" --notes-file "$notes" --generate-notes; then
     exit 0
   fi
 done
