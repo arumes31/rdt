@@ -151,6 +151,7 @@ const menus = {
     { label: 'Compare with another share', hint: 'dry run', run: commands.compare },
     { label: 'Update offline media', hint: 'rdt media update', run: commands.media },
     { label: 'Install new rdt-anywhere agent', hint: 'another site', run: () => actions['site-new'](), need: 'admin' },
+    { label: 'Import from MDT', hint: 'an existing share', href: '#/mdt-import', need: 'admin' },
     ...(state.token ? ['-', { label: 'Lock this browser', run: lockBrowser }] : []),
   ],
   Deploy: () => [
@@ -227,7 +228,7 @@ async function viewAs(role) {
   else sessionStorage.removeItem('rdt-view');
   await refreshShell();
   // A page the technician has no access to would only show an error.
-  if (role && ['settings', 'audit', 'new-task-sequence'].includes(currentRoute().name)) location.hash = '#/dashboard';
+  if (role && ['settings', 'audit', 'new-task-sequence', ...Object.keys(shareToolRoutes)].includes(currentRoute().name)) location.hash = '#/dashboard';
   else render();
 }
 
@@ -261,6 +262,9 @@ const treeItems = [
   { label: 'Updates & packages', icon: 'layers', page: 'packages', count: () => state.ui?.counts.packages },
   { group: 'Share' },
   { label: 'Sites', icon: 'server', page: 'sites' },
+  { label: 'Share check', icon: 'check', page: 'check', need: 'read' },
+  { label: 'Storage & cleanup', icon: 'box', page: 'storage', need: 'read' },
+  { label: 'Backups', icon: 'download', page: 'backups', need: 'read' },
   { label: 'Settings', icon: 'sliders', page: 'settings', need: 'read', dot: () => (settingsDirty() ? 'info' : attention('settings')) },
   { label: 'Autopilot hashes', icon: 'key', page: 'autopilot', count: () => state.ops?.autopilotCount },
   { label: 'Audit trail', icon: 'eye', page: 'audit', need: 'read' },
@@ -383,6 +387,7 @@ const paletteCommands = () => [
   { label: 'Queue a model for driver sync', hint: 'Models.txt', icon: 'chip', run: () => queueForm(), need: 'any' },
   { label: 'Simulate rules', hint: 'CustomSettings.ini', icon: 'play', run: () => openSimulator({}), need: 'read' },
   { label: 'Install new rdt-anywhere agent', hint: 'Sites', icon: 'server', run: () => actions['site-new'](), need: 'admin' },
+  { label: 'Import from MDT', hint: 'An existing deployment share', icon: 'download', href: '#/mdt-import', need: 'admin' },
   { label: 'Refresh winget catalog', hint: 'Control\\Winget', icon: 'refresh', run: () => actions['winget-refresh'](), need: 'admin' },
   { label: 'Sync driver packs', hint: 'rdt drivers sync', icon: 'copy', run: commands.drivers },
   { label: 'Update Windows images', hint: 'rdt os update', icon: 'copy', run: commands.images },

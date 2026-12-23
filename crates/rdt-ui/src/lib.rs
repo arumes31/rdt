@@ -22,6 +22,7 @@ pub mod share;
 mod shares;
 mod sites;
 mod status;
+mod tools;
 pub mod ts;
 mod undo;
 pub mod update_catalog;
@@ -64,6 +65,8 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("osimport.js", include_str!("../assets/js/osimport.js")),
     ("screen.js", include_str!("../assets/js/screen.js")),
     ("sites.js", include_str!("../assets/js/sites.js")),
+    ("sharetools.js", include_str!("../assets/js/sharetools.js")),
+    ("mdtimport.js", include_str!("../assets/js/mdtimport.js")),
     ("settings.js", include_str!("../assets/js/settings.js")),
     ("access.js", include_str!("../assets/js/access.js")),
     ("main.js", include_str!("../assets/js/main.js")),
@@ -127,6 +130,8 @@ pub struct AppState {
     /// The master for agents at other sites, on the first share only.
     sites: Option<Arc<sites::Sites>>,
     screens: Arc<rdt_agent::master::screens::Screens>,
+    /// Checks, backups and other long jobs of this share.
+    tools: Arc<tools::Jobs>,
 }
 
 impl AppState {
@@ -154,6 +159,7 @@ impl AppState {
             link: String::new(),
             sites: None,
             screens: Arc::default(),
+            tools: Arc::default(),
         }
     }
 
@@ -273,6 +279,7 @@ pub fn router(state: AppState) -> Router<()> {
                 .delete(delete_task_sequence),
         )
         .route("/task-sequences/{id}/xml", put(save_task_sequence_xml))
+        .route("/task-sequences/{id}/lint", get(tools::lint).put(tools::ignore_lint))
         .route("/applications", get(list_applications).post(create_application))
         .route(
             "/applications/{guid}",
@@ -325,6 +332,7 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/finish/{id}", get(finish::admin_view))
         .route("/audit", get(audit::list))
         .nest("/sites", sites::routes())
+        .nest("/tools", tools::routes())
         .route("/status", get(status::status))
         .route("/undo/{id}", axum::routing::post(undo::undo))
         .route("/server", get(config::get).put(config::put))

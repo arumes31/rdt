@@ -20,11 +20,12 @@ const routes = {
   settings: () => viewSettings(),
   autopilot: () => viewAutopilot(),
   audit: () => viewAudit(),
+  ...shareToolRoutes,
 };
 const pageTitles = {
   dashboard: 'Dashboard', 'new-task-sequence': 'New task sequence', 'task-sequences': 'Task sequences', machines: 'Machines', monitoring: 'Monitoring',
   history: 'Deployment history & timing', applications: 'Applications', winget: 'winget catalog', 'operating-systems': 'Operating systems', drivers: 'Drivers',
-  'driver-packs': 'Driver packs', packages: 'Updates & packages', sites: 'Sites', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
+  'driver-packs': 'Driver packs', packages: 'Updates & packages', sites: 'Sites', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail', ...shareToolTitles,
 };
 
 const reported = (work) => work.catch((error) => toast(error.message, 'error'));
@@ -70,6 +71,7 @@ const actions = {
   'winget-refresh': (element) => refreshWinget(element),
   'winget-add': (element) => addFromWinget(element),
 
+  ...shareToolActions,
   'site-approve': (element) => { const site = siteData.sites.find((entry) => entry.id === element.dataset.id); if (site) approveSite(site).then(render); },
   'site-new': () => {
     if (currentRoute().name === 'sites') siteForm();

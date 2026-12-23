@@ -70,12 +70,12 @@ impl Share {
         Ok(self.root.join("Control").join(id).join(TS_BODY))
     }
 
-    fn find_ts<'a>(doc: &'a Element, id: &str) -> Option<&'a Element> {
+    pub(super) fn find_ts<'a>(doc: &'a Element, id: &str) -> Option<&'a Element> {
         doc.children_named("ts")
             .find(|e| e.child_text("ID").eq_ignore_ascii_case(id))
     }
 
-    fn find_ts_mut<'a>(doc: &'a mut Element, id: &str) -> Option<&'a mut Element> {
+    pub(super) fn find_ts_mut<'a>(doc: &'a mut Element, id: &str) -> Option<&'a mut Element> {
         doc.children.iter_mut().find_map(|node| match node {
             Node::Element(e) if e.name == "ts" && e.child_text("ID").eq_ignore_ascii_case(id) => Some(e),
             _ => None,
