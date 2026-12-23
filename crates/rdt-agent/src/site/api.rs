@@ -18,6 +18,13 @@ pub fn answer(agent: &Arc<Agent>, request: Request) -> Response {
     route(agent, &request).unwrap_or_else(|response| response)
 }
 
+/// Whether the caller has a key at all. Asked before a large body is read.
+pub fn knows(agent: &Agent, request: &Request) -> bool {
+    let key = &agent.membership.local_key;
+    let deployment = request.query.get("deployment").map_or("", String::as_str);
+    same_secret(request.bearer(), key) || same_secret(request.bearer(), &screen_token(key, deployment))
+}
+
 /// The progress screen of a PC: it has a key for this one thing.
 fn screen(agent: &Arc<Agent>, request: &Request) -> Response {
     let get = |name: &str| request.query.get(name).map_or("", String::as_str);
@@ -70,6 +77,13 @@ fn route(agent: &Arc<Agent>, request: &Request) -> Result<Response, Response> {
         }
         ("DELETE", "/prepare") => {
             agent.preparations.cancel(deployment());
+            // Its files are free again. What arrived stays: it is likely needed soon.
+            let now = agent.time();
+            agent.store.alive(deployment(), true, now).map_err(failed)?;
+            let used = agent.store.in_use(now).map_err(failed)?;
+            agent
+                .downloads
+                .drop_waiting(super::fetch::Priority::Deployment, |hash| used.contains(hash));
             Ok(Response::empty(204))
         }
         ("POST", "/alive") => {

@@ -4,6 +4,7 @@ pub mod api;
 pub mod boot;
 pub mod config;
 pub mod dhcp;
+mod expiry;
 pub mod fetch;
 pub mod network;
 pub mod prepare;
@@ -49,9 +50,13 @@ const MAX_BODY: usize = 9 * 1024 * 1024;
 struct Contact {
     /// When the master last answered, by the master's clock.
     last: u64,
-    /// The master's clock minus this one. `None` before the first answer.
-    offset: Option<i64>,
+    /// The master's time and when it came. A steady clock counts on from there: this one can still jump.
+    heard: Option<(u64, Instant)>,
+    /// This clock when the agent started.
+    started: u64,
     settings: SiteSettings,
+    /// Changes with the default administrator password on the master.
+    password: String,
 }
 
 pub struct Agent {
@@ -84,7 +89,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn corrected(contact: &Contact) -> u64 {
-    now().saturating_add_signed(contact.offset.unwrap_or(0))
+    match contact.heard {
+        Some((time, at)) => time + at.elapsed().as_secs(),
+        None => now(),
+    }
 }
 
 pub type FindNetwork = dyn Fn(&Settings) -> io::Result<Network> + Send + Sync;
@@ -115,7 +123,9 @@ impl Agent {
         let endpoint = membership.endpoint()?;
         let contact = Arc::new(Mutex::new(Contact {
             last: store.meta("contact")?.and_then(|v| v.parse().ok()).unwrap_or(0),
-            offset: None,
+            heard: None,
+            started: now(),
+            password: String::new(),
             settings: store
                 .meta("settings")?
                 .and_then(|v| serde_json::from_str(&v).ok())
@@ -216,7 +226,7 @@ impl Agent {
             let (mut files, mut removed) = (Vec::new(), Vec::new());
             let mut after: Option<String> = None;
             let mut generation = 0;
-            loop {
+            let index = loop {
                 let cursor = after
                     .as_deref()
                     .map(|a| format!("&after={}", crate::https::percent_encode(a)))
@@ -233,8 +243,9 @@ impl Agent {
                         "the master is still reading its share for the first time",
                     ));
                 }
-                if page.generation < since {
-                    // The master lost its index: only the whole list tells what is gone.
+                let known = self.store.meta("index")?.unwrap_or_default();
+                if since > 0 && (page.index != known || page.generation < since) {
+                    // Another master, or one that lost its index: only the whole list tells what is gone.
                     since = 0;
                     continue 'again;
                 }
@@ -246,11 +257,12 @@ impl Agent {
                 removed.extend(page.removed);
                 after = page.next;
                 if after.is_none() {
-                    break;
+                    break page.index;
                 }
-            }
+            };
             if generation != since {
                 self.store.apply(generation, &files, &removed, since == 0)?;
+                self.store.set_meta("index", &index)?;
             }
             return Ok(());
         }
@@ -291,7 +303,8 @@ impl Agent {
         let wanted: HashSet<&str> = extra.iter().map(|(hash, _)| hash.as_str()).collect();
         self.downloads
             .drop_waiting(Priority::Preload, |hash| wanted.contains(hash));
-        let bytes: u64 = extra.iter().map(|(_, size)| size).sum();
+        let begun = self.store.begun(wanted.iter().copied());
+        let bytes = extra.iter().map(|(_, size)| size).sum::<u64>().saturating_sub(begun);
         // A preload never takes the place of something else.
         let room = self.free_space()?.0.saturating_sub(self.downloads.reserved(&wanted));
         let fits = bytes == 0 || bytes + prepare::RESERVE <= room;
@@ -325,11 +338,15 @@ impl Agent {
         let text = boot::bootstrap(&original, &address, smb::USER, &self.membership.share_password);
         let version = boot::version(&files, &text);
         let active = self.store.meta("boot")?.unwrap_or_default();
-        if active == version && boot::folder(&self.settings.state).is_dir() {
-            return Ok(());
-        }
         let current = boot::folder(&self.settings.state);
         let images = || files.iter().filter(|f| boot::is_image(&f.path));
+        if active == version && current.is_dir() {
+            // Again, in case the power failed before: the originals hold the account of the main share.
+            for file in images() {
+                self.store.spend(&file.hash)?;
+            }
+            return Ok(());
+        }
         for file in images() {
             let used = crate::util::under(&current, &file.path.to_lowercase())?;
             if !self.store.object(&file.hash).is_file() && !used.is_file() {
@@ -341,6 +358,8 @@ impl Agent {
         let object = |hash: &str| self.store.object(hash);
         boot::activate(&self.settings.state, &files, &object, &text, &*self.patch)?;
         self.store.set_meta("boot", &version)?;
+        let active = images().next().map(|f| f.hash.clone()).unwrap_or_default();
+        self.store.set_meta("boot image", &active)?;
         for file in images() {
             self.store.spend(&file.hash)?;
         }
@@ -392,14 +411,7 @@ impl Agent {
                 .map(|n| n.address.to_string())
                 .unwrap_or_default(),
             generation: self.store.generation()?,
-            boot_image: self
-                .store
-                .always(Area::Boot)?
-                .iter()
-                .find(|f| crate::util::key(&f.path).ends_with(".wim"))
-                .filter(|_| self.store.meta("boot").is_ok_and(|b| b.is_some()))
-                .map(|f| f.hash.clone())
-                .unwrap_or_default(),
+            boot_image: self.store.meta("boot image")?.unwrap_or_default(),
             free_bytes,
             total_bytes,
             cached_bytes: self.store.cached_bytes()?,
@@ -417,23 +429,27 @@ impl Agent {
     /// Report to the master and take its orders.
     fn contact(&self) -> io::Result<()> {
         let status = self.status_report()?;
-        let before = now();
         let answer = call(&self.endpoint, "POST", "/agent/v1/status", Some(&status));
         let pending = matches!(&answer, Err(error) if refused(error) == Some(403));
         self.pending.store(pending, Ordering::Relaxed);
         let orders: Orders = answer?;
-        let offset = orders.time as i64 - before as i64;
         self.store.set_meta("contact", &orders.time.to_string())?;
         self.store
             .set_meta("settings", &serde_json::to_string(&orders.settings)?)?;
         self.store
             .set_meta("share roots", &serde_json::to_string(&orders.share_roots)?)?;
         let mut contact = lock(&self.contact);
+        let first = contact.heard.is_none();
+        let offset = orders.time as i64 - now() as i64;
+        let off = offset.unsigned_abs() > CLOCK_TOLERANCE;
+        if first && off {
+            self.store.correct_times(contact.started, now(), offset)?;
+        }
         contact.last = orders.time;
-        contact.offset = Some(offset);
+        contact.heard = Some((orders.time, Instant::now()));
+        contact.password = orders.password;
         contact.settings = orders.settings;
         drop(contact);
-        let off = offset.unsigned_abs() > CLOCK_TOLERANCE;
         self.problem(
             "clock",
             off.then(|| "this agent's clock is wrong. It uses the master's time instead".into()),
@@ -473,10 +489,11 @@ impl Agent {
     /// Keep the password current, or remove it when the site may no longer have it.
     fn refresh_password(&self) -> io::Result<()> {
         if !self.may_keep_password() {
+            self.store.set_meta("password", "")?;
             return self.vault.forget();
         }
-        let generation = self.store.generation()?.to_string();
-        if self.vault.exists() && self.store.meta("password")?.as_ref() == Some(&generation) {
+        let mark = lock(&self.contact).password.clone();
+        if self.store.meta("password")?.as_ref() == Some(&mark) {
             return Ok(());
         }
         self.vault.check()?;
@@ -485,7 +502,7 @@ impl Agent {
         };
         let reply: SecretsReply = call(&self.endpoint, "POST", "/agent/v1/secrets", Some(&asked))?;
         self.vault.keep(&reply.secrets)?;
-        self.store.set_meta("password", &generation)
+        self.store.set_meta("password", &mark)
     }
 
     /// Pass on a report of a PC. The summary wants an answer now, everything else can wait.
@@ -546,10 +563,10 @@ impl Agent {
         self.set_limit();
         self.settle();
         self.note("downloads", self.want());
-        let time = self.time();
-        self.note("cache", self.store.tidy(time));
         // Without the master, nothing tells a wrong clock from a month without deployments.
         if reached {
+            let time = self.time();
+            self.note("cache", self.store.tidy(time));
             let pins = self.site_settings().pins;
             if let Some(freed) = self.note("cache", self.store.expire(&pins, time)) {
                 if freed > 0 {
@@ -589,8 +606,13 @@ impl Agent {
         let (agent, stop) = (self.clone(), self.stop.clone());
         std::thread::spawn(move || {
             let answering = agent.clone();
+            let admitting = agent.clone();
+            let limits = Limits {
+                body: MAX_BODY,
+                admit: Box::new(move |request| api::knows(&admitting, request)),
+            };
             let handler = Arc::new(move |request: Request| api::answer(&answering, request));
-            if let Err(error) = serve(listener, config, handler, Limits { body: MAX_BODY }, stop) {
+            if let Err(error) = serve(listener, config, handler, limits, stop) {
                 agent.problem("local API", Some(error.to_string()));
             }
         });

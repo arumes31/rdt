@@ -139,7 +139,7 @@ mouse and keyboard, go through the agent.
 - Every deployment gets all passwords it needs. They are only not stored on the agent: its copies of
   `CustomSettings.ini`, `Bootstrap.ini`, `Machines.xml` and the answer files have empty values. When a deployment starts,
   the PC asks the master for them through the agent and puts them back into its own copy. The audit trail notes that.
-- Passwords inside task sequences and scripts are not recognized. They reach the PC, but are also stored on the agent.
+- Passwords inside task sequences, scripts, `Unattend.txt` and `Sysprep.inf` are not recognized. They reach the PC, but are also stored on the agent.
 - An agent can ask for every file and every password of the rules, as a PC on the main share can. Block a stolen one.
 - The share of the agent is read-only, encrypted and has its own account. As with any network boot, somebody who can
   start a PC from the agent can read that account out of the boot image.

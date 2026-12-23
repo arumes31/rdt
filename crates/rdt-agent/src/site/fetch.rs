@@ -83,6 +83,8 @@ enum Trouble {
     /// This content: another try will not help.
     Content(String),
     Damaged,
+    /// A deployment waits: this download goes on later.
+    Outranked,
 }
 
 impl Downloads {
@@ -175,6 +177,21 @@ impl Downloads {
         })
     }
 
+    /// The master answers again.
+    fn answered(&self) {
+        let mut state = self.state();
+        state.down = None;
+        state.pause = None;
+    }
+
+    /// Whether something more urgent waits for one of the few places.
+    fn outranked(&self, hash: &str) -> bool {
+        let state = self.state();
+        let first = state.waiting.first().map(|(priority, ..)| *priority);
+        let own = state.jobs.get(hash).map(|job| job.priority);
+        matches!((first, own), (Some(first), Some(own)) if first == Priority::Deployment && first < own)
+    }
+
     /// How long the master does not answer, and the last error.
     pub fn down(&self) -> Option<(Duration, String)> {
         self.state()
@@ -232,7 +249,7 @@ impl Downloads {
             }
             let mut state = self.state();
             let now = Instant::now();
-            if !matches!(result, Err(Trouble::Network(_))) {
+            if !matches!(result, Err(Trouble::Network(_) | Trouble::Outranked)) {
                 state.down = None;
                 state.pause = None;
             }
@@ -251,6 +268,7 @@ impl Downloads {
                         job.failed = Some(reason);
                     }
                 }
+                Err(Trouble::Outranked) => {}
                 Err(Trouble::Damaged) => {
                     if let Some(job) = state.jobs.get_mut(&hash) {
                         job.attempts += 1;
@@ -325,8 +343,9 @@ impl Downloads {
                 .send("GET", &format!("/agent/v1/objects/{hash}"), headers, b"")
                 .map_err(Trouble::Network)?;
             match answer.status {
-                200 | 206 if answer.length == size - have => {}
-                200 | 206 => return Err(damaged()),
+                200 | 206 if answer.length == size - have => self.answered(),
+                // Also when the server cannot continue there: start this file again.
+                200 | 206 | 416 => return Err(damaged()),
                 401 => return Err(Trouble::Content("the master blocked this rdt-anywhere agent".into())),
                 404 | 409 => {
                     return Err(Trouble::Content(
@@ -351,6 +370,9 @@ impl Downloads {
                 hasher.update(&piece[..n]);
                 done.fetch_add(n as u64, Ordering::Relaxed);
                 self.limiter.take(n);
+                if self.outranked(hash) {
+                    return Err(Trouble::Outranked);
+                }
             }
         }
         // The database says it is there from now on: also after a power cut.

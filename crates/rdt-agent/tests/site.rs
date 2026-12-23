@@ -390,7 +390,7 @@ fn passwords_come_from_the_master_and_only_one_is_kept() {
     assert!(reply
         .secrets
         .iter()
-        .any(|s| s.section == "answer:Control/W/Unattend.xml" && s.name == "0" && s.value == "Example-4"));
+        .any(|s| s.section == "answer:Control/W/Unattend.xml" && s.name == "0/1" && s.value == "Example-4"));
     assert!(site
         .audit
         .lock()

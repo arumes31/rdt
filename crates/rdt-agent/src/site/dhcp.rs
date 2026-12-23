@@ -103,7 +103,8 @@ pub fn other_server(network: &Network) -> io::Result<Option<Ipv4Addr>> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
     Assign,
-    Proxy(String),
+    /// Only the boot information, and why. With `true`, the reason can go away: ask again.
+    Proxy(String, bool),
     Nothing,
 }
 
@@ -111,29 +112,35 @@ pub enum Decision {
 pub fn decide(settings: &Settings, network: &Network, ask: impl FnOnce() -> io::Result<Option<Ipv4Addr>>) -> Decision {
     match settings.dhcp {
         DhcpMode::Off => return Decision::Nothing,
-        DhcpMode::Proxy => return Decision::Proxy(String::new()),
+        DhcpMode::Proxy => return Decision::Proxy(String::new(), false),
         DhcpMode::On => {}
     }
     if network.leased {
-        return Decision::Proxy("the agent's own address comes from another DHCP server".into());
+        return Decision::Proxy("the agent's own address comes from another DHCP server".into(), false);
     }
     let Some((from, to)) = settings.range else {
-        return Decision::Proxy("RDT_AGENT_DHCP_RANGE is not set, so the agent assigns no addresses".into());
+        return Decision::Proxy(
+            "RDT_AGENT_DHCP_RANGE is not set, so the agent assigns no addresses".into(),
+            false,
+        );
     };
     if !network.contains(from) || !network.contains(to) {
-        return Decision::Proxy(format!(
-            "RDT_AGENT_DHCP_RANGE is outside the agent's network {}",
-            network.subnet()
-        ));
+        return Decision::Proxy(
+            format!(
+                "RDT_AGENT_DHCP_RANGE is outside the agent's network {}",
+                network.subnet()
+            ),
+            false,
+        );
     }
     if (u32::from(from)..=u32::from(to)).contains(&u32::from(network.address)) {
-        return Decision::Proxy("RDT_AGENT_DHCP_RANGE contains the agent's own address".into());
+        return Decision::Proxy("RDT_AGENT_DHCP_RANGE contains the agent's own address".into(), false);
     }
     match ask() {
         Ok(None) => Decision::Assign,
-        Ok(Some(server)) => Decision::Proxy(format!("another DHCP server answers: {server}")),
+        Ok(Some(server)) => Decision::Proxy(format!("another DHCP server answers: {server}"), true),
         // Not knowing is no reason to risk a second server.
-        Err(error) => Decision::Proxy(format!("the search for another DHCP server failed: {error}")),
+        Err(error) => Decision::Proxy(format!("the search for another DHCP server failed: {error}"), true),
     }
 }
 
@@ -309,9 +316,9 @@ mod tests {
         assert_eq!(decide(&settings("off", range), &network(), alone), Decision::Nothing);
         assert_eq!(
             decide(&settings("proxy", range), &network(), || panic!("must not ask")),
-            Decision::Proxy(String::new())
+            Decision::Proxy(String::new(), false)
         );
-        let proxy = |settings: Settings, network: Network, answer: io::Result<Option<Ipv4Addr>>| matches!(decide(&settings, &network, || answer), Decision::Proxy(why) if !why.is_empty());
+        let proxy = |settings: Settings, network: Network, answer: io::Result<Option<Ipv4Addr>>| matches!(decide(&settings, &network, || answer), Decision::Proxy(why, _) if !why.is_empty());
         let leased = Network {
             leased: true,
             ..network()

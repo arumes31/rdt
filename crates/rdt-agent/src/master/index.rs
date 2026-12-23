@@ -91,6 +91,8 @@ pub struct Scan {
     pub unsettled: Vec<String>,
     /// Files that could not be read or checked. Agents do not get them.
     pub problems: Vec<String>,
+    /// Their keys: they leave the list instead of staying in an old version.
+    unreadable: std::collections::HashSet<String>,
 }
 
 pub struct Index {
@@ -107,7 +109,13 @@ fn mtime(metadata: &Metadata) -> i64 {
         .map_or(0, |d| i64::try_from(d.as_nanos()).unwrap_or(i64::MAX))
 }
 
-fn walk(root: &Path, relative: &str, wanted: &dyn Fn(&str) -> bool, out: &mut Vec<Seen>) -> io::Result<()> {
+fn walk(
+    root: &Path,
+    relative: &str,
+    wanted: &dyn Fn(&str) -> bool,
+    out: &mut Vec<Seen>,
+    links: &mut Vec<String>,
+) -> io::Result<()> {
     let folder = if relative.is_empty() {
         root.to_path_buf()
     } else {
@@ -139,12 +147,15 @@ fn walk(root: &Path, relative: &str, wanted: &dyn Fn(&str) -> bool, out: &mut Ve
             Err(error) => return Err(error),
         };
         if rdt_share::mutation::is_link(&metadata) {
+            if wanted(&path) || wanted(&format!("{path}/")) {
+                links.push(path);
+            }
             continue;
         }
         if metadata.is_dir() {
             // A folder is asked with a slash: its files decide only when it may hold any.
             if wanted(&format!("{path}/")) {
-                walk(root, &path, wanted, out)?;
+                walk(root, &path, wanted, out, links)?;
             }
         } else if wanted(&path) {
             out.push(Seen {
@@ -167,7 +178,15 @@ fn wanted(path: &str, quick: bool) -> bool {
 impl Index {
     pub fn open(database: &Path, share: &Path, boot: Option<&Path>) -> io::Result<Self> {
         Ok(Index {
-            db: open_database(database, SCHEMA)?,
+            db: {
+                let db = open_database(database, SCHEMA)?;
+                db.execute(
+                    "INSERT OR IGNORE INTO meta (name, value) VALUES ('index', ?1)",
+                    [crate::util::random_hex(8)],
+                )
+                .map_err(sql)?;
+                db
+            },
             share: share.to_path_buf(),
             boot: boot.map(Path::to_path_buf),
         })
@@ -189,16 +208,17 @@ impl Index {
         }
     }
 
-    fn look(&self, area: Area, quick: bool) -> io::Result<Vec<Seen>> {
+    fn look(&self, area: Area, quick: bool, links: &mut Vec<String>) -> io::Result<Vec<Seen>> {
         let mut out = Vec::new();
         if let Some(root) = self.root(area) {
             match area {
-                Area::Share => walk(root, "", &|path| wanted(path, quick), &mut out)?,
+                Area::Share => walk(root, "", &|path| wanted(path, quick), &mut out, links)?,
                 Area::Boot => walk(
                     root,
                     "",
                     &|path| !path.split('/').any(|part| part.starts_with('.')),
                     &mut out,
+                    links,
                 )?,
             }
         }
@@ -311,7 +331,12 @@ impl Index {
                 }
                 Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::NotFound) => {}
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => return Err(error),
-                Err(error) => scan.problems.push(format!("{}: {error}", file.path)),
+                // Another program has it open right now: that passes.
+                Err(error) if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) => {}
+                Err(error) => {
+                    scan.problems.push(format!("{}: {error}", file.path));
+                    scan.unreadable.insert(key);
+                }
             }
             if gentle {
                 // The first run reads the whole share: leave the disk to the deployments.
@@ -331,18 +356,39 @@ impl Index {
         // Agents must not see a catalog without the content it names.
         let quick = quick && self.generation()? > 0;
         let mut scan = Scan::default();
-        for area in [Area::Share, Area::Boot] {
-            let seen = self.look(area, quick)?;
-            self.hash_new(area, &seen, u64::MAX, !quick, &mut scan, stop)?;
-        }
-        scan.problems.clear();
+        let mut links = Vec::new();
+        let content = self.look(Area::Share, quick, &mut links)?;
+        let boot = self.look(Area::Boot, quick, &mut links)?;
+        self.hash_new(Area::Share, &content, u64::MAX, !quick, &mut scan, stop)?;
+        self.hash_new(Area::Boot, &boot, u64::MAX, !quick, &mut scan, stop)?;
+        // What could not be read a moment ago gets another chance under the lock.
+        let content_problems: Vec<String> = std::mem::take(&mut scan.problems);
+        let failed = std::mem::take(&mut scan.unreadable);
         let lock = rdt_share::mutation::ShareLock::acquire_source(&self.share)?;
+        // Under the lock only rules and catalogs are looked at again: walking the whole share would keep
+        // others from saving. Content that changed since is found by its time when somebody asks for it.
+        let mut seen: Vec<Seen> = content.into_iter().filter(|f| !content::is_current(&f.path)).collect();
+        for (file, problem) in seen
+            .iter()
+            .filter(|f| failed.contains(&key(&f.path)))
+            .zip(content_problems)
+        {
+            scan.unreadable.insert(key(&file.path));
+            scan.problems.push(problem);
+        }
+        seen.extend(self.look(Area::Share, true, &mut Vec::new())?);
         let mut current = Vec::new();
-        for area in [Area::Share, Area::Boot] {
-            let seen = self.look(area, quick)?;
+        for (area, seen) in [
+            (Area::Share, seen),
+            (Area::Boot, self.look(Area::Boot, quick, &mut Vec::new())?),
+        ] {
             self.hash_new(area, &seen, SMALL, false, &mut scan, stop)?;
             current.push((area, seen));
         }
+        let skipped = links
+            .iter()
+            .map(|path| format!("{path}: links and deduplicated files are not sent"));
+        scan.problems.extend(skipped);
         scan.generation = self.publish(current, quick, &mut scan)?;
         drop(lock);
         Ok(scan)
@@ -374,6 +420,10 @@ impl Index {
     pub fn manifest(&self, since: u64, after: Option<&str>) -> io::Result<ManifestPage> {
         let mut page = ManifestPage {
             api: API,
+            index: self
+                .db
+                .query_row("SELECT value FROM meta WHERE name = 'index'", [], |row| row.get(0))
+                .map_err(sql)?,
             generation: self.generation()?,
             ..ManifestPage::default()
         };
@@ -466,6 +516,14 @@ impl Index {
         Ok(None)
     }
 
+    /// Read a file again at the next scan: it is not what the index says.
+    pub fn forget(&self, hash: &str) -> io::Result<()> {
+        self.db
+            .execute("DELETE FROM hashes WHERE hash = ?1", [hash])
+            .map(drop)
+            .map_err(sql)
+    }
+
     pub fn boot_image(&self) -> io::Result<String> {
         self.db
             .query_row(
@@ -509,13 +567,13 @@ fn publish_area(
 ) -> io::Result<bool> {
     let mut changed = false;
     let number = area_number(area);
-    let mut listed: HashMap<String, (String, i64, bool)> = {
+    let mut listed: HashMap<String, (String, i64, bool, String)> = {
         let mut statement = transaction
-            .prepare("SELECT key, hash, mtime, always FROM files WHERE area = ?1 AND removed = 0")
+            .prepare("SELECT key, hash, mtime, always, path FROM files WHERE area = ?1 AND removed = 0")
             .map_err(sql)?;
         let rows = statement
             .query_map([number], |row| {
-                Ok((row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?)))
+                Ok((row.get(0)?, (row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))
             })
             .map_err(sql)?;
         rows.collect::<Result<_, _>>().map_err(sql)?
@@ -532,12 +590,13 @@ fn publish_area(
         scan.files += 1;
         if old
             .as_ref()
-            .is_some_and(|(h, t, a)| h == hash && *t == source.mtime && *a == always)
+            .is_some_and(|(h, t, a, p)| h == hash && *t == source.mtime && *a == always && p == path)
         {
             return Ok(());
         }
         // Only a new time: agents need not hear of it, but the object must be found.
-        let same = old.is_some_and(|(h, _, a)| h == hash && a == always);
+        // A new spelling counts as a change: Linux keeps `7-Zip` and `7-zip` apart.
+        let same = old.is_some_and(|(h, _, a, p)| h == hash && a == always && p == path);
         let generation = if same {
             transaction
                 .query_row(
@@ -574,6 +633,9 @@ fn publish_area(
             .get(&entry)
             .filter(|k| k.size == file.size && k.mtime == file.mtime);
         let Some(hashed) = current else {
+            if scan.unreadable.contains(&entry) {
+                continue;
+            }
             scan.unsettled.push(file.path.clone());
             keep.extend([entry, key(&side)]);
             continue;

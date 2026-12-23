@@ -176,10 +176,10 @@ fn assign(agent: &Arc<Agent>) -> io::Result<()> {
         })?;
         let Some(server) = rival else { return Ok(()) };
         drop(kea);
-        decision = Decision::Proxy(format!("another DHCP server appeared: {server}"));
+        decision = Decision::Proxy(format!("another DHCP server appeared: {server}"), true);
     }
     match decision {
-        Decision::Proxy(why) => {
+        Decision::Proxy(why, again) => {
             let (discovery, service) = dhcp::proxy_sockets(&network)?;
             let stop = Arc::new(AtomicBool::new(false));
             let config = rdt_share::pxe_dhcp::ProxyDhcpConfig {
@@ -195,7 +195,17 @@ fn assign(agent: &Arc<Agent>) -> io::Result<()> {
             } else {
                 format!("adds the boot information only: {why}")
             });
-            while_same(agent, &network, || Ok(!server.is_finished()))?;
+            let mut asked = Instant::now();
+            while_same(agent, &network, || {
+                if again && asked.elapsed() >= dhcp::ASK_EVERY {
+                    asked = Instant::now();
+                    // The other server is gone: decide anew, or nobody gives addresses here.
+                    if matches!(dhcp::other_server(&network), Ok(None)) {
+                        return Ok(false);
+                    }
+                }
+                Ok(!server.is_finished())
+            })?;
             stop.store(true, Ordering::Relaxed);
             server
                 .join()

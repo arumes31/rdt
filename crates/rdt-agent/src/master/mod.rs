@@ -26,6 +26,7 @@ use index::{Index, Object, Scan};
 use sites::{Access, Sites};
 
 /// Rules, scripts and boot files.
+const RULES: &str = "Control/CustomSettings.ini";
 const QUICK_EVERY: Duration = Duration::from_secs(60);
 /// The whole share.
 const FULL_EVERY: Duration = Duration::from_secs(15 * 60);
@@ -68,6 +69,8 @@ pub struct Master {
     stale: AtomicBool,
     reports: Box<ReportSink>,
     audit: Box<Audit>,
+    /// Key of `password_mark`, new with each start.
+    mark: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -113,6 +116,7 @@ impl Master {
             options,
             reports,
             audit,
+            mark: crate::util::random_hex(32),
         }))
     }
 
@@ -252,8 +256,15 @@ impl Master {
         std::thread::spawn(move || watcher.watch(&watching));
         let master = self.clone();
         std::thread::spawn(move || {
+            let admitting = master.clone();
+            let limits = Limits {
+                body: MAX_BODY,
+                admit: Box::new(move |request| {
+                    matches!(admitting.sites.authenticate(request.bearer()), Ok(Access::Site(_)))
+                }),
+            };
             let handler = Arc::new(move |request: Request| master.answer(request));
-            if let Err(error) = serve(listener, config, handler, Limits { body: MAX_BODY }, stop) {
+            if let Err(error) = serve(listener, config, handler, limits, stop) {
                 eprintln!("rdt: site agents: the listener stopped: {error}");
             }
         });
@@ -305,12 +316,14 @@ impl Master {
                     .sites
                     .get(&id)?
                     .ok_or_else(|| Response::error(401, "this agent is unknown or blocked"))?;
+                let password = self.password_mark(site.settings.keep_admin_password);
                 Ok(Response::json(
                     200,
                     &Orders {
                         time: now(),
                         settings: site.settings,
                         generation: lock(&self.index).generation()?,
+                        password,
                         share_roots: self.share_roots(),
                     },
                 ))
@@ -400,16 +413,25 @@ impl Master {
                 self.stale.store(true, Ordering::Release);
                 Err(Response::error(409, "this version of the file is gone").into())
             }
-            Some(Object::Bytes(bytes)) if start == 0 => Ok(Response {
-                status: 200,
+            Some(Object::Bytes(bytes)) if start <= bytes.len() as u64 => Ok(Response {
+                status: if start == 0 { 200 } else { 206 },
                 kind,
-                body: Body::Bytes(bytes),
+                body: Body::Bytes(bytes[start as usize..].to_vec()),
             }),
-            Some(Object::File(path, size)) if start < size || start == 0 => Ok(Response {
-                status: 200,
-                kind,
-                body: Body::File(File::open(path)?, start, size),
-            }),
+            Some(Object::File(path, size)) if start < size || start == 0 => match File::open(&path) {
+                Ok(file) => Ok(Response {
+                    status: 200,
+                    kind,
+                    body: Body::File(file, start, size),
+                }),
+                Err(error) => {
+                    // The master answers, only this file is out of reach. The next scan names it on the page.
+                    eprintln!("rdt: site agents: {}: {error}", path.display());
+                    lock(&self.index).forget(hash)?;
+                    self.stale.store(true, Ordering::Release);
+                    Err(Response::error(409, "the master cannot read this file").into())
+                }
+            },
             Some(_) => Err(Response::error(416, "behind the end of the file").into()),
         }
     }
@@ -450,9 +472,18 @@ impl Master {
         let mut secrets = Vec::new();
         for name in self.filtered()? {
             let found = match std::fs::read(self.options.share.join(Path::new(&name))) {
-                Ok(bytes) => content::filter(&name, bytes)?.1,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error),
+                Err(error) => Err(error),
+                Ok(bytes) => content::filter(&name, bytes).map(|(_, found)| found),
+            };
+            let found = match found {
+                Ok(found) => found,
+                // Without the rules nothing works. A broken old answer file must not stop every deployment.
+                Err(error) if name.eq_ignore_ascii_case(RULES) => return Err(error),
+                Err(error) => {
+                    eprintln!("rdt: site agents: no passwords from {name}: {error}");
+                    continue;
+                }
             };
             if !name.eq_ignore_ascii_case("Control/Bootstrap.ini") {
                 secrets.extend(found);
@@ -470,6 +501,22 @@ impl Master {
             );
         }
         Ok(secrets)
+    }
+
+    /// Changes with the default administrator password, and tells nothing about it.
+    fn password_mark(&self, keep: bool) -> String {
+        if !keep {
+            return String::new();
+        }
+        let rules = std::fs::read(self.options.share.join(RULES)).unwrap_or_default();
+        let found = content::filter(RULES, rules)
+            .map(|(_, found)| found)
+            .unwrap_or_default();
+        let kept: Vec<Secret> = found
+            .into_iter()
+            .filter(|s| s.name.eq_ignore_ascii_case("AdminPassword"))
+            .collect();
+        crate::util::screen_token(&self.mark, &serde_json::to_string(&kept).unwrap_or_default())
     }
 
     /// The files agents get without their passwords.

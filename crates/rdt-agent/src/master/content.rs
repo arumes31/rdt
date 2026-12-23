@@ -149,7 +149,7 @@ pub fn filter(path: &str, bytes: Vec<u8>) -> io::Result<(Vec<u8>, Vec<Secret>)> 
 
 fn filter_rules(text: &str) -> (String, Vec<Secret>) {
     let mut section = String::new();
-    let mut secrets = Vec::new();
+    let mut secrets: Vec<Secret> = Vec::new();
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim();
@@ -159,8 +159,14 @@ fn filter_rules(text: &str) -> (String, Vec<Secret>) {
         // A password somebody commented out is still a password.
         let bare = trimmed.trim_start_matches([';', '#', ' ', '\t']);
         match bare.split_once('=') {
-            Some((name, value)) if is_secret_name(name) && !value.trim().is_empty() => {
+            Some((name, value)) if is_secret_name(name) => {
                 if bare.len() == trimmed.len() {
+                    // The last of two equal names wins in the engine, also when it is empty.
+                    secrets.retain(|s| {
+                        !(s.section.eq_ignore_ascii_case(&section) && s.name.eq_ignore_ascii_case(name.trim()))
+                    });
+                }
+                if bare.len() == trimmed.len() && !value.trim().is_empty() {
                     secrets.push(Secret {
                         section: section.clone(),
                         name: name.trim().to_string(),
@@ -226,10 +232,11 @@ pub const ANSWER: &str = "answer:";
 pub const BOOTSTRAP: &str = "bootstrap:";
 
 /// The engine puts the passwords back into its copy on the PC. It finds them by their number among
-/// all places for a password, in the order of the document, empty ones included.
+/// all places for a password, in the order of the document, empty ones included: `2/5` is the third
+/// of five. Another count tells the engine that its copy is of another version.
 fn filter_unattend(text: &str, path: &str) -> io::Result<(String, Vec<Secret>)> {
     let document = parse(text)?;
-    let places = document
+    let places: Vec<_> = document
         .descendants()
         .filter(|n| n.is_element())
         .filter(|n| {
@@ -238,9 +245,10 @@ fn filter_unattend(text: &str, path: &str) -> io::Result<(String, Vec<Secret>)> 
             (name == "Value" && n.parent_element().is_some_and(|p| password(p.tag_name().name())))
                 || (password(name) && !n.children().any(|c| c.is_element()))
         })
-        .enumerate();
+        .collect();
+    let total = places.len();
     let (mut ranges, mut secrets) = (Vec::new(), Vec::new());
-    for (number, node) in places {
+    for (number, node) in places.into_iter().enumerate() {
         let value: String = node
             .children()
             .filter_map(|n| n.is_text().then(|| n.text()).flatten())
@@ -249,7 +257,7 @@ fn filter_unattend(text: &str, path: &str) -> io::Result<(String, Vec<Secret>)> 
             ranges.push(range);
             secrets.push(Secret {
                 section: format!("{ANSWER}{path}"),
-                name: number.to_string(),
+                name: format!("{number}/{total}"),
                 value,
             });
         }
@@ -337,12 +345,23 @@ mod tests {
     }
 
     #[test]
+    fn the_last_of_two_equal_rules_counts() {
+        let values = |ini: &str| {
+            let (_, secrets) = filter("Control/CustomSettings.ini", ini.as_bytes().to_vec()).unwrap();
+            secrets.into_iter().map(|s| s.value).collect::<Vec<_>>()
+        };
+        assert_eq!(values("[Default]\nAdminPassword=old\nadminpassword=new\n"), ["new"]);
+        assert!(values("[Default]\nAdminPassword=old\nAdminPassword=\n").is_empty());
+        assert_eq!(values("[A]\nAdminPassword=a\n[B]\nAdminPassword=b\n"), ["a", "b"]);
+    }
+
+    #[test]
     fn answer_files_and_machine_records_lose_their_passwords() {
         let xml = "<unattend xmlns=\"urn:x\"><AutoLogon><Password><Value>one</Value><PlainText>true</PlainText></Password></AutoLogon><AdministratorPassword><Value></Value></AdministratorPassword><Credentials><Password>two</Password></Credentials><Value>keep</Value></unattend>";
         let (out, secrets) = filter("Control/W11/Unattend.xml", xml.as_bytes().to_vec()).unwrap();
         // Every password goes back to its place: the empty one in between counts.
         let found: Vec<_> = secrets.iter().map(|s| (s.name.as_str(), s.value.as_str())).collect();
-        assert_eq!(found, [("0", "one"), ("2", "two")]);
+        assert_eq!(found, [("0/3", "one"), ("2/3", "two")]);
         assert_eq!(secrets[0].section, "answer:Control/W11/Unattend.xml");
         let out = String::from_utf8(out).unwrap();
         assert!(!out.contains("one") && !out.contains("two") && out.contains("keep") && out.contains("PlainText>true"));

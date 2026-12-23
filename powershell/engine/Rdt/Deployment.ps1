@@ -245,6 +245,7 @@ function Start-RdtDeployment {
             foreach ($key in @($more.Keys)) { if (-not $gather[[string]$key]) { $gather[[string]$key] = [string]$more[$key] } }
         }
     }
+    $ini = $null
     if ($customPath -and (Test-Path -LiteralPath $customPath)) {
         $ini = Read-RdtIni $customPath
         if ($siteSecrets) { Merge-RdtSiteSecrets -Ini $ini -Secrets $siteSecrets.Secrets }
@@ -259,6 +260,8 @@ function Start-RdtDeployment {
     if ($siteSecrets -and $siteSecrets.Offline -and -not (Get-RdtVariable $vars 'AdminPassword')) {
         # Neither the master nor the site has it: the technician must enter one.
         $vars['SkipAdminPassword'] = 'NO'
+        # Without a wizard nobody can. A sequence that installs Windows stops then, before the first step.
+        $vars['RdtSitePasswordMissing'] = if ($ini -and @($ini.Sections.Values | Where-Object { $_.Contains('AdminPassword') }).Count) { 'YES' } else { 'NO' }
     }
 
     # LiteTouch.wsf: a fresh start in PE begins at PREINSTALL (bare metal),

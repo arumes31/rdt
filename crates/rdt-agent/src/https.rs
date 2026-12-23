@@ -4,12 +4,12 @@
 //! Requests need a `Content-Length`. Files are answered with `Range` support, so that a cut
 //! download goes on where it stopped.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
@@ -17,7 +17,13 @@ use rustls::{ClientConfig, ClientConnection, ServerConfig, ServerConnection, Str
 
 const MAX_HEAD: usize = 16 * 1024;
 const MAX_HEADERS: usize = 48;
-const MAX_CONNECTIONS: usize = 64;
+const MAX_CONNECTIONS: usize = 256;
+/// One site has a handful of connections. Several can share an address behind a VPN.
+const MAX_PER_ADDRESS: usize = 48;
+/// A request must be complete up to its body in this time.
+const HEAD: Duration = Duration::from_secs(20);
+/// Larger bodies are read only from callers that may send them.
+const FREE_BODY: usize = 64 * 1024;
 /// A connection without a request for this long is closed.
 const IDLE: Duration = Duration::from_secs(75);
 const CONNECT: Duration = Duration::from_secs(15);
@@ -93,9 +99,13 @@ impl Response {
 
 pub type Handler = dyn Fn(Request) -> Response + Send + Sync;
 
+pub type Admit = dyn Fn(&Request) -> bool + Send + Sync;
+
 pub struct Limits {
     /// Larger request bodies are refused before they are read.
     pub body: usize,
+    /// Asked with the head of the request before a large body is read.
+    pub admit: Box<Admit>,
 }
 
 fn reason(status: u16) -> &'static str {
@@ -161,7 +171,12 @@ fn bad(message: &str) -> io::Error {
 /// Bytes up to and including the empty line, and what was read beyond it.
 fn read_head(stream: &mut impl Read, mut buffer: Vec<u8>) -> io::Result<Option<(Vec<u8>, Vec<u8>)>> {
     let mut piece = [0u8; 4096];
+    // From the first byte on: a connection may idle, but not dawdle.
+    let mut began = (!buffer.is_empty()).then(std::time::Instant::now);
     loop {
+        if began.is_some_and(|t| t.elapsed() > HEAD) {
+            return Err(bad("the header takes too long"));
+        }
         if let Some(end) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
             let rest = buffer.split_off(end + 4);
             return Ok(Some((buffer, rest)));
@@ -182,6 +197,7 @@ fn read_head(stream: &mut impl Read, mut buffer: Vec<u8>) -> io::Result<Option<(
                 Err(bad("the header ends early"))
             };
         }
+        began.get_or_insert_with(std::time::Instant::now);
         buffer.extend_from_slice(&piece[..n]);
     }
 }
@@ -229,7 +245,28 @@ fn read_request(stream: &mut (impl Read + Write), left: Vec<u8>, peer: IpAddr, l
     if length > limits.body {
         return Ok(Parsed::Refused(Response::error(413, "the request is too large")));
     }
-    if headers
+    let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+    let query = query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            (percent_decode(k), percent_decode(v))
+        })
+        .collect();
+    let mut request = Request {
+        method,
+        path: percent_decode(path),
+        query,
+        headers,
+        body: Vec::new(),
+        peer,
+    };
+    if length > FREE_BODY && !(limits.admit)(&request) {
+        return Ok(Parsed::Refused(Response::error(401, "wrong key")));
+    }
+    if request
+        .headers
         .get("expect")
         .is_some_and(|v| v.eq_ignore_ascii_case("100-continue"))
     {
@@ -243,26 +280,8 @@ fn read_request(stream: &mut (impl Read + Write), left: Vec<u8>, peer: IpAddr, l
     if body.len() != length {
         return Err(bad("the body ends early"));
     }
-    let (path, query) = target.split_once('?').unwrap_or((&target, ""));
-    let query = query
-        .split('&')
-        .filter(|p| !p.is_empty())
-        .map(|p| {
-            let (k, v) = p.split_once('=').unwrap_or((p, ""));
-            (percent_decode(k), percent_decode(v))
-        })
-        .collect();
-    Ok(Parsed::Request(
-        Box::new(Request {
-            method,
-            path: percent_decode(path),
-            query,
-            headers,
-            body,
-            peer,
-        }),
-        rest,
-    ))
+    request.body = body;
+    Ok(Parsed::Request(Box::new(request), rest))
 }
 
 fn write_response(stream: &mut impl Write, response: Response, close: bool, head_only: bool) -> io::Result<()> {
@@ -302,14 +321,25 @@ fn write_response(stream: &mut impl Write, response: Response, close: bool, head
     out.flush()
 }
 
-fn serve_connection(tcp: TcpStream, config: Arc<ServerConfig>, handler: &Handler, limits: &Limits, stop: &AtomicBool) {
+fn serve_connection(
+    mut tcp: TcpStream,
+    config: Arc<ServerConfig>,
+    handler: &Handler,
+    limits: &Limits,
+    stop: &AtomicBool,
+) {
     let Ok(peer) = tcp.peer_addr() else { return };
     let _ = tcp.set_nodelay(true);
-    let _ = tcp.set_read_timeout(Some(IDLE));
+    let _ = tcp.set_read_timeout(Some(CONNECT));
     let _ = tcp.set_write_timeout(Some(TRANSFER));
-    let Ok(connection) = ServerConnection::new(config) else {
+    let Ok(mut connection) = ServerConnection::new(config) else {
         return;
     };
+    // The handshake has less patience than a connection between two requests.
+    if connection.complete_io(&mut tcp).is_err() {
+        return;
+    }
+    let _ = tcp.set_read_timeout(Some(IDLE));
     let mut stream = StreamOwned::new(connection, tcp);
     let mut left = Vec::new();
     while !stop.load(Ordering::Relaxed) {
@@ -343,11 +373,11 @@ pub fn serve(
     stop: Arc<AtomicBool>,
 ) -> io::Result<()> {
     listener.set_nonblocking(true)?;
-    let active = Arc::new(AtomicUsize::new(0));
+    let active: Arc<Mutex<HashMap<IpAddr, usize>>> = Arc::default();
     let limits = Arc::new(limits);
     while !stop.load(Ordering::Relaxed) {
-        let tcp = match listener.accept() {
-            Ok((tcp, _)) => tcp,
+        let (tcp, peer) = match listener.accept() {
+            Ok((tcp, peer)) => (tcp, peer.ip()),
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                 std::thread::sleep(Duration::from_millis(50));
                 continue;
@@ -361,17 +391,33 @@ pub fn serve(
             {
                 continue
             }
-            Err(e) => return Err(e),
+            // Too many open files, or a fault of the network: that passes. An ended listener would not.
+            Err(e) => {
+                eprintln!("rdt: cannot take a connection: {e}");
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            }
         };
-        if tcp.set_nonblocking(false).is_err() || active.load(Ordering::Acquire) >= MAX_CONNECTIONS {
-            continue;
+        {
+            let mut open = active.lock().unwrap_or_else(PoisonError::into_inner);
+            let own = open.get(&peer).copied().unwrap_or(0);
+            let full = own >= MAX_PER_ADDRESS || open.values().sum::<usize>() >= MAX_CONNECTIONS;
+            if full || tcp.set_nonblocking(false).is_err() {
+                continue;
+            }
+            open.insert(peer, own + 1);
         }
-        active.fetch_add(1, Ordering::AcqRel);
         let (config, handler, limits) = (config.clone(), handler.clone(), limits.clone());
         let (done, stopping) = (active.clone(), stop.clone());
         std::thread::spawn(move || {
             serve_connection(tcp, config, handler.as_ref(), &limits, &stopping);
-            done.fetch_sub(1, Ordering::AcqRel);
+            let mut open = done.lock().unwrap_or_else(PoisonError::into_inner);
+            match open.get_mut(&peer) {
+                Some(count) if *count > 1 => *count -= 1,
+                _ => {
+                    open.remove(&peer);
+                }
+            }
         });
     }
     Ok(())
@@ -575,7 +621,18 @@ mod tests {
         let address = listener.local_addr().unwrap().to_string();
         let stop = Arc::new(AtomicBool::new(false));
         let (config, stopping) = (identity.server_config().unwrap(), stop.clone());
-        std::thread::spawn(move || serve(listener, config, handler, Limits { body: 1000 }, stopping));
+        std::thread::spawn(move || {
+            serve(
+                listener,
+                config,
+                handler,
+                Limits {
+                    body: 200_000,
+                    admit: Box::new(|request| request.bearer() == "key-1"),
+                },
+                stopping,
+            )
+        });
         Server {
             address,
             identity,
@@ -611,8 +668,18 @@ mod tests {
                 serde_json::json!({ "path": "/x y", "q": "c+d", "n": body.len() })
             );
         }
-        let error = call::<_, serde_json::Value>(&endpoint, "POST", "/", Some(&"x".repeat(2000))).unwrap_err();
-        assert_eq!(refused(&error), Some(413));
+        let error = call::<_, serde_json::Value>(&endpoint, "POST", "/", Some(&"x".repeat(300_000))).unwrap_err();
+        // The refusal can come while the body is still on its way: the connection ends then.
+        assert!(matches!(refused(&error), Some(413) | None), "{error}");
+        // Large bodies only from somebody with a key.
+        let large = "x".repeat(100_000);
+        assert!(call::<_, serde_json::Value>(&endpoint, "POST", "/", Some(&large)).is_ok());
+        let stranger = Endpoint {
+            headers: Vec::new(),
+            ..endpoint
+        };
+        let error = call::<_, serde_json::Value>(&stranger, "POST", "/", Some(&large)).unwrap_err();
+        assert!(matches!(refused(&error), Some(401) | None), "{error}");
     }
 
     #[test]
@@ -651,7 +718,10 @@ mod tests {
 
     #[test]
     fn broken_requests_are_refused() {
-        let limits = Limits { body: 10 };
+        let limits = Limits {
+            body: 10,
+            admit: Box::new(|_| true),
+        };
         let peer = IpAddr::from([127, 0, 0, 1]);
         let status = |raw: &[u8]| {
             let mut stream = io::Cursor::new(Vec::new());

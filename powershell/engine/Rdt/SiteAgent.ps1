@@ -3,6 +3,9 @@
 
 $script:RdtSites = @{}
 
+# The passwords of the answer files, once the master gave them to this process. $null before.
+$script:RdtAnswerSecrets = $null
+
 $script:RdtPrepareStep = 'Preparing build data - downloading from master'
 
 function Get-RdtSiteAgent {
@@ -72,6 +75,8 @@ function Get-RdtSiteSecrets {
         return [pscustomobject]@{ Secrets = @(); Offline = $true }
     }
     foreach ($secret in $answer.Body.secrets) { Add-RdtSecret ([string]$secret.value) }
+    # Kept for the answer files: asking again after the disk was erased could find no master.
+    if (-not $answer.Body.offline) { $script:RdtAnswerSecrets = @($answer.Body.secrets | Where-Object { [string]$_.section -like 'answer:*' }) }
     if ($answer.Body.offline) { Write-RdtLog -Level WARN -Message "rdt-anywhere: the master does not answer, $(@($answer.Body.secrets).Count) kept password(s) are used" -Path $LogPath }
     [pscustomobject]@{ Secrets = @($answer.Body.secrets); Offline = [bool]$answer.Body.offline }
 }
@@ -98,8 +103,8 @@ function Merge-RdtSiteMachineSecrets {
 
 function Restore-RdtAnswerSecrets {
     <# Put the passwords back into an answer file. The master numbered every place for a password in the order of the document, empty ones included. #>
-    param([Parameter(Mandatory)][string]$Text, [object[]]$Secrets)
-    if (-not $Secrets) { return $Text }
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Text, [object[]]$Secrets)
+    if (-not $Secrets -or -not $Text) { return $Text }
     $doc = [Xml.XmlDocument]::new()
     $doc.PreserveWhitespace = $true
     $doc.LoadXml($Text.TrimStart([char]0xFEFF))
@@ -108,7 +113,9 @@ function Restore-RdtAnswerSecrets {
             if (($name -ceq 'Value' -and $node.ParentNode.LocalName -match '(?i)password$') -or ($name -match '(?i)password$' -and -not $node.SelectSingleNode('*'))) { $node }
         })
     foreach ($secret in $Secrets) {
-        $number = [int]$secret.name
+        $number, $total = ([string]$secret.name).Split('/') | ForEach-Object { [int]$_ }
+        # A password in the wrong field would be worse than a deployment that stops.
+        if ($total -ne $places.Count) { throw 'The answer file was changed on the server a moment ago. Start this deployment again in a few minutes.' }
         if ($number -lt $places.Count -and -not $places[$number].InnerText) { $places[$number].InnerText = [string]$secret.value }
     }
     $doc.OuterXml
@@ -120,7 +127,8 @@ function Get-RdtAnswerSecrets {
     $root = ([string](Get-RdtVariable $Variables 'DEPLOYROOT')).TrimEnd('\', '/')
     $site = Get-RdtSiteAgent $root
     if (-not $site -or -not $Source.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase)) { return }
-    $answer = Get-RdtSiteSecrets -Site $site -Deployment (Get-RdtVariable $Variables 'LTIGUID') -LogPath $LogPath
+    $answer = if ($null -ne $script:RdtAnswerSecrets) { [pscustomobject]@{ Secrets = $script:RdtAnswerSecrets; Offline = $false } }
+        else { Get-RdtSiteSecrets -Site $site -Deployment (Get-RdtVariable $Variables 'LTIGUID') -LogPath $LogPath }
     $section = "answer:$($Source.Substring($root.Length + 1).Replace('\', '/'))"
     $found = @($answer.Secrets | Where-Object { [string]$_.section -ieq $section })
     if ($answer.Offline -and -not $found.Count) { Write-RdtLog -Level WARN -Message "site agent: without the master, passwords written into $Source itself are missing" -Path $LogPath }
@@ -165,7 +173,7 @@ function Test-RdtStepCanRun {
             $name = $expression.GetAttribute('variable')
             if (-not $name) { $name = (Get-RdtConditionFields $expression)['variable'] }
             # The phase changes on the way, and registry and WMI answers belong to a later Windows.
-            if (-not $name -or $name -ieq 'PHASE' -or $written.Contains($name) -or ($written.Contains('') -and -not (Get-RdtVariable $Variables $name))) { $unknown = $true }
+            if (-not $name -or $name -in 'PHASE', 'OSVersion' -or $written.Contains($name) -or ($written.Contains('') -and -not (Get-RdtVariable $Variables $name))) { $unknown = $true }
         }
         if (-not $unknown -and -not (Test-RdtCondition -Condition $condition -Variables $Variables)) { return $false }
     }
@@ -192,8 +200,10 @@ function Get-RdtTextContentPaths {
         if (-not $quoted) { $path = [regex]::Match($path, '(?i)^(?:Operating Systems|Out-of-Box Drivers)?[^\s]*').Value }
         $path = $path.TrimEnd(' ', '.', '\')
         $parts = $path.Split('\')
-        # One application, image or pack at a time, never a whole kind of content.
-        if ($parts.Count -ge 2 -and $parts[1]) { ($parts[0..([Math]::Min($parts.Count, 2) - 1)]) -join '\' }
+        # One application, image or pack at a time, never a whole kind of content. A pack is one level deeper.
+        $depth = if ($parts[0] -ieq 'DriverPacks') { 3 } else { 2 }
+        if ($parts.Count -ge $depth) { $parts[0..($depth - 1)] -join '\' }
+        elseif ($parts.Count -eq 1 -and $parts[0] -notmatch "(?i)^(?:$tops|Control|Scripts|Tools|Boot|Logs)`$") { $parts[0] }
     }
 }
 
@@ -229,7 +239,7 @@ function Get-RdtScriptContentPaths {
 }
 function Get-RdtSiteStepPaths {
     <# What a step reads from the share, relative to it: Required must exist, Optional may (as on the main share, where the step deals with a missing folder). #>
-    param([string]$Handler, [Parameter(Mandatory)]$Variables, [string]$Action, $Catalog)
+    param([string]$Handler, [Parameter(Mandatory)]$Variables, [string]$Action, [string]$StartIn, $Catalog)
     $required = [Collections.Generic.List[string]]::new()
     $optional = [Collections.Generic.List[string]]::new()
     $root = ([string](Get-RdtVariable $Variables 'DEPLOYROOT')).TrimEnd('\', '/')
@@ -249,7 +259,9 @@ function Get-RdtSiteStepPaths {
     switch ($Handler) {
         'apply' {
             if (-not (Get-RdtVariable $Variables 'OSGUID') -and -not (Get-RdtVariable $Variables 'ImageFile' (Get-RdtVariable $Variables 'ImagePath'))) { break }
-            $image = (Find-RdtOsImage -Variables $Variables).ImageFile
+            # An image that only shows later is checked by its step, as on the main share.
+            $image = try { (Find-RdtOsImage -Variables $Variables).ImageFile } catch { Write-Verbose "image not known yet: $($_.Exception.Message)"; '' }
+            if (-not $image -or $image -match '%[^%]+%') { break }
             & $add $required $image
             $folder = Split-Path -Parent $image
             & $add $optional (Join-Path $folder '$OEM$')
@@ -287,8 +299,16 @@ function Get-RdtSiteStepPaths {
             foreach ($path in [string](Get-RdtVariable $Variables 'WindowsSource'), $(if ($source) { "$source\sources\sxs" })) { & $add $optional $path }
         }
     }
-    $script = [string](Get-RdtVariable $Variables 'ScriptName')
-    & $addNamed $(if ($Handler -eq 'powershell' -and $script) { "$Action `"$script`"" } else { $Action }) ''
+    if ($Handler -in 'apply', 'configure') {
+        foreach ($name in 'ProvisioningPackage', 'AutopilotConfigurationFile') { & $add $optional ([string](Get-RdtVariable $Variables $name)) }
+    }
+    # What the engine knows is filled in, but the share itself stays recognizable.
+    $known = New-RdtVariableTable -Initial $Variables
+    foreach ($name in 'DEPLOYROOT', 'DEPLOYSHARE', 'SCRIPTROOT') { [void]$known.Remove($name) }
+    $text = $Action
+    if ($Handler -eq 'powershell') { $text = "$Action `"$(Get-RdtVariable $Variables 'ScriptName')`" $(Get-RdtVariable $Variables 'Parameters')" }
+    & $addNamed (Expand-RdtVariables -Text $text -Variables $known) ''
+    if ($StartIn) { & $add $optional (Expand-RdtVariables -Text $StartIn -Variables $Variables) }
     [pscustomobject]@{ Required = @($required | Select-Object -Unique); Optional = @($optional | Select-Object -Unique) }
 }
 
@@ -299,15 +319,28 @@ function Get-RdtSiteContent {
     $catalog = if (Test-Path -LiteralPath $file -PathType Leaf) { [xml](Get-Content -LiteralPath $file -Raw) }
     $required = [Collections.Generic.List[string]]::new()
     $optional = [Collections.Generic.List[string]]::new()
+    # Steps set variables that later steps read, as when they run.
+    $inputs = New-RdtVariableTable -Initial $Variables
     foreach ($step in $Sequence.SelectNodes('//step')) {
         if (-not (Test-RdtStepCanRun -Step $step -Variables $Variables)) { continue }
         $action = [string]$step.SelectSingleNode('action')?.InnerText
         $handler = Get-RdtNativeHandler -Type $step.GetAttribute('type') -Action $action
-        $inputs = New-RdtVariableTable -Initial $Variables
         Set-RdtPreflightDefaults $inputs $step.SelectNodes('defaultVarList/variable')
+        if ($step.GetAttribute('type') -match 'SetVariableAction') {
+            $name = [string](Get-RdtVariable $inputs 'VariableName')
+            if ($name) { $inputs[$name] = Expand-RdtVariables -Text ([string](Get-RdtVariable $inputs 'VariableValue')) -Variables $inputs }
+            [void]$inputs.Remove('VariableName'); [void]$inputs.Remove('VariableValue')
+            continue
+        }
+        if ($handler -in 'bootpe', 'bootpe-stage') {
+            $wim = "Boot\LiteTouchPE_$(Get-RdtVariable $Variables 'Architecture' 'x64').wim"
+            if (-not (Test-Path -LiteralPath (Join-Path (Get-RdtVariable $Variables 'DEPLOYROOT') $wim) -PathType Leaf)) {
+                throw "The step '$($step.GetAttribute('name'))' needs $wim, which a site does not have. Run this sequence from the main share."
+            }
+        }
         # What the wizard chose wins over the default of the step, as when it runs.
         if (Get-RdtVariable $Variables 'RdtWizardImageIndex') { $inputs['ImageIndex'] = Get-RdtVariable $Variables 'ImageIndex' }
-        $paths = Get-RdtSiteStepPaths -Handler $handler -Variables $inputs -Action $action -Catalog $catalog
+        $paths = Get-RdtSiteStepPaths -Handler $handler -Variables $inputs -Action $action -StartIn $step.GetAttribute('startIn') -Catalog $catalog
         $required.AddRange([string[]]$paths.Required)
         $optional.AddRange([string[]]$paths.Optional)
     }
@@ -328,10 +361,16 @@ function Format-RdtSiteProgress {
 }
 
 function Read-RdtSiteChoice {
-    <# Try again or cancel. Without a person at the screen the deployment stops, and nothing on the disk changed. #>
-    param([string]$Message)
+    <# Try again or cancel. Without a person at the screen the deployment stops, and nothing on the disk changed.
+       An unattended PC tries again by itself after five minutes. #>
+    param([string]$Message, [switch]$Unattended)
     if (-not $IsWindows -or -not [Environment]::UserInteractive -or [Console]::IsInputRedirected) { return 'Cancel' }
     Add-Type -AssemblyName System.Windows.Forms
+    if ($Unattended) {
+        # 5: Retry and Cancel, 4096: above all windows. -1: nobody answered.
+        $answer = (New-Object -ComObject WScript.Shell).Popup("$Message`n`nTrying again in five minutes. The disk of this computer was not changed.", 300, 'Preparing build data', 5 + 48 + 4096)
+        return $(if ($answer -eq 2) { 'Cancel' } else { 'Retry' })
+    }
     # The progress screen is always on top: its owner keeps this message above it.
     $owner = [Windows.Forms.Form]@{ TopMost = $true; ShowInTaskbar = $false }
     try {
@@ -373,16 +412,23 @@ function Invoke-RdtSitePreparation {
         On a site agent's share: fetch everything the sequence reads before its first step erases the disk.
         Throws when the technician gives up, or nobody is there to decide.
     #>
-    param([Parameter(Mandatory)][hashtable]$Context, [scriptblock]$Choose = { param($message) Read-RdtSiteChoice $message })
+    param([Parameter(Mandatory)][hashtable]$Context, [scriptblock]$Choose = { param($message, $unattended) Read-RdtSiteChoice $message -Unattended:$unattended })
     if ($Context.Simulate) { return }
     $v = $Context.Variables
     $site = Get-RdtSiteAgent (Get-RdtVariable $v 'DEPLOYROOT')
     if (-not $site) { return }
+    $installs = @($Context.SequenceDoc.SelectNodes('//step') | Where-Object { (Test-RdtStepCanRun -Step $_ -Variables $v) -and
+            (Get-RdtNativeHandler -Type $_.GetAttribute('type') -Action ([string]$_.SelectSingleNode('action')?.InnerText)) -eq 'apply' }).Count -gt 0
+    if ($installs -and (Test-RdtYes $v 'RdtSitePasswordMissing') -and -not (Get-RdtVariable $v 'AdminPassword')) {
+        throw 'The master does not answer, and this site does not keep the administrator password. Windows would be installed without one. The disk of this computer was not changed.'
+    }
     $content = Get-RdtSiteContent -Sequence $Context.SequenceDoc -Variables $v
     $request = @{ deployment = Get-RdtVariable $v 'LTIGUID'; computer = Get-RdtVariable $v 'OSDComputerName' $env:COMPUTERNAME
         paths = @($content.Required); optional = @($content.Optional) }
     Write-RdtLog -Message "rdt-anywhere $($site.Name): build data: $(@($content.Required + $content.Optional) -join '; ')" -Path $Context.LogPath
     $rounds = 1
+    $tries = 0
+    $unattended = Test-RdtYes $v 'SkipWizard'
     if (-not $Context.ContainsKey('ProgressSteps')) { Write-RdtProgress -Context $Context }
     $step = [ordered]@{ Key = 'prepare'; Name = $script:RdtPrepareStep; Group = ''; Kind = 'prepare'; Status = 'pending' }
     if ($Context.ContainsKey('ProgressSteps')) { $Context.ProgressSteps.Insert(0, $step) }
@@ -416,7 +462,10 @@ function Invoke-RdtSitePreparation {
             continue
         }
         Write-RdtLog -Level ERROR -Message "rdt-anywhere: $problem" -Path $Context.LogPath
-        if ((& $Choose $problem) -ne 'Retry') {
+        Send-RdtMonitorEvent -Context $Context -MessageId 41002 -Severity 2 -Message "Preparing build data: $problem" -StepName $script:RdtPrepareStep
+        $tries++
+        # Three times by itself, then an unattended deployment is reported as failed.
+        if (($unattended -and $tries -gt 3) -or (& $Choose $problem $unattended) -ne 'Retry') {
             [void](Invoke-RdtSiteRequest -Site $site -Method DELETE -Path "/prepare?deployment=$([uri]::EscapeDataString($request.deployment))" -TimeoutSeconds 5)
             Write-RdtProgress -Context $Context -Key 'prepare' -Status failed -State failed -Message $problem
             throw "Preparing the build data failed: $problem The disk of this computer was not changed."
@@ -434,7 +483,7 @@ function Invoke-RdtSitePreparation {
 
 function Confirm-RdtSiteContent {
     <# Before a step runs: fetch what only shows now, such as an application that a script added. Best effort: a missing file fails in the step, with its own message. #>
-    param([Parameter(Mandatory)][hashtable]$Context, [string]$Handler, [string]$Action)
+    param([Parameter(Mandatory)][hashtable]$Context, [string]$Handler, [string]$Action, [string]$StartIn)
     if ($Context.Simulate) { return }
     $v = $Context.Variables
     $root = Get-RdtVariable $v 'DEPLOYROOT'
@@ -445,7 +494,7 @@ function Confirm-RdtSiteContent {
             $file = Join-Path $root 'Control\Applications.xml'
             if (Test-Path -LiteralPath $file -PathType Leaf) { [xml](Get-Content -LiteralPath $file -Raw) }
         }
-        $paths = Get-RdtSiteStepPaths -Handler $Handler -Variables $v -Action $Action -Catalog $catalog
+        $paths = Get-RdtSiteStepPaths -Handler $Handler -Variables $v -Action $Action -StartIn $StartIn -Catalog $catalog
         $wanted = @($paths.Required) + @($paths.Optional)
         if (-not $wanted.Count) { return }
         $problem = Wait-RdtSitePreparation -Site $site -Request @{ deployment = Get-RdtVariable $v 'LTIGUID'; computer = ''; paths = @(); optional = $wanted }

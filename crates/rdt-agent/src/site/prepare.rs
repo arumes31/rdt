@@ -108,7 +108,12 @@ impl Preparations {
         if request.paths.len() + request.optional.len() > MAX_PATHS {
             return Err(format!("more than {MAX_PATHS} paths"));
         }
-        let mut wanted: Vec<String> = request.paths.iter().map(|p| crate::util::key(p)).collect();
+        let mut wanted: Vec<String> = request
+            .paths
+            .iter()
+            .chain(&request.optional)
+            .map(|p| crate::util::key(p))
+            .collect();
         wanted.sort();
         let mut jobs = lock(&self.0);
         if let Some(job) = jobs.get(id) {
@@ -153,10 +158,6 @@ fn run(agent: &Arc<Agent>, job: &Job, request: &PrepareRequest) {
         Outcome::Cancelled => ("cancelled", String::new()),
         Outcome::Changed(why) | Outcome::Failed(why) => ("failed", why),
     };
-    if state == "cancelled" {
-        // Only its lock ends. What arrived stays: it is likely needed again.
-        let _ = agent.store.alive(&request.deployment, true, agent.time());
-    }
     let mut status = lock(&job.status);
     status.state = state.into();
     status.message = message;
@@ -186,6 +187,7 @@ fn resolve(agent: &Agent, request: &PrepareRequest) -> std::io::Result<Result<Ve
 
 fn round(agent: &Arc<Agent>, job: &Job, request: &PrepareRequest) -> std::io::Result<Outcome> {
     let store = &agent.store;
+    let began = Instant::now();
     if store.generation()? == 0 {
         return Ok(Outcome::Failed(
             "The rdt-anywhere agent has not received the list of files from the master yet.".into(),
@@ -289,7 +291,7 @@ fn round(agent: &Arc<Agent>, job: &Job, request: &PrepareRequest) -> std::io::Re
                 }
             }
         }
-        if let Some((_, why)) = down.filter(|(time, _)| *time > PATIENCE) {
+        if let Some((_, why)) = down.filter(|(time, _)| (*time).min(began.elapsed()) > PATIENCE) {
             let text = lock(&job.status).message.clone();
             return Ok(Outcome::Failed(if text.is_empty() { why } else { text }));
         }
@@ -306,11 +308,7 @@ fn round(agent: &Arc<Agent>, job: &Job, request: &PrepareRequest) -> std::io::Re
 /// Remove idle content when the download does not fit. Returns how much is still missing.
 fn make_room(agent: &Agent, missing: &[(String, u64)], files: &[Needed]) -> std::io::Result<Option<u64>> {
     let store = &agent.store;
-    let begun: u64 = missing
-        .iter()
-        .filter_map(|(hash, _)| std::fs::metadata(store.partial(hash)).ok())
-        .map(|m| m.len())
-        .sum();
+    let begun = store.begun(missing.iter().map(|(hash, _)| hash.as_str()));
     let own: u64 = missing.iter().map(|(_, size)| size).sum();
     let mine = missing.iter().map(|(hash, _)| hash.as_str()).collect();
     let others = agent.downloads.reserved(&mine);
@@ -319,6 +317,13 @@ fn make_room(agent: &Agent, missing: &[(String, u64)], files: &[Needed]) -> std:
     if free >= needed {
         return Ok(None);
     }
+    // Rests of downloads nobody waits for go first.
+    let own: HashSet<&str> = missing.iter().map(|(hash, _)| hash.as_str()).collect();
+    let rests = store.drop_partials(|hash| own.contains(hash) || agent.downloads.progress(hash).is_some())?;
+    if free + rests >= needed {
+        return Ok(None);
+    }
+    let free = free + rests;
     let keep: HashSet<String> = files.iter().map(|f| f.hash.clone()).collect();
     let short = needed - free;
     let freed = store.make_room(short, &agent.site_settings().pins, &keep, agent.time())?;

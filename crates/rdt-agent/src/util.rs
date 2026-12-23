@@ -161,11 +161,8 @@ pub fn key(path: &str) -> String {
     path.to_lowercase()
 }
 
-/// Create a folder that only its owner and administrators can open.
+/// Make sure that only the owner and administrators can open a folder, also when somebody else created it.
 pub fn private_dir(path: &Path) -> io::Result<()> {
-    if path.is_dir() {
-        return Ok(());
-    }
     std::fs::create_dir_all(path)?;
     #[cfg(windows)]
     {
@@ -176,7 +173,6 @@ pub fn private_dir(path: &Path) -> io::Result<()> {
             .args(["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*S-1-3-4:(OI)(CI)F"])
             .output()?;
         if !done.status.success() {
-            let _ = std::fs::remove_dir(path);
             return Err(io::Error::other(format!("cannot protect {}", path.display())));
         }
     }

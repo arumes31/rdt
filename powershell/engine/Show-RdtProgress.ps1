@@ -471,7 +471,7 @@ foreach ($box in $left, $right) {
     $box.GetType().GetProperty('ResizeRedraw', [Reflection.BindingFlags]'NonPublic, Instance').SetValue($box, $true)
 }
 
-$script:stamp = $null; $script:screenStarted = $false
+$script:stamp = $null; $script:screenStarted = $false; $script:screenAllowed = $null
 $timer = [System.Windows.Forms.Timer]@{ Interval = 500 }
 $script:ticks = 0; $script:startKills = 0
 $timer.Add_Tick({
@@ -505,7 +505,9 @@ $timer.Add_Tick({
             if ($stamp -ne $script:stamp) {
                 $data = Get-Content -LiteralPath $ProgressPath -Raw | ConvertFrom-Json
                 $script:stamp = $stamp; $script:data = $data; $script:dataClock.Restart()
-                if (-not $script:screenStarted -and $data.PSObject.Properties['Screen']?.Value) {
+                # Not for a deployment that had failed before this screen opened: after a restart, the PC may be somebody's again.
+                if ($null -eq $script:screenAllowed) { $script:screenAllowed = $data.State -ne 'failed' }
+                if ($script:screenAllowed -and -not $script:screenStarted -and $data.PSObject.Properties['Screen']?.Value) {
                     $script:screenStarted = $true
                     Start-RdtScreenView -Access $data.Screen
                 }

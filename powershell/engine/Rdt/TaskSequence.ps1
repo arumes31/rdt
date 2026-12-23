@@ -92,7 +92,7 @@ function Invoke-RdtStep {
             $actionNode = $Step.SelectSingleNode('action')
             $rawAction = if ($null -ne $actionNode) { $actionNode.InnerText.Trim() } else { '' }
             $handler = Get-RdtNativeHandler -Type $type -Action $rawAction
-            Confirm-RdtSiteContent -Context $Context -Handler $handler -Action $rawAction
+            Confirm-RdtSiteContent -Context $Context -Handler $handler -Action $rawAction -StartIn $Step.GetAttribute('startIn')
 
             if ($handler) {
                 $Context.Action = $rawAction

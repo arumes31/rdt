@@ -34,6 +34,9 @@ pub struct FileEntry {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ManifestPage {
     pub api: u32,
+    /// Random name of the index. Another one means another list: numbers and changes do not continue.
+    #[serde(default)]
+    pub index: String,
     /// 0 until the master has finished its first index.
     pub generation: u64,
     pub files: Vec<FileEntry>,
@@ -123,6 +126,8 @@ pub struct Orders {
     pub time: u64,
     pub settings: SiteSettings,
     pub generation: u64,
+    /// Changes with the default administrator password. Empty when the site must not keep it.
+    pub password: String,
     /// The names of the main share, such as `\\server\Deploy$`. The agent puts its own there.
     pub share_roots: Vec<String>,
 }

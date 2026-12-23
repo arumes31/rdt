@@ -3,7 +3,7 @@
 //! A file appears in the share only when its content is complete and verified. Expiry follows new
 //! deployments alone: 30 days after the download, or after the last new deployment that used it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use super::rewrite::Rewriter;
 use crate::master::index::{open_database, sql};
-use crate::protocol::{Area, CacheItem, FileEntry, LOCAL_DIR};
+use crate::protocol::{Area, FileEntry, LOCAL_DIR};
 use crate::util::{key, private_dir, under};
 
 /// Keys, the database and the boot image with the account of the share.
@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, body T
 CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 ";
 /// `?1` is the oldest sign of life that still counts.
-const IN_USE: &str =
+pub(super) const IN_USE: &str =
     "SELECT u.hash FROM uses u JOIN deployments d ON d.id = u.deployment WHERE d.finished = 0 AND d.alive >= ?1";
 const MAX_REPORTS: i64 = 5000;
 
@@ -63,12 +63,6 @@ pub struct Needed {
     pub present: bool,
 }
 
-struct Stored {
-    hash: String,
-    size: u64,
-    base: u64,
-}
-
 fn number(area: Area) -> i64 {
     i64::from(area == Area::Boot)
 }
@@ -82,7 +76,7 @@ pub fn group(path: &str) -> String {
 }
 
 /// Whether `path` is `prefix` or below it, both as keys.
-fn below(path: &str, prefix: &str) -> bool {
+pub(super) fn below(path: &str, prefix: &str) -> bool {
     path.strip_prefix(prefix)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
@@ -108,7 +102,7 @@ impl Store {
         *self.rewriter.lock().unwrap_or_else(PoisonError::into_inner) = rewriter;
     }
 
-    fn db(&self) -> MutexGuard<'_, Connection> {
+    pub(super) fn db(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -348,7 +342,7 @@ impl Store {
     }
 
     /// Take files out of the share that the master replaced or removed, unless a deployment uses them.
-    fn unlink_replaced(&self, now: u64) -> io::Result<()> {
+    pub(super) fn unlink_replaced(&self, now: u64) -> io::Result<()> {
         let db = self.db();
         let gone: Vec<(String, String)> = {
             let mut statement = db
@@ -382,21 +376,58 @@ impl Store {
                 params![deployment, computer, now as i64],
             )
             .map_err(sql)?;
+        // The 30 days count from the start of the deployment. When it comes back after a pause, it is no new one.
+        let started: i64 = transaction
+            .query_row("SELECT started FROM deployments WHERE id = ?1", [deployment], |row| {
+                row.get(0)
+            })
+            .map_err(sql)?;
         for file in files {
             let fresh = transaction
                 .execute(
                     "INSERT OR IGNORE INTO uses (deployment, hash, at) VALUES (?1, ?2, ?3)",
-                    params![deployment, file.hash, now as i64],
+                    params![deployment, file.hash, started],
                 )
                 .map_err(sql)?;
             if fresh > 0 {
                 transaction
                     .execute(
                         "UPDATE objects SET deployed = MAX(deployed, ?2) WHERE hash = ?1",
-                        params![file.hash, now as i64],
+                        params![file.hash, started],
                     )
                     .map_err(sql)?;
             }
+        }
+        transaction.commit().map_err(sql)
+    }
+
+    /// Bytes of these downloads that arrived already.
+    pub fn begun<'a>(&self, hashes: impl Iterator<Item = &'a str>) -> u64 {
+        hashes
+            .filter_map(|hash| std::fs::metadata(self.partial(hash)).ok())
+            .map(|m| m.len())
+            .sum()
+    }
+
+    /// Times written with a wrong clock since `from` move by `by` seconds. Until the master answers for the
+    /// first time, a Raspberry Pi can be years off.
+    pub fn correct_times(&self, from: u64, to: u64, by: i64) -> io::Result<()> {
+        let mut db = self.db();
+        let transaction = db.transaction().map_err(sql)?;
+        for (table, column) in [
+            ("objects", "downloaded"),
+            ("objects", "deployed"),
+            ("deployments", "started"),
+            ("deployments", "alive"),
+            ("deployments", "finished"),
+            ("uses", "at"),
+        ] {
+            transaction
+                .execute(
+                    &format!("UPDATE {table} SET {column} = MAX(1, {column} + ?3) WHERE {column} BETWEEN ?1 AND ?2"),
+                    params![from as i64, to as i64, by],
+                )
+                .map_err(sql)?;
         }
         transaction.commit().map_err(sql)
     }
@@ -432,182 +463,6 @@ impl Store {
             .map_err(sql)?;
         let rows = statement.query_map([oldest(now)], |row| row.get(0)).map_err(sql)?;
         rows.collect::<Result<_, _>>().map_err(sql)
-    }
-
-    /// Content that may go, the longest unused first.
-    fn idle(&self, pins: &[String], now: u64) -> io::Result<Vec<Stored>> {
-        let pins: Vec<String> = pins.iter().map(|p| key(p)).collect();
-        let db = self.db();
-        let pinned: HashSet<String> = if pins.is_empty() {
-            HashSet::new()
-        } else {
-            let mut statement = db
-                .prepare("SELECT m.key, m.hash FROM manifest m JOIN objects o ON o.hash = m.hash WHERE m.area = 0")
-                .map_err(sql)?;
-            let rows = statement
-                .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
-                .map_err(sql)?;
-            let mut found = HashSet::new();
-            for row in rows {
-                let (path, hash) = row.map_err(sql)?;
-                if pins.iter().any(|pin| below(&path, pin)) {
-                    found.insert(hash);
-                }
-            }
-            found
-        };
-        let mut statement = db
-            .prepare(&format!(
-                "SELECT hash, size, MAX(downloaded, deployed) AS base FROM objects
-                 WHERE hash NOT IN (SELECT hash FROM manifest WHERE always = 1) AND hash NOT IN ({IN_USE}) ORDER BY base, hash"
-            ))
-            .map_err(sql)?;
-        let rows = statement
-            .query_map([oldest(now)], |row| {
-                Ok(Stored {
-                    hash: row.get(0)?,
-                    size: row.get::<_, i64>(1)? as u64,
-                    base: row.get::<_, i64>(2)? as u64,
-                })
-            })
-            .map_err(sql)?;
-        let all: Vec<Stored> = rows.collect::<Result<_, _>>().map_err(sql)?;
-        Ok(all.into_iter().filter(|o| !pinned.contains(&o.hash)).collect())
-    }
-
-    pub fn drop_object(&self, hash: &str) -> io::Result<()> {
-        let db = self.db();
-        let paths: Vec<String> = {
-            let mut statement = db.prepare("SELECT path FROM links WHERE hash = ?1").map_err(sql)?;
-            let rows = statement.query_map([hash], |row| row.get(0)).map_err(sql)?;
-            rows.collect::<Result<_, _>>().map_err(sql)?
-        };
-        for path in paths {
-            remove_file(&self.share(), &path)?;
-        }
-        db.execute("DELETE FROM links WHERE hash = ?1", [hash]).map_err(sql)?;
-        db.execute("DELETE FROM objects WHERE hash = ?1", [hash]).map_err(sql)?;
-        match std::fs::remove_file(self.object(hash)) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        }
-    }
-
-    /// Remove what expired. Call it only with a clock that was compared with the master.
-    pub fn expire(&self, pins: &[String], now: u64) -> io::Result<u64> {
-        let mut freed = 0;
-        for object in self.idle(pins, now)? {
-            // Sorted by age: the first one that may stay ends it.
-            if object.base + KEEP > now {
-                break;
-            }
-            self.drop_object(&object.hash)?;
-            freed += object.size;
-        }
-        Ok(freed)
-    }
-
-    /// Remove versions the master no longer lists, and forget deployments that ended.
-    pub fn tidy(&self, now: u64) -> io::Result<()> {
-        self.unlink_replaced(now)?;
-        let replaced: Vec<String> = {
-            let db = self.db();
-            db.execute(
-                "DELETE FROM uses WHERE deployment IN (SELECT id FROM deployments WHERE finished > 0 OR alive < ?1)",
-                [oldest(now)],
-            )
-            .map_err(sql)?;
-            // The row stays for a while: a deployment that comes back is no new one.
-            db.execute(
-                "DELETE FROM deployments WHERE alive < ?1",
-                [now.saturating_sub(KEEP) as i64],
-            )
-            .map_err(sql)?;
-            let mut statement = db
-                .prepare(&format!(
-                    "SELECT hash FROM objects WHERE hash NOT IN (SELECT hash FROM manifest) AND hash NOT IN ({IN_USE})"
-                ))
-                .map_err(sql)?;
-            let rows = statement.query_map([oldest(now)], |row| row.get(0)).map_err(sql)?;
-            rows.collect::<Result<_, _>>().map_err(sql)?
-        };
-        // An empty list means that nothing was synchronized yet, not that everything is gone.
-        if self.generation()? > 0 {
-            for hash in replaced {
-                self.drop_object(&hash)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Free `bytes` by removing idle content, the longest unused first. Returns what was freed.
-    pub fn make_room(&self, bytes: u64, pins: &[String], keep: &HashSet<String>, now: u64) -> io::Result<u64> {
-        let idle: Vec<Stored> = self
-            .idle(pins, now)?
-            .into_iter()
-            .filter(|o| !keep.contains(&o.hash))
-            .collect();
-        // Nothing is removed when it would not be enough: the content may still be useful.
-        if idle.iter().map(|o| o.size).sum::<u64>() < bytes {
-            return Ok(0);
-        }
-        let mut freed = 0;
-        for object in idle {
-            if freed >= bytes {
-                break;
-            }
-            self.drop_object(&object.hash)?;
-            freed += object.size;
-        }
-        Ok(freed)
-    }
-
-    pub fn cached_bytes(&self) -> io::Result<u64> {
-        self.db()
-            .query_row(
-                "SELECT COALESCE(SUM(size), 0) FROM objects WHERE spent = 0",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .map(|n| n as u64)
-            .map_err(sql)
-    }
-
-    /// The cached content as the "Sites" page shows it.
-    pub fn cache(&self, pins: &[String], now: u64) -> io::Result<Vec<CacheItem>> {
-        let pins: Vec<String> = pins.iter().map(|p| key(p)).collect();
-        let db = self.db();
-        let used: HashSet<String> = {
-            let mut statement = db.prepare(IN_USE).map_err(sql)?;
-            let rows = statement.query_map([oldest(now)], |row| row.get(0)).map_err(sql)?;
-            rows.collect::<Result<_, _>>().map_err(sql)?
-        };
-        let mut statement = db
-            .prepare(
-                "SELECT m.path, m.hash, o.size, o.downloaded, o.deployed FROM manifest m
-                 JOIN objects o ON o.hash = m.hash WHERE m.area = 0 AND m.always = 0",
-            )
-            .map_err(sql)?;
-        let mut rows = statement.query([]).map_err(sql)?;
-        let mut items: BTreeMap<String, CacheItem> = BTreeMap::new();
-        while let Some(row) = rows.next().map_err(sql)? {
-            let get = || -> rusqlite::Result<(String, String, i64, i64, i64)> {
-                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
-            };
-            let (path, hash, size, downloaded, deployed) = get().map_err(sql)?;
-            let name = group(&path);
-            let item = items.entry(name.clone()).or_insert_with(|| CacheItem {
-                pinned: pins.iter().any(|pin| below(&key(&name), pin)),
-                name,
-                ..CacheItem::default()
-            });
-            item.files += 1;
-            item.bytes += size as u64;
-            item.last_deployment = item.last_deployment.max(deployed as u64);
-            item.expires = item.expires.max(downloaded.max(deployed) as u64 + KEEP);
-            item.in_use |= used.contains(&hash);
-        }
-        Ok(items.into_values().collect())
     }
 
     /// Paths of a preload list that were not fetched yet. Paths that left the list are forgotten.
@@ -660,42 +515,9 @@ impl Store {
             .map(drop)
             .map_err(sql)
     }
-
-    /// After a crash: forget objects whose file is gone, and unfinished downloads nobody lists.
-    pub fn check(&self) -> io::Result<()> {
-        let objects: Vec<(String, i64)> = {
-            let db = self.db();
-            let mut statement = db
-                .prepare("SELECT hash, size FROM objects WHERE spent = 0")
-                .map_err(sql)?;
-            let rows = statement
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-                .map_err(sql)?;
-            rows.collect::<Result<_, _>>().map_err(sql)?
-        };
-        for (hash, size) in objects {
-            let intact = std::fs::metadata(self.object(&hash)).is_ok_and(|m| m.len() == size as u64);
-            if !intact {
-                self.drop_object(&hash)?;
-            }
-        }
-        for entry in std::fs::read_dir(self.root.join("partial"))? {
-            let entry = entry?;
-            let name = entry.file_name().to_string_lossy().into_owned();
-            let listed = self
-                .db()
-                .query_row("SELECT 1 FROM manifest WHERE hash = ?1", [&name], |_| Ok(()))
-                .optional()
-                .map_err(sql)?;
-            if listed.is_none() {
-                std::fs::remove_file(entry.path())?;
-            }
-        }
-        Ok(())
-    }
 }
 
-fn oldest(now: u64) -> i64 {
+pub(super) fn oldest(now: u64) -> i64 {
     now.saturating_sub(SILENT) as i64
 }
 
@@ -727,7 +549,7 @@ pub fn link_file(object: &Path, target: &Path) -> io::Result<()> {
 }
 
 /// Remove a file and the folders that become empty with it.
-fn remove_file(root: &Path, path: &str) -> io::Result<()> {
+pub(super) fn remove_file(root: &Path, path: &str) -> io::Result<()> {
     let target = under(root, path)?;
     match std::fs::remove_file(&target) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
@@ -747,6 +569,7 @@ fn remove_file(root: &Path, path: &str) -> io::Result<()> {
 mod tests {
     use super::*;
     use crate::util::sha256;
+    use std::collections::HashSet;
 
     const T: u64 = 1_700_000_000;
 
@@ -823,6 +646,43 @@ mod tests {
         store.alive("two", true, T + 20 * DAY).unwrap();
         assert_eq!(store.expire(&[], T + 49 * DAY).unwrap(), 0);
         assert_eq!(store.expire(&[], T + 50 * DAY).unwrap(), 5);
+    }
+
+    #[test]
+    fn a_deployment_that_comes_back_after_a_weekend_is_no_new_one() {
+        let (_dir, store) = setup();
+        fetch(&store, "app a", T);
+        deploy(&store, "one", "Applications/A", T);
+        store.tidy(T + 3 * DAY).unwrap();
+        deploy(&store, "one", "Applications/A", T + 3 * DAY);
+        assert_eq!(store.cache(&[], T + 3 * DAY).unwrap()[0].expires, T + 30 * DAY);
+    }
+
+    #[test]
+    fn a_pc_that_asks_during_the_cleanup_keeps_its_files() {
+        let (_dir, store) = setup();
+        fetch(&store, "app a", T);
+        // The list of idle content was made, then the PC asks.
+        deploy(&store, "one", "Applications/A", T + 40 * DAY);
+        let hash = sha256(b"app a");
+        assert!(!store.drop_idle(&hash, T + 40 * DAY).unwrap());
+        assert!(store.has(&hash).unwrap() && shown(&store, "Applications/A/setup.exe").is_some());
+        store.alive("one", true, T + 40 * DAY).unwrap();
+        assert!(store.drop_idle(&hash, T + 40 * DAY).unwrap());
+    }
+
+    #[test]
+    fn a_wrong_clock_is_corrected_afterwards() {
+        let (_dir, store) = setup();
+        fetch(&store, "app b", T);
+        // The box started in the past, and deployed before the master answered.
+        let wrong = T - 90 * DAY;
+        fetch(&store, "app a", wrong + 5);
+        deploy(&store, "one", "Applications/A", wrong + 9);
+        store.correct_times(wrong, wrong + 60, (92 * DAY) as i64).unwrap();
+        let cache = store.cache(&[], T + 2 * DAY).unwrap();
+        assert_eq!((cache[0].last_deployment, cache[0].in_use), (T + 2 * DAY + 9, true));
+        assert_eq!(cache[1].expires, T + KEEP);
     }
 
     #[test]
@@ -966,7 +826,17 @@ mod tests {
         fetch(&store, "image 1", T);
         store.spend(&sha256(b"image 1")).unwrap();
         std::fs::remove_file(store.object(&sha256(b"app a"))).unwrap();
+        // A cut between two steps: a file without an entry, and a link without one.
+        let stray = store.object(&sha256(b"stray"));
+        std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+        std::fs::write(&stray, b"stray").unwrap();
+        std::fs::create_dir_all(store.share().join("Applications/Old")).unwrap();
+        std::fs::write(store.share().join("Applications/Old/x.exe"), b"x").unwrap();
+        std::fs::create_dir_all(store.share().join(LOCAL_DIR)).unwrap();
+        std::fs::write(store.share().join(LOCAL_DIR).join("client.json"), b"{}").unwrap();
         store.check().unwrap();
+        assert!(!stray.exists() && !store.share().join("Applications/Old").exists());
+        assert!(store.share().join(LOCAL_DIR).join("client.json").exists());
         assert!(!store.has(&sha256(b"app a")).unwrap());
         // A spent boot image is gone on purpose.
         assert!(store.has(&sha256(b"image 1")).unwrap() && !store.object(&sha256(b"image 1")).exists());

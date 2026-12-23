@@ -561,6 +561,7 @@ function Invoke-RdtSysprep {
         throw "Sysprep answer file is missing: $($plan.AnswerFile)"
     }
     Copy-RdtPrivateAnswerFile $plan.AnswerFile $plan.Unattend
+    Restore-RdtAnswerFile -Source $plan.AnswerFile -Path $plan.Unattend -Variables $vars -LogPath $Context.LogPath
     $winlogon = 'HKLM:\Software\Microsoft\Windows NT\CurrentVersion\Winlogon'
     Set-ItemProperty $winlogon -Name AutoAdminLogon -Value '0' -ErrorAction SilentlyContinue
     Set-ItemProperty $winlogon -Name DefaultUserName -Value '' -ErrorAction SilentlyContinue

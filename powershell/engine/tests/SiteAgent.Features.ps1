@@ -56,6 +56,20 @@ try {
     Assert-True ('Packages\Fonts' -in $optional) 'content of a script that a script starts is included'
     Assert-True ('Applications\Off' -notin $optional -and 'Applications\Server' -notin $optional) 'steps that cannot run fetch nothing'
 
+    # Content that only shows when the steps are followed in order.
+    $plan = { param($steps, $more) $x = [xml]"<sequence name='S'>$steps</sequence>"; $v = $vars + @{ OSVersion = 'WinPE' }; foreach ($k in @($more.Keys)) { $v[$k] = $more[$k] }
+        $c = & $siteModule { param($s, $v) Get-RdtSiteContent -Sequence $s -Variables (New-RdtVariableTable -Initial $v) } $x $v; @($c.Required) + @($c.Optional) -join '|' }
+    $run = 'SMS_TaskSequence_RunCommandLineAction'
+    Assert-Equal 'Applications\Foo' (& $plan "<step name='a' type='$run' startIn='%DEPLOYROOT%\Applications\Foo'><action>setup.exe /s</action></step>" @{}) 'the folder a command starts in is fetched'
+    Assert-Equal 'Applications\Foo' (& $plan "<step name='a' type='BDD_RunPowerShellAction'><defaultVarList><variable name='ScriptName'>x.ps1</variable><variable name='Parameters'>-Path &quot;%DEPLOYROOT%\Applications\Foo&quot;</variable></defaultVarList><action>x</action></step>" @{}) 'the parameters of a script are read'
+    Assert-Equal 'Applications\Picked|DriverPacks\Lenovo\21AB|Wallpapers' ((& $plan "<step name='s' type='SMS_TaskSequence_SetVariableAction'><defaultVarList><variable name='VariableName'>Pick</variable><variable name='VariableValue'>Picked</variable></defaultVarList><action>x</action></step><step name='a' type='$run'><action>x &quot;%DEPLOYROOT%\Applications\%Pick%\i.cmd&quot; &quot;%DEPLOYROOT%\Wallpapers\*&quot; &quot;%DEPLOYROOT%\DriverPacks\Lenovo\21AB\*&quot;</action></step>" @{}).Split('|') | Sort-Object | Join-String -Separator '|') 'variables of earlier steps, own top folders and single driver packs are recognized'
+    Assert-Equal 'Applications\Late' (& $plan "<step name='a' type='$run'><condition><expression type='SMS_TaskSequence_VariableConditionExpression'><variable name='Variable'>OSVersion</variable><variable name='Operator'>notEquals</variable><variable name='Value'>WinPE</variable></expression></condition><action>&quot;%DEPLOYROOT%\Applications\Late\x.cmd&quot;</action></step>" @{}) 'a step for the new Windows is not taken for one that never runs'
+    $late = & $plan "<step name='a' type='BDD_InstallOS'><defaultVarList><variable name='OSGUID'>%Wanted%</variable></defaultVarList><action>x</action></step>" @{ OSGUID = '' }
+    Assert-Equal '' $late 'an image that only shows later does not stop the deployment'
+    Assert-Contains (& $plan "<step name='a' type='BDD_InstallOS'><defaultVarList><variable name='OSGUID'>{OS}</variable></defaultVarList><action>x</action></step>" @{ ProvisioningPackage = 'Packages\corp.ppkg' }) 'Packages\corp.ppkg' 'a provisioning package is fetched'
+    $thrown = try { & $plan "<step name='Boot PE' type='$run'><action>cscript LTIApply.wsf /PE</action></step>" @{}; '' } catch { $_.Exception.Message }
+    Assert-Contains $thrown 'Run this sequence from the main share' 'a capture that a site cannot do stops before the first step'
+
     # Share paths in scripts.
     $find = { param($text) (& $siteModule { param($t) @(Get-RdtTextContentPaths -Text $t -Root '\\10.20.0.2\Deploy$') -join '|' } $text) }
     Assert-Equal 'Applications\Tool' (& $find 'msiexec /i \\10.20.0.2\Deploy$\Applications\Tool\x64\a.msi /qn') 'the agent''s own address is recognized'
@@ -75,8 +89,10 @@ try {
     Assert-Equal 'Example-2' $record.Variables['AdminPassword'] 'a machine record gets its password back'
 
     $answer = '<unattend xmlns="urn:x"><AutoLogon><Password><Value></Value><PlainText>true</PlainText></Password></AutoLogon><AdministratorPassword><Value></Value></AdministratorPassword><Credentials><Password></Password></Credentials></unattend>'
-    $restored = [xml](& $siteModule { param($t) Restore-RdtAnswerSecrets -Text $t -Secrets @([pscustomobject]@{ section = 'answer:x'; name = '0'; value = 'one' }, [pscustomobject]@{ section = 'answer:x'; name = '2'; value = 'a&b' }) } $answer)
+    $restored = [xml](& $siteModule { param($t) Restore-RdtAnswerSecrets -Text $t -Secrets @([pscustomobject]@{ section = 'answer:x'; name = '0/3'; value = 'one' }, [pscustomobject]@{ section = 'answer:x'; name = '2/3'; value = 'a&b' }) } $answer)
     Assert-Equal 'one||a&b' "$($restored.unattend.AutoLogon.Password.Value)|$($restored.unattend.AdministratorPassword.Value)|$($restored.unattend.Credentials.Password)" 'passwords of an answer file return to their places'
+    $thrown = try { & $siteModule { param($t) Restore-RdtAnswerSecrets -Text $t -Secrets @([pscustomobject]@{ section = 'answer:x'; name = '0/4'; value = 'one' }) } $answer; '' } catch { $_.Exception.Message }
+    Assert-Contains $thrown 'changed on the server' 'passwords of another version of the answer file are not put into wrong places'
     $boot = Join-Path $siteDir 'Bootstrap.ini'
     Write-TestFile $boot "[Settings]`nPriority=Default`n[Default]`nEventToken=`nUserPassword=agent`n"
     $more = & $siteModule { param($p) Get-RdtSiteBootstrap -Path $p -Secrets @([pscustomobject]@{ section = 'bootstrap:Default'; name = 'EventToken'; value = 'token-1' }) } $boot
@@ -151,7 +167,19 @@ try {
     Assert-Contains $thrown 'was not changed' 'giving up stops the deployment before the first step'
     Assert-True (@(& $siteModule { $script:siteCalls } | Where-Object { $_.Method -eq 'DELETE' }).Count -eq 1) 'giving up is told to the agent'
 
-    & $siteModule { $script:siteCalls.Clear() }
+    $context = & $newContext
+    $context.Variables['RdtSitePasswordMissing'] = 'YES'
+    $thrown = try { & $siteModule { param($c) Invoke-RdtSitePreparation -Context $c -Choose { 'Cancel' } } $context; '' } catch { $_.Exception.Message }
+    Assert-Contains $thrown 'administrator password' 'Windows is not installed without an administrator password when nobody can give one'
+
+    $context = & $newContext
+    $context.Variables['SkipWizard'] = 'YES'
+    $asked = @{ Count = 0 }
+    & $siteModule { param($a) $script:siteAnswers.Clear(); 1..9 | ForEach-Object { $script:siteAnswers.Enqueue($a) } } (& $answer 200 'failed' 'no line')
+    $thrown = try { & $siteModule { param($c, $n) Invoke-RdtSitePreparation -Context $c -Choose { $n.Count++; 'Retry' } } $context $asked; '' } catch { $_.Exception.Message }
+    Assert-Equal '3|True' "$($asked.Count)|$($thrown.Contains('was not changed'))" 'an unattended PC tries three times and then reports the failure'
+
+    & $siteModule { $script:siteCalls.Clear(); $script:siteAnswers.Clear() }
     $context = & $newContext
     $context.Variables['DEPLOYROOT'] = $main
     & $siteModule { param($c) Invoke-RdtSitePreparation -Context $c; Confirm-RdtSiteContent -Context $c -Handler 'application' } $context
