@@ -91,7 +91,7 @@ function passwordsOff() {
   });
 }
 
-// Only for a folder that never comes back: with it, everything works again.
+// Only for a folder that is lost for good. When it comes back, everything works again without this.
 function passwordsAbandon() {
   confirmRemove({
     title: 'Turn it off',
