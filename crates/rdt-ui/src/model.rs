@@ -9,6 +9,7 @@ pub struct StateDto {
     pub share: String,
     pub ok: bool,
     pub read_only: bool,
+    pub role: &'static str,
     pub version: String,
     pub counts: Counts,
     pub checks: Vec<CheckDto>,

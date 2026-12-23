@@ -64,21 +64,30 @@ deployment. The vendor pack below is always added whole (DISM picks).
 ### Network boot (PXE) and network shares
 
 No WDS needed. `rdt pxe serve` stages a TFTP/HTTP root from a media tree whose boot
-files were staged (`rdt boot stage`) and runs dnsmasq as a **proxyDHCP** server next to
-your existing DHCP server, in Docker:
+files were staged (`rdt boot stage`) and serves **signed UEFI PXE (Secure Boot on) natively
+in pure Rust** — no Docker or `dnsmasq` required on either Linux or Windows:
 
 ```sh
 rdt pxe serve /srv/media /srv/pxe --boot-wim /srv/media/LiteTouchPE_x64.wim \
-    --server 10.0.0.5 --interface eth0            # signed path, Secure Boot on
-rdt pxe serve ... --ipxe                          # iPXE + wimboot over HTTP, Secure Boot off
-rdt pxe serve ... --no-run                        # stage only; print TFTP and docker commands
+    --server 10.0.0.5                              # signed path, native Rust proxyDHCP + TFTP (Secure Boot on)
+rdt pxe serve ... --docker                        # legacy dnsmasq proxyDHCP in Docker (Linux host only)
+rdt pxe serve ... --ipxe                          # iPXE + wimboot over HTTP in Docker (Secure Boot off)
+rdt pxe serve ... --no-run                        # stage only; print TFTP and proxyDHCP/docker commands
 rdt pxe tftp /srv/pxe --bind 10.0.0.5:69          # standalone read-only RFC 7440 TFTP server
+rdt pxe dhcp --server 10.0.0.5                    # standalone pure-Rust proxyDHCP responder (UDP 67 + 4011)
 ```
 
-- **Linux Docker host on the clients' network only.** proxyDHCP answers broadcasts, so the
-  container runs with `--network host`. Docker Desktop on Windows/macOS runs containers in
-  a VM that never sees those broadcasts; there, stage with `--no-run` and run the printed
-  commands on a Linux machine (or VM) bridged to the client network.
+- **Native signed path (default, Linux and Windows, Secure Boot on).** `rdt pxe serve`
+  binds a zero-dependency Rust proxyDHCP responder (`UDP 67` + `UDP 4011`) alongside the
+  native read-only RFC 7440 TFTP server (`UDP 69`). No IP leases are handed out (`yiaddr`
+  is always `0.0.0.0`), the boot filename is written directly into the BOOTP `file` field
+  (no option 52 overload, avoiding `0xc0000225` in `bootmgfw.efi`), and both `BC_EFI`
+  (arch 7) and `x86-64_EFI` (arch 9) are answered.
+- **Docker path (`--docker` or `--ipxe`, Linux Docker host on the clients' network only).**
+  proxyDHCP answers broadcasts, so the container runs with `--network host`. Docker Desktop
+  on Windows/macOS runs containers in a VM that never sees those broadcasts; use the native
+  mode above on Windows, or stage with `--no-run` and run on a Linux host bridged to the
+  client network.
 - **Signed path (default, Secure Boot on).** The firmware TFTP-loads the signed
   `bootmgfw.efi` (the media's `EFI\Boot\bootx64.efi`), which reads `\Boot\BCD` (staged from
   `EFI\Microsoft\Boot\BCD` for `winload.efi`), `boot.sdi`
@@ -453,3 +462,23 @@ Tenant prerequisites for the direct upload:
 5. Set `AutopilotTenantId` (tenant GUID or `contoso.onmicrosoft.com`) and `AutopilotClientId` (application ID).
 
 The engine masks the secret and the access token in the log as `********` and clears `AutopilotClientSecret` after the upload. The secret still sits in plain text in `CustomSettings.ini`, so anyone who can read the share can read it, and until the upload it is also in the deployment state on the target disk. Use a certificate or the CSV import where that matters. The hash capture and the profile copy were tested with mocked WMI and Graph. A real import needs a tenant.
+
+### Multi-site deployment and share sync
+
+Provision a turnkey branch or new-location server in one command:
+
+```sh
+rdt site init /srv/rdt-site --server 10.20.0.5
+rdt site init /srv/rdt-site --server 10.20.0.5 --domain deploy.branch.example --share-dir /srv/deploy
+```
+
+This creates the share skeleton (including `Logs\Deployments`), generates random secrets in mode-`0600` `.env` (`RDT_TOKEN`, `RDT_EVENT_TOKEN`, `RDT_SMB_PASSWORD`), writes `docker-compose.site.yml` (RDT web UI behind Caddy HTTPS plus read-only Samba `Deploy$`), `Caddyfile` (`tls internal` for IP-only sites, automatic ACME when `--domain` is set), a reference native `smb.conf`, and matching starter `Control\Bootstrap.ini` and `Control\CustomSettings.ini` (`EventService=https://<host>` with the same `EventToken`). Re-running preserves existing files unless `--force` is passed.
+
+Keep branch shares aligned with an HQ share without overwriting site-local rules:
+
+```sh
+rdt share sync /srv/hq-deploy /srv/branch-deploy --dry-run
+rdt share sync /srv/hq-deploy /srv/branch-deploy --delete --preserve SiteAssets
+```
+
+`rdt share sync` copies content files first and then publishes all `Control\` updates and deletions in a single atomic journaled transaction. `Control\Bootstrap.ini`, `Control\CustomSettings.ini`, and `Control\Settings.xml` are seeded if missing and preserved once present; `.rdt-state`, `Logs`, and `Captures` are never copied or deleted. Add `--preserve <rel>` (repeatable) to keep additional site-local files or folders.

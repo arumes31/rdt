@@ -75,6 +75,19 @@ const actions = {
   'machine-new': () => machineForm(null),
   'machine-edit': (element) => machineForm(state.machines.find((m) => m.guid === element.dataset.guid)),
   'machine-delete': (element) => deleteCatalogEntry('machine record', element.dataset.guid, 'This machine', 'machines', element),
+  'machine-import': () => machineImportModal(),
+  'machine-export': () => downloadText('/api/machines/export.csv', 'rdt-machines.csv').catch((e) => toast(e.message, 'error')),
+  'autopilot-download': (element) => downloadText(`/api/autopilot/${enc(element.dataset.file)}`, element.dataset.file).catch((e) => toast(e.message, 'error')),
+  'autopilot-download-all': () => downloadText('/api/autopilot/all.csv', 'autopilot-all.csv').catch((e) => toast(e.message, 'error')),
+  'model-remove': (element) => withBusy(element, async () => {
+    try {
+      await api('/api/ops/models/remove', { method: 'POST', body: { make: element.dataset.make, key: element.dataset.key } });
+      toast(`Removed ${element.dataset.make} ${element.dataset.key}`);
+      render();
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  }),
   'machine-var-add': () => $('#m-vars').insertAdjacentHTML('beforeend', machineVarRow()),
   'machine-var-remove': (element) => element.closest('.var-row').remove(),
   'app-move': (element) => moveAppRow(element, Number(element.dataset.dir)),
