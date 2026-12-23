@@ -90,6 +90,16 @@ Create a separate sequence if you need to keep a customized answer file.
 - `POST /api/drivers` - Add new driver
 - `DELETE /api/drivers/{guid}` - Remove driver
 
+### Vendor driver packs
+
+See [vendor driver packs](guide.md#vendor-driver-packs). Technicians read; the changes need an admin.
+- `GET /api/driver-packs` - Packs with version, size, source and last error, the queue, and running downloads
+- `POST /api/driver-packs/update` - Update in the background: `{"models": ["Lenovo 21CB"]}`, or `[]` for every pack and the queue.
+  Progress, log and cancel are those of the [job](jobs.md) `drivers`
+- `POST /api/driver-packs/remove` - Delete a downloaded pack and its queue entry: `{"make": "Lenovo", "key": "21CB"}`.
+  409 while it is being updated or a PC reads it
+- `GET /api/driver-packs/report` and `/report.csv` - Coverage. `POST /api/jobs/driver-catalogs/run` reads the catalogs first
+
 ## Packages
 - `GET /api/packages` - List all packages
 - `POST /api/packages` - Add new package
@@ -118,6 +128,10 @@ file does not allow.
 `RDT_SHARES="Lab=\\lab01\Deploy$;Media=E:\Media"` adds shares to the menu at the top right. Each one is served
 below `/s/<id>/`, its name in lower case with dashes (`Lab` is `/s/lab/`), with the same tokens and its own monitoring list. A share that is offline at start is left out
 with a warning.
+
+## Jobs
+
+What the server does at set times, and its API: [Jobs](jobs.md).
 
 ## Monitoring and catalog refresh
 
