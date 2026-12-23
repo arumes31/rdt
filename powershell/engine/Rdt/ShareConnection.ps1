@@ -163,12 +163,12 @@ function Connect-RdtDeployRoot {
                 throw "SMB error 1219: the existing session cannot read $controlFile. Reconnect with an account that can read the deployment share."
             }
             if ($code -in 5, 65, 86, 1244, 1317, 1326, 1327, 1328, 1329, 1330, 1331, 1385, 1793, 1907, 1909) {
-                throw "SMB authentication or access denied for $($plan.Share) (Windows error $code). Check the Bootstrap.ini account, password and share permissions."
+                throw "SMB authentication or access denied for $($plan.Share) (Windows error $code). Check the Bootstrap.ini account, password and share permissions.$(if ($why = Resolve-RdtErrorCode -Source smb -Code $code) { " $($why.Cause) $($why.Action)" })"
             }
             Write-RdtLog -Message "SMB: connection to $($plan.Share) unavailable (Windows error $code)" -Level WARN -Path $LogPath
         }
         if ($i -lt $plan.Attempts) { Start-Sleep -Seconds $plan.DelaySeconds }
     }
     if (-not $resolved) { throw "DNS: cannot resolve $($plan.Server) after $($plan.Attempts) attempts" }
-    throw "SMB: $($plan.Share) unavailable after $($plan.Attempts) attempts (Windows error $code). Check the share and connectivity on TCP 445."
+    throw "SMB: $($plan.Share) unavailable after $($plan.Attempts) attempts (Windows error $code). Check the share and connectivity on TCP 445.$(if ($why = Resolve-RdtErrorCode -Source smb -Code $code) { " $($why.Cause) $($why.Action)" })"
 }

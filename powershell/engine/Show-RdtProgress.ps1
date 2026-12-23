@@ -18,6 +18,7 @@ param(
 . (Join-Path $PSScriptRoot 'Rdt\SystemLoad.ps1')
 . (Join-Path $PSScriptRoot 'Rdt\ProgressView.ps1')
 . (Join-Path $PSScriptRoot 'Rdt\ScreenView.ps1')
+. (Join-Path $PSScriptRoot 'Rdt\FailureView.ps1')
 
 if (-not $ProgressPath) { return }
 
@@ -108,8 +109,32 @@ $errorBox = [System.Windows.Forms.TextBox]@{
     BorderStyle = 'FixedSingle'; BackColor = (& $c '#241212'); ForeColor = $fg
     Font = [System.Drawing.Font]::new('Consolas', 10)
 }
+# While the engine waits for a decision: try the step again, go on without it, or stop. It goes on by itself when nobody answers.
+$choiceBar = [System.Windows.Forms.FlowLayoutPanel]@{ Dock = 'Bottom'; Height = 44; Visible = $false; Padding = '0,6,0,0'; BackColor = (& $c '#3B1818') }
+$choiceHint = [System.Windows.Forms.Label]@{ AutoSize = $true; ForeColor = $fg; Margin = '12,9,0,0'; Font = [System.Drawing.Font]::new($script:regular, 10) }
+$script:choiceId = ''; $script:choiceSent = ''
+$choiceButtons = [ordered]@{}
+foreach ($entry in @('retry', 'Retry this step'), @('skip', 'Skip this step'), @('stop', 'Stop')) {
+    $button = [System.Windows.Forms.Button]@{ Text = $entry[1]; Tag = $entry[0]; Width = 148; Height = 32; Margin = '0,0,8,0'; FlatStyle = 'Flat'; BackColor = $well; ForeColor = $fg; Cursor = 'Hand' }
+    $button.FlatAppearance.BorderColor = $border
+    $button.Add_Click({
+            $ask = $script:choiceView
+            if (-not $ask -or -not $ask.Open) { return }
+            $choice = [string]$this.Tag
+            if ($choice -eq 'retry' -and $ask.Erases -and
+                [System.Windows.Forms.MessageBox]::Show($form, $ask.Question, 'RDT deployment', 'YesNo', 'Warning', 'Button2') -ne 'Yes') { return }
+            $problem = Write-RdtFailureAnswer -ProgressPath $ProgressPath -Id $ask.Id -Choice $choice -Confirmed:($choice -eq 'retry' -and $ask.Erases)
+            if ($problem) { $copyStatus.Text = $problem; $copyStatus.ForeColor = $amber; return }
+            $script:choiceSent = $ask.Id
+            foreach ($b in $choiceButtons.Values) { $b.Enabled = $false }
+        })
+    $choiceButtons[$entry[0]] = $button
+    $choiceBar.Controls.Add($button)
+}
+$choiceBar.Controls.Add($choiceHint)
+$script:choiceView = $null
 $failTop.Controls.AddRange(@($failTitle, $copyUsbBtn))
-$failPanel.Controls.AddRange(@($errorBox, $copyStatus, $failTop))
+$failPanel.Controls.AddRange(@($errorBox, $copyStatus, $choiceBar, $failTop))
 $copyUsbBtn.Add_Click({
         $path = if ($script:view) { $script:view.LogPath } else { '' }
         $res = Copy-RdtLogToRemovableMedia -LogPath $path
@@ -533,15 +558,26 @@ $timer.Add_Tick({
             $v = ConvertTo-RdtProgressView -Data $d -StepSeconds ($script:stepOffset + $since) -SinceWrite $since
             if ($script:view -and -not $v.Failed -and $v.Percent -lt $script:view.Percent) { $v.Percent = $script:view.Percent }
             $script:view = $v
+            # A repeated step runs behind this screen again.
+            if ($failPanel.Visible -and -not $v.Failed) { $form.TopMost = $true; $copyStatus.Text = ''; $script:failLogStamp = $null }
             $failPanel.Visible = $v.Failed
             if ($v.Failed) {
                 $form.TopMost = $false
-                $failTitle.Text = if ($v.LogPath) { "Deployment failed $([char]0x2014) log is at $($v.LogPath)" } else { 'Deployment failed' }
+                $ask = $script:choiceView = Get-RdtFailureChoiceView -Data $d -EngineGone $engineGone
+                if ($ask.Id -ne $script:choiceId) {
+                    $script:choiceId = $ask.Id
+                    foreach ($b in $choiceButtons.Values) { $b.Enabled = $true }
+                }
+                $choiceButtons['skip'].Visible = $ask.CanSkip
+                $choiceBar.Visible = $ask.Open
+                $failPanel.Height = if ($ask.Open) { 290 } else { 220 }
+                $choiceHint.Text = if ($ask.Open -and $script:choiceSent -eq $ask.Id) { 'Sent. One moment.' } else { $ask.Hint }
+                $failTitle.Text = if ($ask.Open) { $ask.Title } elseif ($v.LogPath) { "Deployment failed $([char]0x2014) log is at $($v.LogPath)" } else { 'Deployment failed' }
                 $logStamp = "$($v.LogPath)|$($script:stamp)"
                 if ($logStamp -ne $script:failLogStamp) {
                     $script:failLogStamp = $logStamp
                     $lines = @(Get-RdtProgressLogErrors -Path $v.LogPath -MaxLines 25)
-                    $errorBox.Text = (@($v.Error) + @('') + $lines) -join "`r`n"
+                    $errorBox.Text = (@($v.Error) + @(if ($ask.Why) { ''; $ask.Why }) + @('') + $lines) -join "`r`n"
                 }
             }
             if ($data -or $script:ticks % 2 -eq 0) { $left.Invalidate() }
@@ -564,7 +600,7 @@ $form.Add_FormClosed({
         $animation.Stop(); $animation.Dispose()
         foreach ($f in $script:fonts.Values) { $f.Dispose() }
         $script:fonts.Clear()
-        foreach ($obj in $script:fill, $script:line, $script:logo, $failTitle.Font, $copyStatus.Font, $errorBox.Font) {
+        foreach ($obj in $script:fill, $script:line, $script:logo, $failTitle.Font, $copyStatus.Font, $errorBox.Font, $choiceHint.Font) {
             if ($obj) { $obj.Dispose() }
         }
     })

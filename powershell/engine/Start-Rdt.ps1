@@ -82,6 +82,7 @@ function Start-RdtProgressTask {
         Register-ScheduledTask -TaskName $script:RdtProgressTask -Action $action -Principal $principal `
             -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Force | Out-Null
         Start-ScheduledTask -TaskName $script:RdtProgressTask
+        $env:RDT_RETRY = '1'  # a failed step can ask on this screen
     } catch {
         Write-Host "RDT: progress screen task not started: $($_.Exception.Message)"
     }
@@ -103,6 +104,7 @@ function Start-RdtProgressUI {
         $ui = Join-Path $PSScriptRoot 'Show-RdtProgress.ps1'
         Start-Process -FilePath $pwsh -WindowStyle Hidden -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass',
             '-File', "`"$ui`"", '-ProgressPath', "`"$env:RDT_PROGRESS`"", '-EnginePid', $PID) | Out-Null
+        $env:RDT_RETRY = '1'  # a failed step can ask on this screen
         Set-RdtConsoleWindow 6  # SW_MINIMIZE
     } catch {
         Write-Host "RDT: progress screen not started: $($_.Exception.Message)"

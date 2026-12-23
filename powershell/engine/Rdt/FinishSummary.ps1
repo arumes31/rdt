@@ -176,6 +176,11 @@ function Send-RdtFinishSummary {
         $steps = if ($Context.ContainsKey('ProgressSteps')) { @($Context.ProgressSteps) } else { @() }
         $summary = New-RdtFinishSummary -Variables $v -Steps $steps -Succeeded:$Succeeded -ExitCode $Context.ExitCode -Message $Message `
             -LogText $log -OperatingSystem $os -ProfileName $bundle -Network @(Get-RdtNetworkStatus)
+        if ($Context['Failure']) {
+            foreach ($field in 'Source', 'Code', 'Cause', 'Action') { $summary["Error$field"] = [string]$Context.Failure[$field] }
+        }
+        $skippedAfterError = @((Get-RdtVariable $v 'RdtSkippedAfterError') -split "`n" | Where-Object { $_ })
+        if ($skippedAfterError) { $summary.SkippedAfterError = $skippedAfterError }
         if ($summary.TimingBreakdown) {
             Write-RdtLog -Message "timing breakdown: $($summary.TimingBreakdown)" -Path $Context.LogPath
         }

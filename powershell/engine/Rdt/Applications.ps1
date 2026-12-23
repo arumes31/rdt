@@ -248,6 +248,7 @@ function Invoke-RdtInstallApplication {
             Write-RdtLog -Message "install application: $guid is already installed, skipped" -Path $Context.LogPath
             continue
         }
+        Assert-RdtStepTime
         $item = $itemOf[$guid]
         if ($item) {
             $item.Status = 'running'
@@ -526,6 +527,7 @@ function Install-RdtApplication {
 
         if ($successCodes -notcontains $exitCode) {
             Write-RdtLog -Message "install application: exited $exitCode (success: $($successCodes -join ', '))" -Level ERROR -Path $Context.LogPath
+            Set-RdtStepError -Context $Context -Source (Get-RdtErrorSource $cmdLine) -Code $exitCode
             return 1
         }
 

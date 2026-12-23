@@ -663,6 +663,7 @@ function Invoke-RdtDomainJoin {
                     return 0
                 }
                 Write-RdtLog -Message "domainjoin: JoinDomainOrWorkgroup returned $rc" -Path $Context.LogPath
+                Set-RdtStepError -Context $Context -Source domainjoin -Code $rc
             }
             catch {
                 Write-RdtLog -Message "domainjoin: JoinDomainOrWorkgroup failed: $($_.Exception.Message)" `
