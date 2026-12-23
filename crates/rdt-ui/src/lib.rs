@@ -7,9 +7,11 @@
 mod api;
 mod audit;
 pub mod config;
+pub mod driver_packs;
 mod finish;
 mod finish_page;
 pub mod inf;
+mod jobs;
 pub mod mcp;
 pub mod model;
 pub mod monitor;
@@ -61,7 +63,9 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("winget.js", include_str!("../assets/js/winget.js")),
     ("machines.js", include_str!("../assets/js/machines.js")),
     ("catalog.js", include_str!("../assets/js/catalog.js")),
+    ("driverpacks.js", include_str!("../assets/js/driverpacks.js")),
     ("osimport.js", include_str!("../assets/js/osimport.js")),
+    ("jobs.js", include_str!("../assets/js/jobs.js")),
     ("screen.js", include_str!("../assets/js/screen.js")),
     ("sites.js", include_str!("../assets/js/sites.js")),
     ("settings.js", include_str!("../assets/js/settings.js")),
@@ -107,6 +111,7 @@ pub struct AppState {
     legacy_events: bool,
     finish_days: u64,
     imports: osimport::Imports,
+    jobs: Arc<jobs::Jobs>,
     read_only: bool,
     /// Serializes every load-edit-save of the share's control files.
     write_lock: Arc<tokio::sync::Mutex<()>>,
@@ -141,6 +146,7 @@ impl AppState {
             legacy_events: true,
             finish_days: finish::MAX_RETENTION_DAYS,
             imports: osimport::Imports::default(),
+            jobs: Arc::default(),
             read_only,
             write_lock: Arc::default(),
             finish_lock: Arc::default(),
@@ -324,6 +330,8 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/finish", get(finish::list))
         .route("/finish/{id}", get(finish::admin_view))
         .route("/audit", get(audit::list))
+        .nest("/driver-packs", driver_packs::routes())
+        .nest("/jobs", jobs::routes())
         .nest("/sites", sites::routes())
         .route("/status", get(status::status))
         .route("/undo/{id}", axum::routing::post(undo::undo))
@@ -666,6 +674,7 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())??;
     state.links = links.clone();
     webhook::spawn(state.clone());
+    jobs::spawn(state.clone());
     if state.webhook.as_deref().is_some_and(|url| !webhook::valid_url(url)) {
         eprintln!("WARN RDT_WEBHOOK_URL is not an https address (http only works on this computer): no failure messages are sent");
     }
@@ -699,6 +708,7 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
             }
         }
         webhook::spawn(state.clone());
+        jobs::spawn(state.clone());
         println!("share:  {} at /s/{}/", link.path, link.id);
         app = app.nest_service(&format!("/s/{}", link.id), router(state));
     }

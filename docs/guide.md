@@ -138,8 +138,8 @@ write access to their folders; grant that separately. Any SMB2/3 server works (t
 ### Vendor driver packs
 
 `rdt drivers` downloads a model's driver pack from the vendor's catalog, checks
-its SHA-256 and unpacks it into `<share>\DriverPacks\<Make>\<Key>`. It runs in
-Docker (`rdt-drivertools:2`: curl, innoextract, cabextract, 7z); no elevation.
+its SHA-256 and unpacks it into `<share>\DriverPacks\<Make>\<Key>`. The page **Driver packs**
+does the same in the background: add models, update one or all, remove, and see version, size, source and errors.
 
 ```powershell
 rdt drivers lenovo D:\DeploymentShare 21CB --os win11 --release 24H2   # machine type
@@ -147,11 +147,35 @@ rdt drivers dell   D:\DeploymentShare 0A6C --os win11                  # system 
 rdt drivers hp     D:\DeploymentShare 8B41 --os win11 --release 24H2   # baseboard product
 ```
 
-| Vendor | Catalog | Key (folder) | Unpacked with |
-|--------|---------|--------------|---------------|
-| Lenovo | `catalogv2.xml` | machine type: first 4 characters of `Win32_ComputerSystem.Model` | innoextract |
-| Dell | `DriverPackCatalog.cab` | `Win32_ComputerSystem.SystemSKUNumber` | 7z (exe), cabextract (cab) |
-| HP | `HPClientDriverPackCatalog.cab` | `Win32_BaseBoard.Product` | 7z |
+| Vendor | Catalog | Key (folder) |
+|--------|---------|--------------|
+| Lenovo | `catalogv2.xml` | machine type: first 4 characters of `Win32_ComputerSystem.Model` |
+| Dell | `DriverPackCatalog.cab` | `Win32_ComputerSystem.SystemSKUNumber` |
+| HP | `HPClientDriverPackCatalog.cab` | `Win32_BaseBoard.Product` |
+
+**What unpacks a pack.** RDT takes the first way that works and says which one it was. Everything comes from the vendor's
+own servers over https, and nothing is opened before its SHA-256 matches the catalog.
+
+| | Dell and HP (`.exe`) | Dell (`.cab`), catalogs | Lenovo (`.exe`) |
+|-|-|-|-|
+| 1. A program that only reads the file | 7-Zip | `expand.exe`, 7-Zip, cabextract | innoextract |
+| 2. Docker with Linux containers | yes | yes | yes |
+| 3. The pack's own silent extraction | on Windows | | on Windows |
+
+The third way starts the vendor's program. It runs only with a valid signature of Lenovo, Dell or HP. HP's packs ask for
+administrator rights then; installing 7-Zip avoids that. `--unpack docker` or `--unpack local` (never Docker) decides
+instead of RDT, for the web server the variable `RDT_DRIVER_UNPACK` does. `RDT_7Z` names a 7-Zip outside the usual places.
+
+**Long paths.** On Windows packs are unpacked in a folder at the root of the drive of `--work` (default: the temporary
+folder), which only administrators and you can open, and copied from there, so that a deep pack does not fail. DISM and
+pnputil on the PC still read no path over 259 characters. RDT counts from the longest `DeployRoot` in `Bootstrap.ini` and
+warns about such files, in the output, in `DriverPack.txt` and on the page. A shorter server or share name helps.
+
+**Coverage.** `rdt drivers report <share>` writes a CSV with every model known from machine records, kept deployments and
+the queue: covered, outdated, missing, or without an official pack, with the vendor's page. The page **Coverage** shows the
+same and downloads what is missing. Deployments name their exact pack from this version of the engine on. For older ones,
+and for PCs that only report to Monitoring, RDT looks the model name up in the catalogs of Dell and HP. Virtual machines are
+left out.
 
 The newest pack for the requested OS and a release up to `--release` wins
 (Dell packs are per OS only). `--catalog <xml>` uses a local catalog,
@@ -192,7 +216,7 @@ whose SHA-256 has not changed are not downloaded again. List upcoming models in
 `Models.txt` (e.g. `Lenovo 21NX`) to have their packs before the first device
 arrives. When the engine meets a Lenovo, Dell or HP model without a pack and the
 share is writable, it adds the model to `Models.txt` itself, so a scheduled sync
-(e.g. a nightly task running `rdt drivers sync`) fetches it for the next
+(see [Jobs](jobs.md)) fetches it for the next
 deployment. Run `rdt media update` afterwards to carry new packs to offline media.
 
 **Vendor updates after setup.** Driver packs lag behind the vendor's latest

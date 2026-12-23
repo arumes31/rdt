@@ -26,6 +26,20 @@ function Get-RdtDriverPackKey {
     [pscustomobject]@{ Make = $pick[0]; Key = $key }
 }
 
+function Get-RdtDriverModel {
+    <# This hardware for the server's driver coverage report. Pack is empty for a make without vendor packs. #>
+    param($Variables)
+    $facts = @{}
+    # Not DriverPack: the wizard may have chosen the pack of another model.
+    foreach ($name in 'Make', 'Model', 'SystemSKU', 'Product') { $facts[$name] = [string](Get-RdtVariable $Variables $name) }
+    $pack = Get-RdtDriverPackKey $facts
+    [ordered]@{
+        Make  = $facts['Make']
+        Model = $facts['Model']
+        Pack  = if ($pack -and $pack.Make -in 'Lenovo', 'Dell', 'HP') { "$($pack.Make) $($pack.Key)" } else { '' }
+    }
+}
+
 function Get-RdtInfHardwareIds {
     <#
         Hardware IDs of an INF: the models sections named in [Manufacturer]

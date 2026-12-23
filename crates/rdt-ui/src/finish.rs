@@ -297,6 +297,18 @@ pub(crate) async fn view(State(state): State<AppState>, Path(id): Path<String>, 
     }
 }
 
+/// The newest kept summaries with the time they came, for reports over all deployments.
+pub(crate) fn summaries(share: &FsPath) -> Vec<(u64, Value)> {
+    let mut newest: Vec<(u64, String)> = folders(share)
+        .into_iter()
+        .map(|(id, entry)| (modified(&entry).unwrap_or(0), id))
+        .collect();
+    newest.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+    newest.truncate(LIST_MAX);
+    let read = |(_, id): (u64, String)| read(share, &id).map(|stored| (stored.received, stored.summary));
+    newest.into_iter().filter_map(read).collect()
+}
+
 /// Behind the editor token: the same page for the monitoring view.
 pub(crate) async fn admin_view(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match load(&state, id, None).await {

@@ -18,9 +18,10 @@
 //!   rdt boot iso <media> <out.iso>     Build an ISO from a media Content tree.
 //!   rdt drivers lenovo <share> <type>  Download the Lenovo driver pack of a
 //!                                      machine type (e.g. 21CB) into the share's
-//!                                      DriverPacks folder (Docker, no elevation).
+//!                                      DriverPacks folder.
 //!   rdt drivers dell <share> <sku>     Same for a Dell system SKU (e.g. 0A6C).
 //!   rdt drivers hp <share> <product>   Same for an HP baseboard product (e.g. 8B41).
+//!   rdt drivers report <share>         Which models have their pack, as CSV.
 //!   rdt os update <share>              Install the newest cumulative update into
 //!                                      every Windows image of the share (elevated).
 //!   rdt serve <share>                  Run the web UI (default 127.0.0.1:8080).
@@ -33,6 +34,7 @@
 //!   --platform <x86|x64> Boot platform (default: x64)
 //!   --driver <dir>       Driver folder added to the boot image (repeatable)
 //!   --scratch <mb>       WinPE scratch space (default: share Settings.xml)
+//!   --unpack <how>       Driver packs: auto (default), docker or local programs
 //!   --work <dir>         Boot build work directory (default: %TEMP%\rdt-boot)
 //!   --bind <addr>        UI listen address (default: 127.0.0.1:8080)
 
@@ -102,6 +104,7 @@ fn parse_args<'a>(args: &'a [String]) -> Result<ParsedArgs<'a>, String> {
         "--dhcp",
         "--dhcp-range",
         "--env-file",
+        "--unpack",
     ];
     const SWITCHES: &[&str] = &[
         "--no-prompt",
@@ -212,8 +215,8 @@ fn main() -> ExitCode {
         ["boot", "base", _] => &["--platform", "--work", "--scratch"],
         ["boot", "stage", _, _] => &["--platform"],
         ["boot", "iso", _, _] => &["--platform", "--no-prompt", "--secure-boot-ca"],
-        ["drivers", "sync", _] => &["--os", "--release", "--work"],
-        ["drivers", "lenovo" | "dell" | "hp", _, _] => &["--os", "--release", "--work", "--catalog"],
+        ["drivers", "sync" | "report", _] => &["--os", "--release", "--work", "--unpack"],
+        ["drivers", "lenovo" | "dell" | "hp", _, _] => &["--os", "--release", "--work", "--catalog", "--unpack"],
         ["os", "update", _] => &["--work"],
         ["pxe", "serve", _, _] => &[
             "--boot-wim",
@@ -250,6 +253,7 @@ fn main() -> ExitCode {
 
     let profile = one("--profile").unwrap_or("Everything");
     let platform = one("--platform").unwrap_or("x64");
+    let driver_options = || drivers_options(one("--os"), one("--release"), one("--unpack"));
     let status = match pos.as_slice() {
         ["settings", "resolve", path] => resolve(path),
         ["share", "update", share] => share_update(share, one("--templates"), one("--engine")),
@@ -279,18 +283,13 @@ fn main() -> ExitCode {
         ["boot", "base", out] => boot_base(out, platform, one("--work"), one("--scratch")),
         ["boot", "stage", media, wim] => boot_stage(media, wim, platform),
         ["boot", "iso", media, out] => boot_iso(media, out, platform, has("--no-prompt"), one("--secure-boot-ca")),
-        ["drivers", "sync", share] => drivers_sync(
-            share,
-            one("--os").unwrap_or("win11"),
-            one("--release").unwrap_or("24H2"),
-            one("--work"),
-        ),
+        ["drivers", "sync", share] => drivers_sync(share, driver_options(), one("--work")),
+        ["drivers", "report", share] => drivers_report(share, driver_options(), one("--work")),
         ["drivers", vendor @ ("lenovo" | "dell" | "hp"), share, machine_type] => drivers_fetch(
             vendor,
             share,
             machine_type,
-            one("--os").unwrap_or("win11"),
-            one("--release").unwrap_or("24H2"),
+            driver_options(),
             one("--work"),
             one("--catalog"),
         ),
@@ -349,11 +348,13 @@ fn main() -> ExitCode {
                 "  rdt boot iso <media-dir> <out.iso> [--platform x86|x64] [--no-prompt] [--secure-boot-ca 2011|2023]"
             );
             println!("  rdt drivers sync <share-dir> [--os win11|win10] [--release 24H2]   (refresh all packs + DriverPacks\\Models.txt)");
+            println!("  rdt drivers report <share-dir> [--os win11|win10] [--release 24H2]   (models of records, history and queue against the packs, CSV)");
             println!("  rdt drivers lenovo <share-dir> <machine-type> [--os win11|win10] [--release 24H2] [--catalog <catalogv2.xml>]");
             println!(
                 "  rdt drivers dell <share-dir> <system-sku> [--os win11|win10] [--catalog <DriverPackCatalog.xml>]"
             );
             println!("  rdt drivers hp <share-dir> <baseboard-product> [--os win11|win10] [--release 24H2] [--catalog <HPClientDriverPackCatalog.xml>]");
+            println!("      all of them: [--unpack auto|docker|local]   (what unpacks a pack, default auto)");
             println!("  rdt os update <share-dir> [--work <dir>]   (elevated: newest cumulative update into every Windows image)");
             println!("  rdt pxe serve <media-dir> <pxe-root> --boot-wim <wim> --server <ip> [--interface <nic>] [--ipxe] [--docker] [--no-run]");
             println!("  rdt pxe tftp <pxe-root> [--bind 0.0.0.0:69]   (read-only RFC 7440 TFTP server)");

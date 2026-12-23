@@ -16,6 +16,7 @@ const routes = {
   drivers: () => viewDrivers(),
   'driver-packs': (rest) => viewDriverPacks(rest),
   packages: () => viewPackages(),
+  jobs: (rest) => viewJobs(rest),
   sites: (rest) => viewSites(rest),
   settings: () => viewSettings(),
   autopilot: () => viewAutopilot(),
@@ -24,7 +25,7 @@ const routes = {
 const pageTitles = {
   dashboard: 'Dashboard', 'new-task-sequence': 'New task sequence', 'task-sequences': 'Task sequences', machines: 'Machines', monitoring: 'Monitoring',
   history: 'Deployment history & timing', applications: 'Applications', winget: 'winget catalog', 'operating-systems': 'Operating systems', drivers: 'Drivers',
-  'driver-packs': 'Driver packs', packages: 'Updates & packages', sites: 'Sites', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
+  'driver-packs': 'Driver packs', packages: 'Updates & packages', jobs: 'Jobs', sites: 'Sites', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
 };
 
 const reported = (work) => work.catch((error) => toast(error.message, 'error'));
@@ -88,6 +89,14 @@ const actions = {
   'image-update': () => commands.images(),
   'driver-new': () => driverForm(),
   'driver-sync': () => commands.drivers(),
+  'packs-update': () => updatePacks(selectionGrid.picked()),
+  'coverage-load': () => loadCoverage(),
+  'coverage-refresh': (element) => refreshCoverage(element),
+  'coverage-csv': () => reported(downloadText('/api/driver-packs/report.csv', 'rdt-driver-coverage.csv')),
+  'run-cancel': (element) => cancelRun(element),
+  'job-run': (element) => runJob(jobById(element.dataset.id), element),
+  'job-schedule': (element) => scheduleForm(jobById(element.dataset.id)),
+  'job-log': (element) => showRunLog(element.dataset),
   'model-queue': () => queueForm(),
   'package-new': () => packageForm(),
 

@@ -137,7 +137,7 @@ const commands = {
   update: () => showCommand('Update scripts', `rdt share update ${quoted(share())} --templates <template directory>`, 'Copies the engine and the scripts of this RDT version into the share.'),
   compare: () => showCommand('Compare with another share', `rdt share sync ${quoted(share())} <dest-share> --dry-run`, 'Lists what differs. Without --dry-run the other share is brought up to date.'),
   media: () => showCommand('Update offline media', `rdt media update ${quoted(share())} <media-dir>`, 'Copies the share, or one selection profile of it, to a USB or offline medium.'),
-  drivers: () => showCommand('Sync driver packs', `rdt drivers sync ${quoted(share())}`, 'Refreshes every driver pack and downloads the models queued in DriverPacks\\Models.txt.'),
+  drivers: () => allowed({ need: 'admin' }) ? updateAllPacks() : showCommand('Sync driver packs', `rdt drivers sync ${quoted(share())}`, 'Refreshes every driver pack and downloads the models queued in DriverPacks\\Models.txt.'),
   images: () => showCommand('Update Windows images', `rdt os update ${quoted(share())}`, 'Installs the newest cumulative update into every Windows image. Needs an elevated terminal.'),
 };
 
@@ -176,7 +176,7 @@ const menus = {
     { label: 'Queue model for driver sync', run: () => queueForm(), need: 'any' },
     '-',
     { label: 'Refresh winget catalog', run: () => actions['winget-refresh'](), need: 'admin' },
-    { label: 'Sync driver packs', hint: 'rdt drivers sync', run: commands.drivers },
+    { label: 'Update driver packs', hint: 'rdt drivers sync', run: commands.drivers },
     { label: 'Update Windows images', hint: 'rdt os update', run: commands.images },
   ],
   Monitoring: () => [
@@ -227,7 +227,7 @@ async function viewAs(role) {
   else sessionStorage.removeItem('rdt-view');
   await refreshShell();
   // A page the technician has no access to would only show an error.
-  if (role && ['settings', 'audit', 'new-task-sequence'].includes(currentRoute().name)) location.hash = '#/dashboard';
+  if (role && ['settings', 'audit', 'jobs', 'new-task-sequence'].includes(currentRoute().name)) location.hash = '#/dashboard';
   else render();
 }
 
@@ -258,9 +258,11 @@ const treeItems = [
   { label: 'Driver packs', page: 'driver-packs', child: true, count: () => packs().length && `${packs().filter((p) => p.complete).length}/${packs().length}`,
     dot: () => (packs().some((p) => !p.complete) ? 'warn' : '') },
   { label: 'Models.txt queue', page: 'driver-packs/queue', child: true, count: () => state.ops?.modelQueue.length },
+  { label: 'Coverage', page: 'driver-packs/coverage', child: true },
   { label: 'Updates & packages', icon: 'layers', page: 'packages', count: () => state.ui?.counts.packages },
   { group: 'Share' },
   { label: 'Sites', icon: 'server', page: 'sites' },
+  { label: 'Jobs', icon: 'clock', page: 'jobs', need: 'read' },
   { label: 'Settings', icon: 'sliders', page: 'settings', need: 'read', dot: () => (settingsDirty() ? 'info' : attention('settings')) },
   { label: 'Autopilot hashes', icon: 'key', page: 'autopilot', count: () => state.ops?.autopilotCount },
   { label: 'Audit trail', icon: 'eye', page: 'audit', need: 'read' },
@@ -384,7 +386,7 @@ const paletteCommands = () => [
   { label: 'Simulate rules', hint: 'CustomSettings.ini', icon: 'play', run: () => openSimulator({}), need: 'read' },
   { label: 'Install new rdt-anywhere agent', hint: 'Sites', icon: 'server', run: () => actions['site-new'](), need: 'admin' },
   { label: 'Refresh winget catalog', hint: 'Control\\Winget', icon: 'refresh', run: () => actions['winget-refresh'](), need: 'admin' },
-  { label: 'Sync driver packs', hint: 'rdt drivers sync', icon: 'copy', run: commands.drivers },
+  { label: 'Update driver packs', hint: 'rdt drivers sync', icon: 'refresh', run: commands.drivers },
   { label: 'Update Windows images', hint: 'rdt os update', icon: 'copy', run: commands.images },
 ].filter(allowed).map((item) => ({ group: 'Do', ...item }));
 
