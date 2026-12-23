@@ -365,6 +365,7 @@ function Invoke-RdtNativeStep {
             if ($exit -eq 0 -and $winPEPlan) {
                 Set-RdtOfflineFirstLogonOptimization -TargetRoot $plan.Destination -Variables $Context.Variables -LogPath $Context.LogPath -Simulate:$Context.Simulate
             }
+            if ($exit -eq 0 -and $offlineJoin) { Close-RdtOfflineJoin -Context $Context }
             if (-not $Context.Simulate) { [void](Invoke-RdtHook -Name Apply -Phase After -Variables $Context.Variables -ScriptRoot $hookRoot) }
             return $exit
         }

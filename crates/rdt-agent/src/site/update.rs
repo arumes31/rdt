@@ -234,6 +234,12 @@ pub fn step(agent: &Agent) -> io::Result<()> {
     let state = &agent.settings.state;
     let allowed = agent.site_settings().update.min(agent.settings.update);
     let mut record = read_record(state)?;
+    if record.phase == Phase::Trial && !update.own_hash().is_empty() && record.to != update.own_hash() {
+        // The power failed between the record and the switch: the new program never started.
+        record.phase = Phase::Idle;
+        write_record(state, &record)?;
+        update.host.end_guard()?;
+    }
     if allowed == Updates::Off {
         // Turning it off and on again gives a program that failed another chance.
         if record.tries > 0 && record.phase != Phase::Trial {

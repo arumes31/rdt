@@ -28,14 +28,18 @@ if [[ -n ${RDT_RELEASE_KEY:-} ]]; then
     # Fails when the public half of this key is not in the program: agents would refuse it.
     "$folder/rdt-linux-x64" program check "$folder/$program"
   done
+  # The next steps run a program of somebody else. It gets a folder of its own as well.
+  rm -f "$work/key"
+  unset RDT_RELEASE_KEY
 else
   echo "::warning::RDT_RELEASE_KEY is not set: agents that take only signed updates do not take this release"
 fi
 
 git archive --format=zip --prefix=rdt-powershell/ -o "$folder/rdt-powershell.zip" "refs/tags/$tag" \
   LICENSE powershell ':(exclude)powershell/*/tests'
-git show "refs/tags/$tag:Cargo.lock" >"$work/Cargo.lock"
-bash scripts/sbom.sh "$work/Cargo.lock" "$version" "$folder/rdt.cdx.json"
+mkdir "$work/packages"
+git show "refs/tags/$tag:Cargo.lock" >"$work/packages/Cargo.lock"
+bash scripts/sbom.sh "$work/packages/Cargo.lock" "$version" "$folder/rdt.cdx.json"
 (
   cd "$folder"
   rm -f SHA256SUMS

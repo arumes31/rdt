@@ -78,6 +78,14 @@ try {
     Assert-Equal 'erased|Overwritten with zeros|Clear|3' "$($liar.Result)|$($liar.Method)|$($liar.Level)|$($script:swErased.Count)" 'a disk that claims success but keeps the data is overwritten'
     Assert-True ($liar.Note -match 'still show old data' -and $liar.Note -match 'not supported' -and $liar.Note -match 'spare areas') 'the certificate says what did not work, and what overwriting leaves'
     Assert-True (-not @([IO.File]::ReadAllBytes($file) | Where-Object { $_ }).Count) 'overwriting leaves only zeros, to the last byte'
+    # Win32_DiskDrive rounds down: what counts is what the disk itself says.
+    $short = $plan[2].PSObject.Copy(); $short.Disk = $plan[2].Disk.PSObject.Copy(); $short.Disk.Size = 2MB; & $fill
+    $ops = & $operations {}; $ops.Size = { param($Disk) $null = $Disk; [long]3MB }
+    $whole = & $swModule { param($p, $o, $l) Invoke-RdtDiskWipe -Plan $p -Operations $o -LogPath $l -Samples 64 } $short $ops (Join-Path $swDir 'wipe.log')
+    Assert-Equal "erased|$(3MB)|0" "$($whole.Result)|$($whole.Size)|$(@([IO.File]::ReadAllBytes($file) | Where-Object { $_ }).Count)" 'the end of the disk is erased as well, and the certificate has its real size'
+    [xml]$wipeStep = '<step type="RDTSecureWipe" name="w" retryCount="3"><action>RDTSecureWipe</action></step>'
+    $limits = & $swModule { param($s) "$((Get-RdtStepSafety $s).CanSkip)|$((Get-RdtStepLimits $s @{ AutomaticStepRetries = '2' } '').Retries)" } $wipeStep.DocumentElement
+    Assert-Equal 'False|0' $limits 'a failed wipe is neither skipped nor repeated by itself'
     $strong = & $wipe $plan[1] { param($Disk, $Way) $null = $Disk, $Way; & $blank; 'ata-enhanced'; '' }
     Assert-Equal 'ATA enhanced secure erase|Purge' "$($strong.Method)|$($strong.Level)" 'the certificate names what the disk really did'
     $skipped = & $wipe $plan[3] { throw 'never' }

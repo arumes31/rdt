@@ -401,11 +401,13 @@ fn passwords_come_from_the_master_and_only_one_is_kept() {
         .iter()
         .any(|l| l.contains("for deployment {1}")));
 
-    let mut disk = Vec::new();
-    all_bytes(&site.dir.path().join("agent"), &mut disk);
-    // Every example value of this test starts like this.
-    let found = disk.windows(8).filter(|w| w == b"Example-").count();
-    assert_eq!(found, 0, "passwords in plain text on the agent");
+    // Every example value of this test starts like this. The original boot image, with the account of
+    // the main share, goes a moment after its copy came into use.
+    until("an agent without passwords in plain text", || {
+        let mut disk = Vec::new();
+        all_bytes(&site.dir.path().join("agent"), &mut disk);
+        !disk.windows(8).any(|w| w == b"Example-")
+    });
 
     site.line.cut.store(true, Ordering::SeqCst);
     let offline = site.secrets().unwrap();

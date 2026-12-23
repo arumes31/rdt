@@ -13,6 +13,18 @@ try {
     $ambiguous = try { Find-RdtHandoffState -Roots @($a, $b) } catch { $_.Exception.Message }
     Assert-Contains $ambiguous 'Multiple Windows handoffs' 'automatic resume refuses two Windows installations'
     Assert-True (-not (Get-Content $path -Raw).Contains('dummy-migration-value')) 'migration key is protected in the handoff'
+    # A PC that was switched off at the failure screen.
+    $asked = Join-Path $root 'asked'
+    Write-TestFile (Join-Path $asked 'Windows\System32\config\SYSTEM') 'fixture'
+    $question = (Get-RdtHandoffPaths $asked).StateFile
+    $clock = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $found = foreach ($until in ($clock + 600), ($clock - 1)) {
+        Write-TestFile $question (@{ Phase = 'WinPE'; NextPhase = 'WinPE'; DeployRoot = $root; TaskSequence = 't'; Completed = @(); Variables = @{ RdtFailedStep = '3'; RdtFailedUntil = "$until" } } | ConvertTo-Json)
+        Write-TestFile (Join-Path (Split-Path $question) 'rdt.key') 'key'
+        $state = & $module { param($f) Test-RdtAbandonedFailure (Read-RdtCheckpoint $f) } $question
+        if ($state) { "$(Find-RdtHandoffState -Roots @($asked) 3>$null)|$(Test-Path $question)|$(Test-Path (Join-Path (Split-Path $question) 'rdt.key'))|$(Test-Path (Join-Path (Split-Path $question) 'handoff.failed.json'))" } else { 'open' }
+    }
+    Assert-Equal 'open,|False|False|True' ($found -join ',') 'a question nobody answered in time is given up with its key, an open one stays'
     & $module { param($file) Save-RdtState $file 'test.xml' @('1', '2') @{ UserDataKey = 'dummy-migration-value' } } $path
     $saved = Read-RdtPhaseState $path
     Assert-Equal "$root|Engine|FullOS|1,2" "$($saved.DeployRoot)|$($saved.EngineRoot)|$($saved.NextPhase)|$($saved.Completed -join ',')" 'another interruption preserves handoff and completed positions'

@@ -78,6 +78,7 @@ function Get-RdtWipeOperations {
     # No closures: they would lose the functions of this module.
     @{
         Context = $Context
+        Size  = { param($Disk) [RdtWipeApi]::Length($Disk.Index) }
         Empty = { param($Disk, $Context)
             $script = New-TemporaryFile
             try {
@@ -111,7 +112,10 @@ function Invoke-RdtDiskWipe {
     if ($Plan.Skip) { $line.Result = 'not erased'; $line.Note = $Plan.Skip; return $line }
     try {
         & $Operations.Empty $disk $Operations['Context']
-        $places = [RdtWipeApi]::Places($disk.Size, $Samples)
+        $size = if ($Operations['Size']) { [int64](& $Operations.Size $disk) } else { $disk.Size }
+        if ($size -lt 1MB) { throw 'The disk does not tell its size' }
+        $line.Size = $size
+        $places = [RdtWipeApi]::Places($size, $Samples)
         foreach ($way in $Plan.Ways) {
             $about = $script:RdtWipeMethods[$way].Text
             Write-RdtLog -Message "secure wipe: disk $($disk.Index): $about" -Path $LogPath
@@ -120,7 +124,7 @@ function Invoke-RdtDiskWipe {
             $done = $way; $why = ''
             if ($way -eq 'overwrite') {
                 $stream = & $Operations.Open $disk
-                try { [RdtWipeApi]::Overwrite($stream, $disk.Size, [Action[int]]$OnPercent) } finally { $stream.Dispose() }
+                try { [RdtWipeApi]::Overwrite($stream, $size, [Action[int]]$OnPercent) } finally { $stream.Dispose() }
             } else { $done, $why = & $Operations.Erase $disk $way }
             if (-not $why) {
                 $stream = & $Operations.Open $disk

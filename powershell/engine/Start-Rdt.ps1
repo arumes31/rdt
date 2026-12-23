@@ -168,7 +168,7 @@ try {
     exit ([int]$result.ExitCode)
 } catch {
     # The topmost progress screen steps back once it shows a failed state.
-    Write-RdtStatus -Message $_.Exception.Message -State failed -LogPath $LogPath
+    Write-RdtStatus -Message $_.Exception.Message -State failed -LogPath $LogPath -KeepFailure
     [Console]::Error.WriteLine("RDT: deployment failed: $($_.Exception.Message)")
     [Console]::Error.WriteLine($_.ScriptStackTrace)
     Wait-RdtFailure -Log $LogPath

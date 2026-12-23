@@ -29,6 +29,16 @@ public static class RdtWipeApi {
         return handle;
     }
 
+    // What Windows can really read and write. Win32_DiskDrive rounds down to whole cylinders and misses the end.
+    public static long Length(int disk) {
+        using (var handle = Handle(disk)) {
+            var output = new byte[8];
+            int returned;
+            if (!DeviceIoControl(handle, 0x7405C, null, 0, output, output.Length, out returned, IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error());
+            return BitConverter.ToInt64(output, 0);
+        }
+    }
+
     public static Stream Open(int disk) { return new FileStream(Handle(disk), FileAccess.ReadWrite, 0); }
 
     // ----- samples: the same for a disk and for a file ---------------------------------

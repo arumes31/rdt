@@ -35,6 +35,16 @@ function Initialize-RdtOfflineJoin {
     Write-RdtLog -Path $LogPath -Message "offline domain join: received for $computer$(if ($answer.domain) { ", domain $($answer.domain)" })"
 }
 
+function Test-RdtWindowsInstall {
+    <# Whether the sequence can still apply a Windows image. #>
+    param([Parameter(Mandatory)][xml]$Sequence, [Parameter(Mandatory)]$Variables)
+    foreach ($step in $Sequence.SelectNodes('//step')) {
+        $action = [string]$step.SelectSingleNode('action')?.InnerText
+        if ((Get-RdtNativeHandler -Type $step.GetAttribute('type') -Action $action) -eq 'apply' -and (Test-RdtStepCanRun -Step $step -Variables $Variables)) { return $true }
+    }
+    $false
+}
+
 function Set-RdtOfflineJoinAnswer {
     <#
         The answer file for a PC that is joined offline: no domain, account and password in it, or Windows Setup would look for a
@@ -96,13 +106,19 @@ function Invoke-RdtOfflineJoin {
 }
 
 function Complete-RdtOfflineJoin {
-    <# Put the join into the PC's own answer file at $Path where that is needed, then forget it here and on the server. #>
+    <# Put the join into the PC's own answer file at $Path where that is needed, which Close-RdtOfflineJoin forgets once the whole step is done. #>
     param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Mode)
     $v = $Context.Variables
     $data = if ($Mode -eq 'setup') { Get-RdtVariable $v 'RdtOfflineJoinSecret' }
     [IO.File]::WriteAllText($Path, (Set-RdtOfflineJoinAnswer -Xml ([IO.File]::ReadAllText($Path)) -AccountData $data), [Text.UTF8Encoding]::new($false))
-    $v['RdtOfflineJoinSecret'] = ''
     Write-RdtLog -Message "offline domain join: $(if ($data) { 'handed to Windows Setup' } else { 'written into the new Windows' })" -Path $Context.LogPath
+}
+
+function Close-RdtOfflineJoin {
+    <# Forget the join here and on the server. Not earlier: a repeat of the image step needs it again. #>
+    param([Parameter(Mandatory)][hashtable]$Context)
+    $v = $Context.Variables
+    $v['RdtOfflineJoinSecret'] = ''
     try { $null = Invoke-RdtOfflineJoinRequest -Variables $v -Computer (Get-RdtVariable $v 'OSDComputerName') -Step done -LogPath $Context.LogPath }
     catch { Write-RdtLog -Level WARN -Path $Context.LogPath -Message "offline domain join: the server keeps its copy for another day: $($_.Exception.Message)" }
 }

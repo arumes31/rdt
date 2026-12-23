@@ -34,12 +34,28 @@ function Find-RdtHandoffState {
         if (-not (Test-Path -LiteralPath $file -PathType Leaf -ErrorAction Ignore)) { continue }
         if (-not (Test-Path -LiteralPath (Join-Path $root 'Windows\System32\config\SYSTEM') -PathType Leaf)) { continue }
         $state = Read-RdtCheckpoint $file
+        if (Test-RdtAbandonedFailure $state) {
+            # The PC was switched off at the failure screen. Nobody answered in time, so this start is a new one.
+            Remove-Item -LiteralPath "$(Split-Path -Parent $file)\rdt.key" -Force -ErrorAction SilentlyContinue
+            Move-Item -LiteralPath $file -Destination (Join-Path (Split-Path -Parent $file) 'handoff.failed.json') -Force
+            Write-Warning "The failed deployment in $file was given up: its time to answer is over."
+            continue
+        }
         if ($state.NextPhase -notin 'WinPE', 'FullOS' -or -not $state.DeployRoot) { throw "Invalid handoff at $file" }
         if ($phase -eq 'FullOS' -and $state.NextPhase -ne 'FullOS') { throw "Handoff at $file requires WinPE." }
         if ($candidate) { throw "Multiple Windows handoffs ($candidate, $file). Choose one with -StatePath." }
         $candidate = $file
     }
     return $candidate
+}
+
+function Test-RdtAbandonedFailure {
+    <# A question of the failure screen that Windows PE saved on the disk, and that nobody answered in time. #>
+    param($State)
+    $until = 0L
+    $State.Phase -eq 'WinPE' -and $State.NextPhase -eq 'WinPE' -and $State.Variables.PSObject.Properties['RdtFailedStep']?.Value -and
+        [long]::TryParse([string]$State.Variables.PSObject.Properties['RdtFailedUntil']?.Value, [ref]$until) -and
+        $until -le [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 }
 
 function Read-RdtCheckpoint {

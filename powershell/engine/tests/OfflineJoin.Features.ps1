@@ -56,6 +56,11 @@ try {
     Write-TestFile $file $answers
     & $ojModule { param($c, $f) Complete-RdtOfflineJoin -Context $c -Path $f -Mode setup } $context $file
     Assert-Contains (Get-Content -LiteralPath $file -Raw) "<AccountData>$data</AccountData>" 'the PC''s own answer file has the join'
+    Assert-True ($vars['RdtOfflineJoinSecret'] -eq $data -and @(& $ojModule { $script:ojAsked })[-1].Body.step -eq 'take') 'until the image step is done the join stays for a repeat'
+    & $ojModule { param($c) Close-RdtOfflineJoin -Context $c } $context
+    [xml]$installs = '<sequence><group name="g"><step name="i" type="BDD_InstallOS"><action>cscript.exe "%SCRIPTROOT%\LTIApply.wsf"</action></step></group></sequence>'
+    [xml]$applications = '<sequence><step name="i" type="BDD_InstallOS" disable="true"><action>cscript.exe "%SCRIPTROOT%\LTIApply.wsf"</action></step><step name="a"><action>cmd /c exit 0</action></step></sequence>'
+    Assert-Equal 'True|False' ((& $ojModule { param($s) foreach ($x in $s) { Test-RdtWindowsInstall -Sequence $x -Variables @{} } } @($installs, $applications)) -join '|') 'only a sequence that installs Windows asks for a join'
     Assert-Equal '|done' "$($vars['RdtOfflineJoinSecret'])|$(@(& $ojModule { $script:ojAsked })[-1].Body.step)" 'the join is forgotten here and on the server'
     Assert-True (-not (Select-String -LiteralPath $log -Pattern $data -Quiet)) 'the join is not in the log'
 

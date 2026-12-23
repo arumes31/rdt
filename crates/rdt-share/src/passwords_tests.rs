@@ -86,7 +86,7 @@ fn passwords_leave_the_share_and_come_back_unchanged() {
     let store = lab.turn_on();
     let after: String = names.iter().map(|name| lab.read(name)).collect();
     for secret in ["Example-1", "old", "1234", "a&amp;b", ">two<", ">one<", "boot"] {
-        assert!(!after.contains(secret), "{secret} is still readable");
+        assert!(!after.contains(secret), "a password is still readable");
     }
     // The PC needs these two before it can ask for the others.
     assert!(after.contains("EventToken=token-1") && after.contains("UserPassword=share"));

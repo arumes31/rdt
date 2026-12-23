@@ -155,6 +155,8 @@ function Wait-RdtFailureDecision {
     $saved = 0L
     $resumed = (Get-RdtVariable $v 'RdtFailedStep') -eq $Key
     if ($resumed -and [long]::TryParse((Get-RdtVariable $v 'RdtFailedUntil'), [ref]$saved)) { $until = [Math]::Min($until, $saved) }
+    # A wipe has used up its approval, and it is never "done" without the disks: there is nothing to choose.
+    if ((Get-RdtStepSafety $Step).Handler -eq 'securewipe') { $minutes = 0 }
     if ($minutes -le 0 -or -not $progress -or $until -le $now) {
         if ($resumed -and $minutes -gt 0) { Write-RdtLog -Message "nobody decided about `"$name`" in time, the deployment stops" -Level ERROR -Path $Context.LogPath }
         Clear-RdtFailureState -Context $Context -Stop

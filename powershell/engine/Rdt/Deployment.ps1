@@ -2,10 +2,15 @@
 
 function Write-RdtStatus {
     <# Progress screen text before the task sequence has steps (network, share),
-       and the failed state when startup fails, so the screen does not hide the error. #>
-    param([string]$Message, [string]$State = 'running', [string]$LogPath)
+       and the failed state when startup fails, so the screen does not hide the error.
+       With -KeepFailure, a failure that a step has already written there stays: it says more. #>
+    param([string]$Message, [string]$State = 'running', [string]$LogPath, [switch]$KeepFailure)
     if (-not $env:RDT_PROGRESS) { return }
     try {
+        if ($KeepFailure -and (Test-Path -LiteralPath $env:RDT_PROGRESS -PathType Leaf)) {
+            $known = try { [IO.File]::ReadAllText($env:RDT_PROGRESS) | ConvertFrom-Json -ErrorAction Stop } catch { $null }
+            if ($known -and $known.State -eq 'failed' -and @($known.PSObject.Properties['Steps']?.Value).Count) { return }
+        }
         $dir = Split-Path -Parent $env:RDT_PROGRESS
         if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
         $tmp = "$($env:RDT_PROGRESS).$([guid]::NewGuid().ToString('N')).tmp"
@@ -326,7 +331,11 @@ function Start-RdtDeployment {
         if ($onRequest -and -not $Simulate) { Initialize-RdtAnswerPasswords -Folder (Split-Path -Parent $TaskSequencePath) -Variables $vars -LogPath $LogPath }
     }
 
-    if (-not $Simulate -and -not $script:RdtWipeApproval) { Initialize-RdtOfflineJoin -Variables $vars -LogPath $LogPath }
+    # The setting stays in the machine record: a sequence that installs no Windows has no use for a join.
+    if (-not $Simulate -and -not $script:RdtWipeApproval -and (Test-RdtYes $vars 'OfflineDomainJoin') -and
+        (Test-RdtWindowsInstall -Sequence (New-RdtXmlDocument -Text ([IO.File]::ReadAllText((Convert-Path -LiteralPath $TaskSequencePath)))) -Variables $vars)) {
+        Initialize-RdtOfflineJoin -Variables $vars -LogPath $LogPath
+    }
     $statePath = Join-Path $stateDir 'RDT-state.json'
     $runSequence = $TaskSequencePath
     if (-not $Simulate) {

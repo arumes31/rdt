@@ -282,3 +282,17 @@ fn an_agent_refuses_what_the_site_does_not_allow() {
     assert!(!stranger.dir.path().join("rdt.new").exists());
     assert!(stranger.host.calls().is_empty());
 }
+
+#[test]
+fn a_power_failure_before_the_switch_does_not_end_updates() {
+    let site = Site::new(Updates::Any);
+    site.offer(b"new program", None);
+    step(&site.agent()).unwrap();
+    // The record is written, but the file is still the old one and nobody watches it.
+    std::fs::write(&site.host.program, b"old program").unwrap();
+    site.host.calls();
+    let agent = site.agent();
+    step(&agent).unwrap();
+    assert_eq!(site.installed(), b"new program");
+    assert_eq!(site.host.calls(), ["end", "try", "guard"]);
+}

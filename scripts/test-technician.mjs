@@ -148,7 +148,13 @@ try {
   await page.getByText('Deployment history & timing').waitFor();
   await page.getByText('PC-HIST').waitFor();
   await page.getByText('Image: 120s | Apps: 65s').waitFor();
-  // The record of the same run is in the statistics.
+  // The record of the same run is in the statistics. The server writes it a moment later.
+  for (let tries = 0; ; tries += 1) {
+    const { weeks } = await (await fetch(url + '/api/statistics', {headers})).json();
+    if (weeks.some((week) => week.ok)) break;
+    assert.ok(tries < 50, 'the run never reached the statistics');
+    await delay(100);
+  }
   await page.goto(url + '/#/statistics');
   await page.locator('.stats .weeks .day').first().waitFor();
   await page.locator('.stats-low').getByText('Apply image').waitFor();

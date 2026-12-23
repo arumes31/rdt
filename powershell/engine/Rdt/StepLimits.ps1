@@ -28,7 +28,7 @@ function Get-RdtStepSafety {
         $action -match '(?i)\bdiskpart\b|\bformat(\.com)?["'']?\s+[a-z]:|\b(Clear-Disk|Initialize-Disk|Format-Volume|Remove-Partition)\b|/Apply-(Image|Ffu)\b'
     # 'exit 1' is a guard: a step that only runs, and fails, when a check did not hold.
     $needed = $handler -in 'capture', 'validate', 'bioscheck', 'bootpe', 'bootpe-stage', 'bootpe-bcd', 'sysprep', 'configure', 'gather',
-        'nextphase', 'vhdcreate', 'userstate-capture', 'userstate-restore' -or $action -match '(?i)\bexit(\s+/b)?\s+[1-9]' -or
+        'nextphase', 'vhdcreate', 'securewipe', 'userstate-capture', 'userstate-restore' -or $action -match '(?i)\bexit(\s+/b)?\s+[1-9]' -or
         $action -match '(?i)\b(bcdboot|bcdedit|bootsect)\b'
     [pscustomobject]@{ Handler = $handler; Erases = [bool]$erases
         CanSkip = -not $erases -and -not $needed -and $Step.GetAttribute('allowSkip') -ine 'false' }
@@ -49,7 +49,8 @@ function Get-RdtStepLimits {
             $retries = 0
         }
     }
-    if ($retries -and $safety.Erases) {
+    # A wipe needs the approval of somebody at the PC, for each try.
+    if ($retries -and ($safety.Erases -or $safety.Handler -eq 'securewipe')) {
         if ($named) { Write-RdtLog -Message "${name}: retryCount is ignored, a step that erases data is never repeated without asking" -Level WARN -Path $LogPath }
         $retries = 0
     }

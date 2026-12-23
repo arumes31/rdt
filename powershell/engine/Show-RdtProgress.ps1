@@ -564,7 +564,8 @@ $timer.Add_Tick({
                 $script:stamp = $stamp; $script:data = $data; $script:dataClock.Restart()
                 if ($data.PSObject.Properties['Look']?.Value) { Set-RdtProgressLook $data.Look }
                 # Not for a deployment that had failed before this screen opened: after a restart, the PC may be somebody's again.
-                if ($null -eq $script:screenAllowed) { $script:screenAllowed = $data.State -ne 'failed' }
+                # An engine that waits for an answer is still at work.
+                if (-not $script:screenAllowed) { $script:screenAllowed = $data.State -ne 'failed' -or ($data.PSObject.Properties['Choice']?.Value -and -not $engineGone) }
                 if ($script:screenAllowed -and $data.PSObject.Properties['Screen']?.Value) {
                     $script:screenStarted = $true
                     Start-RdtScreenView -Access $data.Screen
