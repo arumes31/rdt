@@ -229,9 +229,9 @@ const pane = (title, right, body, attributes = '') => `<section class="pane" ${a
   <header><h2>${escapeHtml(title)}</h2><span class="grow"></span>${right}</header><div class="pane-body">${body}</div></section>`;
 
 function toast(message, kind = 'ok', undo = null) {
-  const ids = undoIds;
-  undoIds = [];
-  if (!undo && kind === 'ok' && ids.length) undo = () => undoChanges(ids);
+  // An error after a part went through still offers to take that part back.
+  const ids = kind === 'info' ? [] : undoIds.splice(0);
+  if (!undo && ids.length) undo = () => undoChanges(ids);
   const element = document.createElement('div');
   element.className = `toast ${kind}`;
   element.innerHTML = `${kind === 'info' ? '' : icon(kind === 'error' ? 'x' : 'check', 14, 2.2)}<span>${escapeHtml(message)}</span><time class="mono">${new Date().toLocaleTimeString()}</time>`;
@@ -263,8 +263,15 @@ function toast(message, kind = 'ok', undo = null) {
 }
 
 async function undoChanges(ids) {
-  for (const id of [...ids].reverse()) await api(`/api/undo/${enc(id)}`, { method: 'POST' });
-  undoIds = [];
+  try {
+    // Each ID works once: another try goes on with the ones that are left.
+    while (ids.length) {
+      await api(`/api/undo/${enc(ids.at(-1))}`, { method: 'POST' });
+      ids.pop();
+    }
+  } finally {
+    undoIds = [];
+  }
   // The page of a sequence whose creation was undone has nothing to show any more.
   const { name, rest } = currentRoute();
   if (name !== 'task-sequences' || !rest[0]) return;
@@ -407,6 +414,7 @@ async function render() {
   const route = currentRoute();
   routeMoved = renderedHash !== location.hash;
   renderedHash = location.hash;
+  if (!routeMoved && recordChanged()) return refreshRows();
   resetSelection();
   $('#page-filters').replaceChildren();
   document.body.dataset.page = route.name;

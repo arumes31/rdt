@@ -104,7 +104,8 @@ impl Entry {
 pub(crate) struct Undo(Mutex<VecDeque<Entry>>);
 
 impl Undo {
-    fn push(&self, role: Role, changes: Vec<Change>) -> String {
+    /// `None` when the change is too large to keep.
+    fn push(&self, role: Role, changes: Vec<Change>) -> Option<String> {
         let id = uuid::Uuid::new_v4().to_string();
         let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
         entries.push_back(Entry {
@@ -119,7 +120,7 @@ impl Undo {
         {
             entries.pop_front();
         }
-        id
+        (!entries.is_empty()).then_some(id)
     }
 
     /// A technician only takes back technician changes.
@@ -145,7 +146,8 @@ pub(crate) async fn middleware(State(state): State<AppState>, request: Request, 
     let mut response = RECORDER.scope(recorder.clone(), next.run(request)).await;
     let changes = recorder.lock().unwrap_or_else(|e| e.into_inner()).take();
     if let Some(changes) = changes.filter(|c| !c.is_empty() && response.status().is_success()) {
-        if let Ok(id) = HeaderValue::from_str(&state.undo.push(role, changes)) {
+        let id = state.undo.push(role, changes);
+        if let Some(id) = id.and_then(|id| HeaderValue::from_str(&id).ok()) {
             response.headers_mut().insert(HEADER, id);
         }
     }

@@ -154,12 +154,44 @@ async fn a_change_can_be_undone_once_and_only_while_nobody_edited_since() {
     let undo = format!("/api/undo/{}", undo.unwrap());
     assert_eq!(call(&app, "POST", &undo, Value::Null).await.0, 409);
 
+    // A hardware UUID is no reference, and a broken file elsewhere does not block an unrelated undo.
+    let hardware = json!({"uuid":"4c4c4544-0042-3510-8054-b7c04f564831"});
+    let guid = ok(&app, "POST", "/api/machines", hardware).await["guid"].clone();
+    std::fs::create_dir_all(control.join("SEQ")).unwrap();
+    std::fs::write(control.join("SEQ").join("TS.xml"), "<sequence").unwrap();
+    let machine = format!("/api/machines/{}", guid.as_str().unwrap());
+    let (_, _, undo) = call(&app, "DELETE", &machine, Value::Null).await;
+    let undo = format!("/api/undo/{}", undo.unwrap());
+    let (status, body, _) = call(&app, "POST", &undo, Value::Null).await;
+    assert_eq!(status, 204, "{body}");
+
     // Neither a refused change nor a read offers an undo.
     assert!(call(&app, "POST", "/api/applications", json!({"name":""}))
         .await
         .2
         .is_none());
     assert!(call(&app, "GET", "/api/applications", Value::Null).await.2.is_none());
+}
+
+#[tokio::test]
+async fn applications_are_appended_to_sequences_as_they_are_now() {
+    let dir = share();
+    let app = router(state(dir.path(), None));
+    let (alpha, beta) = catalog(&app).await;
+    let new = ok(&app, "POST", "/api/applications", json!({"name":"Gamma"})).await["guid"].clone();
+    let add = |sequences: Value| json!({"guids":[alpha, new], "sequences":sequences});
+    let path = "/api/applications/sequences";
+    let (status, _, undo) = call(&app, "POST", path, add(json!(["SEQ"]))).await;
+    assert_eq!(status, 204);
+    assert!(undo.is_some());
+    let sequence = ok(&app, "GET", "/api/task-sequences/SEQ", Value::Null).await;
+    assert_eq!(sequence["request"]["applications"], json!([alpha, beta, new]));
+    // One that is missing stops all of them, before the first is written.
+    let before = std::fs::read(dir.path().join("Control/SEQ/TS.xml")).unwrap();
+    let more = ok(&app, "POST", "/api/applications", json!({"name":"Delta"})).await["guid"].clone();
+    let body = json!({"guids":[more], "sequences":["SEQ", "NONE"]});
+    assert_eq!(call(&app, "POST", path, body).await.0, 404);
+    assert_eq!(std::fs::read(dir.path().join("Control/SEQ/TS.xml")).unwrap(), before);
 }
 
 #[tokio::test]

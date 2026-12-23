@@ -58,6 +58,8 @@ function installSeconds(runs) {
 
 const usesOf = (app) => appContext.uses.get(catalogKey(app.guid)) || { sequences: [], profiles: [], machines: [] };
 const averageOf = (app) => { const sum = appContext.seconds.get(app.name.toLowerCase()); return sum ? sum.total / sum.runs : 0; };
+// Also one whose version was never recorded.
+const canUpdate = (app) => isOutdated(app, appContext.versions) || Boolean(!app.version && latestVersion(app, appContext.versions));
 const usedText = (app) => {
   const use = usesOf(app);
   return [use.sequences.length && plural(use.sequences.length, 'sequence'), use.profiles.length && plural(use.profiles.length, 'profile'), use.machines.length && plural(use.machines.length, 'machine')].filter(Boolean).join(', ');
@@ -84,11 +86,26 @@ function payloadOf(app) {
 
 let appGrid = null;
 
-async function viewApplications([part]) {
+async function loadApps() {
   const [apps, sequences, machines, versions, runs] = await Promise.all([api('/api/applications'), api('/api/task-sequences'), optional('/api/machines', []), optional('/api/winget/versions', []), optional('/api/finish', [])]);
   state.apps = apps;
   state.sequences = sequences;
   appContext = { versions, uses: usesOfApps(apps, sequences, machines), seconds: installSeconds(runs) };
+}
+
+// Something else was saved while the open record holds unsaved text: the rows follow, the text stays.
+async function refreshRows() {
+  try {
+    await loadApps();
+    appGrid.update(state.apps);
+  } catch (error) {
+    if (error.name !== 'AbortError') toast(error.message, 'error');
+  }
+}
+
+async function viewApplications([part]) {
+  await loadApps();
+  const { apps } = state;
   if (routeMoved && part) {
     if (['installers', 'profiles', 'outdated', 'missing'].includes(part)) rememberOpen('applications', null, part);
     else rememberOpen('applications', apps.find((app) => catalogKey(app.guid) === catalogKey(part))?.guid);
@@ -113,7 +130,7 @@ async function viewApplications([part]) {
       { id: 'installers', label: 'Installers', test: (a) => !isProfile(a) },
       { id: 'profiles', label: 'Customer profiles', test: isProfile },
       { id: 'x64', label: 'Platform x64', test: (a) => a.platforms.some((p) => p.toLowerCase() === 'x64') },
-      { id: 'outdated', label: 'Newer version in winget', test: (a) => isOutdated(a, versions) },
+      { id: 'outdated', label: 'Newer version in winget', test: (a) => isOutdated(a, appContext.versions) },
       { id: 'reboot', label: 'Requests a reboot', test: (a) => a.reboot },
       { id: 'missing', label: 'Payload missing', test: (a) => payloadOf(a) === 'Missing' },
     ],
@@ -127,7 +144,7 @@ async function viewApplications([part]) {
     menu: (app) => [
       { label: 'Open record', run: () => appGrid.openRow(app) },
       { label: 'Add to sequence', need: 'admin', run: () => addToSequences([app]) },
-      ...(isOutdated(app, versions) ? [{ label: 'Update from winget', need: 'admin', run: () => updateFromWinget([app]) }] : []),
+      ...(canUpdate(app) ? [{ label: 'Update from winget', need: 'admin', run: () => updateFromWinget([app]) }] : []),
       '-',
       ...(app.commandLine ? [{ label: 'Copy command line', run: () => copyText(app.commandLine, 'Command line copied') }] : []),
       { label: 'Copy row', run: () => copyRow(appColumns, app) },
@@ -160,7 +177,13 @@ const recordChanged = () => {
   const form = $('#app-record');
   return Boolean(form) && allowed({ need: 'admin' }) && formText(form) !== form.dataset.saved;
 };
-const leaveRecord = () => !recordChanged() || confirm('Discard the changes to this record?');
+function leaveRecord() {
+  if (!recordChanged()) return true;
+  if (!confirm('Discard the changes to this record?')) return false;
+  const form = $('#app-record');
+  form.dataset.saved = formText(form); // Given up: the next redraw need not keep it.
+  return true;
+}
 const newApp = { guid: '', name: '', shortName: '', version: '', publisher: '', language: '', commandLine: '', workingDirectory: '', uninstallKey: '', comments: '', reboot: false, platforms: ['x86', 'x64'], dependencies: [] };
 
 function appFields(value, prefix, isNew) {
@@ -196,7 +219,7 @@ function profileFields(value, chosen, prefix) {
 
 // The body for the API, or null after telling the user what is missing.
 function readApp(form, app) {
-  if ($('.app-order-list', form) || (app && isProfile(app))) {
+  if (form.id === 'profile-form' || (app && isProfile(app))) {
     const dependencies = $$('input[name="member"]:checked', form).map((input) => input.value);
     if (!dependencies.length) return toast('Select at least one application', 'error'), null;
     // An edit keeps what the form does not show (version, platforms, ...).
@@ -216,10 +239,12 @@ function readApp(form, app) {
 async function saveApp(form, app, button, message) {
   const payload = readApp(form, app);
   if (!payload) return;
+  const sent = formText(form);
   await withBusy(button, async () => {
     try {
       if (app) await api(`/api/applications/${enc(app.guid)}`, { method: 'PUT', body: payload });
       else await api('/api/applications', { method: 'POST', body: payload });
+      form.dataset.saved = sent;
       toast(message);
       closeModal();
       render();
@@ -283,7 +308,7 @@ async function drawTab(panel, app, id) {
     const latest = latestVersion(app, appContext.versions);
     panel.innerHTML = `<table class="g"><tbody><tr><td>On the share</td><td class="mono">${escapeHtml(app.version || 'not recorded')}</td></tr>
         <tr><td>winget catalog</td><td class="mono">${escapeHtml(latest || (isWinget(app) ? 'not listed' : 'not from winget'))}</td></tr></tbody></table>
-      ${latest && latest !== app.version ? `<div class="pad"><button type="button" class="btn btn-primary" data-need="admin" data-action="app-update-one" data-guid="${escapeHtml(app.guid)}">Update to ${escapeHtml(latest)}</button>
+      ${canUpdate(app) ? `<div class="pad"><button type="button" class="btn btn-primary" data-need="admin" data-action="app-update-one" data-guid="${escapeHtml(app.guid)}">Update to ${escapeHtml(latest)}</button>
         <p class="hint">Records the version and moves a pinned --version. Without a pin the PC installs the newest package anyway.</p></div>` : ''}`;
   } else {
     panel.innerHTML = '<p class="pad muted">Loading…</p>';
@@ -291,7 +316,7 @@ async function drawTab(panel, app, id) {
       const { xml } = await api(`/api/applications/${enc(app.guid)}/xml`);
       if (panel.isConnected && recordTab === 'xml') panel.innerHTML = `<pre class="code">${escapeHtml(xml)}</pre>`;
     } catch (error) {
-      if (panel.isConnected && error.name !== 'AbortError') panel.innerHTML = banner('error', error.message);
+      if (panel.isConnected && recordTab === 'xml' && error.name !== 'AbortError') panel.innerHTML = banner('error', error.message);
     }
   }
 }
@@ -328,8 +353,9 @@ function profileForm(chosen = []) {
 }
 
 async function updateFromWinget(apps, button) {
-  const chosen = apps.filter((app) => isOutdated(app, appContext.versions) || (!app.version && latestVersion(app, appContext.versions)));
+  const chosen = apps.filter(canUpdate);
   if (!chosen.length) return toast('No selected application has a newer version in the winget catalog.', 'error');
+  if (!leaveRecord()) return; // It would write the old version back.
   await withBusy(button, async () => {
     try {
       const updated = await api('/api/winget/update', { method: 'POST', body: { guids: chosen.map((app) => app.guid) } });
@@ -357,19 +383,11 @@ function addToSequences(apps) {
     const ids = $$('input[name="ts"]:checked', form).map((input) => input.value);
     if (!ids.length) return toast('Select at least one task sequence', 'error');
     withBusy($('[type="submit"]', form), async () => {
-      let done = 0;
       try {
-        for (const id of ids) {
-          const { request: current } = await api(`/api/task-sequences/${enc(id)}`);
-          if (!current) throw new Error(`${id} can only be edited as XML.`);
-          const has = new Set(current.applications.map(catalogKey));
-          current.applications.push(...apps.filter((app) => !has.has(catalogKey(app.guid))).map((app) => app.guid));
-          await api(`/api/task-sequences/${enc(id)}`, { method: 'PUT', body: current });
-          done += 1;
-        }
-        toast(`Added to ${plural(done, 'sequence')}`);
+        await api('/api/applications/sequences', { method: 'POST', body: { guids: apps.map((app) => app.guid), sequences: ids } });
+        toast(`Added to ${plural(ids.length, 'sequence')}`);
       } catch (error) {
-        toast(done ? `${error.message} ${plural(done, 'sequence')} changed before that.` : error.message, 'error');
+        toast(error.message, 'error');
       }
       if (form.isConnected) render();
     });

@@ -86,7 +86,7 @@ async function refreshWinget(button) {
     try {
       const info = await api('/api/winget/refresh', { method: 'POST' });
       toast(`winget catalog refreshed: ${info.packages.toLocaleString()} packages`);
-      if (['applications', 'winget', 'dashboard'].includes(currentRoute().name) && modalRoot.hidden && !recordChanged()) render();
+      if (['applications', 'winget', 'dashboard'].includes(currentRoute().name) && modalRoot.hidden) render();
     } catch (error) {
       toast(error.message, 'error');
     }

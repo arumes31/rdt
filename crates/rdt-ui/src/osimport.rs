@@ -211,10 +211,7 @@ fn make_tree_writable(dir: &Path) {
 
 /// Where the server looks for ISO files: `RDT_ISO_DIR`, else `<share>\ISO`.
 pub fn iso_dir(share_root: &Path) -> PathBuf {
-    match crate::config::var("RDT_ISO_DIR") {
-        Some(dir) if !dir.is_empty() => PathBuf::from(dir),
-        _ => share_root.join("ISO"),
-    }
+    crate::config::path("RDT_ISO_DIR").unwrap_or_else(|| share_root.join("ISO"))
 }
 
 pub fn list_isos(dir: &Path) -> Vec<Iso> {

@@ -146,8 +146,12 @@ pub struct LockState {
 pub fn lock_state(root: &Path) -> io::Result<LockState> {
     let state = root.join(STATE);
     let held = match File::open(state.join("write.lock")) {
-        // A shared lock taken for an instant; writers retry every 25 ms.
-        Ok(file) => match file.try_lock_shared() {
+        // Taken for an instant; whoever waits for it retries every 25 ms. A shared try would not see a
+        // media update or share sync, which hold it shared; NFS allows only that on a read-only handle.
+        Ok(file) => match file.try_lock().or_else(|error| match error {
+            std::fs::TryLockError::Error(_) => file.try_lock_shared(),
+            busy => Err(busy),
+        }) {
             Ok(()) => false,
             Err(std::fs::TryLockError::WouldBlock) => true,
             Err(std::fs::TryLockError::Error(error)) => return Err(error),
@@ -567,6 +571,9 @@ mod tests {
         let lock = ShareLock::acquire(dir.path()).unwrap();
         assert!(lock_state(dir.path()).unwrap().held);
         drop(lock);
+        let source = ShareLock::acquire_source(dir.path()).unwrap();
+        assert!(lock_state(dir.path()).unwrap().held);
+        drop(source);
         let journal = dir.path().join(STATE).join("control");
         fs::create_dir_all(&journal).unwrap();
         fs::write(journal.join("ready.json"), "[]").unwrap();

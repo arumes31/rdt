@@ -201,6 +201,7 @@ mod tests {
         assert!(!technician_allowed(&Method::PUT, "/server"));
         assert!(!technician_allowed(&Method::POST, "/server/webhook-test"));
         assert!(!technician_allowed(&Method::POST, "/applications/remove"));
+        assert!(!technician_allowed(&Method::POST, "/applications/sequences"));
         assert!(!technician_allowed(&Method::GET, "/audit"));
         assert!(!technician_allowed(&Method::GET, "/audit/recent"));
         assert!(!technician_allowed(&Method::GET, "/settings"));

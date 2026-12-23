@@ -90,7 +90,8 @@ function addIniKey(text, section, key, value) {
   return joinIni(lines, text);
 }
 
-// The edits between `old` and `mine`, made again on `theirs`. Null when they touch more than keys.
+// The edits between `old` and `mine`, made again on `theirs`. Null when they touch more than keys,
+// or a key that somebody else changed too: that takes a decision.
 function rebaseIni(old, mine, theirs) {
   const before = iniValues(old), after = iniValues(mine);
   const apply = (text) => {
@@ -107,7 +108,12 @@ function rebaseIni(old, mine, theirs) {
   };
   // Comments and moved lines, from the raw editor, are not in the list of changed keys.
   const lines = (value) => value.split(/\r?\n/).map((line) => line.trimEnd()).join('\n');
-  return lines(apply(old)) === lines(mine) ? apply(theirs) : null;
+  const there = iniValues(theirs);
+  const clash = [...new Set([...before.keys(), ...after.keys()])].some((id) => {
+    const [was, own, other] = [before, after, there].map((values) => values.get(id)?.value);
+    return own !== was && other !== was && own !== other;
+  });
+  return !clash && lines(apply(old)) === lines(mine) ? apply(theirs) : null;
 }
 
 // ----- draft -------------------------------------------------------------------
@@ -357,7 +363,7 @@ async function saveSettings(button) {
           if (error.status !== 409) throw error;
           await loadSettings();
           throw new Error(settingsDraft.ini[name].saved === base
-            ? `Somebody else changed ${iniFiles[name].file}. Copy your text from Raw, then discard the draft to load the new file.`
+            ? `Somebody else changed the same part of ${iniFiles[name].file}. Note your values, then discard the draft to load the new file.`
             : `Somebody else changed ${iniFiles[name].file}. Your edits are now on top of the new version: check them and save again.`);
         }
         settingsDraft.ini[name].saved = text;
@@ -366,7 +372,13 @@ async function saveSettings(button) {
       if (saved) toast(`Rules saved to ${plural(saved, 'file')}`);
       const sent = { ...settingsDraft.changes };
       if (Object.keys(sent).length) {
-        settingsDraft.server = await api('/api/server', { method: 'PUT', body: sent });
+        try {
+          settingsDraft.server = await api('/api/server', { method: 'PUT', body: { ...sent, revision: settingsDraft.server.revision } });
+        } catch (error) {
+          if (error.status !== 409) throw error;
+          await loadSettings();
+          throw new Error('Somebody else changed the server settings. Check your edits and save again: they replace what is there now.');
+        }
         for (const [key, value] of Object.entries(sent)) if (settingsDraft.changes[key] === value) delete settingsDraft.changes[key];
         // Not one toast for both: undo puts files of the share back, not the .env file.
         toast('.env saved. Restart the server to use it.');

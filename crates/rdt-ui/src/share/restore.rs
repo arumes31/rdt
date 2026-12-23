@@ -24,37 +24,36 @@ impl Share {
         )))
     }
 
-    /// Every GUID a sequence or machine names that no application or image has, with `files` in place.
+    /// Every application or image that a sequence or machine names and no catalog has, with `files`
+    /// in place. A file that is no XML names nothing: it must not block the undo of another one.
     fn dangling(&self, files: &Files) -> Result<HashSet<String>> {
-        let text = |path: &Path| match files.iter().find(|(changed, _)| *changed == path) {
-            Some((_, None)) => Ok(None),
-            Some((_, Some(bytes))) => Ok(Some(decode(path, bytes.to_vec())?)),
-            None => match read_text(path) {
-                Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-                result => result.map(Some),
-            },
+        let load = |path: &Path| -> Result<Option<Element>> {
+            let text = match files.iter().find(|(changed, _)| *changed == path) {
+                Some((_, None)) => return Ok(None),
+                Some((_, Some(bytes))) => decode(path, bytes.to_vec())?,
+                None => match read_text(path) {
+                    Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+                    result => result?,
+                },
+            };
+            Ok(crate::xml::parse(&text).ok())
         };
         let mut known = HashSet::new();
         for file in ["Applications.xml", "OperatingSystems.xml"] {
-            if let Some(xml) = text(&self.control_path(file))? {
-                let doc = crate::xml::parse(&xml).map_err(|e| Error::Xml(format!("Control/{file}: {e}")))?;
-                known.extend(doc.children.iter().filter_map(|node| match node {
-                    Node::Element(e) => e.attr("guid").map(guid_key),
-                    _ => None,
-                }));
-            }
+            let doc = load(&self.control_path(file))?;
+            known.extend(doc.iter().flat_map(|doc| &doc.children).filter_map(|node| match node {
+                Node::Element(e) => e.attr("guid").map(guid_key),
+                _ => None,
+            }));
         }
         let mut users = vec![self.control_path(MACHINES)];
-        if let Some(xml) = text(&self.control_path(TS_INDEX))? {
-            let index = crate::xml::parse(&xml).map_err(|e| Error::Xml(format!("Control/{TS_INDEX}: {e}")))?;
-            for entry in index.children_named("ts") {
-                users.push(self.ts_body_path(&entry.child_text("ID"))?);
-            }
+        if let Some(index) = load(&self.control_path(TS_INDEX))? {
+            let ids = index.children_named("ts").map(|entry| entry.child_text("ID"));
+            users.extend(ids.filter_map(|id| self.ts_body_path(&id).ok()));
         }
         let mut named = HashSet::new();
         for path in users {
-            if let Some(xml) = text(&path)? {
-                let doc = crate::xml::parse(&xml).map_err(|e| Error::Xml(format!("{}: {e}", path.display())))?;
+            if let Some(doc) = load(&path)? {
                 collect(&doc, &mut named);
             }
         }
@@ -63,10 +62,16 @@ impl Share {
     }
 }
 
+/// Only where a reference can be: a machine also has a hardware UUID, and variables of its own.
 fn collect(element: &Element, named: &mut HashSet<String>) {
-    let text = element.text();
-    let parts = text.split([',', ';']).map(guid_key);
-    named.extend(parts.filter(|part| Uuid::try_parse(part).is_ok()));
+    let variable = element.attr("name").unwrap_or_default().to_ascii_lowercase();
+    if element.name == "application"
+        || (element.name == "variable" && (variable == "osguid" || variable.contains("application")))
+    {
+        let text = element.text();
+        let parts = text.split([',', ';']).map(guid_key);
+        named.extend(parts.filter(|part| Uuid::try_parse(part).is_ok()));
+    }
     for node in &element.children {
         if let Node::Element(child) = node {
             collect(child, named);

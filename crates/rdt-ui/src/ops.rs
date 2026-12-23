@@ -301,9 +301,12 @@ async fn update_models(state: AppState, input: ModelQueueInput, add: bool) -> Re
             if !out.is_empty() {
                 out.push('\n');
             }
-            rdt_share::mutation::write_atomic(&path, out.as_bytes()).map_err(crate::share::Error::from)?;
+            let changed = add != found;
+            if changed {
+                rdt_share::mutation::write_atomic(&path, out.as_bytes()).map_err(crate::share::Error::from)?;
+            }
             let packs = scan_driver_packs(root);
-            Ok(json!({ "modelQueue": read_model_queue(root, &packs) }))
+            Ok(json!({ "modelQueue": read_model_queue(root, &packs), "changed": changed }))
         })
         .await?,
     ))
@@ -790,7 +793,15 @@ mod tests {
             .header("Content-Type", "application/json")
             .body(Body::from(json!({"make":"Lenovo","key":"21CB"}).to_string()))
             .unwrap();
-        assert_eq!(app.clone().oneshot(add_req).await.unwrap().status(), StatusCode::OK);
+        let added: Value = serde_json::from_str(&read_body(app.clone().oneshot(add_req).await.unwrap()).await).unwrap();
+        assert_eq!(added["changed"], true);
+        let again = Request::post("/api/ops/models")
+            .header("Authorization", "Bearer tech-tok")
+            .header("Content-Type", "application/json")
+            .body(Body::from(json!({"make":"LENOVO","key":"21cb"}).to_string()))
+            .unwrap();
+        let again: Value = serde_json::from_str(&read_body(app.clone().oneshot(again).await.unwrap()).await).unwrap();
+        assert_eq!(again["changed"], false, "undo must not remove what was there before");
 
         let st_req = Request::get("/api/ops/status")
             .header("Authorization", "Bearer tech-tok")

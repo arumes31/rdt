@@ -88,6 +88,15 @@ fn an_env_file_supplies_the_tokens_and_further_shares_have_their_own_address() {
         "# kept\nRDT_TOKEN=from-the-file-0001\nRDT_TECH_TOKEN=technician-token-01\n"
     );
     assert!(call(&address, "GET", "/api/state", "technician-token-01", "").starts_with("HTTP/1.1 401"));
+    // A save that is based on an older file is refused; the answer to GET names the current one.
+    let revision = |answer: &str| {
+        let from = answer.find("\"revision\":\"").unwrap() + 12;
+        answer[from..from + 16].to_string()
+    };
+    let now = revision(&call(&address, "GET", "/api/server", token, ""));
+    let keep = |base: &str| format!("{{\"RDT_FINISH_RETENTION_DAYS\":\"7\",\"revision\":\"{base}\"}}");
+    assert!(call(&address, "PUT", "/api/server", token, &keep(&now)).starts_with("HTTP/1.1 200"));
+    assert!(call(&address, "PUT", "/api/server", token, &keep(&now)).starts_with("HTTP/1.1 409"));
     let same = format!("{{\"RDT_EVENT_TOKEN\":\"{token}\"}}");
     assert!(call(&address, "PUT", "/api/server", token, &same).starts_with("HTTP/1.1 400"));
 }

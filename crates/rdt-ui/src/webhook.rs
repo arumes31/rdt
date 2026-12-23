@@ -1,7 +1,7 @@
 //! Failure webhook (`RDT_WEBHOOK_URL`): one JSON message when deployments fail or fall silent.
 //! `text` is what Slack, Mattermost and Teams workflows show; `alerts` carries the details.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use axum::extract::State;
@@ -18,15 +18,23 @@ const SILENT: u64 = 65 * 60;
 const SILENT_RESTART: u64 = 20 * 60;
 /// With the growing pause between them, about a quarter of an hour.
 const MAX_TRIES: u32 = 5;
+/// Deployments in one message; more of them get further messages.
 const MAX_LISTED: usize = 20;
+/// Messages that wait for a receiver that does not answer; the oldest makes room.
+const MAX_WAITING: usize = 20;
 
-/// An http(s) URL that also survives a `.env` file unquoted.
+/// An https URL that also survives a `.env` file unquoted. The address holds a secret, so http only
+/// goes to a receiver on this computer.
 pub(crate) fn valid_url(url: &str) -> bool {
     url.len() <= 2048
         && url.bytes().all(|b| b.is_ascii_graphic() && !b"\"'`\\$#".contains(&b))
-        && url.parse::<ureq::http::Uri>().is_ok_and(|uri| {
-            matches!(uri.scheme_str(), Some("http" | "https")) && uri.host().is_some_and(|host| !host.is_empty())
-        })
+        && url
+            .parse::<ureq::http::Uri>()
+            .is_ok_and(|uri| match (uri.scheme_str(), uri.host()) {
+                (Some("https"), Some(host)) => !host.is_empty(),
+                (Some("http"), Some(host)) => crate::is_loopback_host(host),
+                _ => false,
+            })
 }
 
 /// The address without its secret path.
@@ -62,6 +70,8 @@ fn news<'a>(
         }
         next.insert(d.id.clone(), key);
     }
+    // Anybody can send unverified reports: they wait behind the real ones.
+    fresh.sort_by_key(|(d, _)| !d.authenticated);
     (fresh, next)
 }
 
@@ -72,9 +82,8 @@ fn plain(text: &str) -> String {
 }
 
 fn message(share: &str, fresh: &[(&Deployment, &'static str)]) -> Value {
-    let mut lines: Vec<String> = fresh
+    let lines: Vec<String> = fresh
         .iter()
-        .take(MAX_LISTED)
         .map(|(d, problem)| {
             let what = if *problem == "failed" {
                 "failed"
@@ -90,12 +99,9 @@ fn message(share: &str, fresh: &[(&Deployment, &'static str)]) -> Value {
             format!("{} {what} at {}{unverified}", plain(&d.computer_name), plain(step))
         })
         .collect();
-    if fresh.len() > MAX_LISTED {
-        lines.push(format!("and {} more", fresh.len() - MAX_LISTED));
-    }
     json!({
         "text": format!("RDT {}: {}", plain(share), lines.join("; ")),
-        "alerts": fresh.iter().take(MAX_LISTED).map(|(d, problem)| json!({
+        "alerts": fresh.iter().map(|(d, problem)| json!({
             "problem": problem,
             "computerName": d.computer_name,
             "taskSequence": d.task_sequence,
@@ -140,27 +146,33 @@ pub(crate) fn spawn(state: AppState) {
     };
     tokio::spawn(async move {
         let mut told = HashMap::new();
+        // A message keeps its text while it waits: the PC may have started its next run by then.
+        let mut waiting: VecDeque<Value> = VecDeque::new();
         let mut failures = 0;
         loop {
             tokio::time::sleep(SCAN * 2u32.pow(failures)).await;
             let list = state.monitor.list();
             let (fresh, next) = news(&list, &told, monitor::now());
-            if !fresh.is_empty() {
-                let body = message(&share_name(&state), &fresh);
+            told = next;
+            waiting.extend(fresh.chunks(MAX_LISTED).map(|part| message(&share_name(&state), part)));
+            if waiting.len() > MAX_WAITING {
+                eprintln!("WARN webhook: dropped {} message(s)", waiting.len() - MAX_WAITING);
+                waiting.drain(..waiting.len() - MAX_WAITING);
+            }
+            while let Some(body) = waiting.front().cloned() {
                 let url = url.clone();
                 let sent = tokio::task::spawn_blocking(move || send(&url, &body)).await;
-                if !matches!(sent, Ok(Ok(()))) {
+                if let Err(error) = sent.unwrap_or_else(|e| Err(e.to_string())) {
                     failures += 1;
-                    let error = sent.map_or_else(|e| e.to_string(), |sent| sent.err().unwrap_or_default());
                     if failures < MAX_TRIES {
                         eprintln!("WARN webhook: {error}; trying again");
-                        continue;
+                        break;
                     }
-                    eprintln!("WARN webhook: {error}; gave up on {} message(s)", fresh.len());
+                    eprintln!("WARN webhook: {error}; gave up on a message");
                 }
+                failures = 0;
+                waiting.pop_front();
             }
-            failures = 0;
-            told = next;
         }
     });
 }
@@ -230,6 +242,7 @@ mod tests {
         for bad in [
             "",
             "ftp://x/y",
+            "http://hooks.example.com/x",
             "https://",
             "hooks.example.com/x",
             "https://x/a b",

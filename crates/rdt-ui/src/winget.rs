@@ -8,6 +8,7 @@
 
 use std::fs;
 use std::io::{self, Cursor, Read};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -63,19 +64,41 @@ pub fn command_line(id: &str) -> String {
 /// The command line that installs `version`: a winget command that pins one gets the new one, any
 /// other stays as it is. `None` when the pinned version cannot be replaced.
 pub(crate) fn repin(command: &str, version: &str) -> Option<String> {
-    let mut parts: Vec<&str> = command.split_whitespace().collect();
-    let pin = parts
+    let parts = arguments(command);
+    let text = |part: &Range<usize>| command[part.clone()].trim_matches('"').to_ascii_lowercase();
+    if !parts
+        .first()
+        .is_some_and(|p| matches!(text(p).as_str(), "winget" | "winget.exe"))
+    {
+        return Some(command.to_string());
+    }
+    let Some(at) = parts
         .iter()
-        .position(|p| p.eq_ignore_ascii_case("--version") || *p == "-v")
-        .filter(|_| parts[0].eq_ignore_ascii_case("winget"));
-    let Some(pin) = pin else {
+        .position(|p| matches!(text(p).as_str(), "--version" | "-v") || text(p).starts_with("--version="))
+    else {
         return Some(command.to_string());
     };
-    if !valid_id(version) {
-        return None;
+    let pin = match command[parts[at].clone()].find('=') {
+        Some(equals) => parts[at].start + equals + 1..parts[at].end,
+        None => parts.get(at + 1)?.clone(),
+    };
+    valid_id(version).then(|| format!("{}{version}{}", &command[..pin.start], &command[pin.end..]))
+}
+
+/// Where each argument stands in the command line, its quotes included.
+fn arguments(command: &str) -> Vec<Range<usize>> {
+    let mut found = Vec::new();
+    let (mut start, mut quoted) = (None, false);
+    for (at, c) in command.char_indices() {
+        quoted ^= c == '"';
+        if c.is_whitespace() && !quoted {
+            found.extend(start.take().map(|from| from..at));
+        } else {
+            start.get_or_insert(at);
+        }
     }
-    *parts.get_mut(pin + 1)? = version;
-    Some(parts.join(" "))
+    found.extend(start.map(|from| from..command.len()));
+    found
 }
 
 pub(crate) fn download() -> Result<Vec<u8>, String> {
@@ -305,6 +328,19 @@ mod tests {
             repin("winget install --id A.B --version 1.0 --silent", "2.1").as_deref(),
             Some("winget install --id A.B --version 2.1 --silent")
         );
+        for (command, expected) in [
+            (
+                "winget.exe install --id A.B  --version 1.0 --override \"DIR=C:\\My  Tools -v 3\"",
+                "winget.exe install --id A.B  --version 2.1 --override \"DIR=C:\\My  Tools -v 3\"",
+            ),
+            (
+                "winget install A.B --version=1.0 -h",
+                "winget install A.B --version=2.1 -h",
+            ),
+            ("winget install A.B -v \"1.0\"", "winget install A.B -v 2.1"),
+        ] {
+            assert_eq!(repin(command, "2.1").as_deref(), Some(expected));
+        }
         for unpinned in [command_line("A.B").as_str(), "setup.exe --version 1", ""] {
             assert_eq!(repin(unpinned, "2.1").as_deref(), Some(unpinned));
         }

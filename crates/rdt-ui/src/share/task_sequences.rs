@@ -255,6 +255,36 @@ impl Share {
         self.task_sequence(&id)
     }
 
+    /// Append applications to guided sequences. Read and written under the lock of the caller, so an
+    /// edit made elsewhere meanwhile stays.
+    ///
+    /// shortcut: one transaction per sequence, each checked before the first write; use a single one
+    /// if a disk error between two of them ever matters.
+    pub(crate) fn add_to_sequences(&self, ids: &[String], guids: &[String]) -> Result<()> {
+        if ids.is_empty() || guids.is_empty() {
+            return Err(Error::Invalid(
+                "select at least one application and one task sequence".into(),
+            ));
+        }
+        let mut requests = Vec::new();
+        for id in ids {
+            let Some(mut request) = self.task_sequence(id)?.request else {
+                return Err(Error::Conflict(format!("{id} can only be edited as XML")));
+            };
+            for guid in guids {
+                if !request.applications.iter().any(|a| guid_key(a) == guid_key(guid)) {
+                    request.applications.push(guid.clone());
+                }
+            }
+            self.prepare_request(&request)?;
+            requests.push((id, request));
+        }
+        for (id, request) in &requests {
+            self.update_task_sequence(id, request)?;
+        }
+        Ok(())
+    }
+
     pub fn update_task_sequence(&self, id: &str, request: &TaskSequenceRequest) -> Result<TaskSequenceDetail> {
         let existing = self.task_sequence(id)?;
         if !existing.summary.exists {

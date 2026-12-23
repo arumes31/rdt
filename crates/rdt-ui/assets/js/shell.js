@@ -220,6 +220,7 @@ function shareMenu() {
 }
 
 async function viewAs(role) {
+  if (!leaveRecord()) return;
   state.view = role;
   if (role) sessionStorage.setItem('rdt-view', role);
   else sessionStorage.removeItem('rdt-view');
@@ -297,7 +298,7 @@ const currentShare = () => (state.ui?.shares || []).find((entry) => entry.id ===
 
 // ----- status bar ----------------------------------------------------------
 
-let shellTimer;
+let refreshTimer, pollTimer; // Two, or a poll that ends just then would cancel the refresh after a change.
 const STATUS_EVERY = 15000;
 
 function updateShell(data) {
@@ -326,7 +327,7 @@ function updateStatus(status) {
 
 // Counts, health and lock. Every page has its own data; this only feeds the frame around it.
 async function refreshShell() {
-  clearTimeout(shellTimer);
+  clearTimeout(refreshTimer);
   try {
     const get = async (path) => (await request(path, { signal: AbortSignal.timeout(15000) })).json();
     const [data, ops, live, status] = await Promise.all([get('/api/state'), get('/api/ops/status').catch(() => state.ops), get('/api/monitoring'), get('/api/status')]);
@@ -343,8 +344,8 @@ async function refreshShell() {
 
 // Two refreshes can overlap: only the last one keeps a timer.
 function pollLater() {
-  clearTimeout(shellTimer);
-  shellTimer = setTimeout(pollStatus, writing ? 2000 : STATUS_EVERY);
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(pollStatus, writing ? 2000 : STATUS_EVERY);
 }
 
 async function pollStatus() {
@@ -361,8 +362,8 @@ async function pollStatus() {
 
 // Several changes in a row, such as an import, refresh the frame once.
 function refreshShellSoon() {
-  clearTimeout(shellTimer);
-  shellTimer = setTimeout(refreshShell, 250);
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(refreshShell, 250);
 }
 
 // ----- command palette -----------------------------------------------------

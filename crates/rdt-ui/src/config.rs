@@ -3,7 +3,8 @@
 //! admin may change the tokens, the webhook and the retention in it from the Settings page. The
 //! running server keeps what it started with, so a change needs a restart.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{hash_map::RandomState, BTreeMap, HashMap};
+use std::hash::BuildHasher;
 use std::io;
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -104,6 +105,23 @@ pub fn var(key: &str) -> Option<String> {
     listed.or_else(|| std::env::var(key).ok())
 }
 
+/// Like [`var`], for a path: outside Windows it can hold bytes that are no Unicode.
+pub(crate) fn path(key: &str) -> Option<PathBuf> {
+    let listed = at_start()
+        .as_ref()
+        .ok()
+        .and_then(|listed| listed.get(key).map(PathBuf::from));
+    listed
+        .or_else(|| std::env::var_os(key).map(PathBuf::from))
+        .filter(|path| !path.as_os_str().is_empty())
+}
+
+/// Changes with the file and tells nothing about its secrets: the key is random, new with each start.
+fn revision(text: &str) -> String {
+    static KEY: OnceLock<RandomState> = OnceLock::new();
+    format!("{:016x}", KEY.get_or_init(RandomState::new).hash_one(text))
+}
+
 /// What the next start will use.
 fn saved(listed: &HashMap<String, String>, key: &str) -> String {
     let value = listed.get(key).cloned().or_else(|| std::env::var(key).ok());
@@ -124,7 +142,8 @@ pub(crate) fn started() -> Started {
 
 fn describe(started: &Started, running: bool) -> Result<Value, String> {
     let path = file().filter(|_| running);
-    let listed = parse(&read_text()?);
+    let text = read_text()?;
+    let listed = parse(&text);
     let settings: Vec<Value> = keys()
         .map(|key| {
             let value = if running { saved(&listed, key) } else { String::new() };
@@ -143,6 +162,7 @@ fn describe(started: &Started, running: bool) -> Result<Value, String> {
         .collect();
     Ok(json!({
         "file": path.map(|p| p.display().to_string()),
+        "revision": revision(&text),
         "restart": settings.iter().any(|s| s["pending"] == true),
         "settings": settings,
     }))
@@ -167,7 +187,11 @@ fn validate(changes: &BTreeMap<String, String>, listed: &HashMap<String, String>
                 }
             }
             WEBHOOK if value.is_empty() || webhook::valid_url(value) => {}
-            WEBHOOK => return Err(format!("{WEBHOOK} must be an http or https address")),
+            WEBHOOK => {
+                return Err(format!(
+                    "{WEBHOOK} must be an https address; http only works on this computer"
+                ))
+            }
             LEGACY if matches!(value.as_str(), "0" | "1") => {}
             LEGACY => return Err(format!("{LEGACY} must be 0 or 1")),
             RETENTION
@@ -203,7 +227,7 @@ pub(crate) async fn get(State(state): State<AppState>) -> Result<Json<Value>, Ap
 
 pub(crate) async fn put(
     State(state): State<AppState>,
-    Json(changes): Json<BTreeMap<String, String>>,
+    Json(mut changes): Json<BTreeMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
     state.check_writable()?;
     // Only a server that read its settings from here may change them (never `rdt mcp`).
@@ -216,6 +240,12 @@ pub(crate) async fn put(
     blocking(move || {
         let _edit = EDIT.lock().unwrap_or_else(|e| e.into_inner());
         let text = read_text().map_err(unreadable)?;
+        if changes.remove("revision").is_some_and(|base| base != revision(&text)) {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "somebody else changed these settings since you opened them",
+            ));
+        }
         validate(&changes, &parse(&text)).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e))?;
         let text = edit(&text, &changes);
         let path = file().unwrap_or_default();

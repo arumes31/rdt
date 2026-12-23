@@ -34,7 +34,7 @@ function integrationsPane(winget) {
     ['winget catalog', winget ? `${winget.packages.toLocaleString()} packages, ${formatDate(winget.downloaded)}` : 'Not downloaded yet', '<button type="button" class="btn" data-need="admin" data-action="winget-refresh">Refresh</button>', 'Control\\Winget'],
     ['Intune Autopilot', `${plural(state.ops?.autopilotCount ?? 0, 'hash file')} ready`, '<a class="btn" href="#/autopilot">Open</a>', 'GET /api/autopilot/all.csv'],
     ['MCP server', `rdt mcp ${quoted(share())}`, '<button type="button" class="btn" data-action="copy-mcp">Copy</button>', 'Standard input and output, for local clients'],
-    ['Failure webhook', hook.set ? hook.value : 'RDT_WEBHOOK_URL is not set', hook.set ? '<button type="button" class="btn" data-action="webhook-test">Send test</button>' : off, 'Posts when a deployment fails or goes quiet'],
+    ['Failure webhook', hook.set ? hook.value : 'RDT_WEBHOOK_URL is not set', hook.pending ? badge('After a restart', 'warn') : hook.set ? '<button type="button" class="btn" data-action="webhook-test">Send test</button>' : off, 'Posts when a deployment fails or goes quiet'],
   ];
   return pane('Integrations', '', `<table class="g"><tbody>${rows.map(([name, detail, right, note]) => `<tr><td><strong>${name}</strong></td><td class="wide"><span class="mono truncate" title="${escapeHtml(`${detail}\n${note}`)}">${escapeHtml(detail)}</span></td><td class="right">${right}</td></tr>`).join('')}</tbody></table>`);
 }

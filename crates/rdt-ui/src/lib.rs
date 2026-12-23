@@ -271,6 +271,7 @@ pub fn router(state: AppState) -> Router<()> {
         )
         .route("/applications/{guid}/xml", get(application_xml))
         .route("/applications/remove", axum::routing::post(remove_applications))
+        .route("/applications/sequences", axum::routing::post(add_to_sequences))
         .route(
             "/operating-systems",
             get(list_operating_systems).post(create_operating_system),
@@ -646,7 +647,7 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
     }
     webhook::spawn(state.clone());
     if state.webhook.as_deref().is_some_and(|url| !webhook::valid_url(url)) {
-        eprintln!("WARN RDT_WEBHOOK_URL is not an http or https address: no failure messages are sent");
+        eprintln!("WARN RDT_WEBHOOK_URL is not an https address (http only works on this computer): no failure messages are sent");
     }
     let address = local.to_string();
     println!("RDT UI: http://{address}/");

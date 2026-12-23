@@ -153,6 +153,26 @@ pub(crate) async fn delete_application(
 }
 
 #[derive(Deserialize)]
+pub(crate) struct AddToSequences {
+    guids: Vec<String>,
+    sequences: Vec<String>,
+}
+
+pub(crate) async fn add_to_sequences(
+    State(state): State<AppState>,
+    Json(input): Json<AddToSequences>,
+) -> Result<StatusCode, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    blocking(move || {
+        let _lock = lock;
+        Ok(share.add_to_sequences(&input.sequences, &input.guids)?)
+    })
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
 pub(crate) struct RemoveApplications {
     guids: Vec<String>,
     /// Also take them out of the task sequences and machine records that name them.

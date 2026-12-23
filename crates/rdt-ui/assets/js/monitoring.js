@@ -80,9 +80,9 @@ async function openMachineOf(d) {
     const plain = (mac) => String(mac).replace(/[^0-9a-f]/gi, '').toLowerCase();
     const machine = (await api('/api/machines')).find((m) =>
       (d.macAddress && m.macAddresses.some((mac) => plain(mac) === plain(d.macAddress))) ||
-      machineVar(m, 'OSDComputerName').toLowerCase() === d.computerName.toLowerCase());
+      (d.computerName && machineVar(m, 'OSDComputerName').toLowerCase() === d.computerName.toLowerCase()));
     if (machine) location.hash = `#/machines/${enc(machine.guid)}`;
-    else toast(`${d.computerName} has no machine record.`, 'error');
+    else toast(`${d.computerName || d.id} has no machine record.`, 'error');
   } catch (error) {
     toast(error.message, 'error');
   }

@@ -168,9 +168,10 @@ async function viewDriverPacks([part]) {
 async function changeQueue(make, key, add) {
   const send = (on) => api(`/api/ops/models${on ? '' : '/remove'}`, { method: 'POST', body: { make, key } });
   try {
-    const { modelQueue } = await send(add);
+    const { modelQueue, changed } = await send(add);
     if (state.ops) state.ops.modelQueue = modelQueue;
-    toast(`${make} ${key} ${add ? 'queued' : 'removed from Models.txt'}`, 'ok', () => send(!add));
+    if (changed) toast(`${make} ${key} ${add ? 'queued' : 'removed from Models.txt'}`, 'ok', () => send(!add));
+    else toast(`${make} ${key} ${add ? 'is already in' : 'is not in'} Models.txt`);
     if (['dashboard', 'driver-packs'].includes(currentRoute().name)) render();
     else closeModal();
     return true;

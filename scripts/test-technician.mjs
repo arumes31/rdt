@@ -226,6 +226,8 @@ try {
   await save(409);
   await toast('Somebody else changed CustomSettings.ini').waitFor();
   assert.equal(await rules(), theirs);
+  // Both changed the same key: that takes a decision, not a rebase.
+  assert.deepEqual(await page.evaluate(() => [rebaseIni('[A]\nx=1\ny=1\n', '[A]\nx=2\ny=1\n', '[A]\nx=3\ny=1\n'), rebaseIni('[A]\nx=1\ny=1\n', '[A]\nx=2\ny=1\n', '[A]\nx=1\ny=3\n')]), [null, '[A]\nx=2\ny=3\n']);
   await page.locator('#save-count', { hasText: '1 unsaved change' }).waitFor();
   await page.route('**/api/settings/customsettings', async route => {
     if (route.request().method() === 'PUT') await page.fill(domain, 'later.example');
@@ -262,6 +264,12 @@ try {
   await page.click('#tree a[href="#/machines"]');
   assert.match((await question).message(), /Discard the changes/);
   await page.waitForFunction(() => location.hash === '#/applications');
+  assert.equal(await page.inputValue('#app-record [name="publisher"]'), 'Typed');
+  // Something else saved on the page leaves it alone too.
+  await page.click('[data-action="app-new"]');
+  await page.fill('#app-form [name="name"]', 'Gamma');
+  await page.click('#app-form [type="submit"]');
+  await cell('Gamma').waitFor();
   assert.equal(await page.inputValue('#app-record [name="publisher"]'), 'Typed');
   page.once('dialog', dialog => dialog.accept());
   await page.click('#tree a[href="#/machines"]');

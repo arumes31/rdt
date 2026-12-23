@@ -157,12 +157,6 @@ impl Monitor {
         if !event.mac_address.trim().is_empty() {
             entry.mac_address = clip(event.mac_address.trim());
         }
-        if !event.task_sequence.trim().is_empty() {
-            entry.task_sequence = clip(event.task_sequence.trim());
-        }
-        if !event.model.trim().is_empty() {
-            entry.model = clip(event.model.trim());
-        }
         // A re-imaged PC reusing its uniqueID/computerName starts a new deployment on 41001.
         if message_id == 41001 && entry.status != "Running" {
             entry.status = "Running".into();
@@ -172,6 +166,14 @@ impl Monitor {
             entry.percent = 0;
             entry.current_step = 0;
             entry.total_steps = 0;
+            entry.task_sequence.clear();
+            entry.model.clear();
+        }
+        if !event.task_sequence.trim().is_empty() {
+            entry.task_sequence = clip(event.task_sequence.trim());
+        }
+        if !event.model.trim().is_empty() {
+            entry.model = clip(event.model.trim());
         }
         // A download can report its own label within a named task sequence step.
         if message_id == 41001
@@ -297,6 +299,19 @@ mod tests {
         next.step_name.clear();
         m.post(&next);
         assert!(m.list()[0].step_name.is_empty());
+    }
+
+    #[test]
+    fn a_new_run_forgets_the_sequence_and_model_of_the_last_one() {
+        let m = Monitor::default();
+        let mut first = event("a", "41001", "1", "2");
+        first.task_sequence = "OLD".into();
+        first.model = "Old model".into();
+        m.post(&first);
+        m.post(&event("a", "41014", "", ""));
+        m.post(&event("a", "41001", "1", "2"));
+        let list = m.list();
+        assert_eq!((list[0].task_sequence.as_str(), list[0].model.as_str()), ("", ""));
     }
 
     #[test]

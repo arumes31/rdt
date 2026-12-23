@@ -63,6 +63,7 @@ Review it and use **Save XML**. Custom conditions may move the sequence into XML
 - `PUT /api/applications/{guid}` - Update application
 - `GET /api/applications/{guid}/xml` - Its element in `Control\Applications.xml`
 - `DELETE /api/applications/{guid}` - Delete application; 409 while a sequence or machine uses it
+- `POST /api/applications/sequences` - Append to guided sequences: `{"guids": ["{...}"], "sequences": ["ID"]}`
 - `POST /api/applications/remove` - Delete several: `{"guids": ["{...}"], "detach": true}`. With `detach` the sequences
   and machine records lose them in the same transaction.
 
@@ -106,7 +107,8 @@ shows whether one is set. The address, the read-only switch and all paths are sh
 In a container mount the folder of the file, not the file itself: the server replaces the file, which a single mounted
 file does not allow.
 
-- `GET /api/server` and `PUT /api/server` (admin only) - Read the settings; change some: `{"RDT_TECH_TOKEN": "..."}`
+- `GET /api/server` and `PUT /api/server` (admin only) - Read the settings; change some: `{"RDT_TECH_TOKEN": "..."}`.
+  With the `revision` of the answer to `GET` it answers 409 when the file changed since
 
 ### More than one share
 
@@ -131,9 +133,9 @@ A failed refresh keeps the last result and retries after 6, 12, 24 and then 48 s
 - `GET /api/monitoring` lists recent reports in memory. Restarting clears them.
 - `DELETE /api/monitoring/{id}` dismisses one row.
 
-Set `RDT_WEBHOOK_URL` to get a JSON message when a deployment fails or stays silent. PCs report at the start of a step
-and installers may run for an hour, so silence counts after 65 minutes (20 after a
-restart announcement). `text` is a line that Slack, Mattermost and Teams workflows show; `alerts` holds the details.
+Set `RDT_WEBHOOK_URL` (https, or http on the same computer) to get a JSON message when a deployment fails or stays
+silent. PCs report at the start of a step and installers may run for an hour, so silence counts after 65 minutes (20
+after a restart announcement). `text` is a line that Slack, Mattermost and Teams workflows show; `alerts` holds the details.
 Each problem is sent once; a message that cannot be delivered is tried five times. `POST /api/server/webhook-test` (admin only) sends a test message.
 
 - `POST /api/winget/refresh` downloads the public catalog with a 300-second timeout.
@@ -153,8 +155,8 @@ same `Authorization: Bearer <RDT_EVENT_TOKEN>` as `POST /events`; without `RDT_E
 legacy clients get no finish screen. The server checks the token before it reads the body. Requests may carry 8 MB
 (more answers 413, a summary over 256 KB too, bad JSON 400); the server keeps the last 2 MB of the log. It stores the
 upload in `Logs\Deployments\<id>` under the share write lock and returns `201` with
-`{"id": "<32 hex>", "url": "/finish/<id>?k=<64 hex>", "days": 14}`. A read-only share answers 403. The share keeps
-at most 5000 summaries: a full store answers 507 (the client logs a warning) rather than delete a summary still
+`{"id": "<32 hex>", "url": "/finish/<id>?k=<64 hex>", "days": 14}`; `url` continues the EventService address, so it
+also works below `/s/<id>/`. A read-only share answers 403. The share keeps at most 5000 summaries: a full store answers 507 (the client logs a warning) rather than delete a summary still
 inside the retention window; uploads never purge, the hourly purge makes room.
 
 - `GET /finish/{id}?k={key}` is the finish page. It needs no API token, only the key; the server keeps just the

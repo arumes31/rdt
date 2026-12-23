@@ -148,7 +148,7 @@ document.addEventListener('keydown', (event) => {
     event.preventDefault();
     // Not over a dialog: it would throw away what was typed there.
     if (modalRoot.hidden || $('.palette', modalRoot)) openPalette();
-  } else if (command && key === ',' && isAdmin()) {
+  } else if (command && key === ',' && isAdmin() && modalRoot.hidden) {
     event.preventDefault();
     location.hash = '#/settings';
   } else if (event.altKey && !command && key === 'n' && isAdmin() && modalRoot.hidden) {
