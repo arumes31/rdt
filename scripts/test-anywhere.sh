@@ -20,11 +20,11 @@ cleanup() {
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
   sleep 1
   pkill -f "$state" 2>/dev/null || true
-  pkill -f rdt-anywhere-dhcp4.json 2>/dev/null || true
+  pkill -f rdt-anywhere/kea-dhcp4.conf 2>/dev/null || true
   ip netns del rdt-site 2>/dev/null || true
   ip netns del rdt-pc 2>/dev/null || true
   ip link del rdt-wan 2>/dev/null || true
-  rm -rf "$work" "$state" /etc/kea/rdt-anywhere-dhcp4.json /var/lib/kea/rdt-anywhere-leases4.csv*
+  rm -rf "$work" "$state" /etc/kea/rdt-anywhere
   exit "$code"
 }
 trap cleanup EXIT
@@ -225,7 +225,7 @@ wait "$agent" 2>/dev/null || true
 pc python3 "$work/dhcp.py" serve &
 pids+=("$!")
 start_agent
-no_kea() { ! pgrep -f rdt-anywhere-dhcp4.json; }
+no_kea() { ! pgrep -f rdt-anywhere/kea-dhcp4.conf; }
 until_true "Kea to stay off" no_kea
 sleep 12
 no_kea

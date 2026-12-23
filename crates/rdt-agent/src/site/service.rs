@@ -153,13 +153,19 @@ fn assign(agent: &Arc<Agent>) -> io::Result<()> {
         };
         let config = dhcp::kea_config(&agent.settings, &network, &dns);
         let mut kea = Running(dhcp::start_kea(&config)?);
-        agent.set_dhcp("assigns addresses".into());
-        agent.problem("DHCP", None);
+        let started = Instant::now();
         let mut asked = Instant::now();
         let mut rival = None;
         while_same(agent, &network, || {
             if let Some(status) = kea.ended() {
-                return Err(io::Error::other(format!("kea-dhcp4 ended with {status}")));
+                agent.set_dhcp("assigns no addresses: Kea does not run".into());
+                return Err(io::Error::other(format!(
+                    "kea-dhcp4 ended with {status}, see journalctl -u rdt-anywhere"
+                )));
+            }
+            if started.elapsed() > Duration::from_secs(5) {
+                agent.set_dhcp("assigns addresses".into());
+                agent.problem("DHCP", None);
             }
             if asked.elapsed() >= dhcp::ASK_EVERY {
                 asked = Instant::now();

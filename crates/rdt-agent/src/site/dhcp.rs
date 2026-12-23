@@ -15,9 +15,10 @@ use super::network::Network;
 
 pub const ASK_EVERY: Duration = Duration::from_secs(5 * 60);
 const WAIT: Duration = Duration::from_secs(4);
-/// Kea's packages allow it to read and write exactly here.
-const KEA_CONFIG: &str = "/etc/kea/rdt-anywhere-dhcp4.json";
-const KEA_LEASES: &str = "/var/lib/kea/rdt-anywhere-leases4.csv";
+/// AppArmor allows Kea these names only. The name of its PID file comes from that of the configuration.
+const KEA_CONFIG: &str = "/etc/kea/rdt-anywhere/kea-dhcp4.conf";
+const KEA_LEASES: &str = "/var/lib/kea/kea-leases4.csv";
+const KEA_SERVICE: &str = "kea-dhcp4-server";
 const COOKIE: [u8; 4] = [99, 130, 83, 99];
 
 /// A DHCPDISCOVER from `mac`, answered by broadcast.
@@ -171,18 +172,67 @@ pub fn kea_config(settings: &Settings, network: &Network, dns: &[Ipv4Addr]) -> V
     } })
 }
 
-pub fn start_kea(config: &Value) -> io::Result<Child> {
-    // Otherwise only the service of the package makes it. Kea keeps its lock file there.
-    std::fs::create_dir_all("/run/kea")?;
-    std::fs::write(KEA_CONFIG, serde_json::to_vec_pretty(config)?)
-        .map_err(|e| io::Error::new(e.kind(), format!("{KEA_CONFIG} (package kea-dhcp4-server): {e}")))?;
-    Command::new("kea-dhcp4")
-        .args(["-c", KEA_CONFIG])
-        .stdin(Stdio::null())
-        .spawn()
-        .map_err(|e| io::Error::new(e.kind(), format!("kea-dhcp4 (package kea-dhcp4-server): {e}")))
+/// User and environment of the service that comes with the package.
+fn kea_service(shown: &str) -> (String, Vec<(String, String)>) {
+    let value = |name: &str| {
+        shown
+            .lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    let user = Some(value("User"))
+        .filter(|u| !u.is_empty())
+        .unwrap_or_else(|| "_kea".into());
+    let environment = value("Environment")
+        .split_whitespace()
+        .filter_map(|pair| pair.trim_matches('"').split_once('='))
+        .map(|(name, value)| (name.to_string(), value.to_string()))
+        .collect();
+    (user, environment)
 }
 
+/// Start Kea as its own service does: as its user, with the right to open raw sockets and nothing else.
+pub fn start_kea(config: &Value) -> io::Result<Child> {
+    let missing = |what: &str, e: io::Error| io::Error::new(e.kind(), format!("{what} (package {KEA_SERVICE}): {e}"));
+    let file = std::path::Path::new(KEA_CONFIG);
+    std::fs::create_dir_all(file.parent().expect("the file has a folder"))
+        .and_then(|()| std::fs::write(file, serde_json::to_vec_pretty(config)?))
+        .map_err(|e| missing(KEA_CONFIG, e))?;
+    let shown = Command::new("systemctl")
+        .args(["show", KEA_SERVICE, "--property=User", "--property=Environment"])
+        .output()?;
+    let (user, environment) = kea_service(&String::from_utf8_lossy(&shown.stdout));
+    // The service manager makes these for the service. Without it, they are missing after a restart.
+    let folders = ["/run/kea"]
+        .into_iter()
+        .chain(environment.iter().map(|(_, value)| value.as_str()))
+        .filter(|path| path.starts_with("/run/"));
+    for folder in folders {
+        std::fs::create_dir_all(folder)?;
+        let done = Command::new("chown")
+            .arg("-R")
+            .arg(format!("{user}:"))
+            .arg(folder)
+            .output()?;
+        if !done.status.success() {
+            return Err(io::Error::other(format!(
+                "chown {folder}: {}",
+                String::from_utf8_lossy(&done.stderr).trim()
+            )));
+        }
+    }
+    let rights = "+net_bind_service,+net_raw";
+    Command::new("setpriv")
+        .args(["--reuid", &user, "--regid", &user, "--init-groups"])
+        .args(["--inh-caps", rights, "--ambient-caps", rights])
+        .args(["kea-dhcp4", "-c", KEA_CONFIG])
+        .envs(environment)
+        .stdin(Stdio::null())
+        .spawn()
+        .map_err(|e| missing("kea-dhcp4", e))
+}
 /// The two sockets of the proxy: discovery, and the PXE service.
 pub fn proxy_sockets(network: &Network) -> io::Result<(UdpSocket, UdpSocket)> {
     let open = |port: u16| -> io::Result<UdpSocket> {
@@ -275,6 +325,16 @@ mod tests {
             Ok(Some(Ipv4Addr::new(10, 20, 0, 1)))
         ));
         assert!(proxy(settings("on", range), network(), Err(io::Error::other("x"))));
+    }
+
+    #[test]
+    fn kea_runs_as_its_service_does() {
+        let shown = "User=_kea\nEnvironment=KEA_PIDFILE_DIR=/run/kea KEA_LOCKFILE_DIR=/run/lock/kea\n";
+        let (user, environment) = kea_service(shown);
+        assert_eq!(user, "_kea");
+        assert_eq!(environment.len(), 2);
+        assert_eq!(environment[1], ("KEA_LOCKFILE_DIR".into(), "/run/lock/kea".into()));
+        assert_eq!(kea_service("User=\nEnvironment=\n"), ("_kea".into(), Vec::new()));
     }
 
     #[test]
