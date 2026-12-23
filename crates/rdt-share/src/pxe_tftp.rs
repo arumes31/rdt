@@ -244,10 +244,19 @@ fn send_error_once(bind_ip: IpAddr, peer: SocketAddr, code: u16, msg: &str) {
     }
 }
 
+/// Transfers of this process, whatever server they belong to.
+static TRANSFERS: AtomicUsize = AtomicUsize::new(0);
+
+/// How many files are on their way to a PC right now.
+pub fn transfers() -> usize {
+    TRANSFERS.load(Ordering::Acquire)
+}
+
 struct ActiveGuard(Arc<AtomicUsize>);
 impl Drop for ActiveGuard {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::AcqRel);
+        TRANSFERS.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -276,6 +285,7 @@ pub fn serve_socket(root: &Path, sock: UdpSocket, stop: Arc<AtomicBool>) -> io::
             send_error_once(bind_ip, peer, ERR_NOT_DEFINED, "server busy");
             continue;
         }
+        TRANSFERS.fetch_add(1, Ordering::AcqRel);
         let guard = ActiveGuard(Arc::clone(&active));
         let pkt = buf[..n].to_vec();
         let root = Arc::clone(&root);

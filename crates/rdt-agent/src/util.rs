@@ -199,6 +199,16 @@ pub fn own_group(command: &mut std::process::Command) {
     let _ = command;
 }
 
+/// A word of a systemd unit: systemd splits at spaces, and expands `%` and `$`.
+pub fn unit_word(text: &str) -> String {
+    let escaped = text
+        .replace('\\', r"\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%")
+        .replace('$', "$$");
+    format!("\"{escaped}\"")
+}
+
 /// Free and total bytes of the volume that holds `path`.
 pub fn disk_space(path: &Path) -> io::Result<(u64, u64)> {
     #[cfg(windows)]

@@ -1,0 +1,3 @@
+# Public keys that may sign programs for rdt-anywhere, one per line as hex. Without a line, agents take no signed updates.
+# `rdt program key <file>` makes a pair and prints the line for this file. Keep the private half out of the repository.
+# See docs/releases.md.

@@ -5,10 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use rdt_agent::site::config::{default_state, join, parse_range, Settings};
-use rdt_agent::site::{service, Agent, Tools};
+use rdt_agent::site::{service, update, Agent, Tools};
+use rdt_agent::util::unit_word;
 
 const ENV_FILE: &str = "/etc/rdt/anywhere.env";
-const AGENT_UNIT: &str = "rdt-anywhere";
+const AGENT_UNIT: &str = update::SERVICE;
 const SERVER_UNIT: &str = "rdt-server";
 const PACKAGE_UNITS: [&str; 4] = ["smbd", "nmbd", "samba-ad-dc", "kea-dhcp4-server"];
 
@@ -27,7 +28,8 @@ fn env_file(dhcp: &str, range: Option<&str>, interface: Option<&str>) -> String 
         "# Settings of the rdt-anywhere agent. Restart it after a change: systemctl restart {AGENT_UNIT}\n\
          # on: assign addresses, unless another DHCP server answers. proxy: only add the boot information. off: neither.\n\
          RDT_AGENT_DHCP={dhcp}\n{}{}{}{}\
-         # no: never keep the administrator password here, whatever the page \"Sites\" says.\n#RDT_AGENT_KEEP_ADMIN_PASSWORD=yes\n",
+         # no: never keep the administrator password here, whatever the page \"Sites\" says.\n#RDT_AGENT_KEEP_ADMIN_PASSWORD=yes\n\
+         # signed: take only updates that the RDT project signed. off: never update by itself.\n#RDT_AGENT_UPDATE=any\n",
         line("RDT_AGENT_DHCP_RANGE", range, "10.20.0.100-10.20.0.199"),
         line("RDT_AGENT_DHCP_ROUTER", None, "10.20.0.1"),
         line("RDT_AGENT_DHCP_DNS", None, "10.20.0.1"),
@@ -106,13 +108,23 @@ pub(super) fn agent_run(state: Option<&str>) -> ExitCode {
     } else {
         println!("rdt-anywhere: TFTP, DHCP and the share need Linux. Only the files are kept here.");
     }
-    while !progress::interrupted() {
+    // After an update, the service starts the new program.
+    while !progress::interrupted() && !agent.update.restarting() {
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
     stop.store(true, Ordering::Relaxed);
     // Let Kea and Samba end first.
     std::thread::sleep(std::time::Duration::from_secs(3));
     ExitCode::SUCCESS
+}
+
+/// The old program checks whether the new one reports. Run by a timer while an update is on trial.
+pub(super) fn agent_guard(state: Option<&str>) -> ExitCode {
+    let state = state.map(PathBuf::from).unwrap_or_else(default_state);
+    match update::guard(&state, &update::Systemd) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => fail(error),
+    }
 }
 
 fn unit(description: &str, command: &str, env_file: Option<&str>) -> String {
@@ -124,16 +136,6 @@ fn unit(description: &str, command: &str, env_file: Option<&str>) -> String {
          [Service]\n{environment}ExecStart={command}\nRestart=always\nRestartSec=5\n\n\
          [Install]\nWantedBy=multi-user.target\n"
     )
-}
-
-/// systemd splits at spaces, and expands `%` and `$`.
-fn unit_word(text: &str) -> String {
-    let escaped = text
-        .replace('\\', r"\\")
-        .replace('"', "\\\"")
-        .replace('%', "%%")
-        .replace('$', "$$");
-    format!("\"{escaped}\"")
 }
 
 fn xml(text: &str) -> String {

@@ -112,6 +112,11 @@ impl Downloads {
         self.limiter.rate.store(bytes_per_second, Ordering::Relaxed);
     }
 
+    /// Another download shares the limit of the site.
+    pub fn wait_for_limit(&self, bytes: usize) {
+        self.limiter.take(bytes);
+    }
+
     /// Fetch this content, or raise the priority of a download that already waits.
     pub fn want(&self, content: &[(String, u64)], priority: Priority) {
         let mut state = self.state();

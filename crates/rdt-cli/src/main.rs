@@ -40,12 +40,14 @@ mod agent;
 mod boot;
 mod drivers;
 mod os;
+mod program;
 mod pxe;
 mod site;
 
 use agent::*;
 use boot::*;
 use drivers::*;
+use program::*;
 use pxe::*;
 use site::*;
 use std::path::{Path, PathBuf};
@@ -102,6 +104,7 @@ fn parse_args<'a>(args: &'a [String]) -> Result<ParsedArgs<'a>, String> {
         "--dhcp",
         "--dhcp-range",
         "--env-file",
+        "--key",
     ];
     const SWITCHES: &[&str] = &[
         "--no-prompt",
@@ -235,6 +238,8 @@ fn main() -> ExitCode {
             "--force",
         ],
         ["agent", "run"] => &["--state"],
+        ["agent", "guard"] => &["--state"],
+        ["program", "sign", _] => &["--key", "--release"],
         ["service", "install", "agent"] => &["--state", "--print"],
         ["service", "install", "server", _] => &["--bind", "--env-file", "--print"],
         ["serve", _] => &["--bind", "--env-file"],
@@ -317,6 +322,10 @@ fn main() -> ExitCode {
             has("--force"),
         ),
         ["agent", "run"] => agent_run(one("--state")),
+        ["agent", "guard"] => agent_guard(one("--state")),
+        ["program", "key", file] => program_key(file),
+        ["program", "sign", program] => program_sign(program, one("--key"), one("--release")),
+        ["program", "check", program] => program_check(program),
         ["service", "install", "agent"] => service_agent(one("--state"), has("--print")),
         ["service", "install", "server", share] => {
             service_server(share, one("--bind"), one("--env-file"), has("--print"))
@@ -363,6 +372,7 @@ fn main() -> ExitCode {
             println!("  rdt agent join --master <server> --code <code> [--dhcp on|proxy|off] [--dhcp-range <from>-<to>] [--interface <nic>] [--force]   (site agent, code from the page Sites)");
             println!("  rdt agent run [--state <dir>]");
             println!("  rdt service install agent [--state <dir>] [--print]");
+            println!("  rdt program key <new-key-file> | sign <program> --key <file> --release <version> | check <program>   (signatures for updates of site agents)");
             println!("  rdt mcp <share-dir>|<server address>   (MCP server on stdio, for AI clients)");
             ExitCode::SUCCESS
         }

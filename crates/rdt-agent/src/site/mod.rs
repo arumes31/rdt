@@ -13,6 +13,7 @@ pub mod secrets;
 pub mod service;
 pub mod smb;
 pub mod store;
+pub mod update;
 
 use std::collections::{BTreeMap, HashSet};
 use std::io;
@@ -61,6 +62,7 @@ pub struct Agent {
     pub downloads: Arc<Downloads>,
     pub preparations: Preparations,
     pub screens: screens::Screens,
+    pub update: update::Update,
     endpoint: Endpoint,
     identity: Identity,
     contact: Arc<Mutex<Contact>>,
@@ -94,6 +96,7 @@ pub struct Tools {
     pub seal: Box<dyn secrets::Seal>,
     pub patch: Box<boot::Patch>,
     pub network: Box<FindNetwork>,
+    pub update: Box<dyn update::Host>,
 }
 
 impl Default for Tools {
@@ -102,6 +105,7 @@ impl Default for Tools {
             seal: Box::new(secrets::SystemdCreds),
             patch: Box::new(boot::wimlib),
             network: Box::new(network::find),
+            update: Box::new(update::Systemd),
         }
     }
 }
@@ -134,6 +138,7 @@ impl Agent {
             find: tools.network,
             preparations: Preparations::default(),
             screens: screens::Screens::default(),
+            update: update::Update::new(tools.update),
             syncing: Mutex::new(()),
             problems: Mutex::default(),
             dhcp: Mutex::default(),
@@ -387,6 +392,9 @@ impl Agent {
         Ok(StatusReport {
             api: API,
             version: env!("CARGO_PKG_VERSION").into(),
+            machine: crate::release::machine().into(),
+            program: self.update.own_hash(),
+            update: self.update.text(),
             address: lock(&self.network)
                 .as_ref()
                 .map(|n| n.address.to_string())
@@ -433,6 +441,10 @@ impl Agent {
         contact.offset = Some(offset);
         contact.settings = orders.settings;
         drop(contact);
+        self.note(
+            "update guard",
+            self.update.contacted(&self.settings.state, orders.program),
+        );
         let off = offset.unsigned_abs() > CLOCK_TOLERANCE;
         self.problem(
             "clock",
@@ -611,6 +623,8 @@ impl Agent {
         });
         let agent = self.clone();
         std::thread::spawn(move || screens::watch(&agent));
+        let agent = self.clone();
+        std::thread::spawn(move || update::watch(&agent));
         let agent = self.clone();
         std::thread::spawn(move || {
             while !agent.stopping() {

@@ -13,7 +13,7 @@ cleanup() {
     tail -n 40 "$work/master.log" || true
     journalctl -u rdt-anywhere -n 40 --no-pager || true
   fi
-  systemctl disable --now rdt-anywhere >/dev/null 2>&1 || true
+  systemctl disable --now rdt-anywhere-guard.timer rdt-anywhere >/dev/null 2>&1 || true
   kill "$master" 2>/dev/null || true
   rm -rf "$work"
   exit "$code"
@@ -64,6 +64,26 @@ sed '$d' "$work/install.sh" >"$work/functions.sh"
 )
 "$work/from-image/rdt" --help >/dev/null
 
+echo "--- or from a release, when its checksum fits"
+mkdir "$work/release" "$work/from-release"
+cp "$rdt" "$work/release/rdt-linux-x64"
+(cd "$work/release" && sha256sum rdt-linux-x64 >SHA256SUMS)
+load_release() (
+  # shellcheck disable=SC1091
+  . "$work/functions.sh"
+  # The script reads it.
+  # shellcheck disable=SC2034
+  image=file://$work/release
+  from_release "$work/from-release" x64
+)
+load_release
+cmp "$rdt" "$work/from-release/rdt"
+echo damaged >>"$work/release/rdt-linux-x64"
+if load_release >/dev/null 2>&1; then
+  echo "a program with another checksum is accepted"
+  exit 1
+fi
+
 echo "--- the command of the page"
 bash -c "$command"
 systemctl is-enabled rdt-anywhere
@@ -76,4 +96,34 @@ if curl -fsSk "$(grep -o 'https://[^ ]*' <<<"$command")" >/dev/null 2>&1; then
   echo "the code works twice"
   exit 1
 fi
-echo "=== installed and online"
+
+echo "--- an update: the same program with a few bytes more"
+site=$(api "" | jq -r '.sites[0].id')
+cp "$rdt" "$work/newer"
+echo more >>"$work/newer"
+cp "$work/newer" "$work/programs/rdt-linux-x64"
+cp "$work/newer" "$work/programs/rdt-linux-arm64"
+api "/$site" -X PUT -d '{"update":"any"}'
+newer=$(sha256sum <"$work/newer" | cut -d' ' -f1)
+wait_for ".sites[0].status.program == \"$newer\" and (.sites[0].status.problems | length == 0)"
+cmp "$rdt" /usr/local/bin/rdt.previous
+guard=/etc/systemd/system/rdt-anywhere-guard.timer
+for _ in $(seq 1 20); do [ -e "$guard" ] || break; sleep 1; done
+[ ! -e "$guard" ]
+
+echo "--- a program that never reports makes room for the last one"
+cat >"$work/silent" <<'SH'
+#!/bin/sh
+[ "$1" = --help ] && echo 'rdt agent run'
+[ "$1" = --help ] || sleep 600
+SH
+cp "$work/silent" "$work/programs/rdt-linux-x64"
+cp "$work/silent" "$work/programs/rdt-linux-arm64"
+for _ in $(seq 1 120); do cmp -s "$work/silent" /usr/local/bin/rdt && break; sleep 1; done
+systemctl is-active rdt-anywhere-guard.timer
+# The timer does this once a minute.
+for _ in $(seq 1 11); do /usr/local/bin/rdt.previous agent guard; done
+cmp "$work/newer" /usr/local/bin/rdt
+[ ! -e "$guard" ]
+wait_for '.sites[0].online and (.sites[0].status.problems | any(startswith("update: went back")))'
+echo "=== installed, online and updated"
