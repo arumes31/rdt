@@ -4,6 +4,7 @@
 //! Schedules and the last runs are kept in `.rdt-state\jobs` of the share, which share sync and media
 //! leave out. The process that serves the share is the only one that writes there.
 
+mod group;
 mod kinds;
 mod routes;
 mod schedule;
@@ -357,6 +358,7 @@ impl Run {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| e.to_string())?;
+        let group = group::Group::of(&child);
         let pipes: [Option<Box<dyn Read + Send>>; 2] = [
             child.stdout.take().map(|pipe| Box::new(pipe) as _),
             child.stderr.take().map(|pipe| Box::new(pipe) as _),
@@ -375,12 +377,12 @@ impl Run {
                 match child.try_wait() {
                     Ok(Some(status)) => return Ok(status),
                     Ok(None) if ends && self.cancelled() => {
-                        end_all(&mut child);
+                        group.end(&mut child);
                         return Err("cancelled".to_string());
                     }
                     Ok(None) => std::thread::sleep(Duration::from_millis(200)),
                     Err(error) => {
-                        end_all(&mut child);
+                        group.end(&mut child);
                         return Err(error.to_string());
                     }
                 }
@@ -417,28 +419,6 @@ impl Run {
         }
         flush(&mut line);
     }
-}
-
-/// End a program and everything it started.
-fn end_all(child: &mut std::process::Child) {
-    let id = child.id();
-    let mut end = if cfg!(windows) {
-        let mut command = Command::new("taskkill.exe");
-        command.args(["/PID", &id.to_string(), "/T", "/F"]);
-        command
-    } else {
-        // Not `-KILL`: with that form dash takes the `--` for a process.
-        let mut command = Command::new("sh");
-        command.args(["-c", &format!("kill -s KILL -- -{id}")]);
-        command
-    };
-    let _ = end
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    let _ = child.kill();
-    let _ = child.wait();
 }
 
 /// Who runs and who waits in each lane, over all shares of this server.
