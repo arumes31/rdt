@@ -56,8 +56,8 @@ $start = [System.Diagnostics.ProcessStartInfo]::new($Rdt, "serve `"$(Join-Path $
 $start.UseShellExecute = $false
 $start.RedirectStandardOutput = $true
 $start.RedirectStandardError = $true
-$start.EnvironmentVariables['RDT_TOKEN'] = 'module-admin-token-1'
-$start.EnvironmentVariables['RDT_TECH_TOKEN'] = 'module-tech-token-22'
+$start.EnvironmentVariables['RDT_TOKEN'] = 'test-admin-token'
+$start.EnvironmentVariables['RDT_TECH_TOKEN'] = 'test-tech-token'
 $start.EnvironmentVariables['RDT_SITES_BIND'] = "127.0.0.1:$(Get-FreePort)"
 $start.EnvironmentVariables['RDT_SITES_STATE'] = Join-Path $root 'sites'
 foreach ($name in 'RDT_ENV_FILE', 'RDT_READ_ONLY', 'RDT_SHARES', 'RDT_WEBHOOK_URL') { $start.EnvironmentVariables.Remove($name) }
@@ -67,7 +67,7 @@ $output = $server.StandardOutput.ReadToEndAsync()
 $errors = $server.StandardError.ReadToEndAsync()
 try {
     $address = "http://127.0.0.1:$port"
-    $token = ConvertTo-TestSecret 'module-admin-token-1'
+    $token = ConvertTo-TestSecret 'test-admin-token'
     Assert-Throw { Get-RdtMachine } 'Not connected*' 'a command without a connection says what to do'
     for ($i = 0; $i -lt 100; $i++) {
         try { Connect-RdtServer $address -Token $token; break } catch { $last = $_; Start-Sleep -Milliseconds 200 }
@@ -186,7 +186,7 @@ try {
     Assert-True (@(Get-RdtAuditEntry | Where-Object Path -like '*/machines*').Count -gt 3) 'the audit trail names the changes'
 
     # A technician
-    Connect-RdtServer $address -Token (ConvertTo-TestSecret 'module-tech-token-22')
+    Connect-RdtServer $address -Token (ConvertTo-TestSecret 'test-tech-token')
     Assert-Equal 'technician' (Get-RdtServerStatus).Role 'a technician connects'
     Assert-Throw { Set-RdtRule X 1 } '*admin token required*' 'and stays within the limits of that role'
     Disconnect-RdtServer

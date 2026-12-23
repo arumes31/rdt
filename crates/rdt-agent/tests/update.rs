@@ -15,14 +15,14 @@ use rdt_agent::site::{Agent, Tools};
 use rdt_agent::util::{now, sha256, unhex};
 
 #[derive(Clone, Default)]
-struct Box_ {
+struct Device {
     program: PathBuf,
     key: String,
     calls: Arc<Mutex<Vec<String>>>,
     connected: Arc<AtomicBool>,
 }
 
-impl Box_ {
+impl Device {
     fn note(&self, text: &str) -> io::Result<()> {
         self.calls.lock().unwrap().push(text.to_string());
         Ok(())
@@ -33,7 +33,7 @@ impl Box_ {
     }
 }
 
-impl Host for Box_ {
+impl Host for Device {
     fn program(&self) -> Result<PathBuf, String> {
         Ok(self.program.clone())
     }
@@ -64,7 +64,7 @@ impl Host for Box_ {
 struct Site {
     dir: tempfile::TempDir,
     master: Arc<Master>,
-    host: Box_,
+    host: Device,
     private: String,
     id: String,
     audit: Arc<Mutex<Vec<String>>>,
@@ -109,10 +109,10 @@ impl Site {
         let program = dir.path().join("rdt");
         std::fs::write(&program, b"old program").unwrap();
         Site {
-            host: Box_ {
+            host: Device {
                 program,
                 key,
-                ..Box_::default()
+                ..Device::default()
             },
             dir,
             master,

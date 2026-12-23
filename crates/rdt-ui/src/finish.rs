@@ -310,7 +310,9 @@ pub(crate) async fn data(State(state): State<AppState>, Path(id): Path<String>) 
     let (stored, log) = load(&state, id, None)
         .await
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "summary not found"))?;
-    Ok(Json(json!({ "received": stored.received, "summary": stored.summary, "log": log })))
+    Ok(Json(
+        json!({ "received": stored.received, "summary": stored.summary, "log": log }),
+    ))
 }
 
 /// Stored summaries, newest first (at most [`LIST_MAX`]), for the monitoring view.
