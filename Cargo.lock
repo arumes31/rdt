@@ -614,6 +614,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rdt-agent"
+version = "0.1.0"
+dependencies = [
+ "httparse",
+ "rdt-share",
+ "ring",
+ "roxmltree",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "rdt-core"
 version = "0.1.0"
 dependencies = [

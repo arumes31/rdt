@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/rdt-core", "crates/rdt-cli", "crates/rdt-share", "crates/rdt-ui"]
+members = ["crates/rdt-core", "crates/rdt-agent", "crates/rdt-cli", "crates/rdt-share", "crates/rdt-ui"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,3 +12,4 @@ repository = "https://github.com/arumes31/rdt"
 [workspace.dependencies]
 rdt-core = { path = "crates/rdt-core", version = "0.1.0" }
 rdt-share = { path = "crates/rdt-share", version = "0.1.0" }
+rdt-agent = { path = "crates/rdt-agent", version = "0.1.0" }

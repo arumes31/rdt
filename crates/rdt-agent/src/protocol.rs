@@ -1,0 +1,192 @@
+//! What master and agent send each other, as JSON over HTTPS.
+
+use serde::{Deserialize, Serialize};
+
+/// Raised when an older agent could no longer work with the master.
+pub const API: u32 = 1;
+/// Side file with the metadata of a Windows image, beside the path of the image.
+pub const IMAGE_INFO: &str = ".rdt-image.xml";
+/// Folder in the agent's share with the address and key of its local API.
+pub const LOCAL_DIR: &str = ".rdt-agent";
+pub const LOCAL_FILE: &str = "client.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Area {
+    /// A file of the deployment share.
+    Share,
+    /// A file the TFTP server hands out.
+    Boot,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub area: Area,
+    /// Relative, with `/`.
+    pub path: String,
+    pub size: u64,
+    /// SHA-256 as lower-case hex.
+    pub hash: String,
+    /// Kept current on every agent. Everything else is fetched for a deployment.
+    pub always: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ManifestPage {
+    pub api: u32,
+    /// 0 until the master has finished its first index.
+    pub generation: u64,
+    pub files: Vec<FileEntry>,
+    /// Paths that are gone since the asked generation, as `(area, path)`.
+    pub removed: Vec<(Area, String)>,
+    /// Pass it on as `after` for the next page.
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JoinRequest {
+    pub code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JoinReply {
+    pub id: String,
+    pub key: String,
+    /// The name the admin gave the site.
+    pub name: String,
+}
+
+/// A progress report (`event`) or finish summary (`summary`) of a PC, as the engine sends it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Report {
+    pub kind: String,
+    pub body: serde_json::Value,
+}
+
+/// What an admin sets for one site.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct SiteSettings {
+    /// Kilobytes per second, 0 for no limit.
+    pub limit_kbps: u64,
+    /// Hours of the day the limit applies, `[from, to)`. Equal values mean always.
+    pub limit_from: u8,
+    pub limit_to: u8,
+    pub keep_admin_password: bool,
+    /// Path prefixes that never expire.
+    pub pins: Vec<String>,
+    /// Paths to fetch before a PC asks for them. A preload counts as a download, not as a deployment.
+    pub preload: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct CacheItem {
+    /// Top folders of the path, such as `Operating Systems/Windows 11`.
+    pub name: String,
+    pub bytes: u64,
+    pub files: u64,
+    /// Unix time of the last new deployment, 0 for none.
+    pub last_deployment: u64,
+    pub expires: u64,
+    pub in_use: bool,
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct StatusReport {
+    pub api: u32,
+    pub version: String,
+    pub address: String,
+    pub generation: u64,
+    pub boot_image: String,
+    pub free_bytes: u64,
+    pub total_bytes: u64,
+    pub cached_bytes: u64,
+    pub dhcp: String,
+    /// Empty, or what needs attention at the site.
+    pub problems: Vec<String>,
+    pub running: Vec<String>,
+    pub cache: Vec<CacheItem>,
+    pub preload_missing_bytes: u64,
+}
+
+/// The master's answer to a status report.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Orders {
+    /// The master's Unix time: an agent with a wrong clock must not expire anything.
+    pub time: u64,
+    pub settings: SiteSettings,
+    pub generation: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SecretsRequest {
+    pub deployment: String,
+}
+
+/// One value the master took out of the rules: section, name, value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Secret {
+    pub section: String,
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SecretsReply {
+    pub secrets: Vec<Secret>,
+    /// Only the kept administrator password: the master did not answer.
+    #[serde(default)]
+    pub offline: bool,
+}
+
+/// The file [`LOCAL_FILE`]: only a client that can read the encrypted share gets it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalAccess {
+    pub api: u32,
+    pub site: String,
+    pub address: String,
+    pub port: u16,
+    /// SHA-256 of the agent's certificate.
+    pub fingerprint: String,
+    pub key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrepareRequest {
+    /// The engine's `LTIGUID`: the same for the whole deployment, also after restarts.
+    pub deployment: String,
+    #[serde(default)]
+    pub computer: String,
+    /// Files or folders, relative to the share.
+    pub paths: Vec<String>,
+    /// Fetched when the share has them, such as a folder that only some images come with.
+    #[serde(default)]
+    pub optional: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrepareStatus {
+    /// `running`, `waiting`, `ready`, `failed` or `cancelled`.
+    pub state: String,
+    pub total_bytes: u64,
+    pub done_bytes: u64,
+    /// How much of the total comes from the master. The rest was in the cache.
+    pub download_bytes: u64,
+    pub bytes_per_second: u64,
+    /// 0 when unknown.
+    pub seconds_left: u64,
+    pub message: String,
+    /// The content is as old as this many seconds: the master did not answer since.
+    pub age_seconds: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AliveRequest {
+    pub deployment: String,
+    #[serde(default)]
+    pub finished: bool,
+}
