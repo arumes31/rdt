@@ -49,6 +49,8 @@ fn problem(d: &Deployment, now: u64) -> Option<&'static str> {
     let limit = if d.reboot_pending { SILENT_RESTART } else { SILENT };
     match d.status.as_str() {
         "Failed" => Some("failed"),
+        // The PC asks a technician. Somebody has to hear of it before the time to answer is over.
+        "Running" if d.failure.as_ref().is_some_and(|f| f.waiting) => Some("failed"),
         "Running" if now.saturating_sub(d.last_seen) >= limit => Some("silent"),
         _ => None,
     }

@@ -581,6 +581,38 @@ pub(crate) async fn delete_operating_system(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Reads the image file and records its SHA-256, which a PC compares before it erases its disk.
+pub(crate) async fn hash_operating_system(
+    State(state): State<AppState>,
+    Path(guid): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    state.check_writable()?;
+    let share = state.share.clone();
+    let (record, read) = blocking(move || {
+        let key = share::guid_key(&guid);
+        let system = share
+            .operating_systems()?
+            .into_iter()
+            .find(|os| share::guid_key(&os.guid) == key)
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("operating system {guid} not found")))?;
+        let file = share.resolve(&system.image_file)?;
+        if !file.is_file() {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                format!("image '{}' does not exist in the share", system.image_file),
+            ));
+        }
+        // The write lock only for the record: reading a large image takes minutes.
+        crate::filehash::ensure(&file, &|| false, || {
+            rdt_share::mutation::ShareLock::acquire_within(share.root(), rdt_share::mutation::BUSY_TIMEOUT)
+                .map_err(|e| e.to_string())
+        })
+        .map_err(|e| ApiError::new(StatusCode::CONFLICT, e))
+    })
+    .await?;
+    Ok(Json(json!({ "sha256": record.sha256, "read": read })))
+}
+
 pub(crate) async fn list_drivers(State(state): State<AppState>) -> Result<Json<Vec<DriverDto>>, ApiError> {
     let share = state.share.clone();
     Ok(Json(blocking(move || Ok(share.drivers()?)).await?))

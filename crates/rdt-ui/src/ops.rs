@@ -47,6 +47,8 @@ struct OsServicingInfo {
     exists: bool,
     size_bytes: u64,
     modified: u64,
+    /// `recorded`, `outdated` or `none`: whether PCs can check the file before they erase their disk.
+    hash_state: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -254,6 +256,7 @@ pub(crate) async fn status(State(state): State<AppState>) -> Result<Json<Value>,
                         exists,
                         size_bytes,
                         modified,
+                        hash_state: if exists { crate::filehash::state(&path) } else { "none" },
                     }
                 })
                 .collect();

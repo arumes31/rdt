@@ -207,6 +207,7 @@ async function viewSequenceForm(id) {
     driverProfile: data.selectionProfiles.includes('All Drivers') ? 'All Drivers' : (data.selectionProfiles[0] || null),
     offlineUpdates: data.counts.packages > 0,
     onlineUpdates: true,
+    firmwareUpdate: false,
     capture: false,
   };
   const profiles = data.selectionProfiles || [];
@@ -278,6 +279,7 @@ async function viewSequenceForm(id) {
           <fieldset><legend>Updates</legend>
             ${checkbox('offlineUpdates', '1', request.offlineUpdates, 'Apply offline update packages', 'Installs packages registered under Packages')}
             ${checkbox('onlineUpdates', '1', request.onlineUpdates, 'Install updates from Windows Update', 'Runs after the first reboot in the installed OS')}
+            ${checkbox('firmwareUpdate', '1', request.firmwareUpdate, 'Update BIOS and firmware', 'With the tool of Lenovo, Dell or HP, on mains power only. BitLocker is suspended and the PC restarts')}
           </fieldset>
 
           <fieldset><legend>Applications</legend>
@@ -309,6 +311,7 @@ async function viewSequenceForm(id) {
       minimumTpmVersion: form.minimumTpmVersion.value || null,
       offlineUpdates: form.offlineUpdates ? form.offlineUpdates.checked : false,
       onlineUpdates: form.onlineUpdates ? form.onlineUpdates.checked : false,
+      firmwareUpdate: form.firmwareUpdate ? form.firmwareUpdate.checked : false,
       capture: form.capture ? form.capture.checked : false,
     };
     await withBusy($('[form="sequence-form"]'), async () => {

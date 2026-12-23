@@ -3,6 +3,7 @@
 - [Deployment guide](guide.md) covers share preparation, boot media, device rules and simulation.
 - [Target checks and wizard](target.md) covers disk selection, hardware compatibility and required apps.
 - [Deployment runtime](runtime.md) covers network, updates, application retries and simulated restarts.
+- [Failed steps, image check and firmware](recovery.md) covers retries, time limits, error codes, BIOS updates and settings.
 - [Share writes and offline media](share.md) covers recovery and resuming interrupted copies.
 - [Other sites](sites.md) covers rdt-anywhere, the agent that boots and deploys PCs at a branch office.
 - [Browser and HTTP API](04-WEB-UI.md) covers authorization, endpoints and logging.

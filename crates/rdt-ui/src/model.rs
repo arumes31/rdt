@@ -221,6 +221,9 @@ pub struct TaskSequenceRequest {
     pub offline_updates: bool,
     #[serde(default)]
     pub online_updates: bool,
+    /// BIOS and firmware updates with the vendor's tool, after the applications.
+    #[serde(default)]
+    pub firmware_update: bool,
     #[serde(default)]
     pub capture: bool,
 }

@@ -235,6 +235,19 @@ fn parse_group(el: &El) -> Result<super::model::Group, TsError> {
 }
 
 fn parse_step(el: &El) -> Result<super::model::Step, TsError> {
+    // Read by the engine only. A typing error would leave the step without its repeats or limit, unnoticed.
+    for (name, limit) in [
+        ("retryCount", 20),
+        ("retryPauseSeconds", 3600),
+        ("timeLimitMinutes", 10080),
+    ] {
+        let value = attr(&el.attrs, name).unwrap_or_default().trim();
+        if !value.is_empty() && !value.parse::<u32>().is_ok_and(|n| n <= limit) {
+            return Err(TsError::Msg(format!(
+                "{name} '{value}' is not a number from 0 to {limit}"
+            )));
+        }
+    }
     let mut vars = Vec::new();
     let mut condition = None;
     let mut action = String::new();
@@ -604,6 +617,8 @@ mod tests {
         assert!(parse("<other/>").is_err());
         assert!(parse("<sequence/><sequence/>").is_err());
         assert!(parse(r#"<sequence><step name="S" successCodeList="0,3010"/></sequence>"#).is_err());
+        assert!(parse(r#"<sequence><step name="S" retryCount="many"/></sequence>"#).is_err());
+        assert!(parse(r#"<sequence><step name="S" retryCount="2" timeLimitMinutes="30"/></sequence>"#).is_ok());
         assert!(parse(r#"<sequence><group><condition><operator type="not"/></condition></group></sequence>"#).is_err());
     }
 

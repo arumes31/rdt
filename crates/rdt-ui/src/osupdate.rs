@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use rdt_share::boot::{Invocation, Runner};
 use rdt_share::mutation::ensure_plain;
 
+use crate::filehash;
 use crate::osimport::{wim_images, WimImage};
 use crate::update_catalog::{self, Release};
 
@@ -287,6 +288,34 @@ fn swap(wim: &Path, serviced: &Path, previous: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// [`swap`] with the hash records of both files. A PC that starts meanwhile finds no record, never one of the
+/// other image. `serviced` was hashed before it was copied to the share, so a damaged copy is found too.
+fn swap_recorded(wim: &Path, serviced: &Path, previous: &Path, mut hash: filehash::Record) -> Result<(), String> {
+    let old = fs::read(filehash::record_path(wim)).ok();
+    let forget = |file: &Path| match fs::remove_file(filehash::record_path(file)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(format!("{}: {e}", filehash::record_path(file).display()))
+        }
+        _ => Ok(()),
+    };
+    forget(wim)?;
+    if let Err(error) = swap(wim, serviced, previous) {
+        if let Some(old) = &old {
+            let _ = rdt_share::mutation::write_atomic(&filehash::record_path(wim), old);
+        }
+        return Err(error);
+    }
+    forget(previous)?;
+    if let Some(old) = old {
+        let _ = rdt_share::mutation::write_atomic(&filehash::record_path(previous), &old);
+    }
+    let saved = filehash::stamp(wim, &mut hash).and_then(|()| filehash::save(wim, &hash));
+    if let Err(error) = saved {
+        println!("  no hash recorded for {}: {error}", wim.display());
+    }
+    Ok(())
+}
+
 /// Size and time of `wim`: a copy serviced from it may only replace it while they are unchanged.
 fn identity(wim: &Path) -> Result<(u64, Option<std::time::SystemTime>), String> {
     let meta = fs::metadata(wim).map_err(|e| format!("{}: {e}", wim.display()))?;
@@ -458,6 +487,7 @@ fn service(
                 got.join(", ")
             ));
         }
+        let hash = filehash::compute(&out, &rdt_share::progress::interrupted).map_err(|e| io(&out, e))?;
         // Stage onto the target's volume before taking ShareLock so publication is a rename.
         let dest_parent = target.wim.parent().ok_or("missing image parent directory")?;
         let staging = tempfile::Builder::new()
@@ -474,7 +504,7 @@ fn service(
         if identity(&target.wim)? != source_identity {
             return Err("the share's image changed while it was serviced; the share keeps it, run again".into());
         }
-        swap(&target.wim, &staged, &share.join(previous))
+        swap_recorded(&target.wim, &staged, &share.join(previous), hash)
     })();
     let _ = fs::remove_dir_all(&dir);
     result
@@ -678,6 +708,12 @@ mod tests {
         assert!(images.iter().all(|i| i.revision == 10253));
         let kept = wim_images(&share.join("Servicing/Previous/Operating Systems/W11/install.wim")).unwrap();
         assert_eq!(kept[0].revision, 9457, "the replaced image is kept");
+        let live = share.join("Operating Systems/W11/install.wim");
+        assert_eq!(
+            filehash::current(&live).unwrap().sha256,
+            filehash::compute(&live, &|| false).unwrap().sha256,
+            "the new image has its own hash"
+        );
 
         // A second run finds the image current and downloads nothing.
         let again = FakeDism::new(10253, None);

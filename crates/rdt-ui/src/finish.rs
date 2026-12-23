@@ -380,6 +380,7 @@ pub(crate) async fn list(State(state): State<AppState>) -> Json<Vec<Value>> {
                                     "errors": num("Errors").unwrap_or(0),
                                     "topStep": top_step,
                                     "installs": installs,
+                                    "failure": crate::finish_page::failure(&s.summary),
                                 }),
                             )
                         });

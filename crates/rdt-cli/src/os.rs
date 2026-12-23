@@ -38,3 +38,18 @@ pub(super) fn os_update(share: &str, work: Option<&str>) -> ExitCode {
         }
     }
 }
+
+pub(super) fn os_hash(share: &str) -> ExitCode {
+    match rdt_ui::filehash::update_share(Path::new(share)) {
+        Ok(report) => {
+            for line in report {
+                println!("{line}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("rdt: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}

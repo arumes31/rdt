@@ -84,6 +84,7 @@ Create a separate sequence if you need to keep a customized answer file.
 - `GET /api/operating-systems` - List all OS images
 - `POST /api/operating-systems` - Add new OS
 - `DELETE /api/operating-systems/{guid}` - Remove OS
+- `POST /api/operating-systems/{guid}/hash` (admin only) - Read the image file and record its SHA-256; answers when it is done
 
 ## Drivers
 - `GET /api/drivers` - List all drivers
