@@ -184,11 +184,11 @@ function Send-RdtFinishSummary {
         if ($site) {
             $answer = Send-RdtSiteReport -Site $site -Kind summary -Body @{ summary = $summary; log = $log } -TimeoutSeconds 60
             if ($Succeeded) { Complete-RdtSiteDeployment -Variables $v }
-            if ($answer.Status -eq 202) { Write-RdtLog -Message 'finish summary: kept by the site agent until the master answers' -Path $Context.LogPath; return }
-            if ($answer.Status -ne 200) { throw "the site agent did not take it $($answer.Error)" }
+            if ($answer.Status -eq 202) { Write-RdtLog -Message 'finish summary: kept by the rdt-anywhere agent until the master answers' -Path $Context.LogPath; return }
+            if ($answer.Status -ne 200) { throw "the rdt-anywhere agent did not take it $($answer.Error)" }
             $reply = $answer.Body
             # The page is on the master's web server. Without its address, only the server's History page shows it.
-            if (-not $service) { Write-RdtLog -Message 'finish summary sent by way of the site agent' -Path $Context.LogPath; return }
+            if (-not $service) { Write-RdtLog -Message 'finish summary sent by way of the rdt-anywhere agent' -Path $Context.LogPath; return }
         } else {
         $body = [Text.Encoding]::UTF8.GetBytes((@{ summary = $summary; log = $log } | ConvertTo-Json -Depth 6 -Compress))
         $reply = Invoke-RestMethod -Method Post -Uri "$service/events/summary" -Headers @{ Authorization = "Bearer $token" } `

@@ -279,8 +279,8 @@ impl Downloads {
         stop: &AtomicBool,
     ) -> Result<(), Trouble> {
         let local = |error: io::Error| match error.kind() {
-            io::ErrorKind::StorageFull => Trouble::Content("the disk of the site agent is full".into()),
-            _ => Trouble::Content(format!("the site agent cannot store the file: {error}")),
+            io::ErrorKind::StorageFull => Trouble::Content("the disk of the rdt-anywhere agent is full".into()),
+            _ => Trouble::Content(format!("the rdt-anywhere agent cannot store the file: {error}")),
         };
         if self.store.has(hash).map_err(local)? {
             return Ok(());
@@ -327,7 +327,7 @@ impl Downloads {
             match answer.status {
                 200 | 206 if answer.length == size - have => {}
                 200 | 206 => return Err(damaged()),
-                401 => return Err(Trouble::Content("the master blocked this site agent".into())),
+                401 => return Err(Trouble::Content("the master blocked this rdt-anywhere agent".into())),
                 404 | 409 => {
                     return Err(Trouble::Content(
                         "the file changed on the master while it was requested".into(),

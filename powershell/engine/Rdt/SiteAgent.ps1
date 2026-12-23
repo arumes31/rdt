@@ -6,7 +6,7 @@ $script:RdtSites = @{}
 $script:RdtPrepareStep = 'Preparing build data - downloading from master'
 
 function Get-RdtSiteAgent {
-    <# How to reach the site agent that serves $DeployRoot, or $null on the main share. Kept in memory: the end of a deployment needs it without the share. #>
+    <# How to reach the rdt-anywhere agent that serves $DeployRoot, or $null on the main share. Kept in memory: the end of a deployment needs it without the share. #>
     param([string]$DeployRoot)
     if (-not $DeployRoot) { return $null }
     $key = $DeployRoot.TrimEnd('\', '/').ToUpperInvariant()
@@ -14,7 +14,7 @@ function Get-RdtSiteAgent {
     $file = Join-Path $DeployRoot '.rdt-agent/client.json'
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { return $null }
     $data = Get-Content -LiteralPath $file -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-    if ([int]$data.api -ne 1) { throw "The site agent '$($data.site)' needs another version of the RDT engine. Update rdt on the master and on the agent." }
+    if ([int]$data.api -ne 1) { throw "The rdt-anywhere agent '$($data.site)' needs another version of the RDT engine. Update rdt on the master and on the agent." }
     if ([string]$data.fingerprint -notmatch '^[0-9a-f]{64}$' -or [string]$data.address -notmatch '^[0-9.]+$') { throw "$file is damaged." }
     Add-RdtSecret ([string]$data.key)
     $site = [pscustomobject]@{ Name = [string]$data.site; Uri = "https://$($data.address):$([int]$data.port)"; Fingerprint = [string]$data.fingerprint; Key = [string]$data.key }
@@ -23,7 +23,7 @@ function Get-RdtSiteAgent {
 }
 
 function Invoke-RdtSiteRequest {
-    <# One request to the site agent. Its certificate must be the one named on the encrypted share; dates do not matter, WinPE's clock is often wrong.
+    <# One request to the rdt-anywhere agent. Its certificate must be the one named on the encrypted share; dates do not matter, WinPE's clock is often wrong.
        Returns Status (0 without an answer) and Body, and never throws. #>
     param([Parameter(Mandatory)]$Site, [string]$Method = 'GET', [Parameter(Mandatory)][string]$Path, $Body, [int]$TimeoutSeconds = 20)
     if (-not ('RdtSiteHttp' -as [type])) {
@@ -68,11 +68,11 @@ function Get-RdtSiteSecrets {
     $answer = Invoke-RdtSiteRequest -Site $Site -Method POST -Path '/secrets' -Body @{ deployment = $Deployment } -TimeoutSeconds 60
     if ($answer.Status -ne 200) {
         $why = if ($answer.Error) { $answer.Error } else { [string]$answer.Body?.error }
-        Write-RdtLog -Level WARN -Message "site agent: no passwords for the rules: $why" -Path $LogPath
+        Write-RdtLog -Level WARN -Message "rdt-anywhere: no passwords for the rules: $why" -Path $LogPath
         return [pscustomobject]@{ Secrets = @(); Offline = $true }
     }
     foreach ($secret in $answer.Body.secrets) { Add-RdtSecret ([string]$secret.value) }
-    if ($answer.Body.offline) { Write-RdtLog -Level WARN -Message "site agent: the master does not answer, $(@($answer.Body.secrets).Count) kept password(s) are used" -Path $LogPath }
+    if ($answer.Body.offline) { Write-RdtLog -Level WARN -Message "rdt-anywhere: the master does not answer, $(@($answer.Body.secrets).Count) kept password(s) are used" -Path $LogPath }
     [pscustomobject]@{ Secrets = @($answer.Body.secrets); Offline = [bool]$answer.Body.offline }
 }
 
@@ -307,10 +307,10 @@ function Wait-RdtSitePreparation {
                 'cancelled' { return 'The preparation was cancelled.' }
             }
         } elseif ($answer.Status -notin 0, 404 -and $answer.Status -lt 500) {
-            return "The site agent refuses the preparation: $($answer.Body?.error)"
+            return "The rdt-anywhere agent refuses the preparation: $($answer.Body?.error)"
         } elseif ($heard.Elapsed.TotalSeconds -gt $SilentSeconds) {
             $why = if ($answer.Error) { $answer.Error } else { [string]$answer.Body?.error }
-            return "The site agent does not answer: $why"
+            return "The rdt-anywhere agent does not answer: $why"
         }
         [Threading.Thread]::Sleep($PollMilliseconds)
         # 404: the agent restarted and forgot the request. What it downloaded is still there.
@@ -331,7 +331,7 @@ function Invoke-RdtSitePreparation {
     $content = Get-RdtSiteContent -Sequence $Context.SequenceDoc -Variables $v
     $request = @{ deployment = Get-RdtVariable $v 'LTIGUID'; computer = Get-RdtVariable $v 'OSDComputerName' $env:COMPUTERNAME
         paths = @($content.Required); optional = @($content.Optional) }
-    Write-RdtLog -Message "site agent $($site.Name): build data: $(@($content.Required + $content.Optional) -join '; ')" -Path $Context.LogPath
+    Write-RdtLog -Message "rdt-anywhere $($site.Name): build data: $(@($content.Required + $content.Optional) -join '; ')" -Path $Context.LogPath
     $rounds = 1
     if (-not $Context.ContainsKey('ProgressSteps')) { Write-RdtProgress -Context $Context }
     $step = [ordered]@{ Key = 'prepare'; Name = $script:RdtPrepareStep; Group = ''; Kind = 'prepare'; Status = 'pending' }
@@ -343,7 +343,7 @@ function Invoke-RdtSitePreparation {
         $seen.Round = [long]$status.download_bytes
         if ($status.message -and $status.message -ne $seen.State) {
             $seen.State = $status.message
-            if ($status.state -eq 'waiting') { Write-RdtLog -Message "site agent: $($status.message)" -Path $Context.LogPath }
+            if ($status.state -eq 'waiting') { Write-RdtLog -Message "rdt-anywhere: $($status.message)" -Path $Context.LogPath }
         }
         $text = Format-RdtSiteProgress $status
         if ($text -eq $seen.Text) { return }
@@ -361,11 +361,11 @@ function Invoke-RdtSitePreparation {
             $more = @($content.Optional | Where-Object { $_ -notin $request.optional })
             if (-not $more.Count -or $rounds -ge 4) { break }
             $rounds++
-            Write-RdtLog -Message "site agent: the scripts also read: $($more -join '; ')" -Path $Context.LogPath
+            Write-RdtLog -Message "rdt-anywhere: the scripts also read: $($more -join '; ')" -Path $Context.LogPath
             $request.optional = @($request.optional) + $more
             continue
         }
-        Write-RdtLog -Level ERROR -Message "site agent: $problem" -Path $Context.LogPath
+        Write-RdtLog -Level ERROR -Message "rdt-anywhere: $problem" -Path $Context.LogPath
         if ((& $Choose $problem) -ne 'Retry') {
             [void](Invoke-RdtSiteRequest -Site $site -Method DELETE -Path "/prepare?deployment=$([uri]::EscapeDataString($request.deployment))" -TimeoutSeconds 5)
             Write-RdtProgress -Context $Context -Key 'prepare' -Status failed -State failed -Message $problem
@@ -378,7 +378,7 @@ function Invoke-RdtSitePreparation {
     $status = (Invoke-RdtSiteRequest -Site $site -Path "/prepare?deployment=$([uri]::EscapeDataString($request.deployment))").Body
     if ($status) {
         $age = if ($status.age_seconds -gt 0) { ", as of $([int]($status.age_seconds / 3600)) hours ago: the master does not answer" }
-        Write-RdtLog -Level $(if ($age) { 'WARN' } else { 'INFO' }) -Message ('site agent: build data ready, {0:n1} GB, {1:n1} GB of it downloaded{2}' -f ($status.total_bytes / 1GB), ($seen.Downloaded / 1GB), $age) -Path $Context.LogPath
+        Write-RdtLog -Level $(if ($age) { 'WARN' } else { 'INFO' }) -Message ('rdt-anywhere: build data ready, {0:n1} GB, {1:n1} GB of it downloaded{2}' -f ($status.total_bytes / 1GB), ($seen.Downloaded / 1GB), $age) -Path $Context.LogPath
     }
 }
 
@@ -399,8 +399,8 @@ function Confirm-RdtSiteContent {
         $wanted = @($paths.Required) + @($paths.Optional)
         if (-not $wanted.Count) { return }
         $problem = Wait-RdtSitePreparation -Site $site -Request @{ deployment = Get-RdtVariable $v 'LTIGUID'; computer = ''; paths = @(); optional = $wanted }
-        if ($problem) { Write-RdtLog -Level WARN -Message "site agent: $problem" -Path $Context.LogPath }
-    } catch { Write-RdtLog -Level WARN -Message "site agent: $($_.Exception.Message)" -Path $Context.LogPath }
+        if ($problem) { Write-RdtLog -Level WARN -Message "rdt-anywhere: $problem" -Path $Context.LogPath }
+    } catch { Write-RdtLog -Level WARN -Message "rdt-anywhere: $($_.Exception.Message)" -Path $Context.LogPath }
 }
 
 function Send-RdtSiteReport {

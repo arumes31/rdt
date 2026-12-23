@@ -7,8 +7,8 @@ use std::sync::Arc;
 use rdt_agent::site::config::{default_state, join, parse_range, Settings};
 use rdt_agent::site::{service, Agent, Tools};
 
-const ENV_FILE: &str = "/etc/rdt/agent.env";
-const AGENT_UNIT: &str = "rdt-agent";
+const ENV_FILE: &str = "/etc/rdt/anywhere.env";
+const AGENT_UNIT: &str = "rdt-anywhere";
 const SERVER_UNIT: &str = "rdt-server";
 const PACKAGE_UNITS: [&str; 3] = ["smbd", "nmbd", "kea-dhcp4-server"];
 
@@ -24,7 +24,7 @@ fn env_file(dhcp: &str, range: Option<&str>, interface: Option<&str>) -> String 
         None => format!("#{name}={example}\n"),
     };
     format!(
-        "# Settings of the RDT site agent. Restart it after a change: systemctl restart {AGENT_UNIT}\n\
+        "# Settings of the rdt-anywhere agent. Restart it after a change: systemctl restart {AGENT_UNIT}\n\
          # on: assign addresses, unless another DHCP server answers. proxy: only add the boot information. off: neither.\n\
          RDT_AGENT_DHCP={dhcp}\n{}{}{}{}\
          # no: never keep the administrator password here, whatever the page \"Sites\" says.\n#RDT_AGENT_KEEP_ADMIN_PASSWORD=yes\n",
@@ -95,7 +95,7 @@ pub(super) fn agent_run(state: Option<&str>) -> ExitCode {
         Err(error) => return fail(error),
     };
     println!(
-        "rdt agent: site '{}', master {}, PCs connect to port {}",
+        "rdt-anywhere: site '{}', master {}, PCs connect to port {}",
         agent.membership.name,
         agent.membership.master,
         address.port()
@@ -103,7 +103,7 @@ pub(super) fn agent_run(state: Option<&str>) -> ExitCode {
     if cfg!(target_os = "linux") {
         service::start(&agent);
     } else {
-        println!("rdt agent: TFTP, DHCP and the share need Linux. Only the files are kept here.");
+        println!("rdt-anywhere: TFTP, DHCP and the share need Linux. Only the files are kept here.");
     }
     while !progress::interrupted() {
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -216,7 +216,7 @@ fn absolute(path: &str) -> Result<String, String> {
 
 pub(super) fn service_agent(state: Option<&str>, print: bool) -> ExitCode {
     if !cfg!(target_os = "linux") && !print {
-        return fail("the site agent runs as a service on Linux only");
+        return fail("rdt-anywhere runs as a service on Linux only");
     }
     let program = match std::env::current_exe() {
         Ok(path) => unit_word(&path.display().to_string()),
@@ -226,7 +226,11 @@ pub(super) fn service_agent(state: Option<&str>, print: bool) -> ExitCode {
         Ok(state) => state.map(|s| format!(" --state {}", unit_word(&s))).unwrap_or_default(),
         Err(error) => return fail(error),
     };
-    let text = unit("RDT site agent", &format!("{program} agent run{state}"), Some(ENV_FILE));
+    let text = unit(
+        "rdt-anywhere agent",
+        &format!("{program} agent run{state}"),
+        Some(ENV_FILE),
+    );
     install_unit(AGENT_UNIT, &text, print)
 }
 
@@ -302,7 +306,7 @@ mod tests {
     fn a_service_starts_again_and_keeps_odd_paths_whole() {
         let text = unit("X", &unit_word(r"/opt/my $rdt 100%/rdt"), Some(ENV_FILE));
         assert!(text.contains("ExecStart=\"/opt/my $$rdt 100%%/rdt\"\nRestart=always"));
-        assert!(text.contains("EnvironmentFile=-/etc/rdt/agent.env\n"));
+        assert!(text.contains("EnvironmentFile=-/etc/rdt/anywhere.env\n"));
         let text = task(r"C:\R&D\rdt.exe", "\"serve\" \"D:\\Deploy\"");
         assert!(text.contains(r"<Command>C:\R&amp;D\rdt.exe</Command>"));
         assert!(text.contains("<Arguments>&quot;serve&quot; &quot;D:\\Deploy&quot;</Arguments>"));

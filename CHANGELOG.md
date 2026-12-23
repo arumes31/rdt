@@ -7,8 +7,9 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
-- Site agents: a small Linux box boots and deploys PCs at another site. It fetches what a deployment needs before the
-  disk is erased, keeps it for 30 days, and works without the server when everything is there. See `docs/sites.md`.
+- `rdt-anywhere`, an agent for other sites: a small Linux box boots and deploys PCs there. It fetches what a deployment
+  needs before the disk is erased, keeps it for 30 days, and works without the server when everything is there.
+  The page **Sites** installs it with one command. See `docs/sites.md`.
 - Applications can list further folders they read, and `rdt service install` starts the server or an agent with the computer.
 - A finish screen: the client sends its deployment summary and log to the server, which shows them at a keyed URL
   and keeps them for up to 14 days.

@@ -141,8 +141,8 @@ fn run(agent: &Arc<Agent>, job: &Job, request: &PrepareRequest) {
     let mut outcome = Outcome::Failed(String::new());
     for _ in 0..ROUNDS {
         outcome = round(agent, job, request).unwrap_or_else(|error| {
-            eprintln!("rdt agent: deployment {}: {error}", request.deployment);
-            Outcome::Failed(format!("The site agent has a problem: {error}"))
+            eprintln!("rdt-anywhere: deployment {}: {error}", request.deployment);
+            Outcome::Failed(format!("The rdt-anywhere agent has a problem: {error}"))
         });
         let Outcome::Changed(_) = &outcome else { break };
         // Ask for the new list now instead of within the next minute.
@@ -188,7 +188,7 @@ fn round(agent: &Arc<Agent>, job: &Job, request: &PrepareRequest) -> std::io::Re
     let store = &agent.store;
     if store.generation()? == 0 {
         return Ok(Outcome::Failed(
-            "The site agent has not received the list of files from the master yet.".into(),
+            "The rdt-anywhere agent has not received the list of files from the master yet.".into(),
         ));
     }
     let files = match resolve(agent, request)? {
@@ -220,7 +220,7 @@ fn round(agent: &Arc<Agent>, job: &Job, request: &PrepareRequest) -> std::io::Re
     if !missing.is_empty() {
         if let Some(short) = make_room(agent, &missing, &files)? {
             return Ok(Outcome::Failed(format!(
-                "The disk of the site agent is too small: {} more are needed.",
+                "The disk of the rdt-anywhere agent is too small: {} more are needed.",
                 size_text(short)
             )));
         }
@@ -234,7 +234,7 @@ fn round(agent: &Arc<Agent>, job: &Job, request: &PrepareRequest) -> std::io::Re
             return Ok(Outcome::Cancelled);
         }
         if agent.stopping() {
-            return Ok(Outcome::Failed("The site agent is stopping.".into()));
+            return Ok(Outcome::Failed("The rdt-anywhere agent is stopping.".into()));
         }
         let (mut partial, mut left) = (0, Vec::new());
         for (hash, size) in missing {

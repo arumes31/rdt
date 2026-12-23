@@ -40,7 +40,7 @@ The two client event routes outside `/api` have their own authentication rules.
 ## State
 - `GET /api/state` - Get dashboard statistics, health checks and share info
 - `GET /api/sites`, and for admins `POST /api/sites`, `PUT` and `DELETE /api/sites/{id}`, `POST /api/sites/{id}/blocked` -
-  [Site agents](sites.md)
+  [rdt-anywhere agents](sites.md)
 - `GET /api/status` - Write lock, pending journal, running and failed deployments and the last change
 - `POST /api/undo/{id}` - Undo one change. A changing request that can be undone answers with the ID in `X-RDT-Undo`.
   409 when a file changed since or when a sequence or machine would then use an application or image that is gone,

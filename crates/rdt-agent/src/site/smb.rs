@@ -13,7 +13,7 @@ pub fn config(state: &Path, interface: &str) -> String {
     let own = state.join(PRIVATE).join("samba");
     let own = own.display();
     format!(
-        "# Written by rdt agent at every start.
+        "# Written by rdt-anywhere at every start.
 [global]
 server role = standalone server
 workgroup = WORKGROUP
@@ -102,7 +102,7 @@ mod tests {
 
     #[test]
     fn the_share_is_read_only_and_encrypted() {
-        let text = config(Path::new("/var/lib/rdt-agent"), "eth0");
+        let text = config(Path::new("/var/lib/rdt-anywhere"), "eth0");
         for line in [
             "smb encrypt = required",
             "interfaces = lo eth0",

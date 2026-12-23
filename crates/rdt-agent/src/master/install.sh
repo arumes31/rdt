@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Turns this Linux machine into an RDT site agent. Made by the RDT server for one use, valid for 15 minutes.
+# Turns this Linux machine into an rdt-anywhere agent. Made by the RDT server for one use, valid for 15 minutes.
 set -euo pipefail
 
 master='@MASTER@'
@@ -67,19 +67,19 @@ main() {
   fi
   chmod 0755 "$folder/rdt"
   "$folder/rdt" --help | grep -q 'rdt agent run' ||
-    fail 'this rdt program has no site agent. Put a newer one on the RDT server, see docs/sites.md'
+    fail 'this rdt program does not contain rdt-anywhere. Put a newer one on the RDT server, see docs/sites.md'
   install -m 0755 "$folder/rdt" /usr/local/bin/rdt
 
   step 4 "Joining $master"
   # An older agent on this machine must let go of its files first.
-  systemctl stop rdt-agent 2>/dev/null || true
+  systemctl stop rdt-anywhere 2>/dev/null || true
   /usr/local/bin/rdt agent join --master "$master" --code "$code" --force "${join_options[@]}"
 
-  step 5 'Starting the agent'
+  step 5 'Starting rdt-anywhere'
   /usr/local/bin/rdt service install agent
   sleep 5
-  systemctl is-active --quiet rdt-agent || {
-    journalctl -u rdt-agent -n 20 --no-pager || true
+  systemctl is-active --quiet rdt-anywhere || {
+    journalctl -u rdt-anywhere -n 20 --no-pager || true
     fail 'the agent does not stay up, see the lines above'
   }
   printf '\nDone. The page "Sites" shows this agent as online within a minute.\n'

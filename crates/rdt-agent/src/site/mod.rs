@@ -172,13 +172,13 @@ impl Agent {
         match text {
             Some(text) => {
                 if problems.get(about) != Some(&text) {
-                    eprintln!("rdt agent: {about}: {text}");
+                    eprintln!("rdt-anywhere: {about}: {text}");
                 }
                 problems.insert(about, text);
             }
             None => {
                 if problems.remove(about).is_some() {
-                    eprintln!("rdt agent: {about}: works again");
+                    eprintln!("rdt-anywhere: {about}: works again");
                 }
             }
         }
@@ -320,7 +320,7 @@ impl Agent {
         let object = |hash: &str| self.store.object(hash);
         boot::activate(&self.settings.state, &files, &object, &text, &*self.patch)?;
         self.store.set_meta("boot", &version)?;
-        eprintln!("rdt agent: boot files {} are active", &version[..12]);
+        eprintln!("rdt-anywhere: boot files {} are active", &version[..12]);
         Ok(())
     }
 
@@ -432,7 +432,7 @@ impl Agent {
             // The master is there and says no: a blocked agent gets nothing from the vault either.
             Err(error) if refused(&error).is_some() => Err(error),
             Err(error) => {
-                eprintln!("rdt agent: the master gives no passwords: {error}");
+                eprintln!("rdt-anywhere: the master gives no passwords: {error}");
                 Ok(SecretsReply {
                     secrets: if self.may_keep_password() {
                         self.vault.read()?
@@ -529,7 +529,7 @@ impl Agent {
             if let Some(freed) = self.note("cache", self.store.expire(&pins, time)) {
                 if freed > 0 {
                     eprintln!(
-                        "rdt agent: removed {} that no new deployment used for 30 days",
+                        "rdt-anywhere: removed {} that no new deployment used for 30 days",
                         prepare::size_text(freed)
                     );
                 }

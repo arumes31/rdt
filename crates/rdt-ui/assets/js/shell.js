@@ -150,7 +150,7 @@ const menus = {
     { label: 'Update scripts', hint: 'rdt share update', run: commands.update },
     { label: 'Compare with another share', hint: 'dry run', run: commands.compare },
     { label: 'Update offline media', hint: 'rdt media update', run: commands.media },
-    { label: 'Install new agent', hint: 'another site', run: () => actions['site-new'](), need: 'admin' },
+    { label: 'Install new rdt-anywhere agent', hint: 'another site', run: () => actions['site-new'](), need: 'admin' },
     ...(state.token ? ['-', { label: 'Lock this browser', run: lockBrowser }] : []),
   ],
   Deploy: () => [
@@ -382,7 +382,7 @@ const paletteCommands = () => [
   { label: 'Import operating system from ISO', hint: 'RDT_ISO_DIR', icon: 'disc', run: () => osImportForm(), need: 'admin' },
   { label: 'Queue a model for driver sync', hint: 'Models.txt', icon: 'chip', run: () => queueForm(), need: 'any' },
   { label: 'Simulate rules', hint: 'CustomSettings.ini', icon: 'play', run: () => openSimulator({}), need: 'read' },
-  { label: 'Install new agent', hint: 'Sites', icon: 'server', run: () => actions['site-new'](), need: 'admin' },
+  { label: 'Install new rdt-anywhere agent', hint: 'Sites', icon: 'server', run: () => actions['site-new'](), need: 'admin' },
   { label: 'Refresh winget catalog', hint: 'Control\\Winget', icon: 'refresh', run: () => actions['winget-refresh'](), need: 'admin' },
   { label: 'Sync driver packs', hint: 'rdt drivers sync', icon: 'copy', run: commands.drivers },
   { label: 'Update Windows images', hint: 'rdt os update', icon: 'copy', run: commands.images },

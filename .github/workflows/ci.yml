@@ -41,7 +41,7 @@ jobs:
       # The Windows job runs the target engine with PowerShell 7.
       - run: cargo +1.99.1 test --locked --workspace -- --skip powershell_engine_tests_pass
 
-  site-agent:
+  anywhere:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -54,8 +54,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends samba smbclient kea-dhcp4-server wimtools curl jq
-      - run: sudo ./scripts/test-site-agent.sh target/debug/rdt
-      - run: sudo ./scripts/test-install-agent.sh target/debug/rdt
+      - run: sudo ./scripts/test-anywhere.sh target/debug/rdt
+      - run: sudo ./scripts/test-anywhere-install.sh target/debug/rdt
 
   repository:
     runs-on: ubuntu-latest

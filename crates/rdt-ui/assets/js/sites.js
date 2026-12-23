@@ -104,8 +104,8 @@ function removeSite(site) {
 }
 
 function siteForm() {
-  openModal('Install new agent', `<form id="site-new">
-    <p>An agent is a mini PC or Raspberry Pi with Debian or Ubuntu that boots and deploys the PCs of another site.</p>
+  openModal('Install new rdt-anywhere agent', `<form id="site-new">
+    <p>rdt-anywhere runs on a mini PC or Raspberry Pi with Debian or Ubuntu. It boots and deploys the PCs of another site.</p>
     <div class="field"><label for="site-name">Name of the site</label><input type="text" id="site-name" maxlength="40" required placeholder="Branch office"></div>
     <fieldset><legend>IP addresses for the PCs there</legend>
       <label class="check"><input type="radio" name="dhcp" value="proxy" checked><span>The site has a DHCP server, such as its router<small>The agent only tells the PCs where to boot from</small></span></label>
@@ -141,7 +141,7 @@ function siteForm() {
 
 function siteSteps(name, answer) {
   const source = answer.programs.length === 2 ? 'from this server' : `from ${answer.programs.length ? `this server (${answer.programs[0]}) or ` : ''}${answer.image}, which needs internet access there`;
-  openModal(`Install the agent for ${name}`, `<ol class="install-steps">
+  openModal(`Install rdt-anywhere for ${name}`, `<ol class="install-steps">
       <li>Install <b>Debian 13</b> or <b>Ubuntu Server 24.04</b> on the device, with an SSD and a network cable. ${siteData.bootConfigured ? '' : 'Set RDT_SITES_BOOT on this server too, or PCs cannot start there.'}</li>
       <li>Make sure the device reaches <span class="mono">${escapeHtml(siteData.address)}</span>, for example through the VPN.</li>
       <li>Sign in on the device and run this command within 15 minutes. It works once.
@@ -182,10 +182,10 @@ function siteIndexText({ index, address }) {
 async function viewSites([id]) {
   siteData = await api('/api/sites');
   if (!siteData.enabled) {
-    setPage('Sites', 'agents at other places');
-    return setView(emptyState('Site agents are off', 'An agent is a small Linux box that boots and deploys PCs at another place. Set RDT_SITES_BIND, for example to 0.0.0.0:8443, and restart the server.'));
+    setPage('Sites', 'rdt-anywhere agents at other places');
+    return setView(emptyState('rdt-anywhere is off', 'An rdt-anywhere agent is a small Linux box that boots and deploys PCs at another place. Set RDT_SITES_BIND, for example to 0.0.0.0:8443, and restart the server.'));
   }
-  setPage('Sites', siteIndexText(siteData), tool('site-new', 'plus', 'Install new agent', { main: true, need: 'admin' }));
+  setPage('Sites', siteIndexText(siteData), tool('site-new', 'plus', 'Install new rdt-anywhere agent', { main: true, need: 'admin' }));
   const { index } = siteData;
   const notes = [
     !siteData.bootConfigured && 'RDT_SITES_BOOT is not set: agents get no boot files, and PCs cannot start from the network there.',
@@ -211,8 +211,8 @@ async function viewSites([id]) {
     ],
     empty: {
       title: 'No sites yet',
-      text: 'Install an agent at another site. It joins this server with a one-time code and then keeps rules, scripts and boot files current by itself.',
-      action: '<button type="button" class="btn btn-primary" data-need="admin" data-action="site-new">Install new agent</button>',
+      text: 'Install an rdt-anywhere agent at another site. It joins this server with a one-time code and then keeps rules, scripts and boot files current by itself.',
+      action: '<button type="button" class="btn btn-primary" data-need="admin" data-action="site-new">Install new rdt-anywhere agent</button>',
     },
   });
   if (id === 'new' && routeMoved && isAdmin()) siteForm();

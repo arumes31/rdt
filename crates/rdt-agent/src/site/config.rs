@@ -1,4 +1,4 @@
-//! What the agent knows about itself: the settings from joining, and those of `/etc/rdt/agent.env`.
+//! What the agent knows about itself: the settings from joining, and those of `/etc/rdt/anywhere.env`.
 
 use std::io;
 use std::net::Ipv4Addr;
@@ -57,9 +57,9 @@ pub struct Settings {
 pub fn default_state() -> PathBuf {
     if cfg!(windows) {
         let base = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
-        PathBuf::from(base).join("RDT").join("agent")
+        PathBuf::from(base).join("RDT").join("anywhere")
     } else {
-        PathBuf::from("/var/lib/rdt-agent")
+        PathBuf::from("/var/lib/rdt-anywhere")
     }
 }
 

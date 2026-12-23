@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs a site agent on this machine with the command of the page "Sites", from a master beside it.
 # It changes the machine: only for throwaway systems with systemd, such as CI.
-# Usage: sudo scripts/test-install-agent.sh <rdt>
+# Usage: sudo scripts/test-anywhere-install.sh <rdt>
 set -euo pipefail
 
 rdt=$(realpath "$1")
@@ -11,9 +11,9 @@ cleanup() {
   if ((code != 0)); then
     echo "=== FAILED ($code)"
     tail -n 40 "$work/master.log" || true
-    journalctl -u rdt-agent -n 40 --no-pager || true
+    journalctl -u rdt-anywhere -n 40 --no-pager || true
   fi
-  systemctl disable --now rdt-agent >/dev/null 2>&1 || true
+  systemctl disable --now rdt-anywhere >/dev/null 2>&1 || true
   kill "$master" 2>/dev/null || true
   rm -rf "$work"
   exit "$code"
@@ -66,8 +66,8 @@ sed '$d' "$work/install.sh" >"$work/functions.sh"
 
 echo "--- the command of the page"
 bash -c "$command"
-systemctl is-enabled rdt-agent
-grep -q '^RDT_AGENT_DHCP=proxy' /etc/rdt/agent.env
+systemctl is-enabled rdt-anywhere
+grep -q '^RDT_AGENT_DHCP=proxy' /etc/rdt/anywhere.env
 wait_for '.sites[0].online and (.sites[0].status.problems | length == 0) and .sites[0].status.bootImage == .bootImage and (.sites[0].status.dhcp | startswith("adds the boot information"))'
 if bash -c "$command" >/dev/null 2>&1; then
   echo "the code works twice"

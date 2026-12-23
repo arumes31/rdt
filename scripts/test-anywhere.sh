@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Runs a master and a site agent with the real Samba, Kea and wimlib, in networks of their own.
 # Needs root and: samba smbclient kea-dhcp4-server wimtools curl jq iproute2 python3.
-# Usage: sudo scripts/test-site-agent.sh <rdt>
+# Usage: sudo scripts/test-anywhere.sh <rdt>
 set -euo pipefail
 
 rdt=$(realpath "$1")
 work=$(mktemp -d)
-state=/var/lib/rdt-agent-test
+state=/var/lib/rdt-anywhere-test
 pids=()
 
 cleanup() {
@@ -18,11 +18,11 @@ cleanup() {
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
   sleep 1
   pkill -f "$state" 2>/dev/null || true
-  pkill -f rdt-agent-dhcp4.json 2>/dev/null || true
+  pkill -f rdt-anywhere-dhcp4.json 2>/dev/null || true
   ip netns del rdt-site 2>/dev/null || true
   ip netns del rdt-pc 2>/dev/null || true
   ip link del rdt-wan 2>/dev/null || true
-  rm -rf "$work" "$state" /etc/kea/rdt-agent-dhcp4.json /var/lib/kea/rdt-agent-leases4.csv*
+  rm -rf "$work" "$state" /etc/kea/rdt-anywhere-dhcp4.json /var/lib/kea/rdt-anywhere-leases4.csv*
   exit "$code"
 }
 trap cleanup EXIT
@@ -153,11 +153,11 @@ until_true "the index" indexed
 say "joining"
 code=$(api "" -d '{"name":"Branch","settings":{"keepAdminPassword":true}}' | jq -r .code)
 site "$rdt" agent join --master 10.99.0.1:18443 --code "$code" --state "$state" --dhcp-range 10.20.0.100-10.20.0.199 --interface lan0
-grep -q '^RDT_AGENT_DHCP_RANGE=10.20.0.100-10.20.0.199' /etc/rdt/agent.env
+grep -q '^RDT_AGENT_DHCP_RANGE=10.20.0.100-10.20.0.199' /etc/rdt/anywhere.env
 start_agent() {
   set -a
   # shellcheck disable=SC1091
-  . /etc/rdt/agent.env
+  . /etc/rdt/anywhere.env
   set +a
   ip netns exec rdt-site "$rdt" agent run --state "$state" >>"$work/agent.log" 2>&1 &
   agent=$!
@@ -184,7 +184,7 @@ say "the share is encrypted, read-only and needs the account"
 smb() { pc smbclient '//10.20.0.2/Deploy$' -m SMB3 -U "rdt-site%$password" --client-protection="$1" -c "$2"; }
 listed() { smb encrypt 'ls Scripts\a.cmd'; }
 until_true "the share" listed
-smb encrypt "get Scripts\\a.cmd $work/a.cmd; get .rdt-agent\\client.json $work/client.json" >/dev/null
+smb encrypt "get Scripts\\a.cmd $work/a.cmd; get .rdt-anywhere\\client.json $work/client.json" >/dev/null
 grep -q '\\\\10.20.0.2\\Deploy\$\\Applications\\Tool' "$work/a.cmd"
 if smb encrypt "put $work/a.cmd Scripts\\b.cmd" >/dev/null 2>&1; then echo "the share can be written"; exit 1; fi
 if smb off 'ls' >/dev/null 2>&1; then echo "the share works without encryption"; exit 1; fi
@@ -220,7 +220,7 @@ wait "$agent" 2>/dev/null || true
 pc python3 "$work/dhcp.py" serve &
 pids+=("$!")
 start_agent
-no_kea() { ! pgrep -f rdt-agent-dhcp4.json; }
+no_kea() { ! pgrep -f rdt-anywhere-dhcp4.json; }
 until_true "Kea to stay off" no_kea
 sleep 12
 no_kea

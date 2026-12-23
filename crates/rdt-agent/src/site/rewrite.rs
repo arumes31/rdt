@@ -91,7 +91,7 @@ impl Rewriter {
         ];
         if signed.iter().any(|mark| find(&bytes, mark, 0).is_some()) {
             eprintln!(
-                "rdt agent: a signed script names the main share and is left as it is ({})",
+                "rdt-anywhere: a signed script names the main share and is left as it is ({})",
                 object.display()
             );
             return Ok(None);

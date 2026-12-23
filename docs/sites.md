@@ -1,8 +1,8 @@
-# Deploy at other sites
+# Deploy at other sites with rdt-anywhere
 
-A site agent is a small Linux box at a branch office. PCs there start from the network and deploy as usual,
-but from the agent. It fetches only what a deployment needs from the RDT server (the master), keeps it for
-30 days and serves it on the local network.
+`rdt-anywhere` is the agent for other sites: a small Linux box at a branch office. PCs there start from the network and
+deploy as usual, but from the agent. It fetches only what a deployment needs from the RDT server (the master), keeps it
+for 30 days and serves it on the local network. The commands are part of the `rdt` program: `rdt agent ...`.
 
 `rdt share sync` copies a whole share to a full branch server. Use an agent when the site has a few PCs and a slow line.
 
@@ -35,9 +35,9 @@ Later it looks for changes every minute (rules, scripts, boot files) and every 1
 `rdt service install server <share-dir> --bind <addr> --env-file <file>` keeps the server running: a systemd service on
 Linux, a scheduled task that starts with Windows and restarts after a failure on Windows.
 
-## Install an agent
+## Install an rdt-anywhere agent
 
-1. Open **Sites** in the browser and select **Install new agent**. Enter a name and choose whether the site has a DHCP
+1. Open **Sites** in the browser and select **Install new rdt-anywhere agent**. Enter a name and choose whether the site has a DHCP
    server or the agent assigns the addresses.
 2. The page shows one command. Run it on the device within 15 minutes. It works once:
 
@@ -48,7 +48,7 @@ Linux, a scheduled task that starts with Windows and restarts after a failure on
 3. The page changes to **Online** when the agent reports. PCs can start once its boot image is **Current**.
 
 The command installs Samba, Kea and wimtools, gets the `rdt` program, joins this server with a key of its own and starts
-the agent as a service. `curl` accepts only the certificate of this server. The program comes from the folder
+the agent as the service `rdt-anywhere`. `curl` accepts only the certificate of this server. The program comes from the folder
 `RDT_SITES_PROGRAMS` of the server, or else from the project's container image. A Linux server also offers its own
 program to devices of the same kind.
 
@@ -71,7 +71,7 @@ The second command turns off the `smbd`, `nmbd` and `kea-dhcp4-server` services 
 programs itself, with its own settings.
 ## DHCP
 
-Settings are in `/etc/rdt/agent.env`. Restart the agent after a change.
+Settings are in `/etc/rdt/anywhere.env`. Restart the agent after a change.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

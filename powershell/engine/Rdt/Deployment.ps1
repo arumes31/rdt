@@ -59,7 +59,7 @@ function Send-RdtMonitorEvent {
         $fields = Get-RdtMonitorFields -Site -Variables $Context.Variables -MessageId $MessageId -Severity $Severity -Message $Message -StepName $StepName -CurrentStep $Context.StepNumber -TotalSteps $Context.TotalSteps
         foreach ($key in @($fields.Keys)) { $fields[$key] = [string]$fields[$key] }
         $answer = Send-RdtSiteReport -Site $site -Kind event -Body $fields
-        if ($answer.Status -notin 200, 202) { Write-RdtLog -Message "monitoring: the site agent did not take the report $($answer.Error)" -Level WARN -Path $Context.LogPath }
+        if ($answer.Status -notin 200, 202) { Write-RdtLog -Message "monitoring: the rdt-anywhere agent did not take the report $($answer.Error)" -Level WARN -Path $Context.LogPath }
         return
     }
     $token = Get-RdtVariable $Context.Variables 'EventToken'

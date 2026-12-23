@@ -126,7 +126,7 @@ fn sites(state: &AppState) -> Result<Arc<Sites>, ApiError> {
     state
         .sites
         .clone()
-        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "site agents are off: set RDT_SITES_BIND"))
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "rdt-anywhere is off: set RDT_SITES_BIND"))
 }
 
 fn failed(error: std::io::Error) -> ApiError {

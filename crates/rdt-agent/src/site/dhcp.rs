@@ -16,8 +16,8 @@ use super::network::Network;
 pub const ASK_EVERY: Duration = Duration::from_secs(5 * 60);
 const WAIT: Duration = Duration::from_secs(4);
 /// Kea's packages allow it to read and write exactly here.
-const KEA_CONFIG: &str = "/etc/kea/rdt-agent-dhcp4.json";
-const KEA_LEASES: &str = "/var/lib/kea/rdt-agent-leases4.csv";
+const KEA_CONFIG: &str = "/etc/kea/rdt-anywhere-dhcp4.json";
+const KEA_LEASES: &str = "/var/lib/kea/rdt-anywhere-leases4.csv";
 const COOKIE: [u8; 4] = [99, 130, 83, 99];
 
 /// A DHCPDISCOVER from `mac`, answered by broadcast.
