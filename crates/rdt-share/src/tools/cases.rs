@@ -95,13 +95,19 @@ fn is_record_of(machine: &Machine, variables: &VariableStore) -> bool {
 pub fn check(catalog: &Catalog, cases: &[Case], findings: &mut Vec<Finding>) {
     for case in cases {
         let variables = resolve(catalog, &case.given);
+        // A variable with a harmless name can repeat a password: `Note=%AdminPassword%`.
+        let secrets: Vec<&String> = variables
+            .iter()
+            .filter(|(name, value)| is_secret(name) && value.len() > 3)
+            .map(|(_, value)| value)
+            .collect();
         for (name, wanted) in &case.expect {
             let actual = variables.get(name).unwrap_or_default().trim();
             let wanted = wanted.as_deref().unwrap_or_default().trim();
             if actual.eq_ignore_ascii_case(wanted) {
                 continue;
             }
-            let message = if is_secret(name) {
+            let message = if is_secret(name) || secrets.iter().any(|s| actual.contains(s.as_str())) {
                 format!("{name} is not what the case expects")
             } else {
                 let text = |value: &str| {
@@ -176,5 +182,21 @@ mod tests {
         assert!(findings.iter().all(|f| f.place == "test case 'bad'"));
         std::fs::write(&file, r#"[{"name":"x","expected":{}}]"#).unwrap();
         assert_eq!(load(&file).unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn a_password_never_shows_in_a_failed_case() {
+        let catalog = Catalog {
+            rules: "[Settings]\nPriority=Default\n[Default]\nAdminPassword=sample-value\nNote=is %AdminPassword%\n".into(),
+            ..Catalog::default()
+        };
+        let case = Case {
+            name: "leak".into(),
+            given: BTreeMap::new(),
+            expect: BTreeMap::from([("Note".into(), None)]),
+        };
+        let mut findings = Vec::new();
+        check(&catalog, &[case], &mut findings);
+        assert_eq!(findings[0].message, "Note is not what the case expects");
     }
 }

@@ -165,7 +165,7 @@ function storageHtml({ report, plan }) {
     ${report.idle.length ? pane('In the catalog, but used by nothing', '', toolTable(['Name', 'Folder', 'Size', 'Why'], report.idle.map((i) => `<tr><td>${escapeHtml(i.name)}</td><td class="wrap">${escapeHtml(i.path)}</td>${sizeCell(i.bytes)}<td class="wrap">${escapeHtml(i.why)}</td></tr>`), '')) : ''}
     ${pane('By folder', '', toolTable(['Folder', 'Size', 'Files'], folderRows(report.tops), 'The share is empty.'))}
     ${pane('Largest content', '', toolTable(['Folder', 'Size', 'Files'], folderRows(report.largest), 'No content yet.'))}
-    ${pane('Largest files', '', toolTable(['File', 'Size', 'Files'], folderRows(report.largestFiles), 'No files yet.'))}
+    ${pane('Largest files', '', toolTable(['File', 'Size'], report.largestFiles.map((f) => `<tr><td class="wrap">${escapeHtml(f.path)}</td>${sizeCell(f.bytes)}</tr>`), 'No files yet.'))}
     ${report.duplicates ? pane('Same content more than once', '', toolTable(['Files', 'Size'], report.duplicates.map((d) => `<tr><td class="wrap">${d.paths.map(escapeHtml).join('<br>')}</td>${sizeCell(d.bytes)}</tr>`), 'No large file is there twice.')) : ''}`;
 }
 
@@ -268,7 +268,7 @@ function drawLint({ hits, ignored }) {
   host.dataset.ignored = JSON.stringify(ignored.map(([id]) => id));
   const text = (title, note) => `<span class="text"><b>${escapeHtml(title)}</b><span>${escapeHtml(note)}</span></span>`;
   host.innerHTML = hits.length || ignored.length ? `<ul class="queue">${hits.map((hit) => `<li><span class="${hit.severity}">${icon(signs[hit.severity], 13, 2.4)}</span>
-      ${text(`Step ${hit.number}, ${hit.step}: ${hit.title}`, hit.explanation)}
+      ${text(`Step "${hit.step}": ${hit.title}`, hit.explanation)}
       <button type="button" class="btn" data-need="admin" data-action="lint-ignore" data-rule="${escapeHtml(hit.rule)}">Ignore here</button></li>`).join('')}
     ${ignored.map(([id, title]) => `<li><span class="muted">${icon('eye', 13)}</span>${text(title || id, 'Not checked for this task sequence.')}
       <button type="button" class="btn" data-need="admin" data-action="lint-check" data-rule="${escapeHtml(id)}">Check again</button></li>`).join('')}</ul>` : '';

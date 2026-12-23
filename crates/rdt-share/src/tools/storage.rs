@@ -269,6 +269,9 @@ pub fn report(
     (report.bytes, report.files) = (all.bytes, all.files);
     for top in inventory.children("").filter(|e| e.dir) {
         report.tops.push(sum(&top.path, inventory.below(&top.path)).0);
+        if top.path.eq_ignore_ascii_case("Control") {
+            continue;
+        }
         // Driver packs are sorted by vendor and model, the other kinds hold one item per folder.
         let deeper = top.path.eq_ignore_ascii_case("DriverPacks");
         for child in inventory.children(&top.path).filter(|e| e.dir) {

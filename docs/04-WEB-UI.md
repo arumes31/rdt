@@ -196,6 +196,21 @@ Summaries are deleted after `RDT_FINISH_RETENTION_DAYS` days (default and maximu
 - `GET /api/machines/export.csv` and `POST /api/machines/import` — Bulk RFC 4180 CSV export/import for `Control\Machines.xml` (optional `updateExisting` matches by serial number, UUID, or MAC).
 - `GET /api/autopilot`, `GET /api/autopilot/{file}`, and `GET /api/autopilot/all.csv` — List and download captured Autopilot hash CSV files (single or merged Intune import CSV).
 
+## Share check, storage, backups and MDT import
+
+Admins only. [Look after a share](share-tools.md) describes what the jobs do.
+
+- `POST /api/tools/jobs/{kind}` starts a job and answers `202`; `409` while the same kind runs. Kinds and their JSON
+  body: `doctor` (`account`, `skipRights`), `storage` (`duplicates`), `cleanup` (`items`: paths of the storage report),
+  `purge` (`days`), `backup` (`content`), `mdt-analysis` (`source`, `address`), `mdt-import` (also `items`, `replace`).
+- `GET /api/tools/jobs/{kind}` returns `state` (`none`, `running`, `done`, `failed`, `cancelled`), `progress`, `result` and
+  `error`. `DELETE` cancels it. The last result stays until the server restarts.
+- `GET /api/tools/backups`, `GET /api/tools/archives`, `POST /api/tools/archives/{id}/restore`
+- `GET /api/task-sequences/{id}/lint` lists a risky order of steps. `PUT` with `{"ignore": ["missing-restart"]}` (admin)
+  sets the rules that are off for that sequence.
+
+A cleanup answers `409` while a PC deploys. `cleanup`, `purge` and `mdt-import` answer `403` on a read-only server.
+
 ## Technician role and audit trail
 
 Set `RDT_TECH_TOKEN` alongside `RDT_TOKEN` to issue a scoped technician bearer token (`GET /api/state` returns `"role": "technician"`). Technicians may read inventory, monitoring, finish history, operations status, and Autopilot CSVs, manage pre-staged machines (including CSV import/export), queue/remove `DriverPacks\Models.txt` entries, and dismiss monitoring rows. Settings (including simulation), task-sequence/application/OS edits, and the audit log require the admin `RDT_TOKEN` (`403` otherwise). Non-loopback binds still require `RDT_TOKEN`.

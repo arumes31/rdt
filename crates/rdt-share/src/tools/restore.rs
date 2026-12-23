@@ -99,14 +99,14 @@ pub fn plan(backup: &Path, share: &Path, watch: &Watch) -> io::Result<Plan> {
 }
 
 /// For a file that is new in the share. One that is there keeps its own.
+#[cfg(unix)]
 fn permissions(mode: Option<u32>) -> Option<fs::Permissions> {
-    #[cfg(unix)]
-    return mode.map(std::os::unix::fs::PermissionsExt::from_mode);
-    #[cfg(not(unix))]
-    {
-        let _ = mode;
-        None
-    }
+    mode.map(std::os::unix::fs::PermissionsExt::from_mode)
+}
+
+#[cfg(not(unix))]
+fn permissions(_: Option<u32>) -> Option<fs::Permissions> {
+    None
 }
 
 /// Do it: content first, then everything in `Control` in one step, so that no catalog names content

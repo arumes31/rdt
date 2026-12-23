@@ -213,7 +213,9 @@ pub fn report(
             .fix(grant("")),
         );
     }
-    for blocked in blocked(inventory) {
+    // With the whole share closed, each folder would only repeat it.
+    let folders = if root_readable { blocked(inventory) } else { Vec::new() };
+    for blocked in folders {
         let place = if blocked.path.is_empty() {
             root.to_string()
         } else {
@@ -823,12 +825,11 @@ mod tests {
             partial: true,
         };
         let mut findings = Vec::new();
-        report(&inventory, "/srv/deploy/", &account, false, &|_| false, &mut findings);
+        report(&inventory, "/srv/deploy/", &account, true, &|_| false, &mut findings);
         let found: Vec<_> = findings.iter().map(|f| (f.id, f.place.as_str())).collect();
         assert_eq!(
             found,
             [
-                ("rights-share", "/srv/deploy"),
                 ("rights-read", "/srv/deploy"),
                 ("rights-read", r"Applications\A"),
                 ("rights-read", r"DriverPacks\Lenovo\21CB"),
@@ -836,10 +837,14 @@ mod tests {
                 ("rights-groups", "/srv/deploy"),
             ]
         );
-        assert!(findings[3].message.contains("9 file(s) below this folder"));
+        assert!(findings[2].message.contains("9 file(s) below this folder"));
         assert_eq!(
-            findings[2].fix,
+            findings[1].fix,
             r#"icacls "/srv/deploy/Applications/A" /grant "svc:(OI)(CI)RX" /T /C /Q"#
         );
+        findings.clear();
+        report(&inventory, "/srv/deploy/", &account, false, &|_| false, &mut findings);
+        let found: Vec<_> = findings.iter().map(|f| f.id).collect();
+        assert_eq!(found, ["rights-share", "rights-hidden", "rights-groups"]);
     }
 }

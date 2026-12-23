@@ -261,6 +261,7 @@ legend { padding: 0 4px; }
 .record-body { flex: 1; min-height: 0; overflow: auto; }
 .site-record { padding: 8px 10px; }
 .mt { margin-top: 8px; }
+#view > div > .pad { background: var(--pane); }
 .screen { position: relative; min-height: 200px; border: 1px solid var(--line); background: #000; }
 .screen img { display: block; width: 100%; user-select: none; }
 .screen.live { border-color: var(--act-bg); cursor: crosshair; touch-action: none; }

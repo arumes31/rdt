@@ -16,6 +16,7 @@ const permissions = [
   ['Edit rules and simulate them', '/api/settings', 1, 0, 0],
   ['Add, change and block sites', '/api/sites', 1, 0, 0],
   ['Change tokens and the webhook', '/api/server', 1, 0, 0],
+  ['Check, clean up, back up and import', '/api/tools', 1, 0, 0],
   ['Edit task sequences', '/api/task-sequences', 1, 0, 0],
   ['Edit applications, images, drivers', '/api/applications …', 1, 0, 0],
   ['Report deployment progress', 'POST /events', 0, 0, 1],

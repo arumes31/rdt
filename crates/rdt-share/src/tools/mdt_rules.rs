@@ -98,7 +98,7 @@ pub fn convert(text: &str, roots: &Roots, deploy_root: &str) -> (String, Vec<Rul
         }
         let (value, why) = match key.as_str() {
             "deployroot" if deploy_root.is_empty() => {
-                off("it names the old share. Set DeployRoot to the new one.", &mut out);
+                off("It names the old share. Set DeployRoot to the new one.", &mut out);
                 continue;
             }
             "deployroot" => (deploy_root.to_string(), "It names the new share."),

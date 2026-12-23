@@ -95,12 +95,13 @@ function mdtImportSelected() {
   const items = $$('input[name="mdt"]:checked', view).map((input) => input.value);
   if (!items.length) return toast('Select what to import first', 'error');
   const replace = $('#mdt-replace').checked;
+  const start = () => startJob('mdt-import', { ...mdtSource, items, replace });
+  if (!replace) return start();
   confirmRemove({
-    title: replace ? 'Import and replace' : 'Import',
-    body: `<p>${plural(items.length, 'entry').replace('entrys', 'entries')} and what ${items.length === 1 ? 'it needs' : 'they need'} are copied into this share. After an interruption, the same import goes on where it stopped.</p>
-      ${replace ? '<p>Entries, scripts and rules this share has already are replaced. Make a backup first.</p>' : ''}`,
-    also: replace ? 'I have a backup of this share' : '',
-    run: () => startJob('mdt-import', { ...mdtSource, items, replace }),
+    title: 'Import and replace',
+    body: `<p>Entries, scripts and rules this share has already are replaced by the selected ones of the MDT share. The old ones are gone.</p>`,
+    also: 'I have a backup of this share',
+    run: start,
   });
 }
 

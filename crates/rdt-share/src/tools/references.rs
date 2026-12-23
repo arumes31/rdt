@@ -227,6 +227,19 @@ fn entries(catalog: &Catalog, findings: &mut Vec<Finding>) {
                 .fix("Add the command line, or delete the application."),
             );
         }
+        // Steps get their variables filled in, the command lines of applications do not.
+        let command = app.command.to_ascii_uppercase();
+        let used = ["%DEPLOYROOT%", "%DEPLOYSHARE%", "%SCRIPTROOT%", "%TOOLROOT%"];
+        if let Some(name) = used.iter().find(|name| command.contains(*name)) {
+            findings.push(
+                Finding::warn(
+                    "command-variable",
+                    &place,
+                    format!("Its command line uses {name}, which the engine does not replace for applications"),
+                )
+                .fix("Name the file relative to the source folder (.\\setup.exe), or with the address of the share."),
+            );
+        }
         if in_loop(&apps, &app.guid) {
             findings.push(
                 Finding::warn("dependency-loop", &place, "It needs itself by way of its dependencies")
@@ -364,7 +377,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         testing::share(dir.path());
         let apps = format!(
-            r#"<applications><application guid="{APP}" enable="False"><Name>Tool</Name><CommandLine>a.exe</CommandLine><Dependency>{OTHER_APP}</Dependency></application><application guid="{OTHER_APP}"><Name>Loop</Name><Dependency>{APP}</Dependency><Dependency>{{gone}}</Dependency></application><application guid="{{7}}"><Name>Empty</Name></application><application guid="{{7}}"><Name>Twin</Name><CommandLine>x</CommandLine></application></applications>"#
+            r#"<applications><application guid="{APP}" enable="False"><Name>Tool</Name><CommandLine>a.exe</CommandLine><Dependency>{OTHER_APP}</Dependency></application><application guid="{OTHER_APP}"><Name>Loop</Name><CommandLine>%DeployRoot%\x.exe</CommandLine><Dependency>{APP}</Dependency><Dependency>{{gone}}</Dependency></application><application guid="{{7}}"><Name>Empty</Name></application><application guid="{{7}}"><Name>Twin</Name><CommandLine>x</CommandLine></application></applications>"#
         );
         seed(
             dir.path(),
@@ -403,6 +416,7 @@ mod tests {
             ("application-empty", "application 'Empty'"),
             ("application-unknown", r"Control\CustomSettings.ini, line 5"),
             ("application-unknown", "machine record SN1"),
+            ("command-variable", "application 'Loop'"),
             ("dependency-loop", "application 'Loop'"),
             ("dependency-loop", "application 'Tool'"),
             ("dependency-unknown", "application 'Loop'"),
