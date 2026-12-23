@@ -62,6 +62,7 @@ function New-RdtFinishSummary {
         ComputerName    = Get-RdtVariable $v 'OSDComputerName' (Get-RdtVariable $v 'HostName' $env:COMPUTERNAME)
         TaskSequence    = Get-RdtVariable $v 'TaskSequenceName' (Get-RdtVariable $v 'TaskSequenceID')
         OperatingSystem = $OperatingSystem
+        DriverModel     = Get-RdtDriverModel $v
         Profile         = $ProfileName
         Result          = if ($Succeeded) { 'Success' } else { 'Failed' }
         ExitCode        = if ($ExitCode) { $ExitCode } else { $null }
