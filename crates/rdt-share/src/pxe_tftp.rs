@@ -282,7 +282,8 @@ pub fn serve_socket(root: &Path, sock: UdpSocket, stop: Arc<AtomicBool>) -> io::
         let (n, peer) = match sock.recv_from(&mut buf) {
             Ok(v) => v,
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            // Windows reports here that an earlier answer found its PC gone. The others still boot.
+            Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::ConnectionReset) => continue,
             Err(e) => return Err(e),
         };
         if active.fetch_add(1, Ordering::AcqRel) >= MAX_CONCURRENT {
@@ -679,16 +680,15 @@ mod tests {
     }
 
     fn spawn_server(root: &Path) -> (SocketAddr, Arc<AtomicBool>, thread::JoinHandle<()>) {
-        let probe = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let addr = probe.local_addr().unwrap();
-        drop(probe);
+        // Bound before anybody sends: a request that finds no port comes back as an error on Windows.
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = sock.local_addr().unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let stop_c = Arc::clone(&stop);
         let root_c = root.to_path_buf();
         let handle = thread::spawn(move || {
-            serve(&root_c, addr, stop_c).unwrap();
+            serve_socket(&root_c, sock, stop_c).unwrap();
         });
-        thread::sleep(Duration::from_millis(50));
         (addr, stop, handle)
     }
 

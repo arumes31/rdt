@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use rdt_share::passwords::Store;
+use rdt_share::passwords::{private_dir_outside, Store};
 use serde_json::Value;
 
 use crate::cert::Identity;
@@ -23,7 +23,7 @@ use crate::https::{serve, Body, Limits, Request, Response};
 use crate::protocol::{
     JoinReply, JoinRequest, Orders, Report, ScreensWanted, Secret, SecretsReply, SecretsRequest, StatusReport,
 };
-use crate::util::{is_hash, now, private_dir};
+use crate::util::{is_hash, now};
 use index::{Index, Object, Scan};
 use sites::{Access, Sites};
 
@@ -102,14 +102,9 @@ pub fn default_state() -> PathBuf {
 
 impl Master {
     pub fn open(options: Options, reports: Box<ReportSink>, audit: Box<Audit>) -> io::Result<Arc<Self>> {
-        private_dir(&options.state)?;
-        let share = std::fs::canonicalize(&options.share)?;
-        if std::fs::canonicalize(&options.state)?.starts_with(&share) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the state folder of the site agents must not be inside the share: PCs could read its key",
-            ));
-        }
+        // It holds the key of this server.
+        private_dir_outside(&options.state, std::slice::from_ref(&options.share))
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", options.state.display())))?;
         let index = Index::open(&options.state.join("index.db"), &options.share, options.boot.as_deref())?;
         Ok(Arc::new(Master {
             identity: Identity::load_or_create(&options.state, "rdt-master")?,

@@ -334,13 +334,12 @@ fn answer(state: &AppState, ask: &Ask) -> share::Result<SecretsReply> {
         plain(&ask.answer)
     };
     let action = format!(
-        "{} read {} password(s) of {what} for deployment {}",
+        "{} read the passwords of {what} for deployment {}",
         if ask.computer.is_empty() {
             "a PC".into()
         } else {
             plain(&ask.computer)
         },
-        secrets.len(),
         plain(&ask.deployment)
     );
     sites::note(state, "", &action);
@@ -553,7 +552,7 @@ mod tests {
             410
         );
         let audit = lab.read("Logs/audit.jsonl");
-        assert!(audit.contains("read 2 password(s) of the rules for deployment {1}") && !audit.contains("Example-1"));
+        assert!(audit.contains("read the passwords of the rules for deployment {1}") && !audit.contains("Example-1"));
 
         let (status, back, _) = lab
             .send("POST", "/api/passwords", "admin", json!({ "on": false }))
