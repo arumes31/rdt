@@ -237,9 +237,13 @@ function Start-RdtDeployment {
     # A site agent keeps no passwords in its rules: the master hands them out for this deployment.
     $site = if (-not $Simulate) { Get-RdtSiteAgent $deployRoot }
     $siteSecrets = $null
-    if ($site) {
+    # With passwords on request the main share keeps none either: its server hands them out.
+    $onRequest = if (-not $site) { Get-RdtPasswordStore $deployRoot }
+    if ($onRequest -and $Simulate) { Write-RdtLog -Level WARN -Path $startupLog -Message 'Simulation omitted the passwords, which are on the server' }
+    elseif ($site -or $onRequest) {
         if (-not $gather['LTIGUID']) { $gather['LTIGUID'] = [guid]::NewGuid().ToString('B') }
-        $siteSecrets = Get-RdtSiteSecrets -Site $site -Deployment $gather['LTIGUID'] -LogPath $startupLog
+        $siteSecrets = if ($site) { Get-RdtSiteSecrets -Site $site -Deployment $gather['LTIGUID'] -LogPath $startupLog }
+        else { Get-RdtStoredPasswords -Variables $gather -RulesPath $customPath -LogPath $startupLog -SyncClock:($Phase -eq 'WinPE') }
         if ($bootstrapPath -and (Test-Path -LiteralPath $bootstrapPath)) {
             $more = Get-RdtSiteBootstrap -Path $bootstrapPath -Secrets $siteSecrets.Secrets -ScriptRoot $gather['SCRIPTROOT']
             foreach ($key in @($more.Keys)) { if (-not $gather[[string]$key]) { $gather[[string]$key] = [string]$more[$key] } }
@@ -311,8 +315,10 @@ function Start-RdtDeployment {
         $vars['TaskSequenceID'] = $id
         $TaskSequencePath = Resolve-RdtSequenceFile -DeployRoot $deployRoot -Id $id
         if (-not $TaskSequencePath) { throw "task sequence '$id' not found under $deployRoot" }
+        if ($onRequest -and -not $Simulate) { Initialize-RdtAnswerPasswords -Folder (Split-Path -Parent $TaskSequencePath) -Variables $vars -LogPath $LogPath }
     }
 
+    if (-not $Simulate) { Initialize-RdtOfflineJoin -Variables $vars -LogPath $LogPath }
     $statePath = Join-Path $stateDir 'RDT-state.json'
     $runSequence = $TaskSequencePath
     if (-not $Simulate) {

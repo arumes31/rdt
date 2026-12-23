@@ -633,17 +633,7 @@ function Invoke-RdtBitLocker {
             { $_ -in 'TPMKEY', 'TPMANDKEY' } { Enable-BitLocker @common -TpmAndStartupKeyProtector -StartupKeyPath $plan.KeyDrive | Out-Null }
             'KEY' { Enable-BitLocker @common -StartupKeyProtector -StartupKeyPath $plan.KeyDrive | Out-Null }
         }
-        if ($plan.Recovery -eq 'AD') {
-            $kp = @{ MountPoint = $plan.Drive; RecoveryPasswordProtector = $true; ErrorAction = 'Stop' }
-            if ($plan.RecoveryPassword) { $kp['RecoveryPassword'] = $plan.RecoveryPassword }
-            $volume = Add-BitLockerKeyProtector @kp
-            $protector = @($volume.KeyProtector | Where-Object KeyProtectorType -eq 'RecoveryPassword')[-1]
-            Backup-BitLockerKeyProtector -MountPoint $plan.Drive -KeyProtectorId $protector.KeyProtectorId -ErrorAction Stop | Out-Null
-            if ($plan.KeyDrive -and $plan.KeyDrive.TrimEnd('\') -ine $plan.Drive.TrimEnd('\')) {
-                $file = Join-Path $plan.KeyDrive "$(Get-RdtVariable $vars 'OSDComputerName' $env:COMPUTERNAME)-$($protector.KeyProtectorId).txt"
-                Set-Content -LiteralPath $file -Value $protector.RecoveryPassword -ErrorAction Stop
-            }
-        }
+        if (-not (Backup-RdtRecoveryKey -Context $Context -Plan $plan)) { return 6720 }
         if ($plan.Wait) {
             while ((Get-BitLockerVolume -MountPoint $plan.Drive).VolumeStatus -eq 'EncryptionInProgress') { Start-Sleep -Seconds 5 }
         }

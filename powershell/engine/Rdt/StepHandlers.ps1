@@ -82,6 +82,8 @@ function Get-RdtNativeHandler {
     if ($Action -match 'ZTIVHDCreate\.wsf') { return 'vhdcreate' }
     if ($Type -eq 'RDTAutopilotHash' -or $Action -match 'RDTAutopilotHash') { return 'autopilot-hash' }
     if ($Type -eq 'RDTVendorUpdate') { return 'vendorupdate' }
+    if ($Type -eq 'RDTRemoveApps') { return 'removeapps' }
+    if ($Type -eq 'RDTCompliance') { return 'compliance' }
     return ''
 }
 
@@ -310,6 +312,11 @@ function Invoke-RdtNativeStep {
                 }
             }
             $exit = Invoke-RdtCommandPlan -Commands $plan.Commands -Context $Context -StepName 'Apply image' -OnOutput $onDism
+            $offlineJoin = ''
+            if ($exit -eq 0 -and $winPEPlan) {
+                $offlineJoin = Invoke-RdtOfflineJoin -Context $Context -Target $plan.Destination
+                if ($offlineJoin -and -not $plan.AnswerFile) { throw 'An offline domain join needs an answer file (Unattend.xml) for the sequence.' }
+            }
             if ($exit -eq 0 -and $plan.AnswerFile) {
                 Write-RdtLog -Message "apply image: $($plan.AnswerFile) -> $($plan.Unattend)" -Path $Context.LogPath
                 if (-not $Context.Simulate) {
@@ -319,6 +326,7 @@ function Invoke-RdtNativeStep {
                         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $copy))
                         Copy-RdtPrivateAnswerFile $plan.AnswerFile $copy
                         Restore-RdtAnswerFile -Source $plan.AnswerFile -Path $copy -Variables $Context.Variables -LogPath $Context.LogPath
+                        if ($offlineJoin) { Complete-RdtOfflineJoin -Context $Context -Path $copy -Mode $offlineJoin }
                         Copy-Item -LiteralPath $copy -Destination $plan.Unattend -Force -ErrorAction Stop
                         $Context.Variables['RdtAnswerHash'] = (Get-FileHash -LiteralPath $copy).Hash
                     } catch {
@@ -389,6 +397,8 @@ function Invoke-RdtNativeStep {
             return Invoke-RdtWindowsUpdate -Context $Context
         }
         'vendorupdate' { return Invoke-RdtVendorUpdate -Context $Context }
+        'removeapps' { return Invoke-RdtRemoveApps -Context $Context }
+        'compliance' { return Invoke-RdtCompliance -Context $Context }
         'userstate-capture' {
             return Invoke-RdtUserState -Context $Context -Mode 'Capture'
         }

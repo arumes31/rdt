@@ -76,6 +76,7 @@ function New-RdtFinishSummary {
                 [ordered]@{ Name = $s['Name']; Group = $s['Group']; Status = $s['Status']
                     Seconds = if ($seconds.Contains([string]$s['Key'])) { $seconds[[string]$s['Key']] } else { $null } } })
         Applications    = @(ConvertFrom-RdtApplicationResults (Get-RdtVariable $v 'RdtApplicationResults'))
+        Compliance      = @(ConvertFrom-RdtComplianceResults (Get-RdtVariable $v 'RdtComplianceResults'))
         Network         = @($Network | ForEach-Object { [ordered]@{ Name = $_.Name; Address = $_.Address; Prefix = $_.Prefix
                     Dhcp = $_.Dhcp; Speed = $_.Speed; Gateway = $_.Gateway } })
     }
