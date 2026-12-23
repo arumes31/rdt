@@ -92,6 +92,12 @@ fn remove_folder(folder: &Path) -> io::Result<()> {
 
 /// The same content under another name, without a second copy where the file system allows it.
 fn keep(file: &Path, target: &Path) -> io::Result<()> {
+    if !file.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("{} is missing", file.display()),
+        ));
+    }
     fs::create_dir_all(target.parent().expect("a file has a folder"))?;
     if fs::hard_link(file, target).is_err() {
         crate::share::copy_file(file, target)?;
@@ -339,6 +345,13 @@ mod tests {
             (read(root, "a").unwrap(), current(root).unwrap().built),
             ("1".into(), 1)
         );
+
+        // A version before that somebody took a file from is not published in part.
+        publish(root, version(1), |next| write(next, &[("a", "1")])).unwrap();
+        publish(root, version(2), |next| write(next, &[("a", "2")])).unwrap();
+        fs::remove_file(root.join(PREVIOUS).join("a")).unwrap();
+        assert!(restore(root).unwrap_err().to_string().contains("is missing"));
+        assert_eq!(read(root, "a").unwrap(), "2");
 
         let _busy = lock(root).unwrap();
         let error = publish(root, version(3), |_| Ok(())).unwrap_err();
