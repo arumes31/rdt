@@ -1954,5 +1954,12 @@
   "prints no more labels.": "druckt keine Etiketten mehr.",
   "{0} removed. These installers are no longer checked.": "{0} entfernt. Diese Installationsprogramme werden nicht mehr geprüft.",
   "This template is still used by {0}.": "Diese Vorlage wird noch benutzt von {0}.",
-  "{0}. Undo takes all of it back.": "{0}. „Rückgängig“ nimmt alles zurück."
+  "{0}. Undo takes all of it back.": "{0}. „Rückgängig“ nimmt alles zurück.",
+  "{0} reporting, contact limit {1} min, {t2}": "{0} melden sich, Grenze ohne Rückmeldung {1} Min., {t2}",
+  "live": "live",
+  "refreshed every 3 seconds": "alle 3 Sekunden aktualisiert",
+  "No vendor driver packs in DriverPacks\\ yet.": "Noch keine Treiberpakete der Hersteller in DriverPacks\\.",
+  "Done": "Fertig",
+  "Skipped": "Übersprungen",
+  "Interrupted": "Unterbrochen"
 }

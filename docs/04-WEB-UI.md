@@ -165,6 +165,20 @@ file does not allow.
 - `GET /api/server` and `PUT /api/server` (admin only) - Read the settings; change some: `{"RDT_TECH_TOKEN": "..."}`.
   With the `revision` of the answer to `GET` it answers 409 when the file changed since
 
+What the server keeps lies outside the share, because PCs can read the share. Back these folders up with it. On Windows they are
+below `C:\ProgramData\RDT`, on Linux and in the container below `/var/lib/rdt`:
+
+| Variable | What it sets | Guide |
+| --- | --- | --- |
+| `RDT_STATE_DIR` | Folder for monitoring, statistics, alerts and report tokens | [Statistics](statistics.md), [alerts](diagnostics.md) |
+| `RDT_PASSWORDS_DIR` | Folder for passwords on request. Without it no PC can deploy | [Passwords](identity.md) |
+| `RDT_VERSIONS_DIR`, `_KEEP`, `_DAYS` | Folder and limits of the version history | [Editing](editor.md) |
+| `RDT_BACKUP_DIR`, `_KEEP` | Folder and number of backups | [Share tools](share-tools.md) |
+| `RDT_PXE_ROOT`, `RDT_BOOT_DIR` | Folder for network boot, and for building boot images | [Boot images](boot-images.md) |
+| `RDT_UPLOAD_LIMIT_GB` | Largest upload | [Editing](editor.md) |
+| `RDT_REQUIRE_PC_TOKEN` | `1` refuses reports with the shared token | [Alerts and diagnostics](diagnostics.md) |
+| `RDT_SITES_...` | rdt-anywhere | [Other sites](sites.md) |
+
 ### More than one share
 
 `RDT_SHARES="Lab=\\lab01\Deploy$;Media=E:\Media"` adds shares to the menu at the top right. Each one is served

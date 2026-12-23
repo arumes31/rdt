@@ -8,6 +8,7 @@ Only admins see it. Every job is off until you give it a schedule; **Run now** w
 | Driver pack sync | Updates every [driver pack](guide.md#vendor-driver-packs) and downloads the queued models | 7-Zip, innoextract or Docker, see there |
 | Driver pack catalogs | Reads the vendors' catalogs for the coverage report, without downloading packs | |
 | Windows image update | `rdt os update`: the newest cumulative update into every Windows 11 and Server image, with .NET Framework when you set it | Windows, administrator rights |
+| Backup | Writes a [backup](share-tools.md#backup-and-restore) and removes old ones | |
 | Boot image | Builds the [boot image](boot-images.md) as set on its page and publishes it | See there |
 | winget catalog refresh | Downloads the public winget catalog | |
 | winget installers on the share | Downloads new versions of the [winget applications kept on the share](applications.md#winget-installers-on-the-share) | |
