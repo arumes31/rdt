@@ -256,19 +256,17 @@ impl Share {
     }
 
     /// Append applications to guided sequences. Read and written under the lock of the caller, so an
-    /// edit made elsewhere meanwhile stays.
-    ///
-    /// shortcut: one transaction per sequence, each checked before the first write; use a single one
-    /// if a disk error between two of them ever matters.
+    /// edit made elsewhere meanwhile stays. All files change in one transaction.
     pub(crate) fn add_to_sequences(&self, ids: &[String], guids: &[String]) -> Result<()> {
         if ids.is_empty() || guids.is_empty() {
             return Err(Error::Invalid(
                 "select at least one application and one task sequence".into(),
             ));
         }
-        let mut requests = Vec::new();
+        let mut bodies: Vec<(PathBuf, String)> = Vec::new();
         for id in ids {
-            let Some(mut request) = self.task_sequence(id)?.request else {
+            let existing = self.task_sequence(id)?;
+            let Some(mut request) = existing.request else {
                 return Err(Error::Conflict(format!("{id} can only be edited as XML")));
             };
             for guid in guids {
@@ -276,13 +274,18 @@ impl Share {
                     request.applications.push(guid.clone());
                 }
             }
-            self.prepare_request(&request)?;
-            requests.push((id, request));
+            let (mut normalized, apps) = self.prepare_request(&request)?;
+            normalized.id = existing.summary.id;
+            let body = self.ts_body_path(&normalized.id)?;
+            if bodies.iter().all(|(path, _)| *path != body) {
+                bodies.push((body, rdt_core::ts::write(&ts::build(&normalized, &apps))));
+            }
         }
-        for (id, request) in &requests {
-            self.update_task_sequence(id, request)?;
-        }
-        Ok(())
+        let changes: Vec<_> = bodies
+            .iter()
+            .map(|(path, xml)| (path.as_path(), Some(xml.as_bytes())))
+            .collect();
+        self.write_control(&changes)
     }
 
     pub fn update_task_sequence(&self, id: &str, request: &TaskSequenceRequest) -> Result<TaskSequenceDetail> {

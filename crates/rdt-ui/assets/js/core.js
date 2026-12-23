@@ -242,16 +242,20 @@ function toast(message, kind = 'ok', undo = null) {
     button.type = 'button';
     button.className = 'btn undo';
     button.textContent = 'Undo';
-    button.onclick = () => leaveRecord() && withBusy(button, async () => {
-      try {
-        await undo();
-        element.remove();
-        toast('Change undone', 'info');
-        await render();
-      } catch (error) {
-        toast(error.message, 'error');
-      }
-    });
+    button.onclick = () => {
+      const keepText = leaveRecord();
+      if (keepText) withBusy(button, async () => {
+        try {
+          await undo();
+          element.remove();
+          toast('Change undone', 'info');
+          await render();
+        } catch (error) {
+          keepText();
+          toast(error.message, 'error');
+        }
+      });
+    };
     element.append(button);
   }
   toastRoot.append(element);

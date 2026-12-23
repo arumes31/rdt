@@ -177,12 +177,14 @@ const recordChanged = () => {
   const form = $('#app-record');
   return Boolean(form) && allowed({ need: 'admin' }) && formText(form) !== form.dataset.saved;
 };
+// False to stay, else what to call when the action fails and the text stays on the screen after all.
 function leaveRecord() {
-  if (!recordChanged()) return true;
+  if (!recordChanged()) return () => {};
   if (!confirm('Discard the changes to this record?')) return false;
   const form = $('#app-record');
+  const { saved } = form.dataset;
   form.dataset.saved = formText(form); // Given up: the next redraw need not keep it.
-  return true;
+  return () => { form.dataset.saved = saved; };
 }
 const newApp = { guid: '', name: '', shortName: '', version: '', publisher: '', language: '', commandLine: '', workingDirectory: '', uninstallKey: '', comments: '', reboot: false, platforms: ['x86', 'x64'], dependencies: [] };
 
@@ -357,13 +359,15 @@ function profileForm(chosen = []) {
 async function updateFromWinget(apps, button) {
   const chosen = apps.filter(canUpdate);
   if (!chosen.length) return toast('No selected application has a newer version in the winget catalog.', 'error');
-  if (!leaveRecord()) return; // It would write the old version back.
+  const keepText = leaveRecord(); // Saved later, the text would bring the old version back.
+  if (!keepText) return;
   await withBusy(button, async () => {
     try {
       const updated = await api('/api/winget/update', { method: 'POST', body: { guids: chosen.map((app) => app.guid) } });
       toast(updated.length === 1 ? `${updated[0].name} updated to ${updated[0].version}` : `${updated.length} applications updated to the catalog version`);
       render();
     } catch (error) {
+      keepText();
       toast(error.message, 'error');
     }
   });

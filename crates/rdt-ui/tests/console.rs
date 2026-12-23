@@ -196,7 +196,7 @@ async fn applications_are_appended_to_sequences_as_they_are_now() {
     let new = ok(&app, "POST", "/api/applications", json!({"name":"Gamma"})).await["guid"].clone();
     let add = |sequences: Value| json!({"guids":[alpha, new], "sequences":sequences});
     let path = "/api/applications/sequences";
-    let (status, _, undo) = call(&app, "POST", path, add(json!(["SEQ"]))).await;
+    let (status, _, undo) = call(&app, "POST", path, add(json!(["SEQ", "seq"]))).await;
     assert_eq!(status, 204);
     assert!(undo.is_some());
     let sequence = ok(&app, "GET", "/api/task-sequences/SEQ", Value::Null).await;
