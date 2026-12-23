@@ -126,6 +126,7 @@ Set `RDT_EVENT_TOKEN` on the server to a dedicated random reporting token. On th
 deployment rules. The client refuses to send its token over HTTP outside loopback. Use a TLS proxy for remote access. The client sends JSON to `POST /events`
 with a bearer token. A failed authenticated request never falls back to the legacy route.
 The token only grants reporting access. Protect the plaintext rules and any media carrying them.
+Each PC exchanges it for [a token of its own](diagnostics.md#a-token-for-each-pc) at its first report.
 
 Legacy clients use `GET /MDTMonitorEvent/PostEvent`. They appear as unverified, separately
 from authenticated reports with the same ID. Set `RDT_LEGACY_EVENTS=0` to disable this route.
@@ -140,6 +141,7 @@ Set `RDT_WEBHOOK_URL` (https, or http on the same computer) to get a JSON messag
 silent. PCs report at the start of a step and installers may run for an hour, so silence counts after 65 minutes (20
 after a restart announcement). `text` is a line that Slack, Mattermost and Teams workflows show; `alerts` holds the details.
 Each problem is sent once; a message that cannot be delivered is tried five times. `POST /api/server/webhook-test` (admin only) sends a test message.
+E-mail, further targets and other events are on the page [Alerts, logs and support](diagnostics.md#alerts).
 
 - `POST /api/winget/refresh` downloads the public catalog with a 300-second timeout.
   Concurrent refreshes return 409. Ordinary saves can proceed during the download.
