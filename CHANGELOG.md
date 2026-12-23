@@ -13,6 +13,10 @@ and uses [Semantic Versioning](https://semver.org/).
 - Admins can view and control a PC during its deployment (**View screen**). The access ends with the deployment.
 - Monitoring and History show the site of a deployment.
 - Applications can list further folders they read, and `rdt service install` starts the server or an agent with the computer.
+- Driver packs are managed in the browser: add models, update one or all in the background with progress and cancel, remove,
+  and see version, size, source and errors. A coverage report lists models with an outdated, missing or no official pack.
+- Driver packs unpack without Docker, with 7-Zip, `expand.exe`, innoextract or the vendor's own signed extraction.
+- The page **Jobs** runs driver sync, Windows image updates and other work daily, weekly or some days after patch day.
 - A finish screen: the client sends its deployment summary and log to the server, which shows them at a keyed URL
   and keeps them for up to 14 days.
 - A new web console: share tree, tool bar, grids with column filters, bulk actions, a record pane, a work queue, runs per day,
@@ -23,8 +27,14 @@ and uses [Semantic Versioning](https://semver.org/).
 - Optional server settings `RDT_ENV_FILE`, `RDT_SHARES` and `RDT_WEBHOOK_URL`, and a technician view for admins.
 - Monitoring reports name the task sequence and the model of the PC.
 
+### Changed
+
+- `rdt drivers` downloads by itself and resumes a cut download. Docker is only used for unpacking.
+- Downloads from a vendor's own catalog must stay on that vendor's domains, redirects included.
+
 ### Fixed
 
+- Driver packs with very long paths no longer fail to unpack. Files that DISM and pnputil cannot read are reported.
 - Network boot recovers from a lost first TFTP block at once instead of after the timeout, and slows down for clients
   that drop packets.
 - The overall percentage no longer falls after a restart, and the progress screen shows system load in full Windows.
