@@ -367,6 +367,8 @@ pub(crate) async fn winget_add(
             platforms: model::default_platforms(),
             dependencies: None,
             content_paths: None,
+            uninstall_command: None,
+            run_from_share: None,
         })
         .collect();
     let lock = state.writable().await?;
@@ -429,7 +431,7 @@ pub(crate) async fn winget_update(
     let share = state.share.clone();
     Ok(Json(
         blocking(move || {
-            let _lock = lock;
+            let lock = lock;
             let wanted: Vec<String> = input.guids.iter().map(|g| share::guid_key(g)).collect();
             let versions: Vec<(String, String)> = catalog_versions(&share)?
                 .into_iter()
@@ -442,7 +444,10 @@ pub(crate) async fn winget_update(
                     "none of these applications comes from the winget catalog",
                 ));
             }
-            Ok(share.set_application_versions(&versions)?)
+            let updated = share.set_application_versions(&versions)?;
+            drop(lock);
+            crate::apps::winget_cache::follow(&state, &updated);
+            Ok(updated)
         })
         .await?,
     ))

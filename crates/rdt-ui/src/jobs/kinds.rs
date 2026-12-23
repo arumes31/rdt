@@ -12,6 +12,7 @@
 //! ```
 
 use super::{Kind, Run, Setting};
+use crate::apps::{content, pins, winget_cache};
 use crate::{driver_packs, winget, AppState};
 
 pub(super) static KINDS: &[Kind] = &[
@@ -46,6 +47,28 @@ pub(super) static KINDS: &[Kind] = &[
         name: "winget catalog refresh",
         about: "Downloads the public winget catalog, so that new versions of applications show up.",
         run: refresh_winget,
+        ..Kind::NEW
+    },
+    Kind {
+        id: winget_cache::JOB,
+        name: "winget installers on the share",
+        about: "Downloads the new version of every winget application that is kept on the share. Refresh the winget catalog first.",
+        settings: winget_cache::SETTINGS,
+        run: winget_cache::run,
+        ..Kind::NEW
+    },
+    Kind {
+        id: pins::CHECK,
+        name: "Installer check",
+        about: "Reads every installer whose hash is recorded and names those that were changed or damaged since. It changes nothing.",
+        run: pins::run,
+        ..Kind::NEW
+    },
+    Kind {
+        id: content::JOB,
+        name: "Hashes for peer caching",
+        about: "Records the hashes of images, driver packs and large applications, which PCs need to fetch them from each other (PeerCache=YES).",
+        run: content::run,
         ..Kind::NEW
     },
 ];

@@ -5,6 +5,7 @@
 //! keep working. Run it with `rdt serve <share>`.
 
 mod api;
+mod apps;
 mod audit;
 pub mod config;
 pub mod driver_packs;
@@ -336,6 +337,7 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/finish", get(finish::list))
         .route("/finish/{id}", get(finish::admin_view))
         .route("/audit", get(audit::list))
+        .merge(apps::routes())
         .nest("/driver-packs", driver_packs::routes())
         .nest("/jobs", jobs::routes())
         .nest("/sites", sites::routes())

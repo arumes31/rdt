@@ -255,6 +255,13 @@ impl Share {
         self.task_sequence(&id)
     }
 
+    /// The body of a guided sequence with this request.
+    pub(super) fn sequence_xml(&self, id: &str, request: &TaskSequenceRequest) -> Result<String> {
+        let (mut normalized, apps) = self.prepare_request(request)?;
+        normalized.id = id.to_string();
+        Ok(rdt_core::ts::write(&ts::build(&normalized, &apps)))
+    }
+
     /// Append applications to guided sequences. Read and written under the lock of the caller, so an
     /// edit made elsewhere meanwhile stays. All files change in one transaction.
     pub(crate) fn add_to_sequences(&self, ids: &[String], guids: &[String]) -> Result<()> {

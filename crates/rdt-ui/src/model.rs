@@ -73,6 +73,21 @@ pub struct ApplicationDto {
     /// Further folders of the share it reads. A site agent fetches them with the application.
     #[serde(default)]
     pub content_paths: Vec<String>,
+    /// GUID of the application that takes its place. The engine follows it.
+    #[serde(default)]
+    pub replaced_by: String,
+    /// Remove this version from a PC before the one in `replaced_by` is installed.
+    #[serde(default)]
+    pub uninstall_replaced: bool,
+    /// How to remove it. Without one the engine asks Windows by `uninstall_key`.
+    #[serde(default)]
+    pub uninstall_command: String,
+    /// Whether its winget installer is kept on the share: `prefer`, `only` or empty.
+    #[serde(default)]
+    pub winget_cache: String,
+    /// It needs the path of the share and is never run from a copy on the PC.
+    #[serde(default)]
+    pub run_from_share: bool,
     #[serde(default)]
     pub folder_exists: bool,
 }
@@ -107,6 +122,11 @@ pub struct ApplicationInput {
     /// Left out, an update keeps the paths the application has.
     #[serde(default)]
     pub content_paths: Option<Vec<String>>,
+    /// Left out, an update keeps what the application has. The same goes for `run_from_share`.
+    #[serde(default)]
+    pub uninstall_command: Option<String>,
+    #[serde(default)]
+    pub run_from_share: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

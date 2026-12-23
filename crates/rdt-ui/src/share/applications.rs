@@ -46,6 +46,11 @@ impl Share {
             },
             dependencies: element.children_named("Dependency").map(Element::text).collect(),
             content_paths: element.children_named("ContentPath").map(Element::text).collect(),
+            replaced_by: element.child_text("ReplacedBy"),
+            uninstall_replaced: parse_bool(&element.child_text("UninstallReplaced")),
+            uninstall_command: element.child_text("UninstallCommand"),
+            winget_cache: element.child_text("WingetCache"),
+            run_from_share: parse_bool(&element.child_text("RunFromShare")),
             folder_exists,
         }
     }
@@ -154,6 +159,7 @@ impl Share {
         if let Some(paths) = &input.content_paths {
             element.set_child_list("ContentPath", &checked_content_paths(paths)?);
         }
+        set_options(&mut element, input);
 
         if dependencies.is_empty() || !input.command_line.trim().is_empty() {
             fs::create_dir_all(self.resolve(&format!("{APPLICATIONS}/{short}"))?)?;
@@ -219,6 +225,7 @@ impl Share {
         if let Some(paths) = &content_paths {
             element.set_child_list("ContentPath", paths);
         }
+        set_options(element, input);
         let has_dependencies = element.children_named("Dependency").next().is_some();
         if !has_dependencies || !input.command_line.trim().is_empty() {
             let short = validate_component(&short)?;
@@ -232,6 +239,25 @@ impl Share {
 
     pub fn delete_application(&self, guid: &str) -> Result<()> {
         self.remove_applications(&[guid.to_string()], false).map(drop)
+    }
+
+    /// Whether the installers of these winget applications are kept on the share; an empty `mode` ends it.
+    pub(crate) fn set_winget_cache(&self, guids: &[String], mode: &str) -> Result<()> {
+        let mut doc = self.load_doc("Applications.xml", "applications")?;
+        for node in &mut doc.children {
+            let Node::Element(e) = node else { continue };
+            let key = guid_key(e.attr("guid").unwrap_or_default());
+            if !guids.iter().any(|guid| guid_key(guid) == key) {
+                continue;
+            }
+            if mode.is_empty() {
+                e.children
+                    .retain(|n| !matches!(n, Node::Element(c) if c.name == "WingetCache"));
+            } else {
+                e.set_child_text("WingetCache", mode);
+            }
+        }
+        self.save_doc("Applications.xml", &doc)
     }
 
     /// Set `<Version>` of each application in `versions` (GUID, version). A command line that pins a
@@ -257,6 +283,24 @@ impl Share {
         }
         self.save_doc("Applications.xml", &doc)?;
         Ok(updated)
+    }
+}
+
+/// What only some applications have. A request that leaves it out keeps it.
+fn set_options(element: &mut Element, input: &ApplicationInput) {
+    let run_from_share = input.run_from_share.map(|on| if on { bool_text(true) } else { "" });
+    for (name, value) in [
+        ("UninstallCommand", input.uninstall_command.as_deref()),
+        ("RunFromShare", run_from_share),
+    ] {
+        let Some(value) = value.map(str::trim) else { continue };
+        if value.is_empty() {
+            element
+                .children
+                .retain(|node| !matches!(node, Node::Element(e) if e.name == name));
+        } else {
+            element.set_child_text(name, value);
+        }
     }
 }
 

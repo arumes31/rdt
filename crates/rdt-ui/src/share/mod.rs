@@ -23,6 +23,7 @@ mod applications;
 mod catalog;
 mod detach;
 mod machines;
+mod replace;
 mod restore;
 mod task_sequences;
 
@@ -409,6 +410,7 @@ fn push_platforms(parent: &mut Element, platforms: &[String]) -> Result<()> {
 }
 
 pub use detach::Removed;
+pub use replace::Replaced;
 pub use rdt_share::mutation::write_atomic;
 
 #[cfg(test)]
