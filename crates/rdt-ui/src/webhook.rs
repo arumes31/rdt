@@ -20,8 +20,8 @@ const SILENT_RESTART: u64 = 20 * 60;
 const MAX_TRIES: u32 = 5;
 /// Deployments in one message; more of them get further messages.
 const MAX_LISTED: usize = 20;
-/// Messages that wait for a receiver that does not answer; the oldest makes room.
-const MAX_WAITING: usize = 20;
+/// Messages that wait for a receiver that does not answer: room for every deployment on the list.
+const MAX_WAITING: usize = monitor::MAX_DEPLOYMENTS / MAX_LISTED;
 
 /// An https URL that also survives a `.env` file unquoted. The address holds a secret, so http only
 /// goes to a receiver on this computer.
@@ -70,8 +70,6 @@ fn news<'a>(
         }
         next.insert(d.id.clone(), key);
     }
-    // Anybody can send unverified reports: they wait behind the real ones.
-    fresh.sort_by_key(|(d, _)| !d.authenticated);
     (fresh, next)
 }
 
@@ -114,6 +112,29 @@ fn message(share: &str, fresh: &[(&Deployment, &'static str)]) -> Value {
     })
 }
 
+/// A message keeps its text while it waits: the PC may have started its next run by then.
+struct Waiting {
+    verified: bool,
+    tries: u32,
+    body: Value,
+}
+
+/// Anybody can send unverified reports: they get messages of their own, and make room first.
+fn queue(waiting: &mut VecDeque<Waiting>, share: &str, fresh: Vec<(&Deployment, &'static str)>) {
+    let (verified, other): (Vec<_>, Vec<_>) = fresh.into_iter().partition(|(d, _)| d.authenticated);
+    for (verified, part) in [(true, verified), (false, other)] {
+        waiting.extend(part.chunks(MAX_LISTED).map(|part| Waiting {
+            verified,
+            tries: 0,
+            body: message(share, part),
+        }));
+    }
+    while waiting.len() > MAX_WAITING {
+        waiting.remove(waiting.iter().position(|m| !m.verified).unwrap_or(0));
+        eprintln!("WARN webhook: too many messages are waiting; dropped one");
+    }
+}
+
 fn send(url: &str, body: &Value) -> Result<(), String> {
     // The URL is a secret: errors name its host only.
     let response = ureq::post(url)
@@ -146,31 +167,25 @@ pub(crate) fn spawn(state: AppState) {
     };
     tokio::spawn(async move {
         let mut told = HashMap::new();
-        // A message keeps its text while it waits: the PC may have started its next run by then.
-        let mut waiting: VecDeque<Value> = VecDeque::new();
-        let mut failures = 0;
+        let mut waiting = VecDeque::new();
         loop {
-            tokio::time::sleep(SCAN * 2u32.pow(failures)).await;
+            let tries = waiting.front().map_or(0, |m: &Waiting| m.tries);
+            tokio::time::sleep(SCAN * 2u32.pow(tries)).await;
             let list = state.monitor.list();
             let (fresh, next) = news(&list, &told, monitor::now());
             told = next;
-            waiting.extend(fresh.chunks(MAX_LISTED).map(|part| message(&share_name(&state), part)));
-            if waiting.len() > MAX_WAITING {
-                eprintln!("WARN webhook: dropped {} message(s)", waiting.len() - MAX_WAITING);
-                waiting.drain(..waiting.len() - MAX_WAITING);
-            }
-            while let Some(body) = waiting.front().cloned() {
-                let url = url.clone();
+            queue(&mut waiting, &share_name(&state), fresh);
+            while let Some(first) = waiting.front_mut() {
+                let (url, body) = (url.clone(), first.body.clone());
                 let sent = tokio::task::spawn_blocking(move || send(&url, &body)).await;
                 if let Err(error) = sent.unwrap_or_else(|e| Err(e.to_string())) {
-                    failures += 1;
-                    if failures < MAX_TRIES {
+                    first.tries += 1;
+                    if first.tries < MAX_TRIES {
                         eprintln!("WARN webhook: {error}; trying again");
                         break;
                     }
                     eprintln!("WARN webhook: {error}; gave up on a message");
                 }
-                failures = 0;
                 waiting.pop_front();
             }
         }
@@ -233,6 +248,23 @@ mod tests {
             plain("[Open log](https://evil.example)"),
             " Open log (https evil.example)"
         );
+    }
+
+    #[test]
+    fn unverified_reports_make_room_for_verified_ones() {
+        let monitor = Monitor::default();
+        post(&monitor, "A", "41014");
+        let mut list = monitor.list();
+        let other = list[0].clone();
+        list[0].authenticated = true;
+        let mut waiting = VecDeque::new();
+        queue(&mut waiting, "Lab", vec![(&other, "failed"); MAX_LISTED * MAX_WAITING]);
+        assert_eq!(waiting.len(), MAX_WAITING);
+        queue(&mut waiting, "Lab", vec![(&other, "failed"), (&list[0], "failed")]);
+        assert_eq!(waiting.len(), MAX_WAITING);
+        let verified: Vec<_> = waiting.iter().filter(|m| m.verified).collect();
+        assert_eq!(verified.len(), 1);
+        assert_eq!(verified[0].body["alerts"].as_array().unwrap().len(), 1);
     }
 
     #[test]

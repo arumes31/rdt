@@ -78,8 +78,12 @@ pub(crate) fn repin(command: &str, version: &str) -> Option<String> {
     else {
         return Some(command.to_string());
     };
-    let pin = match command[parts[at].clone()].find('=') {
-        Some(equals) => parts[at].start + equals + 1..parts[at].end,
+    let option = &command[parts[at].clone()];
+    let pin = match option.find('=') {
+        // The quotes can stand around the whole argument.
+        Some(equals) => {
+            parts[at].start + equals + 1..parts[at].end - usize::from(option.starts_with('"') && option.ends_with('"'))
+        }
         None => parts.get(at + 1)?.clone(),
     };
     valid_id(version).then(|| format!("{}{version}{}", &command[..pin.start], &command[pin.end..]))
@@ -338,6 +342,10 @@ mod tests {
                 "winget install A.B --version=2.1 -h",
             ),
             ("winget install A.B -v \"1.0\"", "winget install A.B -v 2.1"),
+            (
+                "winget install A.B \"--version=1.0\" -h",
+                "winget install A.B \"--version=2.1\" -h",
+            ),
         ] {
             assert_eq!(repin(command, "2.1").as_deref(), Some(expected));
         }

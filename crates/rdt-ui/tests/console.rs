@@ -154,16 +154,31 @@ async fn a_change_can_be_undone_once_and_only_while_nobody_edited_since() {
     let undo = format!("/api/undo/{}", undo.unwrap());
     assert_eq!(call(&app, "POST", &undo, Value::Null).await.0, 409);
 
+    // A step that sets a variable names its application in a value of its own.
+    let (_, late, undo) = call(&app, "POST", "/api/applications", json!({"name":"Late"})).await;
+    let undo = format!("/api/undo/{}", undo.unwrap());
+    let body = std::fs::read_to_string(control.join("SEQ").join("TS.xml")).unwrap();
+    let step = format!(
+        "<step type=\"SetVariable\" name=\"Set\"><defaultVarList><variable name=\"VariableName\">MandatoryApplications001</variable>\
+         <variable name=\"VariableValue\">{}</variable></defaultVarList></step></sequence>",
+        late["guid"].as_str().unwrap()
+    );
+    let end = body.rfind("</sequence>").unwrap();
+    std::fs::write(control.join("SEQ").join("TS.xml"), format!("{}{step}", &body[..end])).unwrap();
+    assert_eq!(call(&app, "POST", &undo, Value::Null).await.0, 409);
+
     // A hardware UUID is no reference, and a broken file elsewhere does not block an unrelated undo.
     let hardware = json!({"uuid":"4c4c4544-0042-3510-8054-b7c04f564831"});
     let guid = ok(&app, "POST", "/api/machines", hardware).await["guid"].clone();
     std::fs::create_dir_all(control.join("SEQ")).unwrap();
-    std::fs::write(control.join("SEQ").join("TS.xml"), "<sequence").unwrap();
     let machine = format!("/api/machines/{}", guid.as_str().unwrap());
-    let (_, _, undo) = call(&app, "DELETE", &machine, Value::Null).await;
-    let undo = format!("/api/undo/{}", undo.unwrap());
-    let (status, body, _) = call(&app, "POST", &undo, Value::Null).await;
-    assert_eq!(status, 204, "{body}");
+    for broken in [&b"<sequence"[..], b"<sequence name=\"B\xFCro\"/>"] {
+        std::fs::write(control.join("SEQ").join("TS.xml"), broken).unwrap();
+        let (_, _, undo) = call(&app, "DELETE", &machine, Value::Null).await;
+        let undo = format!("/api/undo/{}", undo.unwrap());
+        let (status, body, _) = call(&app, "POST", &undo, Value::Null).await;
+        assert_eq!(status, 204, "{body}");
+    }
 
     // Neither a refused change nor a read offers an undo.
     assert!(call(&app, "POST", "/api/applications", json!({"name":""}))

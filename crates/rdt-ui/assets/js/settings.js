@@ -377,7 +377,7 @@ async function saveSettings(button) {
         } catch (error) {
           if (error.status !== 409) throw error;
           await loadSettings();
-          throw new Error('Somebody else changed the server settings. Check your edits and save again: they replace what is there now.');
+          throw new Error('The server was restarted, or somebody else changed its settings. Check your edits and save again: they replace what is there now.');
         }
         for (const [key, value] of Object.entries(sent)) if (settingsDraft.changes[key] === value) delete settingsDraft.changes[key];
         // Not one toast for both: undo puts files of the share back, not the .env file.

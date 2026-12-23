@@ -219,8 +219,10 @@ function profileFields(value, chosen, prefix) {
 
 // The body for the API, or null after telling the user what is missing.
 function readApp(form, app) {
+  // Applications can have been removed since the form was drawn.
+  const known = (guid) => state.apps.some((entry) => catalogKey(entry.guid) === catalogKey(guid));
   if (form.id === 'profile-form' || (app && isProfile(app))) {
-    const dependencies = $$('input[name="member"]:checked', form).map((input) => input.value);
+    const dependencies = $$('input[name="member"]:checked', form).map((input) => input.value).filter(known);
     if (!dependencies.length) return toast('Select at least one application', 'error'), null;
     // An edit keeps what the form does not show (version, platforms, ...).
     return { ...(app || {}), name: form.elements.name.value.trim(), dependencies };
@@ -232,7 +234,7 @@ function readApp(form, app) {
     ...Object.fromEntries(['name', 'shortName', 'version', 'publisher', 'language', 'commandLine', 'workingDirectory', 'uninstallKey', 'comments'].map((name) => [name, text(name)])),
     reboot: form.elements.reboot.checked,
     platforms,
-    dependencies: app?.dependencies || [],
+    dependencies: (app?.dependencies || []).filter(known),
   };
 }
 

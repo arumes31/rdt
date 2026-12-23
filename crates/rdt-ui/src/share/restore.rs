@@ -25,18 +25,21 @@ impl Share {
     }
 
     /// Every application or image that a sequence or machine names and no catalog has, with `files`
-    /// in place. A file that is no XML names nothing: it must not block the undo of another one.
+    /// in place. A file that cannot be read as XML names nothing: it must not block the undo of another one.
     fn dangling(&self, files: &Files) -> Result<HashSet<String>> {
         let load = |path: &Path| -> Result<Option<Element>> {
             let text = match files.iter().find(|(changed, _)| *changed == path) {
                 Some((_, None)) => return Ok(None),
-                Some((_, Some(bytes))) => decode(path, bytes.to_vec())?,
-                None => match read_text(path) {
-                    Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-                    result => result?,
-                },
+                Some((_, Some(bytes))) => decode(path, bytes.to_vec()),
+                None => read_text(path),
             };
-            Ok(crate::xml::parse(&text).ok())
+            match text {
+                Ok(text) => Ok(crate::xml::parse(&text).ok()),
+                Err(Error::Io(e)) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::InvalidData) => {
+                    Ok(None)
+                }
+                Err(error) => Err(error),
+            }
         };
         let mut known = HashSet::new();
         for file in ["Applications.xml", "OperatingSystems.xml"] {
@@ -64,17 +67,25 @@ impl Share {
 
 /// Only where a reference can be: a machine also has a hardware UUID, and variables of its own.
 fn collect(element: &Element, named: &mut HashSet<String>) {
-    let variable = element.attr("name").unwrap_or_default().to_ascii_lowercase();
-    if element.name == "application"
-        || (element.name == "variable" && (variable == "osguid" || variable.contains("application")))
-    {
-        let text = element.text();
-        let parts = text.split([',', ';']).map(guid_key);
-        named.extend(parts.filter(|part| Uuid::try_parse(part).is_ok()));
-    }
+    let holds = |variable: &str| {
+        let variable = variable.trim().to_ascii_lowercase();
+        variable == "osguid" || variable.contains("application")
+    };
+    let name = |e: &Element| e.attr("name").unwrap_or_default().to_ascii_lowercase();
+    // A "Set Task Sequence Variable" step has the name and the value in two elements.
+    let sets = element
+        .children_named("variable")
+        .any(|e| name(e) == "variablename" && holds(&e.text()));
     for node in &element.children {
-        if let Node::Element(child) = node {
-            collect(child, named);
+        let Node::Element(child) = node else { continue };
+        let variable = name(child);
+        if child.name == "application"
+            || (child.name == "variable" && (holds(&variable) || (sets && variable == "variablevalue")))
+        {
+            let text = child.text();
+            let parts = text.split([',', ';']).map(guid_key);
+            named.extend(parts.filter(|part| Uuid::try_parse(part).is_ok()));
         }
+        collect(child, named);
     }
 }
