@@ -18,7 +18,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -73,6 +73,8 @@ pub struct Agent {
     dhcp: Mutex<String>,
     /// Joined, but no admin approved it on the master yet.
     pending: AtomicBool,
+    /// Port of the local API.
+    port: AtomicU16,
     network: Mutex<Option<Network>>,
     stop: Arc<AtomicBool>,
 }
@@ -136,6 +138,7 @@ impl Agent {
             problems: Mutex::default(),
             dhcp: Mutex::default(),
             pending: AtomicBool::new(false),
+            port: AtomicU16::new(settings.port),
             network: Mutex::default(),
             membership,
             settings,
@@ -333,10 +336,8 @@ impl Agent {
     }
 
     /// The file that lets the PCs use the local API.
-    fn publish_access(&self, port: u16) -> io::Result<()> {
-        let Some(network) = lock(&self.network).clone() else {
-            return Ok(());
-        };
+    fn publish_access(&self, network: &Network) -> io::Result<()> {
+        let port = self.port.load(Ordering::Relaxed);
         let access = LocalAccess {
             api: API,
             site: self.membership.name.clone(),
@@ -566,6 +567,7 @@ impl Agent {
         let listener = TcpListener::bind(bind)
             .map_err(|e| io::Error::new(e.kind(), format!("cannot listen for the PCs on {bind}: {e}")))?;
         let address = listener.local_addr()?;
+        self.port.store(address.port(), Ordering::Relaxed);
         let config = self.identity.server_config()?;
         let (agent, stop) = (self.clone(), self.stop.clone());
         std::thread::spawn(move || {
@@ -581,7 +583,6 @@ impl Agent {
             while !agent.stopping() {
                 let started = Instant::now();
                 agent.round();
-                agent.note("access file", agent.publish_access(address.port()));
                 // Between two rounds, only look whether something became complete.
                 let pending = agent.pending.load(Ordering::Relaxed);
                 let every = if pending { SOON } else { EVERY };
