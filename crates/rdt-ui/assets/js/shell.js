@@ -263,6 +263,7 @@ const treeItems = [
   { group: 'Share' },
   { label: 'Sites', icon: 'server', page: 'sites' },
   { label: 'Jobs', icon: 'clock', page: 'jobs', need: 'read' },
+  { label: 'Labels', icon: 'copy', page: 'labels' },
   { label: 'Settings', icon: 'sliders', page: 'settings', need: 'read', dot: () => (settingsDirty() ? 'info' : attention('settings')) },
   { label: 'Autopilot hashes', icon: 'key', page: 'autopilot', count: () => state.ops?.autopilotCount },
   { label: 'Audit trail', icon: 'eye', page: 'audit', need: 'read' },

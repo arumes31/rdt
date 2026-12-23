@@ -94,7 +94,7 @@ function liveMenu(d) {
   const summary = d.authenticated && finishByUid.get(d.id);
   return [
     { label: 'Show event log', run: () => { rememberOpen('monitoring', d.id); currentRoute().name === 'monitoring' ? render() : location.hash = '#/monitoring'; } },
-    ...(summary ? [{ label: 'Open finish summary', run: () => openFinishSummary(summary) }] : []),
+    ...(summary ? [{ label: 'Open finish summary', run: () => openFinishSummary(summary) }, { label: 'Print label', need: 'any', run: () => printLabel({ id: summary, computerName: d.computerName, site: d.site }) }] : []),
     ...(canViewScreen(d) ? [{ label: 'View screen', need: 'read', run: () => viewScreen(d) }] : []),
     { label: 'Open machine record', run: () => openMachineOf(d) },
     { label: 'Copy row', run: () => copyRow(liveColumns, d) },
@@ -304,6 +304,7 @@ async function viewHistory() {
     open: (s) => openFinishSummary(s.id),
     menu: (s) => [
       { label: 'Open finish summary', run: () => openFinishSummary(s.id) },
+      { label: 'Print label', need: 'any', run: () => printLabel(s) },
       { label: 'Copy row', run: () => copyRow(historyColumns, s) },
       '-',
       { label: 'Filter by this computer', run: () => filterPage('history', 'history', 'computer', s.computerName) },

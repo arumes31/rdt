@@ -347,7 +347,8 @@ The engine runs these through the normal Install Applications step. As SYSTEM
 winget is not on `PATH`, so it uses the newest
 `%ProgramFiles%\WindowsApps\Microsoft.DesktopAppInstaller_*_x64__8wekyb3d8bbwe\winget.exe`.
 "Already installed" and "no applicable update" results count as success. The
-client needs App Installer and internet access to the winget source.
+client needs App Installer and internet access to the winget source, unless the
+installer is [kept on the share](applications.md#winget-installers-on-the-share).
 
 API: `GET /api/winget`, `POST /api/winget/refresh`, `GET /api/winget/search?q=`,
 `POST /api/winget/add` with `{"ids": [...]}`.

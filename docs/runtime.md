@@ -60,6 +60,9 @@ reboot boundary. If the sequence reaches its end with requests pending, the
 engine schedules one final restart. Configure installers to defer their own
 restarts so RDT can persist the task sequence before rebooting.
 
+[Applications](applications.md) describes recorded installer hashes, replacements, parallel downloads
+and peer caching.
+
 An already installed vendor update tool is used directly. For a tool that still
 needs to be installed, provide `Tools\VendorUpdate\Lenovo\installer.msi`,
 `Tools\VendorUpdate\Dell\installer.msi`, or

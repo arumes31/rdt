@@ -121,7 +121,9 @@ fn ensure<L>(
     if size < min {
         return Ok(Outcome::Small);
     }
-    let before = std::fs::read(&list).ok().and_then(|b| serde_json::from_slice::<Content>(&b).ok());
+    let before = std::fs::read(&list)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Content>(&b).ok());
     if before.is_some_and(|before| before.files == files && before.piece_size == PIECE) {
         return Ok(Outcome::Current);
     }
@@ -200,7 +202,10 @@ fn contents(share: &Share) -> Result<Vec<(String, PathBuf)>, String> {
             }
         }
     }
-    for pack in crate::ops::scan_driver_packs(share.root()).iter().filter(|p| p.complete) {
+    for pack in crate::ops::scan_driver_packs(share.root())
+        .iter()
+        .filter(|p| p.complete)
+    {
         let make: PathBuf = pack.make.split('\\').collect();
         let folder = share.root().join("DriverPacks").join(make).join(&pack.key);
         add(format!("Driver pack {} {}", pack.make, pack.key), folder);
@@ -285,7 +290,11 @@ mod tests {
         assert_eq!(content.sha256, sha256(b"onetwo"));
         assert_eq!(content.pieces, [sha256(b"onetwo")]);
         let names: Vec<_> = content.files.iter().map(|f| f.path.as_str()).collect();
-        assert_eq!(names, ["a.inf", "b\\two.sys", "empty"], "the list is not part of itself");
+        assert_eq!(
+            names,
+            ["a.inf", "b\\two.sys", "empty"],
+            "the list is not part of itself"
+        );
         assert!(matches!(go(root, 1), Ok(Outcome::Current)));
         std::fs::write(root.join("new.txt"), b"x").unwrap();
         assert!(matches!(go(root, 1), Ok(Outcome::Recorded(7))));

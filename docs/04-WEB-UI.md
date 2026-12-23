@@ -69,6 +69,12 @@ Review it and use **Save XML**. Custom conditions may move the sequence into XML
 - `POST /api/applications/sequences` - Append to guided sequences: `{"guids": ["{...}"], "sequences": ["ID"]}`
 - `POST /api/applications/remove` - Delete several: `{"guids": ["{...}"], "detach": true}`. With `detach` the sequences
   and machine records lose them in the same transaction.
+- `GET /api/applications/pins` and `GET /api/applications/{guid}/files` - Installers and their [recorded hashes](applications.md#recorded-installer-hashes)
+- `POST /api/applications/pins` - Record them in a job: `{"guids": ["{...}"]}`; with `"pin": false` remove the records
+- `POST /api/applications/{guid}/replace` - [Replace](applications.md#replace-an-application):
+  `{"by": "{...}", "references": true, "uninstall": true}`. An empty `by` takes the mark back
+- `GET /api/winget/cache` and `POST /api/winget/cache` - [Installers kept on the share](applications.md#winget-installers-on-the-share):
+  `{"guids": ["{...}"], "mode": "prefer"}`, `only` or `off`
 
 ## Operating Systems
 
@@ -133,6 +139,10 @@ with a warning.
 ## Jobs
 
 What the server does at set times, and its API: [Jobs](jobs.md).
+
+## Labels
+
+[Labels for finished PCs](labels.md), with their API.
 
 ## Monitoring and catalog refresh
 

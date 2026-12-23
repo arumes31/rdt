@@ -21,7 +21,8 @@ use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 
 pub(crate) use routes::{routes, run_json};
-use schedule::{clock, Here, Schedule};
+pub(crate) use schedule::clock;
+use schedule::{Here, Schedule};
 
 use crate::{ApiError, AppState};
 
@@ -327,7 +328,7 @@ impl Run {
     }
 
     /// Run a program with its output in the log. A cancel ends it with everything it started.
-    fn command(&self, command: &mut Command) -> Result<String, String> {
+    pub(crate) fn command(&self, command: &mut Command) -> Result<String, String> {
         // A group of its own, so that a cancel reaches the programs it starts.
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(command, 0);
@@ -572,7 +573,7 @@ pub(crate) fn spawn(state: AppState) {
     });
 }
 
-fn serve(state: &AppState) {
+pub(crate) fn serve(state: &AppState) {
     let share = state.share.root();
     let mut inner = state.jobs.inner(share);
     let mut cut = false;

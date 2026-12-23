@@ -17,6 +17,7 @@ const routes = {
   'driver-packs': (rest) => viewDriverPacks(rest),
   packages: () => viewPackages(),
   jobs: (rest) => viewJobs(rest),
+  labels: () => viewLabels(),
   sites: (rest) => viewSites(rest),
   settings: () => viewSettings(),
   autopilot: () => viewAutopilot(),
@@ -25,7 +26,7 @@ const routes = {
 const pageTitles = {
   dashboard: 'Dashboard', 'new-task-sequence': 'New task sequence', 'task-sequences': 'Task sequences', machines: 'Machines', monitoring: 'Monitoring',
   history: 'Deployment history & timing', applications: 'Applications', winget: 'winget catalog', 'operating-systems': 'Operating systems', drivers: 'Drivers',
-  'driver-packs': 'Driver packs', packages: 'Updates & packages', jobs: 'Jobs', sites: 'Sites', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
+  'driver-packs': 'Driver packs', packages: 'Updates & packages', jobs: 'Jobs', labels: 'Labels', sites: 'Sites', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
 };
 
 const reported = (work) => work.catch((error) => toast(error.message, 'error'));
@@ -66,6 +67,10 @@ const actions = {
   'app-update-one': (element) => updateFromWinget([appByGuid(element.dataset.guid)], element),
   'app-sequence': () => addToSequences(selectionGrid.picked()),
   'app-bundle': () => profileForm(selectionGrid.picked().filter((app) => !isProfile(app)).map((app) => app.guid)),
+  'pins-record': (element) => pinInstallers(selectionGrid.picked().filter((app) => !isProfile(app)), true, element),
+  'pins-record-one': (element) => pinInstallers([appByGuid(element.dataset.guid)], true, element),
+  'pins-remove-one': (element) => pinInstallers([appByGuid(element.dataset.guid)], false, element),
+  'cache-set': () => wingetCacheForm(selectionGrid.picked()),
   'app-export': () => appGrid.export('rdt-applications.csv', selectionGrid.picked()),
   'app-move': (element) => moveAppRow(element, Number(element.dataset.dir)),
   'winget-refresh': (element) => refreshWinget(element),
@@ -94,6 +99,13 @@ const actions = {
   'coverage-refresh': (element) => refreshCoverage(element),
   'coverage-csv': () => reported(downloadText('/api/driver-packs/report.csv', 'rdt-driver-coverage.csv')),
   'run-cancel': (element) => cancelRun(element),
+  'label-template': (element) => editTemplate(element.dataset.id),
+  'label-template-new': () => editTemplate(null),
+  'label-template-remove': (element) => removeTemplate(element.dataset.id),
+  'label-printer': (element) => printerForm(element.dataset.id),
+  'label-printer-new': () => printerForm(null),
+  'label-printer-remove': (element) => removePrinter(element.dataset.id),
+  'label-test': (element) => testLabel(element.dataset.id, element),
   'job-run': (element) => runJob(jobById(element.dataset.id), element),
   'job-schedule': (element) => scheduleForm(jobById(element.dataset.id)),
   'job-log': (element) => showRunLog(element.dataset),

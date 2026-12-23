@@ -140,7 +140,16 @@ function Get-RdtPeerImage {
     param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][string]$ImageFile, [Parameter(Mandatory)][string]$Drive)
     if (-not (Test-RdtPeerCache $Context) -or -not (Test-Path -LiteralPath $ImageFile -PathType Leaf)) { return '' }
     $room = 4 * (Get-Item -LiteralPath $ImageFile).Length + 10GB
-    Receive-RdtPeerContent -Context $Context -Path $ImageFile -Drive $Drive -FreeAfter $room -OnProgress { param($percent) Write-RdtProgress -Context $Context -StepPercent $percent }
+    $show = { param($percent) Write-RdtProgress -Context $Context -StepPercent $percent }
+    $copy = Receive-RdtPeerContent -Context $Context -Path $ImageFile -Drive $Drive -FreeAfter $room -OnProgress $show
+    if ($copy -or -not (Test-RdtPeerImage $Context $ImageFile)) { return $copy }
+    # It comes from the share after all, and the check before the disk was erased relied on the pieces: do it now.
+    $record = Get-RdtRecordedHash $ImageFile
+    if ($record -and (Get-RdtVariable $Context.Variables 'VerifyImage') -ine 'NO' -and (Get-RdtFileHash -Path $ImageFile -OnProgress $show) -ne $record.Hash) {
+        $Context.StepError = [ordered]@{ Source = 'rdt'; Code = '10951' }
+        throw "The image file $ImageFile is not the one whose hash was recorded, or it is damaged. Copy or import it again."
+    }
+    ''
 }
 
 function Test-RdtPeerImage {

@@ -73,7 +73,9 @@ hand: a PC refuses an image that does not match.
 
 The record is `<image>.hash.json` beside the image: `sha256`, `size` in bytes and `modified` in milliseconds since 1970.
 Without one, the log says so and the deployment goes on. `VerifyImage=NO` turns the check off. At other sites the
-rdt-anywhere agent has checked the file when it downloaded it, so the PC does not repeat that.
+rdt-anywhere agent has checked the file when it downloaded it, so the PC does not repeat that. With
+[`PeerCache=YES`](applications.md#peer-caching) the PC checks the image in pieces while it fetches it, after the disk was
+prepared; `VerifyImage=YES` also reads it before.
 
 ## Error codes
 

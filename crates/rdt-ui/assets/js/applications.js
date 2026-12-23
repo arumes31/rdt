@@ -30,7 +30,7 @@ function isOutdated(app, versions) {
 }
 
 // Everything the page shows beside the catalog entry, by catalog key.
-let appContext = { versions: [], uses: new Map(), seconds: new Map() };
+let appContext = { versions: [], uses: new Map(), seconds: new Map(), cache: [] };
 
 function usesOfApps(apps, sequences, machines) {
   const uses = new Map(apps.map((app) => [catalogKey(app.guid), { sequences: [], profiles: [], machines: [] }]));
@@ -66,13 +66,14 @@ const usedText = (app) => {
 };
 
 const appColumns = [
-  { key: 'name', label: 'Name', width: 190, value: (a) => a.name, html: (a) => `<strong>${escapeHtml(a.name)}</strong>${isProfile(a) ? ` ${badge('Profile')}` : ''}` },
+  { key: 'name', label: 'Name', width: 190, value: (a) => a.name, html: (a) => `<strong>${escapeHtml(a.name)}</strong>${isProfile(a) ? ` ${badge('Profile')}` : ''}${a.replacedBy ? ` ${badge('Replaced')}` : ''}` },
   { key: 'publisher', label: 'Publisher', width: 130, value: (a) => a.publisher },
   { key: 'version', label: 'Version', width: 100, value: (a) => a.version, html: (a) => a.version && `<span class="mono">${escapeHtml(a.version)}</span>` },
   { key: 'latest', label: 'winget', width: 110, value: (a) => latestVersion(a, appContext.versions),
     html: (a) => { const latest = latestVersion(a, appContext.versions); return latest ? `<span class="mono ${isOutdated(a, appContext.versions) ? 'warn' : 'muted'}">${escapeHtml(latest)}</span>` : `<span class="muted">${isWinget(a) ? 'Not listed' : '—'}</span>`; } },
   { key: 'command', label: 'Command line', width: 260, value: (a) => (isProfile(a) ? plural(a.dependencies.length, 'application') : a.commandLine), html: (a) => (isProfile(a) ? plural(a.dependencies.length, 'application') : a.commandLine && `<span class="mono truncate" title="${escapeHtml(a.commandLine)}">${escapeHtml(a.commandLine)}</span>`) },
-  { key: 'payload', label: 'Payload', width: 86, filter: false, value: (a) => payloadOf(a), html: (a) => ({ Present: badge('Present', 'ok'), Missing: badge('Missing', 'error') })[payloadOf(a)] || `<span class="muted">${payloadOf(a)}</span>` },
+  { key: 'payload', label: 'Payload', width: 86, filter: false, value: (a) => payloadOf(a), html: (a) => ({ Present: badge('Present', 'ok'), Kept: badge('On share', 'ok'), Missing: badge('Missing', 'error') })[payloadOf(a)] || `<span class="muted">${payloadOf(a)}</span>` },
+  { key: 'installers', label: 'Installer hashes', width: 130, value: pinText, html: pinHtml },
   { key: 'reboot', label: 'Reboot', width: 62, filter: false, value: (a) => (a.reboot ? 'Yes' : 'No'), html: (a) => (a.reboot ? 'Yes' : '<span class="muted">No</span>') },
   { key: 'time', label: 'Est. time', width: 74, num: true, filter: false, value: (a) => Math.round(averageOf(a)), html: (a) => { const sum = appContext.seconds.get(a.name.toLowerCase()); return sum ? `<span title="Average of ${plural(sum.runs, 'run')}">${sum.total / sum.runs < 60 ? '< 1' : Math.round(sum.total / sum.runs / 60)} min</span>` : '<span class="muted">—</span>'; } },
   { key: 'used', label: 'Used by', width: 150, value: usedText, html: (a) => escapeHtml(usedText(a)) || '<span class="muted">Unused</span>' },
@@ -80,17 +81,19 @@ const appColumns = [
 
 function payloadOf(app) {
   if (isProfile(app)) return 'Bundle';
+  if (cacheOf(app)?.complete) return 'Kept';
+  if (isWinget(app)) return 'Download';
   if (app.folderExists) return 'Present';
-  return isWinget(app) ? 'Download' : 'Missing';
+  return 'Missing';
 }
 
 let appGrid = null;
 
 async function loadApps() {
-  const [apps, sequences, machines, versions, runs] = await Promise.all([api('/api/applications'), api('/api/task-sequences'), optional('/api/machines', []), optional('/api/winget/versions', []), optional('/api/finish', [])]);
+  const [apps, sequences, machines, versions, runs, cache] = await Promise.all([api('/api/applications'), api('/api/task-sequences'), optional('/api/machines', []), optional('/api/winget/versions', []), optional('/api/finish', []), optional('/api/winget/cache', [])]);
   state.apps = apps;
   state.sequences = sequences;
-  appContext = { versions, uses: usesOfApps(apps, sequences, machines), seconds: installSeconds(runs) };
+  appContext = { versions, uses: usesOfApps(apps, sequences, machines), seconds: installSeconds(runs), cache };
 }
 
 // Something else was saved while the open record holds unsaved text: the rows follow, the text stays.
@@ -108,7 +111,7 @@ async function viewApplications([part]) {
   await loadApps();
   const { apps } = state;
   if (routeMoved && part) {
-    if (['installers', 'profiles', 'outdated', 'missing'].includes(part)) rememberOpen('applications', null, part);
+    if (['installers', 'profiles', 'outdated', 'missing', 'changed', 'replaced'].includes(part)) rememberOpen('applications', null, part);
     else rememberOpen('applications', apps.find((app) => catalogKey(app.guid) === catalogKey(part))?.guid);
   }
   setPage('Applications', '', [
@@ -134,11 +137,15 @@ async function viewApplications([part]) {
       { id: 'outdated', label: 'Newer version in winget', test: (a) => isOutdated(a, appContext.versions) },
       { id: 'reboot', label: 'Requests a reboot', test: (a) => a.reboot },
       { id: 'missing', label: 'Payload missing', test: (a) => payloadOf(a) === 'Missing' },
+      { id: 'changed', label: 'Installer changed', test: (a) => pinOf(a)?.changed > 0 },
+      { id: 'replaced', label: 'Replaced', test: (a) => Boolean(a.replacedBy) },
     ],
     bulk: () => [
       tool('app-update', 'refresh', 'Update from winget', { main: true, need: 'admin' }),
       tool('app-sequence', 'list', 'Add to sequence', { need: 'admin' }),
       tool('app-bundle', 'layers', 'Bundle as customer profile', { need: 'admin' }),
+      tool('pins-record', 'check', 'Record hashes', { need: 'admin' }),
+      tool('cache-set', 'disc', 'Keep on share', { need: 'admin' }),
       tool('app-export', 'download', 'Export rows'),
       '<button type="button" class="btn err" data-need="admin" data-action="app-remove">Remove</button>',
     ].join(''),
@@ -146,6 +153,9 @@ async function viewApplications([part]) {
       { label: 'Open record', run: () => appGrid.openRow(app) },
       { label: 'Add to sequence', need: 'admin', run: () => addToSequences([app]) },
       ...(canUpdate(app) ? [{ label: 'Update from winget', need: 'admin', run: () => updateFromWinget([app]) }] : []),
+      ...(isWinget(app) ? [{ label: 'Keep installer on the share', need: 'admin', run: () => wingetCacheForm([app]) }] : []),
+      ...(pinOf(app)?.files ? [{ label: 'Record installer hashes', need: 'admin', run: () => pinInstallers([app], true) }] : []),
+      ...(isProfile(app) ? [] : [{ label: 'Replace by another application', need: 'admin', run: () => replaceForm(app) }]),
       '-',
       ...(app.commandLine ? [{ label: 'Copy command line', run: () => copyText(app.commandLine, 'Command line copied') }] : []),
       { label: 'Copy row', run: () => copyRow(appColumns, app) },
@@ -168,6 +178,7 @@ async function viewApplications([part]) {
     },
   });
   exportGrid = () => appGrid.export('rdt-applications.csv');
+  loadPins();
 }
 
 // ----- fields shared by the record pane and the dialogs ----------------------
@@ -188,7 +199,7 @@ function leaveRecord() {
   form.dataset.saved = form.id === 'site-form' ? siteFormText(form) : formText(form); // Given up: the next redraw need not keep it.
   return () => { form.dataset.saved = saved; };
 }
-const newApp = { guid: '', name: '', shortName: '', version: '', publisher: '', language: '', commandLine: '', workingDirectory: '', uninstallKey: '', comments: '', reboot: false, platforms: ['x86', 'x64'], dependencies: [], contentPaths: [] };
+const newApp = { guid: '', name: '', shortName: '', version: '', publisher: '', language: '', commandLine: '', workingDirectory: '', uninstallKey: '', comments: '', reboot: false, platforms: ['x86', 'x64'], dependencies: [], contentPaths: [], uninstallCommand: '', runFromShare: false };
 
 function appFields(value, prefix, isNew) {
   const platforms = new Set((value.platforms || []).map((p) => p.toLowerCase()));
@@ -201,6 +212,7 @@ function appFields(value, prefix, isNew) {
     ${field('language', 'Language', { attributes: 'placeholder="ENU"' })}
     ${field('shortName', 'Short name', { attributes: `${isNew ? '' : 'disabled'} placeholder="7-Zip"`, hint: isNew ? 'Folder under Applications\\.' : '' })}
     ${field('uninstallKey', 'Uninstall key', { attributes: 'placeholder="{GUID}"' })}
+    ${field('uninstallCommand', 'Uninstall command', { wide: true, code: true, attributes: 'placeholder="msiexec /x {GUID} /qn /norestart"', hint: isNew ? 'For the day another application replaces it. Empty: Windows is asked by the uninstall key.' : '' })}
     ${field('commandLine', 'Command line', { wide: true, code: true, attributes: 'placeholder="setup.exe /S"', hint: isNew ? 'Relative commands run from the working directory below.' : '' })}
     ${field('workingDirectory', 'Working dir', { wide: true, code: true, attributes: 'placeholder=".\\Applications\\7-Zip"', hint: isNew ? 'Share-relative path, usually .\\Applications\\&lt;short name&gt;.' : '' })}
     <div class="field span-2"><label for="${prefix}-contentPaths">Also reads</label><textarea id="${prefix}-contentPaths" name="contentPaths" class="mono" rows="2" placeholder="Applications\\Fonts">${escapeHtml((value.contentPaths || []).join('\n'))}</textarea>${isNew ? '<span class="hint">Further folders of the share, one per line. An rdt-anywhere agent fetches them with the application. Folders that its scripts name are found by themselves.</span>' : ''}</div>
@@ -208,7 +220,8 @@ function appFields(value, prefix, isNew) {
     <div class="field span-2"><span class="label">Options</span><span class="options">
       <label class="check"><input type="checkbox" name="platform" value="x86" ${platforms.has('x86') ? 'checked' : ''}><span>x86</span></label>
       <label class="check"><input type="checkbox" name="platform" value="x64" ${platforms.has('x64') ? 'checked' : ''}><span>x64</span></label>
-      <label class="check"><input type="checkbox" name="reboot" ${value.reboot ? 'checked' : ''}><span>Requests a reboot</span></label></span></div>
+      <label class="check"><input type="checkbox" name="reboot" ${value.reboot ? 'checked' : ''}><span>Requests a reboot</span></label>
+      <label class="check" title="With parallel downloads an application runs from a copy on the PC. Tick this when it needs the path of the share."><input type="checkbox" name="runFromShare" ${value.runFromShare ? 'checked' : ''}><span>Needs the share path</span></label></span></div>
   </div>`;
 }
 
@@ -236,7 +249,8 @@ function readApp(form, app) {
   if (!platforms.length) return toast('Select at least one platform.', 'error'), null;
   const text = (name) => form.elements[name].value.trim();
   return {
-    ...Object.fromEntries(['name', 'shortName', 'version', 'publisher', 'language', 'commandLine', 'workingDirectory', 'uninstallKey', 'comments'].map((name) => [name, text(name)])),
+    ...Object.fromEntries(['name', 'shortName', 'version', 'publisher', 'language', 'commandLine', 'workingDirectory', 'uninstallKey', 'uninstallCommand', 'comments'].map((name) => [name, text(name)])),
+    runFromShare: form.elements.runFromShare.checked,
     reboot: form.elements.reboot.checked,
     platforms,
     dependencies: (app?.dependencies || []).filter(known),
@@ -270,7 +284,7 @@ function appRecord(app) {
   const use = usesOf(app);
   const count = use.sequences.length + use.profiles.length + use.machines.length;
   return `<div class="record-cols wide-left"><form id="app-record" class="dense" data-edit="admin">${isProfile(app) ? profileFields(app, app.dependencies, 'record') : appFields(app, 'record', false)}</form>
-    <div class="tabs"><div role="tablist" aria-label="Details">${[['used', `Used by ${count}`], ['versions', 'Versions'], ['xml', 'XML']]
+    <div class="tabs"><div role="tablist" aria-label="Details">${[['used', `Used by ${count}`], ['versions', 'Versions'], ['files', 'Installers'], ['xml', 'XML']]
       .map(([id, label]) => `<button type="button" role="tab" id="tab-${id}" data-tab="${id}" aria-controls="tab-panel" aria-selected="${recordTab === id}" tabindex="${recordTab === id ? 0 : -1}">${label}</button>`).join('')}</div>
       <div id="tab-panel" role="tabpanel" aria-labelledby="tab-${recordTab}"></div></div></div>`;
 }
@@ -307,7 +321,8 @@ function wireAppRecord(element, app) {
 async function drawTab(panel, app, id) {
   if (id === 'used') {
     const use = usesOf(app);
-    panel.innerHTML = `<table class="g"><tbody>${[
+    const next = replacementOf(app);
+    panel.innerHTML = `${next ? `<p class="pad">Replaced by <a href="#/applications/${enc(next.guid)}">${escapeHtml(next.name)}</a>: PCs install that one instead.</p>` : ''}<table class="g"><tbody>${[
       ...use.sequences.map((ts) => `<tr><td class="mono"><a href="#/task-sequences/${enc(ts.id)}">${escapeHtml(ts.id)}</a></td><td>${escapeHtml(ts.name)}</td><td class="num muted">position ${ts.position} of ${ts.of}</td></tr>`),
       ...use.profiles.map((profile) => `<tr><td>Profile</td><td><a href="#/applications/${enc(profile.guid)}">${escapeHtml(profile.name)}</a></td><td></td></tr>`),
       ...(use.machines.length ? [`<tr><td>Machines</td><td><a href="#/machines">${plural(use.machines.length, 'machine record')}</a></td><td></td></tr>`] : []),
@@ -315,9 +330,11 @@ async function drawTab(panel, app, id) {
   } else if (id === 'versions') {
     const latest = latestVersion(app, appContext.versions);
     panel.innerHTML = `<table class="g"><tbody><tr><td>On the share</td><td class="mono">${escapeHtml(app.version || 'not recorded')}</td></tr>
-        <tr><td>winget catalog</td><td class="mono">${escapeHtml(latest || (isWinget(app) ? 'not listed' : 'not from winget'))}</td></tr></tbody></table>
+        <tr><td>winget catalog</td><td class="mono">${escapeHtml(latest || (isWinget(app) ? 'not listed' : 'not from winget'))}</td></tr>${cachePart(app)}</tbody></table>
       ${canUpdate(app) ? `<div class="pad"><button type="button" class="btn btn-primary" data-need="admin" data-action="app-update-one" data-guid="${escapeHtml(app.guid)}">Update to ${escapeHtml(latest)}</button>
         <p class="hint">Records the version and moves a pinned --version. Without a pin the PC installs the newest package anyway.</p></div>` : ''}`;
+  } else if (id === 'files') {
+    await drawInstallers(panel, app);
   } else {
     panel.innerHTML = '<p class="pad muted">Loading…</p>';
     try {

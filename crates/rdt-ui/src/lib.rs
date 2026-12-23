@@ -15,6 +15,7 @@ mod finish;
 mod finish_page;
 pub mod inf;
 mod jobs;
+mod labels;
 pub mod mcp;
 pub mod model;
 pub mod monitor;
@@ -63,12 +64,14 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("sequences.js", include_str!("../assets/js/sequences.js")),
     ("conditions.js", include_str!("../assets/js/conditions.js")),
     ("applications.js", include_str!("../assets/js/applications.js")),
+    ("apptools.js", include_str!("../assets/js/apptools.js")),
     ("winget.js", include_str!("../assets/js/winget.js")),
     ("machines.js", include_str!("../assets/js/machines.js")),
     ("catalog.js", include_str!("../assets/js/catalog.js")),
     ("driverpacks.js", include_str!("../assets/js/driverpacks.js")),
     ("osimport.js", include_str!("../assets/js/osimport.js")),
     ("jobs.js", include_str!("../assets/js/jobs.js")),
+    ("labels.js", include_str!("../assets/js/labels.js")),
     ("screen.js", include_str!("../assets/js/screen.js")),
     ("sites.js", include_str!("../assets/js/sites.js")),
     ("settings.js", include_str!("../assets/js/settings.js")),
@@ -340,6 +343,7 @@ pub fn router(state: AppState) -> Router<()> {
         .merge(apps::routes())
         .nest("/driver-packs", driver_packs::routes())
         .nest("/jobs", jobs::routes())
+        .nest("/labels", labels::routes())
         .nest("/sites", sites::routes())
         .route("/status", get(status::status))
         .route("/undo/{id}", axum::routing::post(undo::undo))

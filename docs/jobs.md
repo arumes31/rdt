@@ -9,6 +9,10 @@ Only admins see it. Every job is off until you give it a schedule; **Run now** w
 | Driver pack catalogs | Reads the vendors' catalogs for the coverage report, without downloading packs | |
 | Windows image update | `rdt os update`: the newest cumulative update into every Windows image | Windows, administrator rights |
 | winget catalog refresh | Downloads the public winget catalog | |
+| winget installers on the share | Downloads new versions of the [winget applications kept on the share](applications.md#winget-installers-on-the-share) | |
+| Installer check | Compares every installer with its [recorded hash](applications.md#recorded-installer-hashes) | |
+| Hashes for peer caching | Records the hashes that [peer caching](applications.md#peer-caching) needs | |
+| Labels | Prints the [labels](labels.md) of finished PCs. It starts by itself | |
 
 ## Schedule
 

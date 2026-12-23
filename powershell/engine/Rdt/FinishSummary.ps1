@@ -60,6 +60,8 @@ function New-RdtFinishSummary {
     [ordered]@{
         UniqueId        = Get-RdtVariable $v 'LTIGUID'
         ComputerName    = Get-RdtVariable $v 'OSDComputerName' (Get-RdtVariable $v 'HostName' $env:COMPUTERNAME)
+        SerialNumber    = Get-RdtVariable $v 'SerialNumber'
+        AssetTag        = Get-RdtVariable $v 'AssetTag'
         TaskSequence    = Get-RdtVariable $v 'TaskSequenceName' (Get-RdtVariable $v 'TaskSequenceID')
         OperatingSystem = $OperatingSystem
         DriverModel     = Get-RdtDriverModel $v

@@ -13,7 +13,7 @@
 
 use super::{Kind, Run, Setting};
 use crate::apps::{content, pins, winget_cache};
-use crate::{driver_packs, winget, AppState};
+use crate::{driver_packs, labels, winget, AppState};
 
 pub(super) static KINDS: &[Kind] = &[
     Kind {
@@ -69,6 +69,13 @@ pub(super) static KINDS: &[Kind] = &[
         name: "Hashes for peer caching",
         about: "Records the hashes of images, driver packs and large applications, which PCs need to fetch them from each other (PeerCache=YES).",
         run: content::run,
+        ..Kind::NEW
+    },
+    Kind {
+        id: labels::JOB,
+        name: "Labels",
+        about: "Prints the labels of finished PCs. It starts by itself. Run now prints those again that failed.",
+        run: labels::run,
         ..Kind::NEW
     },
 ];

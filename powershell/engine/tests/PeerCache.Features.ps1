@@ -108,6 +108,11 @@ try {
     $result = (& $node @(& $at $c.PeerNode)).Fetch((& $read), 'nowhere', (Join-Path $pcRoot 'resumed'), 0, $null, $null)
     Assert-Equal "|$($all.Length)" "$($result.Error)|$($result.FromPeers)" 'after a restart a PC offers its copies again'
     $image = & $pcModule { param($c, $p) $list = "$p.pieces.json"; Set-Content -LiteralPath $list -Value '{}'; Test-RdtPeerImage $c $p; $c.Variables.VerifyImage = 'YES'; Test-RdtPeerImage $c $p } $c (Join-Path $pcRoot 'install.wim')
+    $wim = Join-Path $pcRoot 'install.wim'; Write-TestFile $wim 'image'
+    $fallback = { param($hash) Write-TestFile "$wim.hash.json" (@{ sha256 = $hash; size = (Get-Item $wim).Length } | ConvertTo-Json); $c.Variables.VerifyImage = ''
+        try { "[$(& $pcModule { param($c, $p, $d) Get-RdtPeerImage -Context $c -ImageFile $p -Drive $d } $c $wim $pcRoot)]" } catch { $_.Exception.Message } }
+    Assert-Equal '[]' (& $fallback (Get-FileHash $wim).Hash) 'an image whose list of pieces cannot be used is applied from the share'
+    Assert-Contains (& $fallback ('0' * 64)) 'is not the one whose hash was recorded' 'but not before its own hash was compared'
     Assert-Equal 'True|False' ($image -join '|') 'an image that comes in checked pieces is not read as a whole before, unless VerifyImage=YES'
 
     $catalogXml = [xml]'<applications><application guid="{F}"><Name>F</Name><Source>.\Pack</Source><CommandLine>f.exe</CommandLine></application><application guid="{G}"><Name>G</Name><Source>.\Pack</Source><CommandLine>g.exe</CommandLine></application></applications>'

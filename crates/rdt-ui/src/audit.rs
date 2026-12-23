@@ -84,7 +84,7 @@ pub fn technician_allowed(method: &Method, api_path: &str) -> bool {
         Method::POST => {
             matches!(
                 api_path,
-                "/machines" | "/machines/import" | "/ops/models" | "/ops/models/remove"
+                "/machines" | "/machines/import" | "/ops/models" | "/ops/models/remove" | "/labels/print"
             ) || api_path.starts_with("/undo/")
         }
         Method::PUT => api_path.starts_with("/machines/"),
@@ -165,7 +165,9 @@ pub(crate) async fn middleware(State(state): State<AppState>, request: Request, 
     let response = next.run(request).await;
     // Mouse and keyboard of a remote session: its start is recorded.
     let input = api_path.starts_with("/monitoring/") && api_path.ends_with("/input");
-    let should_log = !input && api_path != "/settings/simulate" && response.status() != StatusCode::UNAUTHORIZED;
+    let should_log = !input
+        && !matches!(api_path.as_str(), "/settings/simulate" | "/labels/preview")
+        && response.status() != StatusCode::UNAUTHORIZED;
     if should_log {
         record(&state, role, &method, &api_path, response.status()).await;
     }
@@ -223,6 +225,10 @@ mod tests {
         assert!(technician_allowed(&Method::GET, "/driver-packs/report"));
         assert!(!technician_allowed(&Method::POST, "/driver-packs/update"));
         assert!(!technician_allowed(&Method::POST, "/driver-packs/remove"));
+        assert!(technician_allowed(&Method::POST, "/labels/print"));
+        assert!(!technician_allowed(&Method::PUT, "/labels"));
+        assert!(!technician_allowed(&Method::POST, "/applications/pins"));
+        assert!(!technician_allowed(&Method::POST, "/winget/cache"));
         assert!(!technician_allowed(&Method::GET, "/jobs"));
         assert!(!technician_allowed(&Method::PUT, "/jobs/drivers"));
         assert!(!technician_allowed(&Method::GET, "/audit"));
