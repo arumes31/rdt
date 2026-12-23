@@ -222,7 +222,11 @@ pub fn sync_share(source: &Path, dest: &Path, opts: &SyncOptions) -> io::Result<
         ));
     }
 
-    let _src_lock = ShareLock::acquire_source(source)?;
+    let _src_lock = if opts.dry_run {
+        ShareLock::acquire_source_for_preview(source)?
+    } else {
+        ShareLock::acquire_source(source)?
+    };
     let _dest_lock = if opts.dry_run {
         None
     } else {
@@ -496,13 +500,94 @@ mod tests {
         assert!(dst.join("Logs/keep.log").is_file());
     }
 
+    // Include empty directories and all file bytes, including internal state.
+    fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+        fn visit(root: &Path, dir: &Path, out: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                let dir = entry.file_type().unwrap().is_dir();
+                out.insert(
+                    path.strip_prefix(root).unwrap().to_path_buf(),
+                    if dir { None } else { Some(fs::read(&path).unwrap()) },
+                );
+                if dir {
+                    visit(root, &path, out);
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        visit(root, root, &mut out);
+        out
+    }
+
+    #[test]
+    fn preview_preserves_both_trees_with_pending_control_transactions() {
+        for name in ["ready.json", "preparing.json"] {
+            let tmp = tempfile::tempdir().unwrap();
+            let src = tmp.path().join("hq");
+            let dst = tmp.path().join("branch");
+            seed_source(&src);
+            fs::create_dir(&dst).unwrap();
+            fs::write(dst.join("local.txt"), b"keep locally").unwrap();
+            drop(ShareLock::acquire(&src).unwrap());
+            let opts = SyncOptions {
+                dry_run: true,
+                ..SyncOptions::default()
+            };
+            let clean = snapshot(&src);
+            let branch = snapshot(&dst);
+            sync_share(&src, &dst, &opts).unwrap();
+            assert_eq!(snapshot(&src), clean);
+            assert_eq!(snapshot(&dst), branch);
+
+            let journal = src.join(".rdt-state/control");
+            fs::create_dir(&journal).unwrap();
+            fs::write(journal.join("0"), b"recovered catalog").unwrap();
+            fs::write(
+                journal.join(name),
+                br#"[{"path":"Control/Applications.xml","replace":true}]"#,
+            )
+            .unwrap();
+
+            let pending = snapshot(&src);
+            let err = sync_share(&src, &dst, &opts).unwrap_err();
+            assert!(err.to_string().contains("source control transaction requires recovery"));
+            assert_eq!(snapshot(&src), pending);
+            assert_eq!(snapshot(&dst), branch);
+
+            if name == "ready.json" {
+                sync_share(&src, &dst, &SyncOptions::default()).unwrap();
+                for root in [&src, &dst] {
+                    assert_eq!(
+                        fs::read(root.join("Control/Applications.xml")).unwrap(),
+                        b"recovered catalog"
+                    );
+                }
+                assert!(!journal.exists());
+            }
+        }
+    }
+
     #[test]
     fn dry_run_creates_nothing_and_rejects_self_nested_or_bad_preserve() {
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("hq");
         let dst = tmp.path().join("new-branch");
         seed_source(&src);
+        let fresh = snapshot(&src);
+        let opts = SyncOptions {
+            dry_run: true,
+            ..SyncOptions::default()
+        };
+        let err = sync_share(&src, &dst, &opts).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::NotFound);
+        assert!(err.to_string().contains("source lock is missing"));
+        assert_eq!(snapshot(&src), fresh);
+        assert!(!dst.exists());
 
+        drop(ShareLock::acquire(&src).unwrap());
+        let initialized = snapshot(&src);
         let dry = sync_share(
             &src,
             &dst,
@@ -513,6 +598,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(dry.copied_files, 5);
+        assert_eq!(snapshot(&src), initialized);
         assert!(!dst.exists());
 
         assert!(sync_share(&src, &src, &SyncOptions::default()).is_err());
