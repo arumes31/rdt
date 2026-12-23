@@ -128,11 +128,8 @@ one. A domain join by RDT has to wait for the master.
 
 **Monitoring** and **History** on the master list the deployments of all sites, with a column for the site.
 
-**View screen** on a running deployment shows the screen of the PC, about once a second. The picture goes from the PC to
-the agent and from there to the master, and nothing is stored. Only an admin can look, the audit trail notes it, and the
-progress screen of the PC says so. There is no picture while the PC restarts, during Windows Setup, or on the sign-in
-screen. Set `ScreenView=NO` in the rules to turn it off.
-
+[View and control](04-WEB-UI.md#view-and-control-a-pc) works for them as for PCs of the main share: the pictures, and the
+mouse and keyboard, go through the agent.
 ## Security
 
 - Agent and master know each other by a certificate fingerprint and a key per agent. An admin must approve each new agent.

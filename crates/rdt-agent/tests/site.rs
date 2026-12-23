@@ -179,6 +179,7 @@ impl Site {
                 programs: dir.path().join("programs"),
                 image: "registry.example/rdt:latest".into(),
                 address: "127.0.0.1:1".into(),
+                screens: Arc::default(),
                 aliases: vec![r"\\alias\Deploy$".into()],
             },
             Box::new(move |site, report| {

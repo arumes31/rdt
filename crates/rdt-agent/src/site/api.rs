@@ -2,11 +2,11 @@
 
 use std::sync::Arc;
 
-use super::screens::{pass_on, token, wait};
+use super::screens::{pass_on, wait};
 use super::Agent;
 use crate::https::{Request, Response};
 use crate::protocol::{AliveRequest, PrepareRequest, Report, ScreenWanted, SecretsReply, SecretsRequest};
-use crate::util::same_secret;
+use crate::util::{same_secret, screen_token};
 
 pub fn answer(agent: &Arc<Agent>, request: Request) -> Response {
     if request.path == "/screen" {
@@ -22,15 +22,29 @@ pub fn answer(agent: &Arc<Agent>, request: Request) -> Response {
 fn screen(agent: &Arc<Agent>, request: &Request) -> Response {
     let get = |name: &str| request.query.get(name).map_or("", String::as_str);
     let deployment = get("deployment");
-    if deployment.is_empty() || !same_secret(request.bearer(), &token(&agent.membership.local_key, deployment)) {
+    if deployment.is_empty() || !same_secret(request.bearer(), &screen_token(&agent.membership.local_key, deployment)) {
         return Response::error(401, "wrong key");
     }
-    let wanted = match request.method.as_str() {
-        "GET" => wait(agent, deployment),
-        "POST" => pass_on(agent, deployment, &request.body, get("note")).unwrap_or(false),
+    // The end of the deployment ends this too, also while the master does not answer.
+    if agent.store.is_finished(deployment).unwrap_or(false) {
+        let answer = ScreenWanted {
+            finished: true,
+            ..ScreenWanted::default()
+        };
+        return Response::json(200, &answer);
+    }
+    let answer = match request.method.as_str() {
+        "GET" => ScreenWanted {
+            wanted: wait(agent, deployment),
+            ..ScreenWanted::default()
+        },
+        "POST" => {
+            let control = get("control") == "1";
+            pass_on(agent, deployment, &request.body, get("note"), control).unwrap_or_default()
+        }
         _ => return Response::error(405, "GET or POST"),
     };
-    Response::json(200, &ScreenWanted { wanted })
+    Response::json(200, &answer)
 }
 
 fn route(agent: &Arc<Agent>, request: &Request) -> Result<Response, Response> {

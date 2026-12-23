@@ -19,8 +19,7 @@ use serde_json::Value;
 use crate::cert::Identity;
 use crate::https::{serve, Body, Limits, Request, Response};
 use crate::protocol::{
-    JoinReply, JoinRequest, Orders, Report, ScreenWanted, ScreensWanted, Secret, SecretsReply, SecretsRequest,
-    StatusReport,
+    JoinReply, JoinRequest, Orders, Report, ScreensWanted, Secret, SecretsReply, SecretsRequest, StatusReport,
 };
 use crate::util::{is_hash, now, private_dir};
 use index::{Index, Object, Scan};
@@ -52,6 +51,8 @@ pub struct Options {
     pub image: String,
     /// `host:port` under which the agents find this master. Empty: the bound address.
     pub address: String,
+    /// Shared with the web server, which serves the PCs of the main share.
+    pub screens: Arc<screens::Screens>,
     /// Further names of the share that scripts use, such as `\\alias\Deploy$`.
     pub aliases: Vec<String>,
 }
@@ -61,7 +62,7 @@ pub struct Master {
     pub identity: Identity,
     index: Mutex<Index>,
     pub sites: Sites,
-    pub screens: screens::Screens,
+    pub screens: Arc<screens::Screens>,
     last: Mutex<ScanState>,
     /// A file no longer matches the index: look at the whole share now.
     stale: AtomicBool,
@@ -106,7 +107,7 @@ impl Master {
             identity: Identity::load_or_create(&options.state, "rdt-master")?,
             sites: Sites::open(&options.state.join("sites.db"))?,
             index: Mutex::new(index),
-            screens: screens::Screens::default(),
+            screens: options.screens.clone(),
             last: Mutex::default(),
             stale: AtomicBool::new(false),
             options,
@@ -324,9 +325,10 @@ impl Master {
             ("GET", "screens") => {
                 // Answered when it changes, or after a while: the agent asks again at once.
                 let known = request.query.get("known").map_or("", String::as_str);
+                let site = self.name(&id)?;
                 let started = Instant::now();
                 loop {
-                    let deployments = self.screens.wanted(&id);
+                    let deployments = self.screens.wanted(&site);
                     if deployments.join(",") != known || started.elapsed() > HOLD {
                         return Ok(Response::json(200, &ScreensWanted { deployments }));
                     }
@@ -335,8 +337,12 @@ impl Master {
             }
             ("POST", "screen") => {
                 let get = |name: &str| request.query.get(name).map_or("", String::as_str);
-                let wanted = self.screens.put(&id, get("deployment"), &request.body, get("note"));
-                Ok(Response::json(200, &ScreenWanted { wanted }))
+                let control = get("control") == "1";
+                let site = self.name(&id)?;
+                let answer = self
+                    .screens
+                    .put(&site, get("deployment"), &request.body, get("note"), control);
+                Ok(Response::json(200, &answer))
             }
             ("POST", "secrets") => {
                 let asked: SecretsRequest = request.json()?;

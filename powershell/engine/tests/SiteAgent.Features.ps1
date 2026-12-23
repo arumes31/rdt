@@ -109,6 +109,17 @@ try {
     Assert-Equal 'disk too small' (& $wait @(, (& $answer 200 'failed' 'disk too small'))) 'the reason of a failure is passed on'
     Assert-Contains (& $wait @(, (& $answer 401 '' 'wrong key'))) 'wrong key' 'a refusal ends the wait at once'
 
+    # Who may look: the site's agent, or the main server when it takes reports. Never without either.
+    $access = { param($v) & $siteModule { param($x) Get-RdtScreenAccess -Variables (New-RdtVariableTable -Initial $x) } $v }
+    $atSite = & $access @{ DEPLOYROOT = $share; LTIGUID = '{1}' }
+    Assert-Equal 'https://127.0.0.1:9/screen?deployment=%7B1%7D&control=1' $atSite.Uri 'the screen of a PC at a site goes to its agent'
+    Assert-True ($atSite.Token -and -not (ConvertTo-Json $atSite).Contains('local-key-123')) 'the progress screen never gets the key of the agent'
+    $atMain = & $access @{ DEPLOYROOT = $main; LTIGUID = '{1}'; EventToken = 'event-token-1'; EventService = 'https://rdt.example.com'; ScreenView = 'VIEW' }
+    Assert-Equal 'https://rdt.example.com/events/screen?deployment=%7B1%7D&control=0' $atMain.Uri 'the screen of a PC of the main share goes to EventService, here to look only'
+    Assert-True (-not (ConvertTo-Json $atMain).Contains('event-token-1')) 'the progress screen never gets the event token'
+    Assert-True ($null -eq (& $access @{ DEPLOYROOT = $main; LTIGUID = '{1}' })) 'without EventService there is no screen view on the main share'
+    Assert-True ($null -eq (& $access @{ DEPLOYROOT = $share; LTIGUID = '{1}'; ScreenView = 'NO' })) 'ScreenView=NO turns it off'
+
     # The picture. A locked or missing desktop refuses it, which the page explains.
     if ($IsWindows) {
         Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -117,6 +128,8 @@ try {
         $picture = [byte[]]::new(0); $refused = ''
         try { $picture = [RdtScreenView]::Capture(640, 55) } catch { $refused = $_.Exception.GetBaseException().Message }
         Write-Host "      screen picture: $($picture.Length) bytes $refused"
+        # Windows ignores inputs of another size without an error.
+        Assert-Equal $(if ([IntPtr]::Size -eq 8) { 40 } else { 28 }) ([RdtScreenView]::InputSize) 'mouse and keyboard have the size Windows expects'
         Assert-True ($refused -or ($picture.Length -gt 100 -and $picture[0] -eq 0xFF -and $picture[1] -eq 0xD8)) 'the screen is a JPEG, or its refusal is an error the loop handles'
     }
 

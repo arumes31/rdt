@@ -40,7 +40,7 @@ The two client event routes outside `/api` have their own authentication rules.
 ## State
 - `GET /api/state` - Get dashboard statistics, health checks and share info
 - `GET /api/sites`, and for admins `POST /api/sites`, `PUT` and `DELETE /api/sites/{id}`, `POST /api/sites/{id}/approve` and
-  `/blocked`, and `GET /api/monitoring/{id}/screen` -
+  `/blocked` -
   [rdt-anywhere agents](sites.md)
 - `GET /api/status` - Write lock, pending journal, running and failed deployments and the last change
 - `POST /api/undo/{id}` - Undo one change. A changing request that can be undone answers with the ID in `X-RDT-Undo`.
@@ -150,6 +150,25 @@ Each problem is sent once; a message that cannot be delivered is tried five time
 
 The server logs route templates, status and elapsed time to stderr.
 It drains active HTTP requests on Ctrl+C or SIGTERM on Unix.
+
+## View and control a PC
+
+**View screen** on a deployment under **Monitoring** shows the screen of the PC. **Take control** passes on mouse and
+keyboard. Only an admin can do that, and only during the deployment:
+
+- The progress screen of the engine sends the pictures, and only while somebody looks. Nothing is installed.
+- When the deployment is finished, the server refuses further access, the progress screen closes, and the cleanup removes
+  its files. After a failure the access stays until the progress screen is closed or the PC restarts.
+- The PC shows a note on its progress screen while somebody looks or controls it.
+- The audit trail has who was looked at and controlled, but not what was typed. Pictures are not stored.
+- There is no picture while the PC restarts, during Windows Setup, and on the sign-in or lock screen.
+
+PCs of the main share need [verified reports](#monitoring-and-catalog-refresh): `EventService` with https, and
+`EventToken`. PCs at another site use their [agent](sites.md) and need no settings. `ScreenView=VIEW` in the rules allows
+looking only, `ScreenView=NO` turns it off.
+
+`GET /api/monitoring/{id}/screen` returns the newest picture, `POST .../control` begins or ends the control, and
+`POST .../input` takes mouse and keyboard. PCs use `/events/screen` with a token for their own deployment.
 
 ## Finish summaries
 

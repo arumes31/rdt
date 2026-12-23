@@ -186,7 +186,7 @@ function siteSteps(name, answer) {
     if (found && !found.approved) {
       wait.innerHTML = `<p>${badge('Waiting for approval', 'warn')} It joined from <span class="mono">${escapeHtml(found.joinedFrom)}</span>.</p>
         <button type="button" class="btn btn-primary" id="site-approve">Approve</button>`;
-      #site-approve.onclick = async () => {
+      $('#site-approve').onclick = async () => {
         await approveSite(found);
         look();
       };

@@ -80,6 +80,13 @@ pub fn same_secret(a: &str, b: &str) -> bool {
         == 0
 }
 
+/// Opens the screen of one deployment and nothing else. `key` never leaves server and engine: the
+/// progress screen, which uses the token, runs as the signed-in user.
+pub fn screen_token(key: &str, deployment: &str) -> String {
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key.as_bytes());
+    hex(ring::hmac::sign(&key, format!("screen:{deployment}").as_bytes()).as_ref())
+}
+
 /// A SHA-256 that is fed piece by piece.
 pub struct Hasher(Context);
 

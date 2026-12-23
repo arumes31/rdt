@@ -399,6 +399,18 @@ impl Store {
             .map_err(sql)
     }
 
+    pub fn is_finished(&self, deployment: &str) -> io::Result<bool> {
+        self.db()
+            .query_row(
+                "SELECT finished > 0 FROM deployments WHERE id = ?1",
+                [deployment],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(|found| found.unwrap_or(false))
+            .map_err(sql)
+    }
+
     /// Names of the PCs that are being deployed.
     pub fn running(&self, now: u64) -> io::Result<Vec<String>> {
         let db = self.db();
@@ -776,7 +788,9 @@ mod tests {
         assert_eq!(shown(&store, "Applications/A/setup.exe").as_deref(), Some("app a"));
         // The same deployment after a restart, and a sync that finds the file present, change nothing.
         deploy(&store, "one", "Applications/A", T + 11 * DAY);
+        assert!(!store.is_finished("one").unwrap() && !store.is_finished("unknown").unwrap());
         store.alive("one", true, T + 11 * DAY).unwrap();
+        assert!(store.is_finished("one").unwrap());
         store.tidy(T + 11 * DAY).unwrap();
         assert_eq!(store.expire(&[], T + 40 * DAY - 1).unwrap(), 0);
         assert_eq!(store.cache(&[], T + 12 * DAY).unwrap()[0].expires, T + 40 * DAY);

@@ -89,43 +89,6 @@ async function openMachineOf(d) {
   }
 }
 
-const canViewScreen = (d) => Boolean(d.site) && d.status !== 'Success';
-
-// The PC sends its screen only while this dialog asks for it. View only.
-function viewScreen(d) {
-  const name = d.computerName || d.id;
-  openModal(`Screen of ${name}`, `<p id="screen-state" class="muted" role="status">Asking the PC. This takes a few seconds.</p>
-    <img id="screen-picture" class="screen" alt="Current screen of ${escapeHtml(name)}" hidden>
-    <p class="hint">View only. The person at the PC sees a note while you look.</p>`, true);
-  $('#modal .modal-card').classList.add('huge');
-  const picture = $('#screen-picture');
-  const text = $('#screen-state');
-  const started = Date.now();
-  let have = 0;
-  const look = async () => {
-    if (!picture.isConnected) return;
-    try {
-      const answer = await api(`/api/monitoring/${enc(d.id)}/screen?have=${have}`, { signal: AbortSignal.timeout(15000) });
-      if (!picture.isConnected) return;
-      if (answer.picture) {
-        picture.src = answer.picture;
-        picture.hidden = false;
-        have = answer.number;
-      }
-      const silent = answer.age === null ? (Date.now() - started) / 1000 : answer.age;
-      text.textContent = !answer.online ? `The agent at ${d.site} is not connected.`
-        : answer.note === 'locked' ? 'The PC shows the sign-in or lock screen, which cannot be sent.'
-          : silent > 15 ? 'No picture from the PC. It restarts, Windows Setup runs, or its progress screen is closed.'
-            : have ? `Live from ${d.site}` : 'Asking the PC. This takes a few seconds.';
-    } catch (error) {
-      if (!picture.isConnected) return;
-      text.textContent = error.message;
-    }
-    setTimeout(look, 1000);
-  };
-  look();
-}
-
 function liveMenu(d) {
   const summary = d.authenticated && finishByUid.get(d.id);
   return [

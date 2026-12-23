@@ -1,10 +1,9 @@
-//! Passes the screen of a PC on to the master, while an admin looks at it there.
+//! Passes the screen of a PC on to the master while an admin looks at it there, and their mouse and
+//! keyboard back.
 
 use std::io;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
-
-use ring::hmac;
 
 use super::Agent;
 use crate::https::{call, percent_encode, Connection};
@@ -25,13 +24,6 @@ impl Screens {
     fn set(&self, wanted: Vec<String>) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = wanted;
     }
-}
-
-/// Opens the screen of one deployment and nothing else: the progress screen that uses it runs as the
-/// signed-in user, who must not get the key of the agent. The engine works it out in the same way.
-pub fn token(local_key: &str, deployment: &str) -> String {
-    let key = hmac::Key::new(hmac::HMAC_SHA256, local_key.as_bytes());
-    crate::util::hex(hmac::sign(&key, format!("screen:{deployment}").as_bytes()).as_ref())
 }
 
 /// Keep asking the master which screens it wants, as long as PCs are being deployed.
@@ -79,20 +71,20 @@ pub fn wait(agent: &Agent, deployment: &str) -> bool {
 }
 
 /// Pass a picture on. The PC waits for the answer, so a slow line gets fewer pictures instead of a queue.
-pub fn pass_on(agent: &Agent, deployment: &str, picture: &[u8], note: &str) -> io::Result<bool> {
+pub fn pass_on(agent: &Agent, deployment: &str, picture: &[u8], note: &str, control: bool) -> io::Result<ScreenWanted> {
     let mut connection = Connection::open(&agent.endpoint)?;
     let target = format!(
-        "/agent/v1/screen?deployment={}&note={}",
+        "/agent/v1/screen?deployment={}&control={}&note={}",
         percent_encode(deployment),
+        u8::from(control),
         percent_encode(note)
     );
     let answer = connection.send("POST", &target, &[("Connection", "close".into())], picture)?;
     let bytes = connection.read_all(64 * 1024)?;
     if answer.status != 200 {
-        return Ok(false);
+        return Ok(ScreenWanted::default());
     }
-    let reply: ScreenWanted = serde_json::from_slice(&bytes)?;
-    Ok(reply.wanted)
+    serde_json::from_slice(&bytes).map_err(io::Error::other)
 }
 
 #[cfg(test)]
@@ -101,7 +93,7 @@ mod tests {
     fn the_engine_works_out_the_same_token() {
         // The engine tests compare with the same value.
         let expected = "a0be5ccc5300039f22da49f5bab6d84e00d9749ec99ae205ed0bc1c92911f357";
-        assert_eq!(super::token("local key", "{1}"), expected);
-        assert_ne!(super::token("local key", "{2}"), expected);
+        assert_eq!(crate::util::screen_token("local key", "{1}"), expected);
+        assert_ne!(crate::util::screen_token("local key", "{2}"), expected);
     }
 }

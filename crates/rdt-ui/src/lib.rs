@@ -16,6 +16,7 @@ pub mod monitor;
 mod ops;
 pub mod osimport;
 pub mod osupdate;
+mod screens;
 mod server;
 pub mod share;
 mod shares;
@@ -61,6 +62,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("machines.js", include_str!("../assets/js/machines.js")),
     ("catalog.js", include_str!("../assets/js/catalog.js")),
     ("osimport.js", include_str!("../assets/js/osimport.js")),
+    ("screen.js", include_str!("../assets/js/screen.js")),
     ("sites.js", include_str!("../assets/js/sites.js")),
     ("settings.js", include_str!("../assets/js/settings.js")),
     ("access.js", include_str!("../assets/js/access.js")),
@@ -124,6 +126,7 @@ pub struct AppState {
     link: String,
     /// The master for agents at other sites, on the first share only.
     sites: Option<Arc<sites::Sites>>,
+    screens: Arc<rdt_agent::master::screens::Screens>,
 }
 
 impl AppState {
@@ -150,6 +153,7 @@ impl AppState {
             links: Arc::default(),
             link: String::new(),
             sites: None,
+            screens: Arc::default(),
         }
     }
 
@@ -314,7 +318,9 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/settings/{file}", get(get_settings).put(put_settings))
         .route("/monitoring", get(list_monitoring))
         .route("/monitoring/{id}", axum::routing::delete(delete_monitoring))
-        .route("/monitoring/{id}/screen", get(sites::screen))
+        .route("/monitoring/{id}/screen", get(screens::look))
+        .route("/monitoring/{id}/control", axum::routing::post(screens::control))
+        .route("/monitoring/{id}/input", axum::routing::post(screens::input))
         .route("/finish", get(finish::list))
         .route("/finish/{id}", get(finish::admin_view))
         .route("/audit", get(audit::list))
@@ -339,6 +345,7 @@ pub fn router(state: AppState) -> Router<()> {
         .nest("/api", api)
         // Event-only credentials never grant editor access.
         .route("/events", axum::routing::post(verified_monitor_event))
+        .route("/events/screen", get(screens::pc).post(screens::pc))
         // Reads its body only once the event token checks out, up to finish::UPLOAD_LIMIT.
         .route("/events/summary", axum::routing::post(finish::upload))
         // The key in the URL opens one deployment's finish page, nothing else.
@@ -386,6 +393,7 @@ async fn verified_monitor_event(
     let Ok(event) = serde_json::from_slice::<monitor::PostEvent>(&bytes) else {
         return StatusCode::BAD_REQUEST;
     };
+    screens::heard(&state, "", &event);
     if state.monitor.record(&event, true) {
         StatusCode::NO_CONTENT
     } else {

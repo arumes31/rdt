@@ -264,7 +264,7 @@ $left.Add_Paint({
             $ny += [int](24 * $k)
         }
         if ($script:screenStarted -and [RdtScreenView]::Viewed) {
-            & $text $g 'An administrator is viewing this screen' (& $font 14 'Bold') $amber $x ($s.Height - [int](122 * $k))
+            & $text $g $(if ([RdtScreenView]::Controlled) { 'An administrator controls this computer' } else { 'An administrator is viewing this screen' }) (& $font 14 'Bold') $amber $x ($s.Height - [int](122 * $k))
         }
         if (-not $v) { return }
 
@@ -483,6 +483,10 @@ $timer.Add_Tick({
         if ($script:ticks++ -lt 40 -and $script:data -and $script:data.Phase -eq 'FullOS' -and -not $form.ContainsFocus) {
             [RdtForeground]::keybd_event(0x12, 0, 0, [UIntPtr]::Zero); [RdtForeground]::keybd_event(0x12, 0, 2, [UIntPtr]::Zero)
             [void][RdtForeground]::SetForegroundWindow($form.Handle); $form.Activate()
+        }
+        # An administrator with control puts this screen aside to reach what is behind it. It returns when they leave.
+        if ($script:screenStarted -and [RdtScreenView]::Aside -ne ($form.WindowState -eq 'Minimized')) {
+            $form.WindowState = if ([RdtScreenView]::Aside) { 'Minimized' } else { 'Maximized' }
         }
         try {
             if ($script:ticks % 2 -eq 0) {

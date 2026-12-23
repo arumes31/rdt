@@ -14,6 +14,8 @@ cleanup() {
   if ((code != 0)); then
     echo "=== FAILED ($code)"
     tail -n 40 "$work"/*.log 2>/dev/null || true
+    curl -fsS -m 5 -H "Authorization: Bearer ${RDT_TOKEN:-}" http://127.0.0.1:18080/api/sites | jq '.sites' || true
+    journalctl -k -n 200 --no-pager | grep -i apparmor | tail -n 8 || true
   fi
   for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
   sleep 1
@@ -31,11 +33,13 @@ say() { echo "--- $*"; }
 until_true() {
   local what=$1
   shift
-  for _ in $(seq 1 120); do
-    if "$@" >/dev/null 2>&1; then return 0; fi
+  local end=$((SECONDS + 75))
+  while ((SECONDS < end)); do
+    if "$@" >"$work/last.txt" 2>&1; then return 0; fi
     sleep 0.5
   done
-  echo "timeout: $what" >&2
+  echo "timeout: $what. The last answer:" >&2
+  cat "$work/last.txt" >&2
   return 1
 }
 site() { ip netns exec rdt-site "$@"; }
@@ -177,7 +181,7 @@ wimlib-imagex verify "$work/boot.wim" >/dev/null
 password=$(sed -n 's/^UserPassword=//p' "$work/Bootstrap.ini" | tr -d '\r')
 
 say "Kea assigns an address and names the boot file"
-offered() { pc python3 "$work/dhcp.py" discover | grep -E '^10\.20\.0\.1[0-9][0-9] bootmgfw\.efi$'; }
+offered() { pc python3 "$work/dhcp.py" discover | tee /dev/stderr | grep -E '^10\.20\.0\.1[0-9][0-9] bootmgfw\.efi$'; }
 until_true "an address" offered
 offered
 

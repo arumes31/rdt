@@ -162,7 +162,9 @@ pub(crate) async fn middleware(State(state): State<AppState>, request: Request, 
     let api_path = request.uri().path().to_string();
     let role = request.extensions().get::<Actor>().map_or(Role::Admin, |actor| actor.0);
     let response = next.run(request).await;
-    let should_log = api_path != "/settings/simulate" && response.status() != StatusCode::UNAUTHORIZED;
+    // Mouse and keyboard of a remote session: its start is recorded.
+    let input = api_path.starts_with("/monitoring/") && api_path.ends_with("/input");
+    let should_log = !input && api_path != "/settings/simulate" && response.status() != StatusCode::UNAUTHORIZED;
     if should_log {
         record(&state, role, &method, &api_path, response.status()).await;
     }

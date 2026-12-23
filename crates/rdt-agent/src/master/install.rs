@@ -108,6 +108,7 @@ mod tests {
             programs: "none".into(),
             image: IMAGE.into(),
             address: address.into(),
+            screens: Default::default(),
             aliases: Vec::new(),
         }
     }

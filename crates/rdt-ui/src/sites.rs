@@ -6,10 +6,10 @@ use std::net::SocketAddr;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
-use axum::{Extension, Json, Router};
+use axum::{Json, Router};
 use rdt_agent::master::install::{Install, IMAGE};
 use rdt_agent::master::{default_state, Master, Options};
 use rdt_agent::protocol::{Report, SiteSettings};
@@ -66,6 +66,7 @@ pub(crate) fn start(state: &mut AppState) -> Result<(), String> {
             .filter(|v| !v.trim().is_empty())
             .unwrap_or_else(|| IMAGE.into()),
         address: address.clone(),
+        screens: state.screens.clone(),
         state: folder,
         boot,
         aliases: aliases.split(',').map(|a| a.trim().to_string()).collect(),
@@ -92,6 +93,7 @@ fn take(state: &AppState, site: &str, report: Report) -> Result<Value, (u16, Str
     match report.kind.as_str() {
         "event" => {
             let event: monitor::PostEvent = serde_json::from_value(report.body).map_err(bad)?;
+            crate::screens::heard(state, site, &event);
             if state.monitor.record_from(&event, true, site) {
                 Ok(Value::Null)
             } else {
@@ -103,7 +105,9 @@ fn take(state: &AppState, site: &str, report: Report) -> Result<Value, (u16, Str
     }
 }
 
-fn note(state: &AppState, site: &str, action: &str) {
+/// A line for the log and the audit trail that is no API call. An empty site is this server.
+pub(crate) fn note(state: &AppState, site: &str, action: &str) {
+    let site = if site.is_empty() { "server" } else { site };
     println!("site {site}: {action}");
     if state.read_only {
         return;
@@ -113,6 +117,15 @@ fn note(state: &AppState, site: &str, action: &str) {
     if let Err(error) = audit::append(state.share.root(), &entry) {
         eprintln!("WARN audit trail: {error}");
     }
+}
+
+/// Whether the agent of a site is connected. The main share always is.
+pub(crate) fn online(state: &AppState, site: &str) -> Result<bool, ApiError> {
+    if site.is_empty() {
+        return Ok(true);
+    }
+    let known = sites(state)?.master.sites.list().map_err(failed)?;
+    Ok(known.iter().any(|s| s.name == site && s.online))
 }
 
 fn sites(state: &AppState) -> Result<Arc<Sites>, ApiError> {
@@ -157,51 +170,6 @@ async fn list(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
             "bootConfigured": master.has_boot_files(),
             "bootImage": master.boot_image().map_err(failed)?,
             "sites": master.sites.list().map_err(failed)?,
-        })))
-    })
-    .await
-}
-
-#[derive(Deserialize)]
-pub(crate) struct Have {
-    /// Number of the picture the browser shows.
-    #[serde(default)]
-    have: u64,
-}
-
-/// The screen of a PC at a site. Asking is what makes the PC send it, so the browser asks every second.
-pub(crate) async fn screen(
-    State(state): State<AppState>,
-    Extension(role): Extension<audit::Role>,
-    Path(id): Path<String>,
-    Query(query): Query<Have>,
-) -> Result<Json<Value>, ApiError> {
-    if role != audit::Role::Admin {
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "admin token required"));
-    }
-    let sites = sites(&state)?;
-    let deployment = state
-        .monitor
-        .get(&id)
-        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "this deployment is gone"))?;
-    blocking(move || {
-        let known = sites.master.sites.list().map_err(failed)?;
-        let site = known
-            .iter()
-            .find(|s| s.name == deployment.site)
-            .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "only PCs at a site can show their screen"))?;
-        let unique = id.strip_prefix("verified:").unwrap_or(&id);
-        let look = sites.master.screens.look(&site.id, unique, query.have);
-        if look.started {
-            let action = format!("an administrator looks at the screen of {}", deployment.computer_name);
-            note(&state, &site.name, &action);
-        }
-        Ok(Json(json!({
-            "number": look.number,
-            "picture": look.picture.map(|p| format!("data:image/jpeg;base64,{}", rdt_agent::util::base64(&p))),
-            "note": look.note,
-            "age": look.age,
-            "online": site.online,
         })))
     })
     .await
@@ -333,6 +301,7 @@ mod tests {
             programs: dir.path().join("programs"),
             image: IMAGE.into(),
             address: "rdt.example.com:8443".into(),
+            screens: state.screens.clone(),
             aliases: Vec::new(),
         };
         let master = Master::open(
@@ -408,10 +377,39 @@ mod tests {
             "{look}"
         );
         let master = &state.sites.as_ref().unwrap().master;
-        assert_eq!(master.screens.wanted(&id), ["{1}"]);
-        assert!(master.screens.put(&id, "{1}", &[0xff, 0xd8, 0xff, 0], ""));
+        assert_eq!(master.screens.wanted("Branch"), ["{1}"]);
+        assert!(
+            master
+                .screens
+                .put("Branch", "{1}", &[0xff, 0xd8, 0xff, 0], "", true)
+                .wanted
+        );
         let (_, look) = send(&app, "GET", &screen, "admin", Value::Null).await;
         assert_eq!(look["picture"], json!("data:image/jpeg;base64,/9j/AA=="));
+        // Control needs an admin who takes it, and ends with the deployment.
+        let base = screen.trim_end_matches("/screen").to_string();
+        let click = json!([{ "t": "down", "b": 0, "x": 0.5, "y": 0.5 }]);
+        let (take_it, input) = (format!("{base}/control"), format!("{base}/input"));
+        assert_eq!(send(&app, "POST", &input, "admin", click.clone()).await.0, 409);
+        assert_eq!(send(&app, "POST", &take_it, "tech", json!({ "on": true })).await.0, 403);
+        assert_eq!(
+            send(&app, "POST", &take_it, "admin", json!({ "on": true })).await.0,
+            204
+        );
+        assert_eq!(send(&app, "POST", &input, "tech", click.clone()).await.0, 403);
+        assert_eq!(
+            send(&app, "POST", &input, "admin", json!([{ "t": "wheel", "d": 99999 }]))
+                .await
+                .0,
+            400
+        );
+        assert_eq!(send(&app, "POST", &input, "admin", click.clone()).await.0, 204);
+        assert_eq!(master.screens.put("Branch", "{1}", b"", "", true).inputs.len(), 1);
+        let end = json!({ "uniqueID": "{1}", "computerName": "PC-1", "messageID": "41015" });
+        report(endpoint.clone(), "event", end).await.unwrap().unwrap();
+        assert_eq!(send(&app, "GET", &screen, "admin", Value::Null).await.0, 410);
+        assert_eq!(send(&app, "POST", &input, "admin", click).await.0, 410);
+        assert!(master.screens.put("Branch", "{1}", b"", "", true).finished);
         let summary = json!({ "summary": { "ComputerName": "PC-1", "Result": "Success" }, "log": "x" });
         let answer = report(endpoint.clone(), "summary", summary).await.unwrap().unwrap();
         assert!(answer["url"].as_str().unwrap().starts_with("/finish/"));
@@ -445,6 +443,9 @@ mod tests {
         assert_eq!(send(&app, "DELETE", &path, "admin", Value::Null).await.0, 404);
 
         let audit = std::fs::read_to_string(share.join("Logs/audit.jsonl")).unwrap();
+        assert!(audit.contains("controls PC-1"));
+        // Only the refused try of the technician. What an admin types is not in there.
+        assert_eq!(audit.matches("/input").count(), 1);
         assert!(audit.contains("joined from 127.0.0.1") && !audit.contains(&membership.key));
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         tokio::time::sleep(std::time::Duration::from_millis(700)).await;

@@ -1,4 +1,4 @@
-# Display model, estimates, log diagnostics, stall detection and close policy for Show-RdtProgress.ps1.
+﻿# Display model, estimates, log diagnostics, stall detection and close policy for Show-RdtProgress.ps1.
 # Part of the Rdt module and dot-sourced by Show-RdtProgress.ps1.
 
 function Get-RdtProgressStatusStyle {

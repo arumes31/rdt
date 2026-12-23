@@ -195,10 +195,75 @@ pub struct ScreensWanted {
     pub deployments: Vec<String>,
 }
 
-/// Whether the PC goes on sending its screen.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// What a PC hears when it asks, or sends a picture.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ScreenWanted {
+    /// Somebody looks: go on sending.
     pub wanted: bool,
+    /// The deployment is over: stop for good.
+    pub finished: bool,
+    /// Mouse and keyboard of the admin, in order.
+    pub inputs: Vec<Input>,
+}
+
+/// Mouse and keyboard. Places are parts of the screen from 0 to 1.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "t", rename_all = "lowercase")]
+pub enum Input {
+    Move {
+        x: f64,
+        y: f64,
+    },
+    Down {
+        b: u8,
+        x: f64,
+        y: f64,
+    },
+    Up {
+        b: u8,
+        x: f64,
+        y: f64,
+    },
+    Wheel {
+        d: i32,
+    },
+    /// A Windows virtual key, with the modifiers held down for it.
+    Key {
+        k: u8,
+        m: Vec<Modifier>,
+    },
+    /// Characters as they are, whatever the keyboard layout of the PC.
+    Text {
+        s: String,
+    },
+    /// Put the progress screen aside, or back.
+    Desktop {
+        on: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Modifier {
+    Ctrl,
+    Alt,
+    Shift,
+    Win,
+}
+
+impl Input {
+    pub fn is_valid(&self) -> bool {
+        let part = |v: &f64| (0.0..=1.0).contains(v);
+        match self {
+            Input::Move { x, y } => part(x) && part(y),
+            Input::Down { b, x, y } | Input::Up { b, x, y } => *b < 3 && part(x) && part(y),
+            Input::Wheel { d } => d.unsigned_abs() <= 1200,
+            Input::Key { k, m } => *k > 0 && *k < 255 && m.len() <= 4,
+            Input::Text { s } => s.chars().count() <= 200 && !s.chars().any(char::is_control),
+            Input::Desktop { .. } => true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
