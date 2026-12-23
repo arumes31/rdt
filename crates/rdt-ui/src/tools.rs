@@ -271,9 +271,10 @@ async fn start(
             let options = backup::Options {
                 content: input.content,
                 keep: Some(backups_to_keep()),
+                passwords: Some(state.share.password_folder().to_path_buf()),
             };
             state.tools.start(kind, move |watch| {
-                rdt_agent::util::private_dir(&folder).map_err(|e| backup_error(&folder, e))?;
+                open_backup_folder(&root, &folder)?;
                 value(&backup::make(&root, &folder, &options, watch)?)
             })?;
         }
@@ -293,6 +294,7 @@ async fn start(
                 items: input.items,
                 replace: input.replace,
                 address: input.address,
+                passwords: Some(state.share.password_folder().to_path_buf()),
             };
             state.tools.start(kind, move |watch| {
                 value(&mdt_copy::import(&source, &root, &selection, watch)?)
@@ -313,11 +315,12 @@ pub(crate) const BACKUP_SETTINGS: &[crate::jobs::Setting] = &[crate::jobs::Setti
 /// The backup of the page Jobs: the same folder and number of backups as the page Backups.
 pub(crate) fn scheduled_backup(run: &crate::jobs::Run) -> Result<String, String> {
     let folder = backup_folder(&run.state);
-    rdt_agent::util::private_dir(&folder).map_err(|e| backup_error(&folder, e).to_string())?;
     let root = run.state.share.root();
+    open_backup_folder(root, &folder).map_err(|e| e.to_string())?;
     let options = backup::Options {
         content: run.state.jobs.setting(root, BACKUP, "content") == "yes",
         keep: Some(backups_to_keep()),
+        passwords: Some(run.state.share.password_folder().to_path_buf()),
     };
     let (watch, ended) = (Watch::default(), AtomicBool::new(false));
     let made = std::thread::scope(|scope| {
@@ -340,17 +343,26 @@ pub(crate) fn scheduled_backup(run: &crate::jobs::Run) -> Result<String, String>
     for old in &made.removed {
         run.log(&format!("removed the old backup {old}"));
     }
+    for link in &made.skipped {
+        run.log(&format!("not in the backup: {link} is a link to another place"));
+    }
     Ok(format!("{} files", made.files))
 }
 
-fn backup_error(folder: &FsPath, error: io::Error) -> io::Error {
-    io::Error::new(
-        error.kind(),
-        format!(
-            "cannot use {} for backups: {error}. Set RDT_BACKUP_DIR to a folder the server can write",
-            folder.display()
-        ),
-    )
+/// Only the server and administrators open the folder. Its place is checked before its permissions
+/// change: a folder of the share would be closed for the PCs.
+fn open_backup_folder(root: &FsPath, folder: &FsPath) -> io::Result<()> {
+    backup::check_folder(root, folder)
+        .and_then(|()| rdt_agent::util::private_dir(folder))
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "cannot use {} for backups: {error}. Set RDT_BACKUP_DIR to another folder the server can write",
+                    folder.display()
+                ),
+            )
+        })
 }
 
 /// `RDT_BACKUP_DIR`, else a folder of the server beside the state of the site agents. Never in the

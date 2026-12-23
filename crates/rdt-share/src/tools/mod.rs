@@ -21,6 +21,7 @@ mod texts;
 pub mod walk;
 mod wim;
 
+use crate::passwords::{filter, Changes, Store};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
@@ -196,6 +197,57 @@ pub(crate) fn shown(path: &str) -> String {
     path.replace('/', "\\")
 }
 
+/// Write files of a share. With passwords on request, theirs go to the store and never into a file.
+pub(crate) fn write_files(
+    share: &Path,
+    store: Option<Store>,
+    changes: Changes,
+    write: impl FnOnce(&Changes) -> io::Result<()>,
+) -> io::Result<()> {
+    let Some(mut store) = store else {
+        return write(&changes);
+    };
+    // The store says what is wrong with a file, but not with which.
+    for (path, bytes) in &changes {
+        let name = path
+            .strip_prefix(share)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        filter(&name, bytes.clone().unwrap_or_default()).map_err(|e| named(path, e))?;
+    }
+    let kept = store.keep(changes)?;
+    if store.changed {
+        store.publish(|| write(&kept))
+    } else {
+        write(&kept)
+    }
+}
+
+/// Where a path leads, also when its last parts do not exist yet.
+pub(crate) fn resolved(path: &Path) -> io::Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    let mut missing = Vec::new();
+    let mut at = path.as_path();
+    loop {
+        match fs::canonicalize(at) {
+            Ok(mut found) => {
+                found.extend(missing.iter().rev());
+                return Ok(found);
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                // A `..` behind a folder that does not exist leads nowhere.
+                let (Some(name), Some(parent)) = (at.file_name(), at.parent()) else {
+                    return Err(named(&path, error));
+                };
+                missing.push(name.to_os_string());
+                at = parent;
+            }
+            Err(error) => return Err(named(at, error)),
+        }
+    }
+}
+
 /// Without the `\\?\` that a canonical Windows path starts with.
 pub fn display(path: &Path) -> String {
     let text = path.display().to_string();
@@ -284,6 +336,47 @@ pub(crate) mod testing {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
+    }
+
+    /// Turn an empty file into a reparse point of a kind nobody knows, which is no link.
+    #[cfg(windows)]
+    pub fn reparse(path: &Path) {
+        use std::os::windows::io::AsRawHandle;
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn DeviceIoControl(
+                file: *mut std::ffi::c_void,
+                code: u32,
+                input: *const u8,
+                input_size: u32,
+                output: *mut u8,
+                output_size: u32,
+                returned: *mut u32,
+                overlapped: *mut std::ffi::c_void,
+            ) -> i32;
+        }
+        const SET_REPARSE_POINT: u32 = 0x0009_00a4;
+        // Tag, length of the data, reserved, a GUID, and four bytes of data.
+        let mut data = 0x42u32.to_le_bytes().to_vec();
+        data.extend([4, 0, 0, 0]);
+        data.extend([7; 16]);
+        data.extend([0; 4]);
+        let file = fs::File::options().write(true).open(path).unwrap();
+        let mut returned = 0;
+        // SAFETY: the handle stays open for the call, and both pointers are valid with their sizes.
+        let done = unsafe {
+            DeviceIoControl(
+                file.as_raw_handle().cast(),
+                SET_REPARSE_POINT,
+                data.as_ptr(),
+                data.len() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut returned,
+                std::ptr::null_mut(),
+            )
+        };
+        assert!(done != 0, "{}", std::io::Error::last_os_error());
     }
 
     pub const APP: &str = "{11111111-1111-1111-1111-111111111111}";

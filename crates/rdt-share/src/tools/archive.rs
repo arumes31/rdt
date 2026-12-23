@@ -13,7 +13,6 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 const FOLDER: [&str; 2] = [".rdt-state", "archive"];
 const MANIFEST: &str = "manifest.json";
@@ -66,14 +65,6 @@ pub struct Outcome {
     pub problems: Vec<String>,
 }
 
-fn changed(path: &Path) -> u64 {
-    fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs())
-}
-
 /// What a cleanup would take now.
 pub fn plan(share: &Path, idle_hours: u64, watch: &Watch) -> io::Result<Plan> {
     let root = share_root(share)?;
@@ -86,7 +77,8 @@ pub fn plan(share: &Path, idle_hours: u64, watch: &Watch) -> io::Result<Plan> {
         ..Plan::default()
     };
     let quiet = now().saturating_sub(idle_hours * 3600);
-    let recent = |time: u64| idle_hours > 0 && time > quiet;
+    // A time nobody knows can be a moment ago.
+    let recent = |time: Option<u64>| idle_hours > 0 && time.is_none_or(|t| t == 0 || t > quiet);
     for unused in report.unused {
         let key = unused.path.to_lowercase();
         let catalog = Kind::ALL
@@ -94,9 +86,9 @@ pub fn plan(share: &Path, idle_hours: u64, watch: &Watch) -> io::Result<Plan> {
             .find(|k| key.starts_with(&format!("{}\\", k.folder().to_lowercase())))
             .unwrap_or(Kind::System)
             .catalog();
-        let why = if recent(unused.modified) {
+        let why = if recent(Some(unused.modified)) {
             format!("It changed less than {idle_hours} hours ago: somebody may still be adding it.")
-        } else if recent(changed(&root.join("Control").join(catalog))) {
+        } else if recent(storage::changed(&root, catalog)) {
             format!(
                 "{catalog} changed less than {idle_hours} hours ago: a deployment that began before may still need it."
             )
@@ -366,6 +358,7 @@ mod tests {
                 ("Applications/Old/setup.exe", "MZ"),
                 ("Applications/Old/sub/data.txt", "data"),
                 ("Packages/KB1/kb.msu", "update"),
+                ("Control/Packages.xml", "<packages/>"),
             ],
         );
         ShareLock::acquire(root).unwrap()

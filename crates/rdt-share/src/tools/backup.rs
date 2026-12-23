@@ -2,13 +2,17 @@
 //!
 //! The file holds the passwords of the rules, so only administrators, SYSTEM and its owner can open
 //! it. It is written next to its final place, read back and compared before it gets its name.
+//!
+//! With passwords on request they are not in the files of the share. The backup has the files with
+//! them, and not the marker, so that it works on any server, as offline media do.
 
-use super::{display, invalid, named, now, pump, restrict, share_root, stamp, Watch};
+use super::{display, invalid, named, now, pump, resolved, restrict, share_root, shown, stamp, Watch};
 use crate::mutation::{is_link, ShareLock};
+use crate::passwords::{folder_from_env, is_filtered, Store, MARKER};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
@@ -18,8 +22,8 @@ pub const MANIFEST: &str = "rdt-backup.json";
 pub const FILES: &str = "files/";
 const PREFIX: &str = "rdt-backup-";
 const VERSION: u32 = 1;
-/// Always part of a backup.
-const SMALL: [&str; 3] = ["Control", "Scripts", "Templates"];
+/// Always part of a backup. Shares of older versions have sequences in `Task Sequences`.
+const SMALL: [&str; 4] = ["Control", "Scripts", "Templates", "Task Sequences"];
 /// Runtime data and what belongs to the server.
 const NEVER: [&str; 4] = [".rdt-state", "Logs", "Captures", "ISO"];
 /// Files that are packed already, or hardly get smaller.
@@ -33,6 +37,8 @@ pub struct Options {
     pub content: bool,
     /// Keep this many backups in the folder and delete older ones.
     pub keep: Option<usize>,
+    /// Folder of the password store. `None`: from `RDT_PASSWORDS_DIR`.
+    pub passwords: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +59,9 @@ pub struct Manifest {
     /// The share it was made of.
     pub share: String,
     pub content: bool,
+    /// The share had its passwords on request. They are in the files of the backup.
+    #[serde(default)]
+    pub on_request: bool,
     /// By path in the share, with `/`.
     pub files: BTreeMap<String, Stored>,
 }
@@ -64,6 +73,10 @@ pub struct Made {
     pub files: usize,
     /// Older backups that went, by name.
     pub removed: Vec<String>,
+    /// Links, which are not followed: what they lead to is not in the backup.
+    pub skipped: Vec<String>,
+    /// Passwords came from the store of this server.
+    pub on_request: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -71,6 +84,17 @@ pub struct Kept {
     pub name: String,
     pub bytes: u64,
     pub modified: u64,
+}
+
+/// Refuse a folder for backups that PCs could read. Creates nothing.
+pub fn check_folder(share: &Path, folder: &Path) -> io::Result<()> {
+    if resolved(folder)?.starts_with(resolved(share)?) {
+        return Err(invalid(format!(
+            "{} is in the share: PCs could read the backup with its passwords. Choose a folder outside",
+            display(folder)
+        )));
+    }
+    Ok(())
 }
 
 /// Make a backup. A `target` that is a folder, or ends like one, gets a file named after the time.
@@ -95,14 +119,9 @@ pub fn make(share: &Path, target: &Path, options: &Options, watch: &Watch) -> io
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    check_folder(&root, folder)?;
     fs::create_dir_all(folder).map_err(|e| named(folder, e))?;
     let folder = fs::canonicalize(folder)?;
-    if folder.starts_with(&root) {
-        return Err(invalid(format!(
-            "{} is in the share: PCs could read the backup with its passwords. Choose a folder outside",
-            display(&folder)
-        )));
-    }
     let target = folder.join(
         target
             .file_name()
@@ -117,11 +136,23 @@ pub fn make(share: &Path, target: &Path, options: &Options, watch: &Watch) -> io
     let staged = tempfile::Builder::new().prefix(".rdt-backup-").tempfile_in(&folder)?;
     // Before the first byte of a password is in it.
     restrict(staged.path())?;
-    let manifest = {
+    let (manifest, skipped) = {
         // Nobody changes a rule or catalog while they are read, so they belong together.
         let _lock = ShareLock::acquire_source(&root)?;
-        let files = collect(&root, options.content, watch)?;
-        write(&root, staged.as_file(), created, options.content, files, watch)?
+        let store = Store::open(&root, &options.passwords.clone().unwrap_or_else(folder_from_env))?;
+        let (files, skipped) = collect(&root, options.content, watch)?;
+        let manifest = Manifest {
+            version: VERSION,
+            created,
+            share: display(&root),
+            content: options.content,
+            on_request: store.is_some(),
+            files: BTreeMap::new(),
+        };
+        (
+            write(staged.as_file(), manifest, files, store.as_ref(), watch)?,
+            skipped,
+        )
     };
     let checked = verify(staged.path(), watch)?;
     if checked != manifest {
@@ -140,12 +171,19 @@ pub fn make(share: &Path, target: &Path, options: &Options, watch: &Watch) -> io
             .map(|keep| rotate(&folder, keep))
             .transpose()?
             .unwrap_or_default(),
+        skipped,
+        on_request: manifest.on_request,
     })
 }
 
-fn collect(root: &Path, content: bool, watch: &Watch) -> io::Result<Vec<(String, PathBuf, u64)>> {
+/// Name, path and size of a file.
+type Found = (String, PathBuf, u64);
+
+/// The files, and the links that are left out.
+fn collect(root: &Path, content: bool, watch: &Watch) -> io::Result<(Vec<Found>, Vec<String>)> {
     watch.begin("Collecting files", 0);
     let mut found = Vec::new();
+    let mut skipped = Vec::new();
     let mut open = Vec::new();
     for entry in fs::read_dir(root)? {
         let entry = entry?;
@@ -164,8 +202,14 @@ fn collect(root: &Path, content: bool, watch: &Watch) -> io::Result<Vec<(String,
         watch.check()?;
         let meta = fs::symlink_metadata(&path).map_err(|e| named(&path, e))?;
         let last = name.rsplit('/').next().unwrap_or(&name);
-        // The winget index is a download, and staging of the tools is no content.
-        if is_link(&meta) || last.starts_with(".rdt-") || name.eq_ignore_ascii_case("Control/Winget") {
+        // The winget index is a download, and staging of the tools is no content. The marker belongs to
+        // the store of this server.
+        let own = ["Control/Winget", MARKER].iter().any(|n| name.eq_ignore_ascii_case(n));
+        if own || last.starts_with(".rdt-") {
+            continue;
+        }
+        if is_link(&meta) {
+            skipped.push(shown(&name));
             continue;
         }
         if meta.is_dir() {
@@ -178,7 +222,8 @@ fn collect(root: &Path, content: bool, watch: &Watch) -> io::Result<Vec<(String,
         }
     }
     found.sort();
-    Ok(found)
+    skipped.sort();
+    Ok((found, skipped))
 }
 
 fn zip_error(error: zip::result::ZipError) -> io::Error {
@@ -189,21 +234,13 @@ fn zip_error(error: zip::result::ZipError) -> io::Error {
 }
 
 fn write(
-    root: &Path,
     file: &File,
-    created: u64,
-    content: bool,
-    files: Vec<(String, PathBuf, u64)>,
+    mut manifest: Manifest,
+    files: Vec<Found>,
+    store: Option<&Store>,
     watch: &Watch,
 ) -> io::Result<Manifest> {
     let mut zip = ZipWriter::new(BufWriter::with_capacity(1024 * 1024, file));
-    let mut manifest = Manifest {
-        version: VERSION,
-        created,
-        share: display(root),
-        content,
-        files: BTreeMap::new(),
-    };
     watch.begin("Writing the backup", files.iter().map(|(_, _, size)| size).sum());
     for (name, path, size) in files {
         let extension = name
@@ -229,7 +266,19 @@ fn write(
             .modified()?
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        let (size, sha256) = pump(&mut source, &mut zip, watch).map_err(|e| named(&path, e))?;
+        let filled = match store.filter(|_| is_filtered(&name)) {
+            Some(store) => {
+                let mut bytes = Vec::new();
+                source.read_to_end(&mut bytes).map_err(|e| named(&path, e))?;
+                Some(store.fill(&name, bytes).map_err(|e| named(&path, e))?)
+            }
+            None => None,
+        };
+        let (size, sha256) = match &filled {
+            Some(bytes) => pump(&mut bytes.as_slice(), &mut zip, watch),
+            None => pump(&mut source, &mut zip, watch),
+        }
+        .map_err(|e| named(&path, e))?;
         let stored = Stored {
             size,
             sha256,
@@ -347,6 +396,7 @@ mod tests {
                 ("Control/Winget/index.db", "cache"),
                 ("DriverPacks/Models.txt", "Lenovo 21CB"),
                 ("DriverPacks/Lenovo/21CB/a.inf", ""),
+                ("Task Sequences/OLD/OLD.xml", "<sequence/>"),
                 ("Logs/audit.jsonl", ""),
             ],
         );
@@ -372,18 +422,19 @@ mod tests {
                 "Control/W11/TS.xml",
                 "DriverPacks/Models.txt",
                 "Scripts/Custom.ps1",
+                "Task Sequences/OLD/OLD.xml",
                 "Templates/Unattend_x64.xml",
             ]
         );
         assert_eq!(
             (made.files, made.bytes),
-            (9, fs::metadata(safe.join("one.zip")).unwrap().len())
+            (10, fs::metadata(safe.join("one.zip")).unwrap().len())
         );
         assert!(watch.progress().done > 0);
 
         let all = Options {
             content: true,
-            keep: None,
+            ..Options::default()
         };
         make(&share, &safe.join("all.zip"), &all, &watch).unwrap();
         let all = verify(&safe.join("all.zip"), &watch).unwrap();
@@ -401,11 +452,12 @@ mod tests {
         let watch = Watch::default();
         let refused = |target: &Path, options: &Options| make(&share, target, options, &watch).unwrap_err().to_string();
         assert!(refused(&share.join("Backup/x.zip"), &Options::default()).contains("in the share"));
+        assert!(!share.join("Backup").exists(), "refused before anything is created");
         fs::write(safe.join("x.zip"), "").unwrap();
         assert!(refused(&safe.join("x.zip"), &Options::default()).contains("exists already"));
         let keep = Options {
-            content: false,
             keep: Some(2),
+            ..Options::default()
         };
         assert!(refused(&safe.join("y.zip"), &keep).contains("folder"));
         assert!(verify(&safe.join("x.zip"), &watch).is_err());
@@ -420,6 +472,36 @@ mod tests {
     }
 
     #[test]
+    fn links_are_named_and_files_that_cannot_be_read_stop_it() {
+        let (_dir, share, safe) = share();
+        let watch = Watch::default();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&safe, share.join("Scripts/Elsewhere")).unwrap();
+        // A junction needs no rights of its own.
+        #[cfg(windows)]
+        {
+            let done = std::process::Command::new("cmd.exe")
+                .args(["/c", "mklink", "/J"])
+                .arg(share.join("Scripts").join("Elsewhere"))
+                .arg(&safe)
+                .output()
+                .unwrap();
+            assert!(done.status.success());
+        }
+        let made = make(&share, &safe.join("a.zip"), &Options::default(), &watch).unwrap();
+        assert_eq!(made.skipped, [r"Scripts\Elsewhere"]);
+        // A reparse point that is no link belongs into the backup. Nobody can open this one.
+        #[cfg(windows)]
+        {
+            seed(&share, &[("Scripts/Kept.ps1", "")]);
+            testing::reparse(&share.join("Scripts/Kept.ps1"));
+            let error = make(&share, &safe.join("b.zip"), &Options::default(), &watch).unwrap_err();
+            assert!(error.to_string().contains("Kept.ps1"), "{error}");
+            assert!(!safe.join("b.zip").exists());
+        }
+    }
+
+    #[test]
     fn rotation_counts_only_its_own_files() {
         let (_dir, share, safe) = share();
         for name in [
@@ -431,8 +513,8 @@ mod tests {
             fs::write(safe.join(name), "").unwrap();
         }
         let options = Options {
-            content: false,
             keep: Some(2),
+            ..Options::default()
         };
         let made = make(&share, &safe, &options, &Watch::default()).unwrap();
         assert_eq!(made.removed, ["rdt-backup-20200101-000000.zip"]);
