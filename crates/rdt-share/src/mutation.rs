@@ -221,14 +221,9 @@ pub fn ensure_plain(root: &Path, relative: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// A symbolic link or junction: it can lead anywhere. A file that Windows Data Deduplication took over
+/// is a reparse point too, but no link.
 pub fn is_link(metadata: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const REPARSE_POINT: u32 = 0x400;
-        metadata.file_attributes() & REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
     metadata.is_symlink()
 }
 

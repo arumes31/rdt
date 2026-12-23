@@ -1,26 +1,31 @@
 //! What takes the space of a share, and what of it nothing uses.
 //!
 //! Content counts as unused only when no catalog names it, no rule, sequence, script, machine record
-//! or command line mentions it, and no script builds a path that could lead there.
+//! or command line mentions it, and no script builds a path that could lead there. Disabled steps and
+//! answer files count too, and while a file that may name content is damaged, nothing is unused.
 
 use super::catalog::{Catalog, Kind};
-use super::steps::{assigned, commands};
-use super::texts::{is_stock_script, mentions, Mention};
+use super::steps::variables;
+use super::texts::{is_stock_script, mentions, Mention, Roots};
 use super::walk::{is_below, Entry, Inventory};
 use super::{relative, shown, Watch};
-use crate::media_catalog::parse;
+use crate::media_catalog::{find_entry_ci, parse};
 use crate::settings::decode_text;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::time::UNIX_EPOCH;
 
 /// Scripts above this size are installers that end in `.cmd` or the like.
 const MAX_SCRIPT: u64 = 1024 * 1024;
 /// Smaller files are not worth looking for twice.
 const MIN_DUPLICATE: u64 = 1024 * 1024;
 const LARGEST: usize = 25;
+/// Kinds of content with a catalog of their own.
+const CONTENT: [Kind; 4] = [Kind::Application, Kind::System, Kind::Driver, Kind::Package];
+const LANGUAGE_PACKS: &str = "Packages/LanguagePacks";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -89,13 +94,41 @@ pub struct Uses {
     open: BTreeMap<String, String>,
     /// Texts of rules, sequences and scripts in lower case, for a last search by name.
     texts: Vec<(String, String)>,
+    /// A sequence that cannot be read: nobody knows what it names.
+    damaged: Option<String>,
 }
 
 impl Uses {
-    fn name(&mut self, path: &str, who: &str) {
-        if let Some(path) = relative(path) {
-            let (open, rooted) = (false, true);
-            self.mention(Mention { path, open, rooted }, who);
+    /// A field that holds one path: in the share, or with the address of the share in front.
+    fn name(&mut self, value: &str, roots: &Roots, who: &str) {
+        for mention in Self::field(value, roots) {
+            self.mention(mention, who);
+        }
+    }
+
+    /// The same for a file whose neighbours belong to it, such as sxs and $OEM$ beside an image.
+    fn name_folder(&mut self, value: &str, roots: &Roots, who: &str) {
+        for mut mention in Self::field(value, roots) {
+            if !mention.open {
+                mention.path = mention
+                    .path
+                    .rsplit_once('/')
+                    .map_or("", |(folder, _)| folder)
+                    .to_string();
+            }
+            self.mention(mention, who);
+        }
+    }
+
+    fn field(value: &str, roots: &Roots) -> Vec<Mention> {
+        match relative(value).filter(|_| !value.contains('%')) {
+            Some(path) => vec![Mention {
+                path,
+                open: false,
+                rooted: true,
+            }],
+            // Quoted: the whole field is the path, spaces included.
+            None => mentions(&format!("\"{}\"", value.trim()), roots),
         }
     }
 
@@ -153,23 +186,27 @@ impl Uses {
     }
 }
 
+/// When a control file changed. `None`: it is not there or cannot be asked.
+pub(super) fn changed(share: &Path, name: &str) -> Option<u64> {
+    let path = find_entry_ci(&share.join("Control"), name).ok()??;
+    let time = fs::metadata(path).ok()?.modified().ok()?;
+    Some(time.duration_since(UNIX_EPOCH).ok()?.as_secs())
+}
+
 /// Read what every catalog, rule, sequence, machine record and script names.
 pub fn uses(share: &Path, catalog: &Catalog, inventory: &Inventory, watch: &Watch) -> io::Result<Uses> {
     let roots = catalog.roots();
     let mut uses = Uses::default();
     let mut texts: Vec<(String, String)> = Vec::new();
-    for kind in [Kind::Application, Kind::System, Kind::Driver, Kind::Package] {
+    // The engine looks there when no LanguagePackPath is set.
+    uses.name(LANGUAGE_PACKS, &roots, "the step for language packs");
+    for kind in CONTENT {
         for item in catalog.items(kind) {
             let who = format!("the {} '{}'", kind.word(), item.name);
-            uses.name(&item.source, &who);
-            uses.name(&item.working, &who);
-            for path in &item.content_paths {
-                uses.name(path, &who);
+            for path in [&item.source, &item.working].into_iter().chain(&item.content_paths) {
+                uses.name(path, &roots, &who);
             }
-            // Files beside the image, such as sxs and $OEM$, belong to it.
-            if let Some((folder, _)) = relative(&item.image_file).as_deref().and_then(|p| p.rsplit_once('/')) {
-                uses.name(folder, &who);
-            }
+            uses.name_folder(&item.image_file, &roots, &who);
             if !item.command.is_empty() {
                 texts.push((who, item.command.clone()));
             }
@@ -177,21 +214,36 @@ pub fn uses(share: &Path, catalog: &Catalog, inventory: &Inventory, watch: &Watc
     }
     texts.push(("CustomSettings.ini".into(), catalog.rules.clone()));
     texts.push(("Bootstrap.ini".into(), catalog.bootstrap.clone()));
-    for sequence in &catalog.sequences {
-        let who = format!("the task sequence {}", sequence.id);
-        let Some(doc) = sequence.xml.as_deref().and_then(|xml| parse(xml, "TS.xml").ok()) else {
+    for entry in inventory.entries.iter().filter(|e| is_control_xml(e)) {
+        watch.check()?;
+        let who = shown(&entry.path);
+        let Ok(text) = fs::read(share.join(&entry.path)).and_then(decode_text) else {
+            uses.damaged.get_or_insert(who);
             continue;
         };
-        for (_, name, value) in assigned(&doc) {
-            if matches!(
-                name.to_ascii_lowercase().as_str(),
-                "imagefile" | "imagepath" | "languagepackpath" | "sourcepath" | "windowssource"
-            ) {
-                uses.name(&value, &who);
+        let Ok(doc) = parse(&text, &entry.path) else {
+            // An answer file is read as it is. A sequence can be repaired, and what it names is needed then.
+            if is_sequence(&entry.path) {
+                uses.damaged.get_or_insert(who);
+            } else {
+                texts.push((who, text));
             }
-            texts.push((who.clone(), format!("{value}\n")));
+            continue;
+        };
+        // All steps, also disabled ones: somebody can turn them on again.
+        for node in doc.descendants().filter(|n| n.is_element()) {
+            for (name, value) in variables(node) {
+                match name.to_ascii_lowercase().as_str() {
+                    "imagefile" | "imagepath" => uses.name_folder(&value, &roots, &who),
+                    "languagepackpath" | "sourcepath" | "windowssource" => uses.name(&value, &roots, &who),
+                    _ => {}
+                }
+            }
+            let own = node.children().filter_map(|n| n.text().filter(|_| n.is_text()));
+            for text in own.chain(node.attribute("startIn")).filter(|t| !t.trim().is_empty()) {
+                texts.push((who.clone(), text.to_string()));
+            }
         }
-        texts.extend(commands(&doc).into_iter().map(|(_, command)| (who.clone(), command)));
     }
     for machine in &catalog.machines {
         let who = format!("the machine record {}", machine.label);
@@ -210,6 +262,21 @@ pub fn uses(share: &Path, catalog: &Catalog, inventory: &Inventory, watch: &Watc
         .map(|(who, text)| (who, text.to_lowercase()))
         .collect();
     Ok(uses)
+}
+
+fn is_sequence(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with("/ts.xml") || lower.starts_with("task sequences/")
+}
+
+/// Sequences and answer files, also those no catalog names: `Control\<ID>\*.xml` and `Task Sequences`.
+fn is_control_xml(entry: &Entry) -> bool {
+    let lower = entry.path.to_ascii_lowercase();
+    let name = lower.rsplit('/').next().unwrap_or_default();
+    let xml = name.ends_with(".xml") && lower.starts_with("control/") && lower.matches('/').count() > 1;
+    // The engine also takes a sequence without an extension there.
+    let legacy = lower.starts_with("task sequences/") && (name.ends_with(".xml") || !name.contains('.'));
+    !entry.dir && (xml || legacy)
 }
 
 /// The scripts of the share with their text, without those that come with MDT.
@@ -310,19 +377,42 @@ pub fn report(
     Ok(report)
 }
 
+/// Why the catalog of a kind says nothing about its content. That does not make the content unused.
+fn silent(catalog: &Catalog, kind: Kind) -> Option<String> {
+    if let Some(name) = [kind.catalog(), kind.groups()]
+        .into_iter()
+        .find(|name| catalog.is_damaged(name))
+    {
+        return Some(format!("Control\\{name} is damaged"));
+    }
+    let missing = catalog.missing.contains(&kind);
+    missing.then(|| format!("Control\\{} is missing", kind.catalog()))
+}
+
 fn unused(catalog: &Catalog, inventory: &Inventory, uses: &Uses, report: &mut Report) {
-    for kind in [Kind::Application, Kind::System, Kind::Driver, Kind::Package] {
-        let top = kind.folder();
-        // A damaged catalog names nothing. That does not make its content unused.
-        if catalog
-            .broken
+    // The list of sequences, the machine records and the settings can lead to any content.
+    let any = |place: &str| {
+        !CONTENT
             .iter()
-            .any(|f| f.id == "xml-invalid" && [kind.catalog(), kind.groups()].iter().any(|n| f.place.ends_with(n)))
-        {
-            report.notes.push(format!(
-                "{top}: Control\\{} is damaged, so nothing there counts as unused.",
-                kind.catalog()
-            ));
+            .flat_map(|kind| [kind.catalog(), kind.groups()])
+            .chain(["SelectionProfiles.xml"])
+            .any(|name| place == format!("Control\\{name}"))
+    };
+    let damaged = catalog.broken.iter().find(|f| f.id == "xml-invalid" && any(&f.place));
+    if let Some(place) = uses.damaged.as_ref().or(damaged.map(|f| &f.place)) {
+        report.notes.push(format!(
+            "{place} cannot be read. It may name content, so nothing counts as unused until it is repaired."
+        ));
+        return;
+    }
+    for kind in CONTENT {
+        let top = kind.folder();
+        if let Some(why) = silent(catalog, kind) {
+            if inventory.children(top).next().is_some() {
+                report
+                    .notes
+                    .push(format!("{top}: {why}, so nothing there counts as unused."));
+            }
             continue;
         }
         if let Some((_, who)) = uses.open_at(top) {
@@ -364,7 +454,8 @@ fn unused(catalog: &Catalog, inventory: &Inventory, uses: &Uses, report: &mut Re
         }
     }
     // The image update keeps the file it replaced. One generation is worth keeping, but not forever.
-    for file in inventory.below("Servicing/Previous").filter(|e| !e.dir) {
+    let known = silent(catalog, Kind::System).is_none();
+    for file in inventory.below("Servicing/Previous").filter(|e| !e.dir && known) {
         if uses.of(&file.path).is_none() && uses.open_at(&file.path).is_none() && uses.by_name(&file.path).is_none() {
             report.unused.push(Unused {
                 path: shown(&file.path),
@@ -575,6 +666,116 @@ mod tests {
             .notes
             .iter()
             .any(|n| n.starts_with("Packages: ") && n.contains("damaged")));
+    }
+
+    #[test]
+    fn paths_with_the_address_and_what_the_engine_looks_for_itself_are_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        testing::share(dir.path());
+        seed(
+            dir.path(),
+            &[
+                (
+                    "Control/Applications.xml",
+                    r#"<applications><application guid="{1}"><Name>A</Name><Source>\\deploy01\Deploy$\Applications\By Address</Source><WorkingDirectory>%DEPLOYROOT%\Applications\By Variable</WorkingDirectory><ContentPath>\\DEPLOY01\deploy$\Applications\Fonts\</ContentPath></application></applications>"#,
+                ),
+                (
+                    "Control/OperatingSystems.xml",
+                    r#"<oss><os guid="{2}"><Name>W</Name><ImageFile>%DEPLOYROOT%\Operating Systems\W 11\sources\install.wim</ImageFile></os></oss>"#,
+                ),
+                ("Control/Packages.xml", "<packages/>"),
+                ("Applications/By Address/setup.exe", ""),
+                ("Applications/By Variable/setup.exe", ""),
+                ("Applications/Fonts/a.ttf", ""),
+                ("Applications/Old/setup.exe", ""),
+                ("Operating Systems/W 11/sources/sxs/a.cab", ""),
+                ("Operating Systems/W 11/sources/install.wim", ""),
+                ("Packages/LanguagePacks/de-de/lp.cab", ""),
+                ("Packages/KB1/a.msu", ""),
+            ],
+        );
+        // The application and image of the sample share have no entry any more.
+        assert_eq!(
+            unused(&look(dir.path(), false)),
+            [
+                r"Applications\Old",
+                r"Applications\Tool",
+                r"Operating Systems\W11",
+                r"Packages\KB1"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_missing_catalog_and_a_damaged_sequence_protect_content() {
+        let dir = tempfile::tempdir().unwrap();
+        testing::share(dir.path());
+        seed(
+            dir.path(),
+            &[
+                ("Applications/Old/setup.exe", ""),
+                ("Packages/KB1/a.msu", ""),
+                ("Servicing/Previous/install-1.wim", ""),
+            ],
+        );
+        let found = look(dir.path(), false);
+        assert_eq!(
+            unused(&found),
+            [r"Applications\Old", r"Servicing\Previous\install-1.wim"]
+        );
+        assert_eq!(
+            found.notes,
+            [r"Packages: Control\Packages.xml is missing, so nothing there counts as unused."]
+        );
+        fs::remove_file(dir.path().join("Control/OperatingSystems.xml")).unwrap();
+        assert_eq!(unused(&look(dir.path(), false)), [r"Applications\Old"]);
+
+        // Also one that no catalog names, and the list of sequences.
+        for (path, text) in [
+            ("Control/OTHER/TS.xml", "<sequence"),
+            ("Task Sequences/OLD/ts.xml", "<sequence"),
+            ("Control/TaskSequences.xml", "<tss"),
+        ] {
+            let before = fs::read(dir.path().join(path)).ok();
+            seed(dir.path(), &[(path, text)]);
+            let found = look(dir.path(), false);
+            assert_eq!(unused(&found), Vec::<&str>::new(), "{path}");
+            assert!(found.notes[0].starts_with(&shown(path)), "{:?}", found.notes);
+            match before {
+                Some(bytes) => fs::write(dir.path().join(path), bytes).unwrap(),
+                None => fs::remove_file(dir.path().join(path)).unwrap(),
+            }
+        }
+    }
+
+    #[test]
+    fn disabled_steps_and_answer_files_name_content() {
+        let dir = tempfile::tempdir().unwrap();
+        testing::share(dir.path());
+        seed(
+            dir.path(),
+            &[
+                ("Applications/Paused/a.exe", ""),
+                ("Applications/R & D/a.exe", ""),
+                ("Applications/Damaged/a.exe", ""),
+                ("Applications/Old/a.exe", ""),
+                (
+                    "Control/W11/TS.xml",
+                    &testing::sequence(
+                        r#"<group name="Later" disable="true"><step name="Off"><action>"%DEPLOYROOT%\Applications\Paused\a.exe"</action></step></group>"#,
+                    ),
+                ),
+                (
+                    "Control/W11/Unattend.xml",
+                    r#"<unattend><Path>"\\deploy01\Deploy$\Applications\R &amp; D\a.exe"</Path></unattend>"#,
+                ),
+                (
+                    "Control/OTHER/Unattend.xml",
+                    r"<unattend><Path>\\deploy01\Deploy$\Applications\Damaged\a.exe</Path>",
+                ),
+            ],
+        );
+        assert_eq!(unused(&look(dir.path(), false)), [r"Applications\Old"]);
     }
 
     #[test]

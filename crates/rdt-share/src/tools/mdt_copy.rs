@@ -2,7 +2,8 @@
 //!
 //! Files are copied, never moved, so that each gets the rights of its new folder. A file that is there
 //! with the same size and time is not copied again: after an interruption the same command goes on.
-//! The catalogs are written last, in one step, and never name content that is not there yet.
+//! The catalogs are written last, in one step, and never name content that is not there yet. A file of
+//! the new share that differs is only replaced when the selection says so.
 
 use super::catalog::{key, Catalog, Item, Kind};
 use super::mdt::{
@@ -10,9 +11,11 @@ use super::mdt::{
 };
 use super::mdt_rules::{convert, RuleChange};
 use super::walk::is_below;
-use super::{display, invalid, named, now, pump, shown, stamp, Watch};
+use super::{display, invalid, named, now, pump, shown, stamp, write_files, Watch};
 use crate::media_catalog::{control_xml, field, named as element, parse, rewrite_ranges};
 use crate::mutation::{ensure_plain, write_atomic, write_control, ShareLock};
+use crate::passwords::{filter, folder_from_env, is_filtered, Store};
+use crate::settings::decode_text;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -31,6 +34,8 @@ pub struct Selection {
     pub replace: bool,
     /// Address of the new share. Empty: the one in its own rules.
     pub address: String,
+    /// Folder of the password store. `None`: from `RDT_PASSWORDS_DIR`.
+    pub passwords: Option<PathBuf>,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -111,6 +116,7 @@ pub fn import(source: &Path, target: &Path, selection: &Selection, watch: &Watch
     // Which items of the old catalogs come over.
     let mut taken: BTreeMap<Kind, Vec<&Item>> = BTreeMap::new();
     let mut drivers: BTreeMap<String, usize> = BTreeMap::new();
+    let mut differing = BTreeMap::new();
     for kind in Kind::ALL {
         for item in shares.old.items(kind) {
             let id = match kind {
@@ -123,7 +129,11 @@ pub fn import(source: &Path, target: &Path, selection: &Selection, watch: &Watch
             if !chosen.contains(&id) {
                 continue;
             }
-            if let Some(why) = conflict(&shares, kind, item, selection.replace) {
+            let why = match conflict(&shares, kind, item, selection.replace) {
+                None if !selection.replace => other_files(&shares, kind, item, &mut differing)?,
+                why => why,
+            };
+            if let Some(why) = why {
                 // A share has thousands of drivers: one line for each reason is enough.
                 match kind {
                     Kind::Driver => *drivers.entry(why).or_default() += 1,
@@ -144,6 +154,8 @@ pub fn import(source: &Path, target: &Path, selection: &Selection, watch: &Watch
     watch.begin("Writing the catalogs", 0);
     watch.check()?;
     let _lock = ShareLock::acquire(&shares.target)?;
+    let passwords = selection.passwords.clone().unwrap_or_else(folder_from_env);
+    let store = Store::open(&shares.target, &passwords)?;
     let mut writes: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
     for kind in Kind::ALL {
         let items = taken.get(&kind).map(Vec::as_slice).unwrap_or_default();
@@ -169,16 +181,18 @@ pub fn import(source: &Path, target: &Path, selection: &Selection, watch: &Watch
     sequence_files(
         &shares,
         taken.get(&Kind::Sequence).map(Vec::as_slice).unwrap_or_default(),
+        store.is_some(),
         &mut writes,
+        &mut result,
     )?;
     profiles(&shares, &chosen, &mut writes, &mut result)?;
-    rules(&shares, &chosen, selection.replace, &mut writes, &mut result);
+    rules(&shares, &chosen, selection.replace, &mut writes, &mut result)?;
     if !writes.is_empty() {
-        let changes: Vec<_> = writes
-            .iter()
-            .map(|(path, bytes)| (path.as_path(), Some(bytes.as_slice())))
-            .collect();
-        write_control(&shares.target, &changes)?;
+        let changes = writes.into_iter().map(|(path, bytes)| (path, Some(bytes))).collect();
+        write_files(&shares.target, store, changes, |changes| {
+            let changes: Vec<_> = changes.iter().map(|(p, d)| (p.as_path(), d.as_deref())).collect();
+            write_control(&shares.target, &changes)
+        })?;
     }
     if chosen.contains("scripts:own") {
         result
@@ -217,10 +231,11 @@ fn conflict(shares: &Shares, kind: Kind, item: &Item, replace: bool) -> Option<S
         return Some(format!("its ID '{}' is no usable folder name", item.id));
     }
     let there = shares.new.items(kind);
-    if there.iter().any(|i| i.guid == item.guid) {
-        return (!replace).then(|| "the new share has it already".into());
+    if !replace && there.iter().any(|i| i.guid == item.guid) {
+        return Some("the new share has it already".into());
     }
-    if kind == Kind::Sequence && there.iter().any(|i| i.id.eq_ignore_ascii_case(&item.id)) {
+    let other = |i: &&Item| i.guid != item.guid;
+    if kind == Kind::Sequence && there.iter().filter(other).any(|i| i.id.eq_ignore_ascii_case(&item.id)) {
         return Some(format!(
             "the new share has another task sequence with the ID {}",
             item.id
@@ -228,11 +243,24 @@ fn conflict(shares: &Shares, kind: Kind, item: &Item, replace: bool) -> Option<S
     }
     // Two items with one folder would overwrite each other's files.
     let folders = content(item, kind);
-    let owner = there.iter().find(|other| {
-        content(other, kind)
-            .iter()
-            .any(|o| folders.iter().any(|f| is_below(&f.to_lowercase(), &o.to_lowercase())))
-    });
+    let meet = |theirs: &[String]| {
+        theirs.iter().any(|o| {
+            let o = o.to_lowercase();
+            folders
+                .iter()
+                .map(|f| f.to_lowercase())
+                .any(|f| is_below(&f, &o) || is_below(&o, &f))
+        })
+    };
+    // The editions of one image share its folder. One that came from the same MDT share is no stranger.
+    let related = |i: &Item| {
+        let twin = shares.old.items(kind).iter().find(|old| old.guid == i.guid);
+        twin.is_some_and(|old| content(old, kind) == content(i, kind))
+    };
+    let owner = there
+        .iter()
+        .filter(other)
+        .find(|i| meet(&content(i, kind)) && !related(i));
     owner.map(|o| {
         format!(
             "its folder {} belongs to '{}' in the new share",
@@ -240,6 +268,46 @@ fn conflict(shares: &Shares, kind: Kind, item: &Item, replace: bool) -> Option<S
             o.name
         )
     })
+}
+
+/// Why an item stays out because its folder in the new share has other files. No catalog may name
+/// them, but somebody put them there. `known` keeps the answer for items with the same folder.
+fn other_files(
+    shares: &Shares,
+    kind: Kind,
+    item: &Item,
+    known: &mut BTreeMap<String, Option<String>>,
+) -> io::Result<Option<String>> {
+    if kind == Kind::Sequence {
+        return Ok(None);
+    }
+    for folder in content(item, kind) {
+        if !known.contains_key(&folder) {
+            let mut found = None;
+            if shares.target.join(&folder).exists() {
+                for entry in shares.inventory.below(&folder).filter(|e| !e.dir) {
+                    if differs(shares, &entry.path)? {
+                        found = Some(format!(
+                            "the new share has another {}. Remove it there, or choose to replace",
+                            shown(&entry.path)
+                        ));
+                        break;
+                    }
+                }
+            }
+            known.insert(folder.clone(), found);
+        }
+        if let Some(why) = &known[&folder] {
+            return Ok(Some(why.clone()));
+        }
+    }
+    Ok(None)
+}
+
+/// The new share has a file with this path and other content.
+fn differs(shares: &Shares, path: &str) -> io::Result<bool> {
+    let there = shares.target.join(path);
+    Ok(there.exists() && !same(&shares.source.join(path), &there)?)
 }
 
 struct Copy {
@@ -272,21 +340,23 @@ fn copy_content(
             content(item, *kind).iter().for_each(|path| add(path));
         }
     }
+    let mut loose = Vec::new();
     if chosen.contains("scripts:$OEM$") {
-        add("$OEM$");
+        let files = shares.inventory.below("$OEM$").filter(|e| !e.dir);
+        loose.extend(files.map(|e| e.path.clone()));
     }
     if chosen.contains("scripts:own") {
-        for path in own_scripts(&shares.inventory) {
-            let there = shares.target.join(&path);
-            // A script with the same name can be one of the new share's own.
-            if there.exists() && !selection.replace && !same(&shares.source.join(&path), &there)? {
-                result.skipped.push(format!(
-                    "{}: the new share has another file with this name",
-                    shown(&path)
-                ));
-            } else {
-                add(&path);
-            }
+        loose.extend(own_scripts(&shares.inventory));
+    }
+    for path in loose {
+        // A file with the same name can be one of the new share's own.
+        if !selection.replace && differs(shares, &path)? {
+            result.skipped.push(format!(
+                "{}: the new share has another file with this name",
+                shown(&path)
+            ));
+        } else {
+            add(&path);
         }
     }
     watch.begin("Copying", wanted.values().map(|c| c.size).sum());
@@ -488,8 +558,29 @@ fn new_guid() -> io::Result<String> {
     ))
 }
 
+/// Whether a file beside a sequence has a password at a place the store does not know, such as in a
+/// copy of an answer file with another name.
+fn hides_password(name: &str, bytes: &[u8]) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let like = match lower.rsplit('.').next() {
+        _ if is_filtered(name) => return false,
+        Some("xml") => "Control/X/Unattend.xml",
+        Some("txt" | "ini" | "sif" | "inf") => "Control/CustomSettings.ini",
+        _ => return false,
+    };
+    // Compared as text: a commented password is one too.
+    let text = decode_text(bytes.to_vec()).unwrap_or_default();
+    filter(like, text.clone().into_bytes()).is_ok_and(|(without, _)| without != text.as_bytes())
+}
+
 /// `TS.xml`, the answer files and whatever else lies beside them.
-fn sequence_files(shares: &Shares, items: &[&Item], writes: &mut BTreeMap<PathBuf, Vec<u8>>) -> io::Result<()> {
+fn sequence_files(
+    shares: &Shares,
+    items: &[&Item],
+    on_request: bool,
+    writes: &mut BTreeMap<PathBuf, Vec<u8>>,
+    result: &mut Imported,
+) -> io::Result<()> {
     for item in items {
         let folder = shares.target.join("Control").join(&item.id);
         if let Some(sequence) = shares
@@ -510,9 +601,18 @@ fn sequence_files(shares: &Shares, items: &[&Item], writes: &mut BTreeMap<PathBu
             .filter(|e| !e.dir)
         {
             let inside = &entry.path[format!("Control/{}/", item.id).len()..];
-            if !inside.eq_ignore_ascii_case("TS.xml") {
-                writes.insert(folder.join(inside), fs::read(shares.source.join(&entry.path))?);
+            if inside.eq_ignore_ascii_case("TS.xml") {
+                continue;
             }
+            let bytes = fs::read(shares.source.join(&entry.path))?;
+            if on_request && hides_password(&entry.path, &bytes) {
+                result.skipped.push(format!(
+                    "{}: it has a password, which would be readable in this share",
+                    shown(&entry.path)
+                ));
+                continue;
+            }
+            writes.insert(folder.join(inside), bytes);
         }
     }
     Ok(())
@@ -557,7 +657,7 @@ fn rules(
     replace: bool,
     writes: &mut BTreeMap<PathBuf, Vec<u8>>,
     result: &mut Imported,
-) {
+) -> io::Result<()> {
     let texts = |catalog: &Catalog| [catalog.rules.clone(), catalog.bootstrap.clone()];
     for ((name, old), new) in RULE_FILES.into_iter().zip(texts(&shares.old)).zip(texts(&shares.new)) {
         if !chosen.contains(&format!("rules:{name}")) {
@@ -571,13 +671,16 @@ fn rules(
         } else {
             // Rules decide about every PC: they are never replaced without a word.
             let beside = name.replace(".ini", ".from-mdt.ini");
-            writes.insert(folder.join(&beside), text.into_bytes());
+            // Nothing reads this file, so nothing would protect the passwords in it.
+            let (text, _) = filter(&format!("Control/{name}"), text.into_bytes())?;
+            writes.insert(folder.join(&beside), text);
             result.skipped.push(format!(
-                "{name}: the new share has its own. The converted rules are in Control\\{beside}"
+                "{name}: the new share has its own. The converted rules are in Control\\{beside}, without their passwords"
             ));
         }
         result.rules.insert(name.to_string(), changes);
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -651,7 +754,6 @@ mod tests {
                     "<applications>\r\n  <application guid=\"{b1}\"><Name>Other</Name><Source>.\\Applications\\Lost</Source></application>\r\n</applications>",
                 ),
                 ("Control/DriverGroups.xml", r#"<groups><group guid="{g1}"><Name>Other</Name></group></groups>"#),
-                ("Applications/Tool/setup.exe", "part"),
             ],
         );
         let watch = Watch::default();
@@ -675,11 +777,7 @@ mod tests {
             "{:?}",
             done.skipped
         );
-        assert_eq!(
-            read(new.join("Applications/Tool/setup.exe")),
-            "MZ",
-            "an unfinished file is copied again"
-        );
+        assert_eq!(read(new.join("Applications/Tool/setup.exe")), "MZ");
         assert!(!new.join("Out-of-Box Drivers/Disk").exists() && !done.done.contains_key("rules"));
         let catalog = Catalog::load(&new).unwrap();
         assert_eq!(catalog.items(Kind::Application).len(), 2);
@@ -705,6 +803,146 @@ mod tests {
                 io::ErrorKind::InvalidInput
             );
         }
+    }
+
+    #[test]
+    fn files_of_the_new_share_are_replaced_only_on_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = shares(dir.path());
+        seed(&old, &[("$OEM$/$1/a.txt", "theirs"), ("$OEM$/$1/b.txt", "theirs")]);
+        // No catalog of the new share names these.
+        seed(
+            &new,
+            &[("Applications/Tool/setup.exe", "mine"), ("$OEM$/$1/a.txt", "mine")],
+        );
+        let watch = Watch::default();
+        let done = import(&old, &new, &Selection::default(), &watch).unwrap();
+        assert_eq!(read(new.join("Applications/Tool/setup.exe")), "mine");
+        assert_eq!(read(new.join("$OEM$/$1/a.txt")), "mine");
+        assert_eq!(read(new.join("$OEM$/$1/b.txt")), "theirs");
+        assert_eq!(done.done["applications"], ["Suite", "Lost"]);
+        for part in [
+            r"'Tool': the new share has another Applications\Tool\setup.exe",
+            r"$OEM$\$1\a.txt: ",
+        ] {
+            assert!(
+                done.skipped.iter().any(|s| s.contains(part)),
+                "{part}: {:?}",
+                done.skipped
+            );
+        }
+
+        let replace = Selection {
+            replace: true,
+            ..Selection::default()
+        };
+        import(&old, &new, &replace, &watch).unwrap();
+        assert_eq!(read(new.join("Applications/Tool/setup.exe")), "MZ");
+        assert_eq!(read(new.join("$OEM$/$1/a.txt")), "theirs");
+
+        // The same GUID, but the folder belongs to something else here.
+        let apps = format!(
+            r#"<applications><application guid="{APP}"><Name>Tool</Name><Source>.\Applications\Moved</Source></application><application guid="{{b1}}"><Name>Other</Name><Source>.\Applications\Tool</Source></application></applications>"#
+        );
+        seed(
+            &new,
+            &[
+                ("Control/Applications.xml", &apps),
+                ("Applications/Tool/setup.exe", "mine"),
+            ],
+        );
+        let done = import(&old, &new, &replace, &watch).unwrap();
+        assert_eq!(read(new.join("Applications/Tool/setup.exe")), "mine");
+        assert!(
+            done.skipped
+                .iter()
+                .any(|s| s.contains("'Tool'") && s.contains("belongs to 'Other'")),
+            "{:?}",
+            done.skipped
+        );
+    }
+
+    #[test]
+    fn editions_of_one_image_can_come_one_after_the_other() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = shares(dir.path());
+        let edition = |guid: &str, index: u32| {
+            format!(
+                r#"<os guid="{guid}"><Name>W{index}</Name><Source>.\Operating Systems\W11</Source><ImageFile>.\Operating Systems\W11\install.wim</ImageFile><ImageIndex>{index}</ImageIndex></os>"#
+            )
+        };
+        let both = format!("<oss>{}{}</oss>", edition(IMAGE, 1), edition("{e2}", 2));
+        seed(&old, &[("Control/OperatingSystems.xml", &both)]);
+        for (id, replace) in [(key(IMAGE), false), ("e2".into(), false), (key(IMAGE), true)] {
+            let choice = Selection {
+                items: vec![format!("system:{id}")],
+                replace,
+                ..Selection::default()
+            };
+            let done = import(&old, &new, &choice, &Watch::default()).unwrap();
+            assert_eq!(done.skipped, Vec::<String>::new());
+        }
+        assert_eq!(Catalog::load(&new).unwrap().items(Kind::System).len(), 2);
+    }
+
+    #[test]
+    fn passwords_of_the_old_share_go_to_the_store_or_stay_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = shares(dir.path());
+        let answer = "<unattend><AdministratorPassword><Value>sample-value</Value></AdministratorPassword></unattend>";
+        let rules = "[Settings]\r\nPriority=Default\r\n[Default]\r\nAdminPassword=sample-value\r\n;OldPassword=sample-value\r\nUserPassword=sample-value\r\n";
+        seed(
+            &old,
+            &[
+                ("Control/CustomSettings.ini", rules),
+                ("Control/Bootstrap.ini", rules),
+                ("Control/W11/Unattend.xml", answer),
+                ("Control/W11/Copy of Unattend.xml", answer),
+                ("Control/W11/notes.txt", "AdminPassword=sample-value"),
+                ("Control/W11/plain.txt", "nothing"),
+            ],
+        );
+        let everywhere = |share: &Path| {
+            let inventory = super::super::walk::walk(share, &Watch::default(), None).unwrap();
+            let files = inventory.entries.into_iter().filter(|e| !e.dir);
+            files
+                .filter(|e| String::from_utf8_lossy(&fs::read(share.join(&e.path)).unwrap()).contains("sample-value"))
+                .map(|e| e.path)
+                .collect::<Vec<_>>()
+        };
+        // Without the store the rules in use keep their passwords. A copy that nothing reads does not.
+        import(&old, &new, &Selection::default(), &Watch::default()).unwrap();
+        assert!(everywhere(&new).contains(&"Control/CustomSettings.ini".to_string()));
+        assert!(new.join("Control/Bootstrap.from-mdt.ini").is_file());
+        assert!(!everywhere(&new).iter().any(|path| path.contains("from-mdt")));
+
+        fs::remove_dir_all(&new).unwrap();
+        seed(
+            &new,
+            &[(
+                "Control/Bootstrap.ini",
+                "[Default]\r\nDeployRoot=\\\\deploy01\\Deploy$\r\n",
+            )],
+        );
+        let folder = dir.path().join("passwords");
+        let mut store = Store::create(&new, &folder).unwrap();
+        let changes = store.collect().unwrap();
+        let changes: Vec<_> = changes.iter().map(|(p, d)| (p.as_path(), d.as_deref())).collect();
+        store.publish(|| write_control(&new, &changes)).unwrap();
+        let choice = Selection {
+            passwords: Some(folder.clone()),
+            ..Selection::default()
+        };
+        let done = import(&old, &new, &choice, &Watch::default()).unwrap();
+        assert_eq!(everywhere(&new), Vec::<String>::new());
+        assert!(new.join("Control/W11/plain.txt").is_file() && !new.join("Control/W11/notes.txt").exists());
+        assert!(
+            done.skipped.iter().any(|s| s.contains("Copy of Unattend.xml")),
+            "{:?}",
+            done.skipped
+        );
+        let stored = Store::open(&new, &folder).unwrap().unwrap().list().unwrap();
+        assert_eq!(stored.iter().filter(|p| p.stored).count(), 4, "{stored:?}");
     }
 
     #[test]

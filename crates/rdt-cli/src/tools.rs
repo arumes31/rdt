@@ -471,6 +471,7 @@ fn run_backup(args: &Args) -> Outcome {
     let options = backup::Options {
         content: args.has("--content"),
         keep,
+        passwords: None,
     };
     let made = watched(|watch| backup::make(Path::new(share), Path::new(target), &options, watch))?;
     println!(
@@ -482,7 +483,15 @@ fn run_backup(args: &Args) -> Outcome {
     for old in &made.removed {
         println!("removed {old}");
     }
-    println!("The backup holds the passwords of the rules. Only administrators and its owner can open it: keep it that way when you copy it.");
+    for link in &made.skipped {
+        eprintln!("rdt: not in the backup: {link} is a link to another place");
+    }
+    let whose = if made.on_request {
+        "The backup holds the passwords of the share, also those this server keeps for passwords on request."
+    } else {
+        "The backup holds the passwords of the rules, machine records and answer files."
+    };
+    println!("{whose} Only administrators and its owner can open it: keep it that way when you copy it.");
     Ok(ExitCode::SUCCESS)
 }
 
@@ -491,10 +500,11 @@ fn run_restore(args: &Args) -> Outcome {
         return usage("name the backup and the share");
     };
     let (file, share, yes) = (Path::new(file), Path::new(share), args.has("--yes"));
+    let passwords = rdt_share::passwords::folder_from_env();
     let plan = if yes {
-        watched(|watch| restore::apply(file, share, watch))?
+        watched(|watch| restore::apply(file, share, &passwords, watch))?
     } else {
-        watched(|watch| restore::plan(file, share, watch))?
+        watched(|watch| restore::plan(file, share, &passwords, watch))?
     };
     println!("backup of {} from {} UTC", plan.source, stamp(plan.created));
     for change in &plan.changes {
@@ -508,6 +518,11 @@ fn run_restore(args: &Args) -> Outcome {
         println!("keep    {extra} (not in the backup)");
     }
     println!("{} change(s), {} file(s) are the same", plan.changes.len(), plan.same);
+    if plan.on_request {
+        println!("Passwords of the backup go to the store of this server, not into the files.");
+    } else if plan.was_on_request {
+        println!("The share of the backup had its passwords on request. This one has not: they are readable in its files. Turn it on again on the page Passwords.");
+    }
     if !yes && !plan.changes.is_empty() {
         println!(
             "Nothing was written. Run it again with --yes. Make a backup of the share first: replaced files are gone."
@@ -579,6 +594,7 @@ fn run_import(args: &Args) -> Outcome {
             .map(|(_, v)| v.clone())
             .collect(),
         replace: args.has("--replace"),
+        passwords: None,
         address: address.to_string(),
     };
     let done = watched(|watch| mdt_copy::import(source, share, &selection, watch))?;

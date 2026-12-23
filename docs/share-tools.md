@@ -75,7 +75,9 @@ Findings in texts are hints: a script can build a path or a password in ways tha
 large files that are there more than once.
 
 Content counts as unused when no catalog names it and no rule, task sequence, machine record, command line or script
-mentions it. When a script builds a path with a variable (`$share\Applications\$name`), nothing in that folder counts as
+mentions it. Disabled steps, answer files and `Packages\LanguagePacks` count as used. While a catalog is missing or
+damaged, nothing in its folder counts as unused, and while a task sequence is damaged, nothing at all does. When a script
+builds a path with a variable (`$share\Applications\$name`), nothing in that folder counts as
 unused, and the report names the script. Driver packs, captures and ISO files are never offered for cleanup. Images that
 `rdt os update` replaced are.
 
@@ -98,11 +100,17 @@ The archive is on the same drive, so the space is free only after `purge`.
 ## Backup and restore
 
 `rdt backup` writes rules, catalogs, task sequences, scripts, answer files, machine records and settings to one ZIP file,
-under the lock of the share, and reads it back before it gets its name. `--content` adds applications, images, drivers,
+also those of older shares in `Task Sequences`, under the lock of the share, and reads it back before it gets its name. `--content` adds applications, images, drivers,
 packages, the engine and every other folder except logs, captures and ISO files. Nobody can save changes while that runs.
 
-**The file holds the passwords of the rules.** Only administrators, SYSTEM and its owner can open it. A copy on another
+**The file holds the passwords of the share.** Only administrators, SYSTEM and its owner can open it. A copy on another
 device needs the same care. A target inside the share is refused.
+
+With [passwords on request](identity.md) they come from the store of the server (`RDT_PASSWORDS_DIR`) into the backup. A
+restore puts them back into the store when it is on for the share, and otherwise into the files, where PCs can read them.
+So a backup also works on a new server, and one made before or after you turned it on does no harm.
+
+Files that cannot be read stop the backup. Links to other places are not followed; the command names them.
 
 With a folder as the target the file is named after the time in UTC, and `--keep <n>` deletes older ones in that folder.
 
@@ -143,6 +151,8 @@ What a chosen task sequence or application needs comes along. Files are copied, 
 of the new share. After an interruption the same command goes on: files that are there with the same size and time are
 not copied again. The catalogs are written at the end, in one step.
 
-Entries this share has already stay as they are unless you add `--replace`. If it has rules of its own, the converted ones
-are written beside them as `Control\CustomSettings.from-mdt.ini`. The report is in `Logs\mdt-import-<time>.json`. Run
+Entries and files this share has already stay as they are unless you add `--replace`. An application whose folder has other
+files here is left out, and nothing replaces the folder of another entry. If the share has rules of its own, the converted
+ones are written beside them as `Control\CustomSettings.from-mdt.ini`, without their passwords. With passwords on request,
+passwords of the old rules and answer files go to the store. The report is in `Logs\mdt-import-<time>.json`. Run
 `rdt doctor` afterwards.

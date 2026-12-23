@@ -241,7 +241,7 @@ async function viewBackups() {
   };
   followJob('backup', host, (job) => {
     host.innerHTML = job.state === 'done'
-      ? `<div class="pad">${banner('ok', `Backed up ${job.result.files.toLocaleString()} files, ${formatBytes(job.result.bytes)}, on ${formatDate(job.finished)}. The file was read back and compared.`)}</div>`
+      ? `<div class="pad">${banner('ok', `Backed up ${job.result.files.toLocaleString()} files, ${formatBytes(job.result.bytes)}, on ${formatDate(job.finished)}. The file was read back and compared.`)}${job.result.skipped.length ? banner('warn', `Not in the backup, because they are links to other places: ${job.result.skipped.join(', ')}`) : ''}</div>`
       : job.state === 'none' ? '' : jobProblem(job, '', '', '');
     reported(show());
   });

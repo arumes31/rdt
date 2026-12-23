@@ -43,6 +43,7 @@ fn share(root: &Path) {
                 r#"<tss><ts guid="{4}"><Name>Windows</Name><ID>W11</ID></ts></tss>"#,
             ),
             ("Control/W11/TS.xml", &body),
+            ("Control/Applications.xml", "<applications/>"),
             ("Applications/Old/setup.exe", "MZ"),
             ("Operating Systems/W/install.wim", "image"),
         ],
@@ -195,8 +196,17 @@ async fn backup_and_import_work_from_the_console() {
         &new,
         &[("Control/CustomSettings.ini", "[Settings]\nPriority=Default\n")],
     );
-    std::env::set_var("RDT_BACKUP_DIR", &safe);
     let (app, _) = app(&new, false);
+    // Refused before the folder gets the permissions of a private one.
+    std::env::set_var("RDT_BACKUP_DIR", new.join("Backups"));
+    let refused = run(&app, "backup", json!({})).await;
+    assert_eq!(refused["state"], "failed");
+    assert!(
+        refused["error"].as_str().unwrap().contains("is in the share"),
+        "{refused}"
+    );
+    assert!(!new.join("Backups").exists());
+    std::env::set_var("RDT_BACKUP_DIR", &safe);
     let made = run(&app, "backup", json!({})).await;
     assert_eq!(made["state"], "done", "{made}");
     let (_, list) = admin(&app, "GET", "/api/tools/backups", Value::Null).await;

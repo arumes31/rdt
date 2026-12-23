@@ -37,7 +37,7 @@ pub struct Inventory {
     /// Sorted by path without regard to case: a folder comes right before what it holds.
     pub entries: Vec<Entry>,
     by_key: HashMap<String, usize>,
-    /// Folders that could not be listed, and why.
+    /// Folders and files that could not be looked at, and why.
     pub unreadable: Vec<(String, String)>,
 }
 
@@ -186,7 +186,14 @@ fn list(root: &Path, folder: &Path, probe: Option<Probe<'_>>, found: &mut Invent
         if name.to_string_lossy().starts_with(".rdt-") {
             continue;
         }
-        let Ok(meta) = entry.metadata() else { continue };
+        let meta = match entry.metadata() {
+            Ok(meta) => meta,
+            Err(error) => {
+                let path = folder.join(&name).to_string_lossy().replace('\\', "/");
+                found.unreadable.push((shown(&path), error.to_string()));
+                continue;
+            }
+        };
         if is_link(&meta) {
             continue;
         }
@@ -249,6 +256,17 @@ mod tests {
         assert_eq!(all.children("").count(), 3);
         assert_eq!(all.below("Nothing").count(), 0);
         assert_eq!(watch.progress().done, 1 + 2 + 3 + 1 + 1 + 400 - 1);
+    }
+
+    /// Data Deduplication leaves such files behind: a reparse point that is no link.
+    #[cfg(windows)]
+    #[test]
+    fn a_reparse_point_that_is_no_link_is_a_file() {
+        let dir = tempfile::tempdir().unwrap();
+        seed(dir.path(), &[("a/setup.exe", "")]);
+        super::super::testing::reparse(&dir.path().join("a/setup.exe"));
+        let all = walk(dir.path(), &Watch::default(), None).unwrap();
+        assert!(all.has_file("a/setup.exe"));
     }
 
     #[test]

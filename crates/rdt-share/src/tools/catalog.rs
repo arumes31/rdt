@@ -133,6 +133,8 @@ pub struct Catalog {
     pub bootstrap: String,
     /// The address PCs find the share under, from the rules or `Settings.xml`.
     pub addresses: Vec<String>,
+    /// Catalogs that are not there.
+    pub missing: Vec<Kind>,
     /// Files that cannot be read or are no XML.
     pub broken: Vec<Finding>,
 }
@@ -197,6 +199,8 @@ impl Catalog {
                     }
                     Err(error) => catalog.damaged(kind.catalog(), &error),
                 }
+            } else if !catalog.is_damaged(kind.catalog()) {
+                catalog.missing.push(kind);
             }
             if let Some(xml) = catalog.read(share, kind.groups())? {
                 match parse(&xml, kind.groups()) {
@@ -319,6 +323,12 @@ impl Catalog {
             Finding::error("xml-invalid", format!("Control\\{name}"), error.to_string())
                 .fix("Correct the file, or restore it from a backup."),
         );
+    }
+
+    /// Whether this file of `Control` cannot be read.
+    pub(super) fn is_damaged(&self, name: &str) -> bool {
+        let place = format!("Control\\{name}");
+        self.broken.iter().any(|f| f.id == "xml-invalid" && f.place == place)
     }
 
     pub fn items(&self, kind: Kind) -> &[Item] {
