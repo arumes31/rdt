@@ -7,6 +7,7 @@ let siteData = { sites: [] };
 
 const siteState = (site) => {
   if (site.blocked) return ['Blocked', 'error'];
+  if (!site.approved) return ['Waiting for approval', 'warn'];
   if (!site.lastSeen) return ['Joined', 'info'];
   if (!site.online) return ['Offline', 'error'];
   return site.status.problems.length ? ['Attention', 'warn'] : ['Online', 'ok'];
@@ -19,7 +20,7 @@ const siteLines = (id) => $(id).value.split('\n').map((line) => line.trim()).fil
 
 const siteColumns = [
   { key: 'name', label: 'Site', width: 150, value: (s) => s.name, html: (s) => `<strong>${escapeHtml(s.name)}</strong>` },
-  { key: 'state', label: 'State', width: 100, value: (s) => siteState(s)[0], html: (s) => badge(...siteState(s)) },
+  { key: 'state', label: 'State', width: 150, value: (s) => siteState(s)[0], html: (s) => badge(...siteState(s)) },
   { key: 'running', label: 'Deploying', width: 130, value: (s) => s.status.running.join(', ') },
   { key: 'boot', label: 'Boot image', width: 100, value: (s) => siteBoot(s)[0], html: (s) => badge(...siteBoot(s)) },
   { key: 'cached', label: 'Cached', width: 80, num: true, filter: false, value: (s) => s.status.cachedBytes, html: (s) => formatBytes(s.status.cachedBytes) },
@@ -34,8 +35,19 @@ const cacheUntil = (item) => {
   return item.pinned ? badge('Pinned', 'ok') : escapeHtml(new Date(item.expires * 1000).toLocaleDateString());
 };
 
+const siteFacts = (site) => facts([
+  ['Joined from', `<span class="mono">${escapeHtml(site.joinedFrom)}</span>`],
+  ['Joined', escapeHtml(formatDate(site.created))],
+]);
+
 function siteRecord(site) {
   const { settings, status } = site;
+  if (!site.approved) {
+    return `<div class="site-record">${banner('warn', 'This agent waits for your approval. It gets no files and no passwords before that.')}
+      ${siteFacts(site)}
+      <p>Approve it only if you or a colleague just installed it there.</p>
+      <button type="button" class="btn btn-primary" data-need="admin" data-action="site-approve" data-id="${escapeHtml(site.id)}">Approve</button></div>`;
+  }
   const cache = [...status.cache].sort((a, b) => b.bytes - a.bytes);
   const hour = (id, value) => `<input type="number" id="${id}" min="0" max="24" value="${value}">`;
   return `<div class="site-record">${status.problems.map((text) => banner('warn', text)).join('')}
@@ -54,7 +66,17 @@ function siteRecord(site) {
       <tbody>${cache.map((item) => `<tr><td>${escapeHtml(item.name)}</td><td class="num">${formatBytes(item.bytes)}</td><td>${item.lastDeployment ? escapeHtml(formatDate(item.lastDeployment)) : '<span class="muted">None yet</span>'}</td><td>${cacheUntil(item)}</td></tr>`).join('') || '<tr class="none"><td colspan="4">Nothing yet. Content arrives with the first deployment.</td></tr>'}</tbody></table></div>`;
 }
 
+async function approveSite(site) {
+  try {
+    await api(`/api/sites/${enc(site.id)}/approve`, { method: 'POST' });
+    toast(`Approved. ${site.name} starts to load rules, scripts and boot files.`);
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
 function wireSite(root, site) {
+  if (!site.approved) return;
   $('#site-form', root).onsubmit = (event) => {
     event.preventDefault();
     withBusy($('[type="submit"]', event.currentTarget), async () => {
@@ -147,6 +169,7 @@ function siteSteps(name, answer) {
       <li>Sign in on the device and run this command within 15 minutes. It works once.
         <pre class="code" id="site-command">${escapeHtml(answer.install)}</pre>
         <button class="btn btn-primary" type="button" id="site-copy">Copy command</button></li>
+      <li>Approve the agent here once it shows up. It gets nothing before that.</li>
       <li id="site-wait">${badge('Waiting for the agent', 'info')}</li>
     </ol>
     <details><summary>What the command does</summary>
@@ -160,11 +183,20 @@ function siteSteps(name, answer) {
     if (!wait.isConnected) return;
     const found = (await api('/api/sites').catch(() => ({ sites: [] }))).sites.find((site) => site.name === name);
     if (!wait.isConnected) return;
-    if (found?.online) {
+    if (found && !found.approved) {
+      wait.innerHTML = `<p>${badge('Waiting for approval', 'warn')} It joined from <span class="mono">${escapeHtml(found.joinedFrom)}</span>.</p>
+        <button type="button" class="btn btn-primary" id="site-approve">Approve</button>`;
+      #site-approve.onclick = async () => {
+        await approveSite(found);
+        look();
+      };
+      return;
+    }
+    if (found?.online && found.status.version) {
       wait.innerHTML = `${badge('Online', 'ok')} <span class="mono">${escapeHtml(found.status.address)}</span> Rules, scripts and boot files arrive now.`;
       return;
     }
-    if (found) wait.innerHTML = badge('Joined, the agent starts', 'info');
+    if (found) wait.innerHTML = badge('Approved, the agent starts', 'info');
     else if (Date.now() / 1000 > answer.expires) {
       wait.innerHTML = badge('The code has expired. Start again for a new one.', 'warn');
       return;
@@ -204,6 +236,7 @@ async function viewSites([id]) {
     chips: [{ id: 'trouble', label: 'Needs attention', test: (s) => siteState(s)[1] !== 'ok' }],
     record: { title: (s) => s.name, note: (s) => (s.status.version ? `rdt ${s.status.version}` : ''), html: siteRecord, wire: wireSite },
     menu: (s) => [
+      ...(s.approved ? [] : [{ label: 'Approve', need: 'admin', run: () => approveSite(s).then(render) }]),
       { label: 'Copy row', run: () => copyRow(siteColumns, s) },
       '-',
       { label: s.blocked ? 'Unblock agent' : 'Block agent', danger: !s.blocked, need: 'admin', run: () => blockSite(s) },

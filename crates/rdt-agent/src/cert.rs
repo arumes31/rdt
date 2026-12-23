@@ -15,7 +15,7 @@ use rustls::crypto::{aws_lc_rs, verify_tls12_signature, verify_tls13_signature, 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, ServerConfig, SignatureScheme};
 
-use crate::util::{private_dir, sha256};
+use crate::util::{base64, private_dir, sha256};
 
 #[derive(Clone)]
 pub struct Identity {
@@ -142,23 +142,6 @@ impl Identity {
             .map(Arc::new)
             .map_err(io::Error::other)
     }
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for group in bytes.chunks(3) {
-        let number = group
-            .iter()
-            .chain(&[0, 0])
-            .take(3)
-            .fold(0usize, |n, b| n << 8 | usize::from(*b));
-        for at in 0..4 {
-            let sign = SIGNS[number >> (18 - 6 * at) & 63];
-            out.push(if at > group.len() { '=' } else { char::from(sign) });
-        }
-    }
-    out
 }
 
 pub(crate) fn restrict(path: &Path) -> io::Result<()> {

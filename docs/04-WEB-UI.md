@@ -39,7 +39,8 @@ The two client event routes outside `/api` have their own authentication rules.
 
 ## State
 - `GET /api/state` - Get dashboard statistics, health checks and share info
-- `GET /api/sites`, and for admins `POST /api/sites`, `PUT` and `DELETE /api/sites/{id}`, `POST /api/sites/{id}/blocked` -
+- `GET /api/sites`, and for admins `POST /api/sites`, `PUT` and `DELETE /api/sites/{id}`, `POST /api/sites/{id}/approve` and
+  `/blocked`, and `GET /api/monitoring/{id}/screen` -
   [rdt-anywhere agents](sites.md)
 - `GET /api/status` - Write lock, pending journal, running and failed deployments and the last change
 - `POST /api/undo/{id}` - Undo one change. A changing request that can be undone answers with the ID in `X-RDT-Undo`.

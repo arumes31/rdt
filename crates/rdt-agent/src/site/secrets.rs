@@ -7,6 +7,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
+use crate::master::content::{ANSWER, BOOTSTRAP};
 use crate::protocol::Secret;
 
 const NAME: &str = "rdt-admin-password";
@@ -59,7 +60,10 @@ pub struct Vault {
 }
 
 fn is_default_password(secret: &Secret) -> bool {
-    secret.name.eq_ignore_ascii_case("AdminPassword") && !secret.section.starts_with("machine:")
+    secret.name.eq_ignore_ascii_case("AdminPassword")
+        && !["machine:", BOOTSTRAP, ANSWER]
+            .iter()
+            .any(|kind| secret.section.starts_with(kind))
 }
 
 impl Vault {

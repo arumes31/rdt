@@ -96,6 +96,56 @@ function Merge-RdtSiteMachineSecrets {
     }
 }
 
+function Restore-RdtAnswerSecrets {
+    <# Put the passwords back into an answer file. The master numbered every place for a password in the order of the document, empty ones included. #>
+    param([Parameter(Mandatory)][string]$Text, [object[]]$Secrets)
+    if (-not $Secrets) { return $Text }
+    $doc = [Xml.XmlDocument]::new()
+    $doc.PreserveWhitespace = $true
+    $doc.LoadXml($Text.TrimStart([char]0xFEFF))
+    $places = @(foreach ($node in $doc.SelectNodes('//*')) {
+            $name = $node.LocalName
+            if (($name -ceq 'Value' -and $node.ParentNode.LocalName -match '(?i)password$') -or ($name -match '(?i)password$' -and -not $node.SelectSingleNode('*'))) { $node }
+        })
+    foreach ($secret in $Secrets) {
+        $number = [int]$secret.name
+        if ($number -lt $places.Count -and -not $places[$number].InnerText) { $places[$number].InnerText = [string]$secret.value }
+    }
+    $doc.OuterXml
+}
+
+function Get-RdtAnswerSecrets {
+    <# The passwords the master took out of an answer file of the share. Nothing on the main share, or for a file that is not on the share. #>
+    param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)]$Variables, [string]$LogPath)
+    $root = ([string](Get-RdtVariable $Variables 'DEPLOYROOT')).TrimEnd('\', '/')
+    $site = Get-RdtSiteAgent $root
+    if (-not $site -or -not $Source.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase)) { return }
+    $answer = Get-RdtSiteSecrets -Site $site -Deployment (Get-RdtVariable $Variables 'LTIGUID') -LogPath $LogPath
+    $section = "answer:$($Source.Substring($root.Length + 1).Replace('\', '/'))"
+    $found = @($answer.Secrets | Where-Object { [string]$_.section -ieq $section })
+    if ($answer.Offline -and -not $found.Count) { Write-RdtLog -Level WARN -Message "site agent: without the master, passwords written into $Source itself are missing" -Path $LogPath }
+    $found
+}
+
+function Restore-RdtAnswerFile {
+    <# Complete the PC's own copy of an answer file. #>
+    param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)]$Variables, [string]$LogPath)
+    $secrets = @(Get-RdtAnswerSecrets -Source $Source -Variables $Variables -LogPath $LogPath)
+    if ($secrets.Count) { [IO.File]::WriteAllText($Path, (Restore-RdtAnswerSecrets -Text ([IO.File]::ReadAllText($Path)) -Secrets $secrets), [Text.UTF8Encoding]::new($false)) }
+}
+
+function Get-RdtSiteBootstrap {
+    <# Bootstrap.ini with the passwords the master holds back, resolved as at the start. Its account for the share stays the agent's. #>
+    param([Parameter(Mandatory)][string]$Path, [object[]]$Secrets, [string]$ScriptRoot)
+    $own = @($Secrets | Where-Object { $_ -and [string]$_.section -like 'bootstrap:*' } |
+        ForEach-Object { [pscustomobject]@{ section = ([string]$_.section).Substring(10); name = $_.name; value = $_.value } })
+    if (-not $own.Count) { return @{} }
+    $ini = Read-RdtIni $Path
+    # The boot image has the file without the names of what was taken out, or with empty values.
+    Merge-RdtSiteSecrets -Ini $ini -Secrets $own
+    Resolve-RdtSettings -Ini $ini -ScriptRoot $ScriptRoot
+}
+
 function Test-RdtImageFile {
     <# Whether the image is in the share, or at a site its metadata: the image itself comes when a deployment needs it. #>
     param([string]$Path)

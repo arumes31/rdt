@@ -318,6 +318,7 @@ function Invoke-RdtNativeStep {
                         $copy = Join-Path $plan.Destination 'RDT\state\Sysprep.xml'
                         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $copy))
                         Copy-RdtPrivateAnswerFile $plan.AnswerFile $copy
+                        Restore-RdtAnswerFile -Source $plan.AnswerFile -Path $copy -Variables $Context.Variables -LogPath $Context.LogPath
                         Copy-Item -LiteralPath $copy -Destination $plan.Unattend -Force -ErrorAction Stop
                         $Context.Variables['RdtAnswerHash'] = (Get-FileHash -LiteralPath $copy).Hash
                     } catch {

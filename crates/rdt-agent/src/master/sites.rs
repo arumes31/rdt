@@ -16,7 +16,7 @@ use crate::util::{now, random_hex, same_secret, sha256};
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sites (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, key_hash TEXT NOT NULL UNIQUE, created INTEGER NOT NULL,
-  blocked INTEGER NOT NULL DEFAULT 0, settings TEXT NOT NULL, last_seen INTEGER NOT NULL DEFAULT 0,
+  blocked INTEGER NOT NULL DEFAULT 0, approved INTEGER NOT NULL DEFAULT 0, joined_from TEXT NOT NULL DEFAULT '', settings TEXT NOT NULL, last_seen INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT '{}') WITHOUT ROWID;
 ";
 const CODE_SECONDS: u64 = 15 * 60;
@@ -45,10 +45,24 @@ pub struct Site {
     pub name: String,
     pub created: u64,
     pub blocked: bool,
+    /// An admin confirmed it. Until then the agent gets nothing.
+    pub approved: bool,
+    /// Address and name of the machine that used the code.
+    pub joined_from: String,
     pub online: bool,
     pub last_seen: u64,
     pub settings: SiteSettings,
     pub status: StatusReport,
+}
+
+/// What a key is good for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Access {
+    /// Wrong, removed or blocked.
+    Unknown,
+    /// Joined, but no admin approved it yet.
+    Pending,
+    Site(String),
 }
 
 pub struct Joined {
@@ -142,7 +156,13 @@ impl Sites {
             .map(|c| c.install.clone())
     }
 
-    pub fn join(&self, secret: &str) -> io::Result<Option<Joined>> {
+    pub fn join(&self, secret: &str, address: &str, host: &str) -> io::Result<Option<Joined>> {
+        let host: String = host
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
+            .take(64)
+            .collect();
+        let from = format!("{address} {host}").trim_end().to_string();
         let code = {
             let mut codes = self.codes.lock().unwrap_or_else(|e| e.into_inner());
             codes.retain(|c| c.expires > now());
@@ -159,38 +179,55 @@ impl Sites {
         let settings = serde_json::to_string(&code.settings)?;
         self.db()
             .execute(
-                "INSERT INTO sites (id, name, key_hash, created, settings) VALUES (?1,?2,?3,?4,?5)",
+                "INSERT INTO sites (id, name, key_hash, created, settings, joined_from) VALUES (?1,?2,?3,?4,?5,?6)",
                 params![
                     joined.id,
                     code.name,
                     sha256(joined.key.as_bytes()),
                     now() as i64,
-                    settings
+                    settings,
+                    from
                 ],
             )
             .map_err(sql)?;
         Ok(Some(joined))
     }
 
-    /// The site a key belongs to. Blocked sites have none.
-    pub fn authenticate(&self, key: &str) -> io::Result<Option<String>> {
+    /// The site a key belongs to. An agent that waits for its approval shows up as online.
+    pub fn authenticate(&self, key: &str) -> io::Result<Access> {
         if key.is_empty() {
-            return Ok(None);
+            return Ok(Access::Unknown);
         }
-        self.db()
+        let db = self.db();
+        let found: Option<(String, bool)> = db
             .query_row(
-                "SELECT id FROM sites WHERE key_hash = ?1 AND blocked = 0",
+                "SELECT id, approved FROM sites WHERE key_hash = ?1 AND blocked = 0",
                 [sha256(key.as_bytes())],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()
-            .map_err(sql)
+            .map_err(sql)?;
+        match found {
+            None => Ok(Access::Unknown),
+            Some((id, true)) => Ok(Access::Site(id)),
+            Some((id, false)) => {
+                db.execute(
+                    "UPDATE sites SET last_seen = ?2 WHERE id = ?1",
+                    params![id, now() as i64],
+                )
+                .map_err(sql)?;
+                Ok(Access::Pending)
+            }
+        }
     }
 
+    pub fn approve(&self, id: &str) -> io::Result<()> {
+        self.change("UPDATE sites SET approved = 1 WHERE id = ?1", [id])
+    }
     pub fn list(&self) -> io::Result<Vec<Site>> {
         let db = self.db();
         let mut statement = db
-            .prepare("SELECT id, name, created, blocked, last_seen, settings, status FROM sites ORDER BY name COLLATE NOCASE")
+            .prepare("SELECT id, name, created, blocked, last_seen, settings, status, approved, joined_from FROM sites ORDER BY name COLLATE NOCASE")
             .map_err(sql)?;
         let time = now();
         let rows = statement
@@ -202,6 +239,8 @@ impl Sites {
                     name: row.get(1)?,
                     created: row.get::<_, i64>(2)? as u64,
                     blocked,
+                    approved: row.get(7)?,
+                    joined_from: row.get(8)?,
                     online: !blocked && time.saturating_sub(last_seen) < ONLINE_SECONDS,
                     last_seen,
                     settings: serde_json::from_str(&row.get::<_, String>(5)?).unwrap_or_default(),
@@ -266,23 +305,31 @@ mod tests {
             ..SiteSettings::default()
         };
         let (code, _) = sites.new_code("Branch 1", settings, Install::default()).unwrap();
-        assert!(sites.join("wrong").unwrap().is_none());
-        let joined = sites.join(&code).unwrap().unwrap();
-        assert!(sites.join(&code).unwrap().is_none());
-        assert_eq!(sites.authenticate(&joined.key).unwrap(), Some(joined.id.clone()));
-        assert_eq!(sites.authenticate("").unwrap(), None);
+        assert!(sites.join("wrong", "a", "b").unwrap().is_none());
+        let joined = sites.join(&code, "10.0.0.9", "box<1>").unwrap().unwrap();
+        assert!(sites.join(&code, "a", "b").unwrap().is_none());
+        // Nobody approved it: it is seen, and gets nothing.
+        assert_eq!(sites.authenticate(&joined.key).unwrap(), Access::Pending);
+        let site = sites.get(&joined.id).unwrap().unwrap();
+        assert!(site.online && !site.approved);
+        assert_eq!(site.joined_from, "10.0.0.9 box1");
+        sites.approve(&joined.id).unwrap();
+        assert_eq!(
+            sites.authenticate(&joined.key).unwrap(),
+            Access::Site(joined.id.clone())
+        );
+        assert_eq!(sites.authenticate("").unwrap(), Access::Unknown);
         assert!(sites
             .new_code("branch 1", SiteSettings::default(), Install::default())
             .is_err());
 
         let site = sites.get(&joined.id).unwrap().unwrap();
         assert_eq!(site.settings.pins, ["Applications/A"]);
-        assert!(!site.online);
         sites.report(&joined.id, &StatusReport::default()).unwrap();
         assert!(sites.get(&joined.id).unwrap().unwrap().online);
 
         sites.set_blocked(&joined.id, true).unwrap();
-        assert_eq!(sites.authenticate(&joined.key).unwrap(), None);
+        assert_eq!(sites.authenticate(&joined.key).unwrap(), Access::Unknown);
         assert!(!sites.get(&joined.id).unwrap().unwrap().online);
         sites.remove(&joined.id).unwrap();
         assert!(sites.set_blocked(&joined.id, false).is_err());
@@ -301,7 +348,7 @@ mod tests {
             .unwrap();
         assert!(expires > now() + 800);
         sites.codes.lock().unwrap()[0].expires = now();
-        assert!(sites.join(&code).unwrap().is_none());
+        assert!(sites.join(&code, "a", "b").unwrap().is_none());
         for name in ["", "a/b", "<b>", &"x".repeat(41)] {
             assert!(
                 sites

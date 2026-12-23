@@ -260,6 +260,8 @@ legend { padding: 0 4px; }
 .record > header h2 { overflow: hidden; text-overflow: ellipsis; }
 .record-body { flex: 1; min-height: 0; overflow: auto; }
 .site-record { padding: 8px 10px; }
+.screen { display: block; width: 100%; border: 1px solid var(--line); }
+.modal-card.wide.huge { width: min(1320px, 96vw); max-width: none; }
 .install-steps { margin: 0 0 8px; padding-left: 20px; list-style: decimal; }
 .install-steps > li { margin-bottom: 10px; }
 .record-cols { display: grid; grid-template-columns: minmax(280px, 1fr) minmax(0, 1.5fr); min-height: 100%; }

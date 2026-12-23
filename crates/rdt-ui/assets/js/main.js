@@ -54,6 +54,7 @@ const actions = {
     else location.hash = `#/applications/${element.dataset.chip}`;
   },
   conditions: () => editConditions(),
+  'screen-view': (element) => { const d = state.live.find((entry) => entry.id === element.dataset.id); if (d) viewScreen(d); },
   'finish-view': (element) => openFinishSummary(element.dataset.id),
 
   'app-new': () => appForm(),
@@ -69,6 +70,7 @@ const actions = {
   'winget-refresh': (element) => refreshWinget(element),
   'winget-add': (element) => addFromWinget(element),
 
+  'site-approve': (element) => { const site = siteData.sites.find((entry) => entry.id === element.dataset.id); if (site) approveSite(site).then(render); },
   'site-new': () => {
     if (currentRoute().name === 'sites') siteForm();
     else location.hash = '#/sites/new';

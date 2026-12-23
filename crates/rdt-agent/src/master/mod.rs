@@ -3,6 +3,7 @@
 pub mod content;
 pub mod index;
 pub mod install;
+pub mod screens;
 pub mod sites;
 
 use std::fs::File;
@@ -17,15 +18,20 @@ use serde_json::Value;
 
 use crate::cert::Identity;
 use crate::https::{serve, Body, Limits, Request, Response};
-use crate::protocol::{JoinReply, JoinRequest, Orders, Report, Secret, SecretsReply, SecretsRequest, StatusReport};
+use crate::protocol::{
+    JoinReply, JoinRequest, Orders, Report, ScreenWanted, ScreensWanted, Secret, SecretsReply, SecretsRequest,
+    StatusReport,
+};
 use crate::util::{is_hash, now, private_dir};
 use index::{Index, Object, Scan};
-use sites::Sites;
+use sites::{Access, Sites};
 
 /// Rules, scripts and boot files.
 const QUICK_EVERY: Duration = Duration::from_secs(60);
 /// The whole share.
 const FULL_EVERY: Duration = Duration::from_secs(15 * 60);
+/// How long the question for wanted screens is held.
+const HOLD: Duration = Duration::from_secs(20);
 /// A finish summary comes with up to 2 MB of log, as JSON.
 const MAX_BODY: usize = 9 * 1024 * 1024;
 
@@ -55,6 +61,7 @@ pub struct Master {
     pub identity: Identity,
     index: Mutex<Index>,
     pub sites: Sites,
+    pub screens: screens::Screens,
     last: Mutex<ScanState>,
     /// A file no longer matches the index: look at the whole share now.
     stale: AtomicBool,
@@ -99,6 +106,7 @@ impl Master {
             identity: Identity::load_or_create(&options.state, "rdt-master")?,
             sites: Sites::open(&options.state.join("sites.db"))?,
             index: Mutex::new(index),
+            screens: screens::Screens::default(),
             last: Mutex::default(),
             stale: AtomicBool::new(false),
             options,
@@ -273,8 +281,14 @@ impl Master {
         if (request.method.as_str(), path) == ("POST", "join") {
             return self.join(request);
         }
-        let Some(id) = self.sites.authenticate(request.bearer())? else {
-            return Err(Response::error(401, "this agent is unknown or blocked").into());
+        let id = match self.sites.authenticate(request.bearer())? {
+            Access::Site(id) => id,
+            Access::Unknown => return Err(Response::error(401, "this agent is unknown or blocked").into()),
+            Access::Pending => {
+                return Err(
+                    Response::error(403, "an administrator must approve this agent on the page \"Sites\"").into(),
+                )
+            }
         };
         match (request.method.as_str(), path) {
             ("GET", "manifest") => {
@@ -307,6 +321,23 @@ impl Master {
                     Err((status, message)) => Response::error(status, &message),
                 })
             }
+            ("GET", "screens") => {
+                // Answered when it changes, or after a while: the agent asks again at once.
+                let known = request.query.get("known").map_or("", String::as_str);
+                let started = Instant::now();
+                loop {
+                    let deployments = self.screens.wanted(&id);
+                    if deployments.join(",") != known || started.elapsed() > HOLD {
+                        return Ok(Response::json(200, &ScreensWanted { deployments }));
+                    }
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+            ("POST", "screen") => {
+                let get = |name: &str| request.query.get(name).map_or("", String::as_str);
+                let wanted = self.screens.put(&id, get("deployment"), &request.body, get("note"));
+                Ok(Response::json(200, &ScreenWanted { wanted }))
+            }
             ("POST", "secrets") => {
                 let asked: SecretsRequest = request.json()?;
                 let reason = if asked.deployment.is_empty() {
@@ -335,7 +366,7 @@ impl Master {
     fn join(&self, request: &Request) -> Result<Response, Failure> {
         let asked: JoinRequest = request.json()?;
         let secret = asked.code.rsplit('-').next().unwrap_or_default();
-        let Some(joined) = self.sites.join(secret)? else {
+        let Some(joined) = self.sites.join(secret, &request.peer.to_string(), &asked.host)? else {
             // Makes guessing slow. Codes are too long to guess anyway.
             std::thread::sleep(Duration::from_secs(1));
             return Err(Response::error(403, "the code is wrong, used or older than 15 minutes").into());
@@ -409,15 +440,57 @@ impl Master {
 
     /// Read when asked, never stored: the index holds the files without them.
     fn secrets(&self) -> io::Result<Vec<Secret>> {
+        // Whatever the filter takes out of a file must be handed out here, or a deployment misses it.
         let mut secrets = Vec::new();
-        for name in ["Control/CustomSettings.ini", "Control/Machines.xml"] {
-            match std::fs::read(self.options.share.join(Path::new(name))) {
-                Ok(bytes) => secrets.extend(content::filter(name, bytes)?.1),
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        for name in self.filtered()? {
+            let found = match std::fs::read(self.options.share.join(Path::new(&name))) {
+                Ok(bytes) => content::filter(&name, bytes)?.1,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
+            };
+            if !name.eq_ignore_ascii_case("Control/Bootstrap.ini") {
+                secrets.extend(found);
+                continue;
             }
+            // The PC signs in at the agent with the agent's own account.
+            secrets.extend(
+                found
+                    .into_iter()
+                    .filter(|s| !s.name.eq_ignore_ascii_case("UserPassword"))
+                    .map(|s| Secret {
+                        section: format!("{}{}", content::BOOTSTRAP, s.section),
+                        ..s
+                    }),
+            );
         }
         Ok(secrets)
+    }
+
+    /// The files agents get without their passwords.
+    fn filtered(&self) -> io::Result<Vec<String>> {
+        let mut names = Vec::new();
+        for top in ["Control", "Task Sequences"] {
+            let mut folders = vec![top.to_string()];
+            while let Some(folder) = folders.pop() {
+                let entries = match std::fs::read_dir(self.options.share.join(&folder)) {
+                    Ok(entries) => entries,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error),
+                };
+                for entry in entries {
+                    let entry = entry?;
+                    let path = format!("{folder}/{}", entry.file_name().to_string_lossy());
+                    let kind = entry.file_type()?;
+                    if kind.is_dir() {
+                        folders.push(path);
+                    } else if kind.is_file() && content::is_filtered(&path) {
+                        names.push(path);
+                    }
+                }
+            }
+        }
+        names.sort();
+        Ok(names)
     }
 }
 

@@ -17,6 +17,7 @@ param(
 . (Join-Path $PSScriptRoot 'Rdt\NetworkStatus.ps1')
 . (Join-Path $PSScriptRoot 'Rdt\SystemLoad.ps1')
 . (Join-Path $PSScriptRoot 'Rdt\ProgressView.ps1')
+. (Join-Path $PSScriptRoot 'Rdt\ScreenView.ps1')
 
 if (-not $ProgressPath) { return }
 
@@ -262,6 +263,9 @@ $left.Add_Paint({
                 [System.Windows.Forms.TextFormatFlags]'EndEllipsis, NoPadding, SingleLine')
             $ny += [int](24 * $k)
         }
+        if ($script:screenStarted -and [RdtScreenView]::Viewed) {
+            & $text $g 'An administrator is viewing this screen' (& $font 14 'Bold') $amber $x ($s.Height - [int](122 * $k))
+        }
         if (-not $v) { return }
 
         $color = if ($v.Failed) { $red } elseif ($v.Succeeded) { $green } else { $accent }
@@ -467,7 +471,7 @@ foreach ($box in $left, $right) {
     $box.GetType().GetProperty('ResizeRedraw', [Reflection.BindingFlags]'NonPublic, Instance').SetValue($box, $true)
 }
 
-$script:stamp = $null
+$script:stamp = $null; $script:screenStarted = $false
 $timer = [System.Windows.Forms.Timer]@{ Interval = 500 }
 $script:ticks = 0; $script:startKills = 0
 $timer.Add_Tick({
@@ -497,6 +501,10 @@ $timer.Add_Tick({
             if ($stamp -ne $script:stamp) {
                 $data = Get-Content -LiteralPath $ProgressPath -Raw | ConvertFrom-Json
                 $script:stamp = $stamp; $script:data = $data; $script:dataClock.Restart()
+                if (-not $script:screenStarted -and $data.PSObject.Properties['Screen']?.Value) {
+                    $script:screenStarted = $true
+                    Start-RdtScreenView -Access $data.Screen
+                }
                 $key = "$($data.Phase)|$($data.Current)"
                 if ($key -ne $script:stepKey) { $script:stepKey = $key; $script:stepStart = [double]$data.PSObject.Properties['ActiveSeconds']?.Value }
                 $script:stepOffset = [double]$data.PSObject.Properties['ActiveSeconds']?.Value - $script:stepStart

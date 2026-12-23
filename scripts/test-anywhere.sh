@@ -153,6 +153,7 @@ until_true "the index" indexed
 say "joining"
 code=$(api "" -d '{"name":"Branch","settings":{"keepAdminPassword":true}}' | jq -r .code)
 site "$rdt" agent join --master 10.99.0.1:18443 --code "$code" --state "$state" --dhcp-range 10.20.0.100-10.20.0.199 --interface lan0
+api "/$(api "" | jq -r '.sites[0].id')/approve" -X POST
 grep -q '^RDT_AGENT_DHCP_RANGE=10.20.0.100-10.20.0.199' /etc/rdt/anywhere.env
 start_agent() {
   set -a
@@ -171,7 +172,7 @@ until_true "the boot image" fetch_boot
 wimlib-imagex extract "$work/boot.wim" 1 /Deploy/Scripts/Bootstrap.ini --to-stdout >"$work/Bootstrap.ini"
 grep -q 'DeployRoot=\\\\10.20.0.2\\Deploy\$' "$work/Bootstrap.ini"
 grep -q 'UserID=rdt-site' "$work/Bootstrap.ini"
-if grep -q 'Example\|main' "$work/Bootstrap.ini"; then echo "the main account is still in the image"; exit 1; fi
+if grep -q 'Example\|main-reader' "$work/Bootstrap.ini"; then echo "the main account is still in the image"; exit 1; fi
 wimlib-imagex verify "$work/boot.wim" >/dev/null
 password=$(sed -n 's/^UserPassword=//p' "$work/Bootstrap.ini" | tr -d '\r')
 

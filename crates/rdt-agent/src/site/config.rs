@@ -193,6 +193,15 @@ pub fn with_port(master: &str, port: u16) -> io::Result<String> {
     }
 }
 
+pub fn host_name() -> String {
+    ["COMPUTERNAME", "HOSTNAME"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok())
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .map(|name| name.trim().to_string())
+        .unwrap_or_default()
+}
+
 /// Exchange a one-time code for this agent's own key.
 pub fn join(state: &Path, master: &str, code: &str, force: bool) -> io::Result<Membership> {
     let path = file(state);
@@ -217,7 +226,10 @@ pub fn join(state: &Path, master: &str, code: &str, force: bool) -> io::Result<M
         &endpoint,
         "POST",
         "/agent/v1/join",
-        Some(&JoinRequest { code: secret.into() }),
+        Some(&JoinRequest {
+            code: secret.into(),
+            host: host_name(),
+        }),
     )?;
     let membership = Membership {
         master,

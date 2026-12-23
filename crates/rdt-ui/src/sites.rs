@@ -6,14 +6,14 @@ use std::net::SocketAddr;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post, put};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use rdt_agent::master::install::{Install, IMAGE};
 use rdt_agent::master::{default_state, Master, Options};
 use rdt_agent::protocol::{Report, SiteSettings};
-use rdt_agent::site::config::{with_port, MASTER_PORT};
+use rdt_agent::site::config::{host_name, with_port, MASTER_PORT};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -30,6 +30,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/", get(list).post(add))
         .route("/{id}", put(change).delete(remove))
         .route("/{id}/blocked", post(block))
+        .route("/{id}/approve", post(approve))
 }
 
 /// Start the listener for agents when `RDT_SITES_BIND` is set.
@@ -52,7 +53,9 @@ pub(crate) fn start(state: &mut AppState) -> Result<(), String> {
     let named = config::var("RDT_SITES_ADDRESS").filter(|v| !v.trim().is_empty());
     let address = match named {
         Some(name) => with_port(&name, bind.port()).map_err(|e| format!("RDT_SITES_ADDRESS: {e}"))?,
-        None if bind.ip().is_unspecified() => format!("{}:{}", host_name(), bind.port()),
+        None if bind.ip().is_unspecified() => {
+            with_port(&host_name(), bind.port()).map_err(|_| "set RDT_SITES_ADDRESS to the name of this server")?
+        }
         None => bind.to_string(),
     };
     let folder = config::path("RDT_SITES_STATE").unwrap_or_else(default_state);
@@ -83,29 +86,19 @@ pub(crate) fn start(state: &mut AppState) -> Result<(), String> {
     Ok(())
 }
 
-fn host_name() -> String {
-    ["COMPUTERNAME", "HOSTNAME"]
-        .iter()
-        .find_map(|name| std::env::var(name).ok())
-        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
-        .map(|name| name.trim().to_string())
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| "<this server>".into())
-}
-
 /// A report of a PC at a site. Runs on a thread of the agent listener.
-fn take(state: &AppState, _site: &str, report: Report) -> Result<Value, (u16, String)> {
+fn take(state: &AppState, site: &str, report: Report) -> Result<Value, (u16, String)> {
     let bad = |error: serde_json::Error| (400, error.to_string());
     match report.kind.as_str() {
         "event" => {
             let event: monitor::PostEvent = serde_json::from_value(report.body).map_err(bad)?;
-            if state.monitor.record(&event, true) {
+            if state.monitor.record_from(&event, true, site) {
                 Ok(Value::Null)
             } else {
                 Err((400, "the report names no deployment".into()))
             }
         }
-        "summary" => finish::take(state, report.body),
+        "summary" => finish::take(state, site, report.body),
         _ => Err((400, "unknown kind of report".into())),
     }
 }
@@ -164,6 +157,51 @@ async fn list(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
             "bootConfigured": master.has_boot_files(),
             "bootImage": master.boot_image().map_err(failed)?,
             "sites": master.sites.list().map_err(failed)?,
+        })))
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Have {
+    /// Number of the picture the browser shows.
+    #[serde(default)]
+    have: u64,
+}
+
+/// The screen of a PC at a site. Asking is what makes the PC send it, so the browser asks every second.
+pub(crate) async fn screen(
+    State(state): State<AppState>,
+    Extension(role): Extension<audit::Role>,
+    Path(id): Path<String>,
+    Query(query): Query<Have>,
+) -> Result<Json<Value>, ApiError> {
+    if role != audit::Role::Admin {
+        return Err(ApiError::new(StatusCode::FORBIDDEN, "admin token required"));
+    }
+    let sites = sites(&state)?;
+    let deployment = state
+        .monitor
+        .get(&id)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "this deployment is gone"))?;
+    blocking(move || {
+        let known = sites.master.sites.list().map_err(failed)?;
+        let site = known
+            .iter()
+            .find(|s| s.name == deployment.site)
+            .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "only PCs at a site can show their screen"))?;
+        let unique = id.strip_prefix("verified:").unwrap_or(&id);
+        let look = sites.master.screens.look(&site.id, unique, query.have);
+        if look.started {
+            let action = format!("an administrator looks at the screen of {}", deployment.computer_name);
+            note(&state, &site.name, &action);
+        }
+        Ok(Json(json!({
+            "number": look.number,
+            "picture": look.picture.map(|p| format!("data:image/jpeg;base64,{}", rdt_agent::util::base64(&p))),
+            "note": look.note,
+            "age": look.age,
+            "online": site.online,
         })))
     })
     .await
@@ -229,6 +267,16 @@ async fn block(
     let sites = sites(&state)?;
     blocking(move || {
         sites.master.sites.set_blocked(&id, input.blocked).map_err(failed)?;
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await
+}
+
+async fn approve(State(state): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
+    state.check_writable()?;
+    let sites = sites(&state)?;
+    blocking(move || {
+        sites.master.sites.approve(&id).map_err(failed)?;
         Ok(StatusCode::NO_CONTENT)
     })
     .await
@@ -327,6 +375,7 @@ mod tests {
         // Neither the key nor its hash leaves the server.
         assert!(!list.to_string().contains(&membership.key) && !list.to_string().contains("hash"));
         let id = site["id"].as_str().unwrap().to_string();
+        assert_eq!(site["approved"], json!(false));
 
         let report = |endpoint: Endpoint, kind: &str, body: Value| {
             let report = Report {
@@ -336,9 +385,33 @@ mod tests {
             tokio::task::spawn_blocking(move || call::<_, Value>(&endpoint, "POST", "/agent/v1/events", Some(&report)))
         };
         let endpoint = membership.endpoint().unwrap();
+        // Nothing before an admin approved the agent, and a technician cannot.
+        let error = report(endpoint.clone(), "event", json!({})).await.unwrap().unwrap_err();
+        assert_eq!(refused(&error), Some(403));
+        let approve = format!("/api/sites/{id}/approve");
+        assert_eq!(send(&app, "POST", &approve, "tech", Value::Null).await.0, 403);
+        assert_eq!(send(&app, "POST", &approve, "admin", Value::Null).await.0, 204);
         let event = json!({ "uniqueID": "{1}", "computerName": "PC-1", "messageID": "41001", "severity": "1" });
         report(endpoint.clone(), "event", event).await.unwrap().unwrap();
-        assert_eq!(state.monitor.list()[0].computer_name, "PC-1");
+        let shown = state.monitor.list()[0].clone();
+        assert_eq!((shown.computer_name.as_str(), shown.site.as_str()), ("PC-1", "Branch"));
+        // The browser asks for the screen, the PC answers by way of the agent.
+        let screen = format!(
+            "/api/monitoring/{}/screen",
+            shown.id.replace('{', "%7B").replace('}', "%7D")
+        );
+        assert_eq!(send(&app, "GET", &screen, "tech", Value::Null).await.0, 403);
+        let (status, look) = send(&app, "GET", &screen, "admin", Value::Null).await;
+        assert_eq!(
+            (status, &look["number"], &look["picture"]),
+            (200, &json!(0), &Value::Null),
+            "{look}"
+        );
+        let master = &state.sites.as_ref().unwrap().master;
+        assert_eq!(master.screens.wanted(&id), ["{1}"]);
+        assert!(master.screens.put(&id, "{1}", &[0xff, 0xd8, 0xff, 0], ""));
+        let (_, look) = send(&app, "GET", &screen, "admin", Value::Null).await;
+        assert_eq!(look["picture"], json!("data:image/jpeg;base64,/9j/AA=="));
         let summary = json!({ "summary": { "ComputerName": "PC-1", "Result": "Success" }, "log": "x" });
         let answer = report(endpoint.clone(), "summary", summary).await.unwrap().unwrap();
         assert!(answer["url"].as_str().unwrap().starts_with("/finish/"));

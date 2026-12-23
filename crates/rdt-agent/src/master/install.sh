@@ -82,8 +82,8 @@ main() {
     journalctl -u rdt-anywhere -n 20 --no-pager || true
     fail 'the agent does not stay up, see the lines above'
   }
-  printf '\nDone. The page "Sites" shows this agent as online within a minute.\n'
-  echo 'Rules, scripts and boot files arrive now. PCs can start once its boot image is current.'
+  printf '\nDone. Now approve this agent on the page "Sites" of the RDT server.\n'
+  echo 'After that, rules, scripts and boot files arrive. PCs can start once its boot image is current.'
 }
 
 # At the very end: a download that was cut runs nothing.

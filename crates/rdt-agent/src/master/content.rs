@@ -113,8 +113,9 @@ fn has_secrets(path: &str) -> Option<Kind> {
         .strip_prefix("control/")
         .or_else(|| key.strip_prefix("task sequences/"))?;
     match rest.rsplit('/').next()? {
-        name if name.ends_with(".ini") => Some(Kind::Rules),
-        "machines.xml" => Some(Kind::Machines),
+        // Only the rule files the engine gets the passwords back into. Others stay as they are.
+        "customsettings.ini" | "bootstrap.ini" if key.matches('/').count() == 1 => Some(Kind::Rules),
+        "machines.xml" if key.matches('/').count() == 1 => Some(Kind::Machines),
         name if name.starts_with("unattend") && name.ends_with(".xml") => Some(Kind::Unattend),
         _ => None,
     }
@@ -141,7 +142,7 @@ pub fn filter(path: &str, bytes: Vec<u8>) -> io::Result<(Vec<u8>, Vec<Secret>)> 
     let (text, secrets) = match kind {
         Kind::Rules => filter_rules(&text),
         Kind::Machines => filter_machines(&text)?,
-        Kind::Unattend => (filter_unattend(&text)?, Vec::new()),
+        Kind::Unattend => filter_unattend(&text, path)?,
     };
     Ok((text.into_bytes(), secrets))
 }
@@ -219,10 +220,16 @@ fn filter_machines(text: &str) -> io::Result<(String, Vec<Secret>)> {
     Ok((blank(text, ranges), secrets))
 }
 
-/// The engine writes the real passwords into the answer file on the PC.
-fn filter_unattend(text: &str) -> io::Result<String> {
+/// Section of a password from an answer file: this, and the path of the file.
+pub const ANSWER: &str = "answer:";
+/// Section of a password from `Bootstrap.ini`: this, and the section there.
+pub const BOOTSTRAP: &str = "bootstrap:";
+
+/// The engine puts the passwords back into its copy on the PC. It finds them by their number among
+/// all places for a password, in the order of the document, empty ones included.
+fn filter_unattend(text: &str, path: &str) -> io::Result<(String, Vec<Secret>)> {
     let document = parse(text)?;
-    let ranges = document
+    let places = document
         .descendants()
         .filter(|n| n.is_element())
         .filter(|n| {
@@ -231,9 +238,23 @@ fn filter_unattend(text: &str) -> io::Result<String> {
             (name == "Value" && n.parent_element().is_some_and(|p| password(p.tag_name().name())))
                 || (password(name) && !n.children().any(|c| c.is_element()))
         })
-        .filter_map(inner)
-        .collect();
-    Ok(blank(text, ranges))
+        .enumerate();
+    let (mut ranges, mut secrets) = (Vec::new(), Vec::new());
+    for (number, node) in places {
+        let value: String = node
+            .children()
+            .filter_map(|n| n.is_text().then(|| n.text()).flatten())
+            .collect();
+        if let (false, Some(range)) = (value.trim().is_empty(), inner(node)) {
+            ranges.push(range);
+            secrets.push(Secret {
+                section: format!("{ANSWER}{path}"),
+                name: number.to_string(),
+                value,
+            });
+        }
+    }
+    Ok((blank(text, ranges), secrets))
 }
 
 #[cfg(test)]
@@ -318,7 +339,11 @@ mod tests {
     #[test]
     fn answer_files_and_machine_records_lose_their_passwords() {
         let xml = "<unattend xmlns=\"urn:x\"><AutoLogon><Password><Value>one</Value><PlainText>true</PlainText></Password></AutoLogon><AdministratorPassword><Value></Value></AdministratorPassword><Credentials><Password>two</Password></Credentials><Value>keep</Value></unattend>";
-        let (out, _) = filter("Control/W11/Unattend.xml", xml.as_bytes().to_vec()).unwrap();
+        let (out, secrets) = filter("Control/W11/Unattend.xml", xml.as_bytes().to_vec()).unwrap();
+        // Every password goes back to its place: the empty one in between counts.
+        let found: Vec<_> = secrets.iter().map(|s| (s.name.as_str(), s.value.as_str())).collect();
+        assert_eq!(found, [("0", "one"), ("2", "two")]);
+        assert_eq!(secrets[0].section, "answer:Control/W11/Unattend.xml");
         let out = String::from_utf8(out).unwrap();
         assert!(!out.contains("one") && !out.contains("two") && out.contains("keep") && out.contains("PlainText>true"));
 

@@ -12,6 +12,7 @@ const permissions = [
   ['Queue models in Models.txt', '/api/ops/models', 1, 1, 0],
   ['Dismiss monitoring rows', 'DELETE /api/monitoring', 1, 1, 0],
   ['Undo an own change', 'POST /api/undo', 1, 1, 0],
+  ['View the screen of a PC at a site', 'GET /api/monitoring/{id}/screen', 1, 0, 0],
   ['Edit rules and simulate them', '/api/settings', 1, 0, 0],
   ['Add, change and block sites', '/api/sites', 1, 0, 0],
   ['Change tokens and the webhook', '/api/server', 1, 0, 0],

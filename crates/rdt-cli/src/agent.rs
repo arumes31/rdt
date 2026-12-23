@@ -10,7 +10,7 @@ use rdt_agent::site::{service, Agent, Tools};
 const ENV_FILE: &str = "/etc/rdt/anywhere.env";
 const AGENT_UNIT: &str = "rdt-anywhere";
 const SERVER_UNIT: &str = "rdt-server";
-const PACKAGE_UNITS: [&str; 3] = ["smbd", "nmbd", "kea-dhcp4-server"];
+const PACKAGE_UNITS: [&str; 4] = ["smbd", "nmbd", "samba-ad-dc", "kea-dhcp4-server"];
 
 fn fail(error: impl std::fmt::Display) -> ExitCode {
     eprintln!("rdt: {error}");
@@ -60,6 +60,7 @@ pub(super) fn agent_join(
         Err(error) => return fail(format!("cannot join {master}: {error}")),
     };
     println!("joined {} as site '{}'", membership.master, membership.name);
+    println!("an administrator must approve this agent there, on the page Sites");
     if cfg!(target_os = "linux") {
         let file = Path::new(ENV_FILE);
         if file.exists() && range.is_none() && interface.is_none() && !force {

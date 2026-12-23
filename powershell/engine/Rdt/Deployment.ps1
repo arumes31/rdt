@@ -493,6 +493,10 @@ function Start-RdtDeployment {
     if ($site) {
         if (-not $gather['LTIGUID']) { $gather['LTIGUID'] = [guid]::NewGuid().ToString('B') }
         $siteSecrets = Get-RdtSiteSecrets -Site $site -Deployment $gather['LTIGUID'] -LogPath $startupLog
+        if ($bootstrapPath -and (Test-Path -LiteralPath $bootstrapPath)) {
+            $more = Get-RdtSiteBootstrap -Path $bootstrapPath -Secrets $siteSecrets.Secrets -ScriptRoot $gather['SCRIPTROOT']
+            foreach ($key in @($more.Keys)) { if (-not $gather[[string]$key]) { $gather[[string]$key] = [string]$more[$key] } }
+        }
     }
     if ($customPath -and (Test-Path -LiteralPath $customPath)) {
         $ini = Read-RdtIni $customPath

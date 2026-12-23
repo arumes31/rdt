@@ -54,6 +54,7 @@ async function openFinishSummary(id) {
 
 const liveColumns = [
   { key: 'computer', label: 'Computer', width: 130, value: (d) => d.computerName, html: (d) => `<strong>${escapeHtml(d.computerName || '—')}</strong>` },
+  { key: 'site', label: 'Site', width: 100, value: (d) => d.site, html: (d) => (d.site ? escapeHtml(d.site) : '<span class="muted">Main</span>') },
   { key: 'sequence', label: 'Sequence', width: 110, value: (d) => d.taskSequence },
   { key: 'status', label: 'Status', width: 116, value: (d) => deploymentStatus(d)[0], html: (d) => badge(...deploymentStatus(d)) },
   { key: 'stepName', label: 'Current step', width: 190, value: (d) => d.stepName, html: (d) => d.stepName && `<span class="truncate" title="${escapeHtml(d.stepName)}">${escapeHtml(d.stepName)}</span>` },
@@ -88,11 +89,49 @@ async function openMachineOf(d) {
   }
 }
 
+const canViewScreen = (d) => Boolean(d.site) && d.status !== 'Success';
+
+// The PC sends its screen only while this dialog asks for it. View only.
+function viewScreen(d) {
+  const name = d.computerName || d.id;
+  openModal(`Screen of ${name}`, `<p id="screen-state" class="muted" role="status">Asking the PC. This takes a few seconds.</p>
+    <img id="screen-picture" class="screen" alt="Current screen of ${escapeHtml(name)}" hidden>
+    <p class="hint">View only. The person at the PC sees a note while you look.</p>`, true);
+  $('#modal .modal-card').classList.add('huge');
+  const picture = $('#screen-picture');
+  const text = $('#screen-state');
+  const started = Date.now();
+  let have = 0;
+  const look = async () => {
+    if (!picture.isConnected) return;
+    try {
+      const answer = await api(`/api/monitoring/${enc(d.id)}/screen?have=${have}`, { signal: AbortSignal.timeout(15000) });
+      if (!picture.isConnected) return;
+      if (answer.picture) {
+        picture.src = answer.picture;
+        picture.hidden = false;
+        have = answer.number;
+      }
+      const silent = answer.age === null ? (Date.now() - started) / 1000 : answer.age;
+      text.textContent = !answer.online ? `The agent at ${d.site} is not connected.`
+        : answer.note === 'locked' ? 'The PC shows the sign-in or lock screen, which cannot be sent.'
+          : silent > 15 ? 'No picture from the PC. It restarts, Windows Setup runs, or its progress screen is closed.'
+            : have ? `Live from ${d.site}` : 'Asking the PC. This takes a few seconds.';
+    } catch (error) {
+      if (!picture.isConnected) return;
+      text.textContent = error.message;
+    }
+    setTimeout(look, 1000);
+  };
+  look();
+}
+
 function liveMenu(d) {
   const summary = d.authenticated && finishByUid.get(d.id);
   return [
     { label: 'Show event log', run: () => { rememberOpen('monitoring', d.id); currentRoute().name === 'monitoring' ? render() : location.hash = '#/monitoring'; } },
     ...(summary ? [{ label: 'Open finish summary', run: () => openFinishSummary(summary) }] : []),
+    ...(canViewScreen(d) ? [{ label: 'View screen', need: 'read', run: () => viewScreen(d) }] : []),
     { label: 'Open machine record', run: () => openMachineOf(d) },
     { label: 'Copy row', run: () => copyRow(liveColumns, d) },
     '-',
@@ -168,6 +207,8 @@ function liveRecord(d) {
   return `<div class="record-cols">${facts([
     ['Status', badge(...deploymentStatus(d))],
     ['Reports', d.authenticated ? badge('Authenticated', 'ok') : badge('Legacy · unverified', 'warn')],
+    ['Site', d.site && `<a href="#/sites">${escapeHtml(d.site)}</a>`],
+    ...(canViewScreen(d) && isAdmin() ? [['Screen', `<button type="button" class="btn" data-action="screen-view" data-id="${escapeHtml(d.id)}">View screen</button>`]] : []),
     ['Current step', escapeHtml(d.stepName)],
     ['In this step', d.stepName && `<span class="mono">${stepDuration((running ? Date.now() / 1000 : d.lastSeen) - (d.stepStarted || d.started))}</span>`],
     ['Task sequence', escapeHtml(d.taskSequence)],
@@ -254,6 +295,7 @@ const runKpis = (runs) => {
 
 const historyColumns = [
   { key: 'computer', label: 'Computer', width: 130, value: (s) => s.computerName, html: (s) => `<strong>${escapeHtml(s.computerName || '—')}</strong>` },
+  { key: 'site', label: 'Site', width: 100, value: (s) => s.site, html: (s) => (s.site ? escapeHtml(s.site) : '<span class="muted">Main</span>') },
   { key: 'sequence', label: 'Task sequence', width: 170, value: (s) => s.taskSequence },
   { key: 'os', label: 'Operating system', width: 170, value: (s) => s.operatingSystem },
   { key: 'result', label: 'Result', width: 90, value: (s) => (s.result === 'Success' ? 'Success' : 'Failed'), html: (s) => (s.result === 'Success' ? badge('Success', 'ok') : badge('Failed', 'error')) },

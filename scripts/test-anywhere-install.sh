@@ -67,6 +67,9 @@ sed '$d' "$work/install.sh" >"$work/functions.sh"
 echo "--- the command of the page"
 bash -c "$command"
 systemctl is-enabled rdt-anywhere
+wait_for '.sites[0].online and (.sites[0].approved | not) and .sites[0].status.generation == 0'
+echo "--- approved"
+api "/$(api "" | jq -r '.sites[0].id')/approve" -X POST
 grep -q '^RDT_AGENT_DHCP=proxy' /etc/rdt/anywhere.env
 wait_for '.sites[0].online and (.sites[0].status.problems | length == 0) and .sites[0].status.bootImage == .bootImage and (.sites[0].status.dhcp | startswith("adds the boot information"))'
 if bash -c "$command" >/dev/null 2>&1; then

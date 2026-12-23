@@ -144,6 +144,11 @@ impl Site {
             "Control/Bootstrap.ini",
             b"[Settings]\r\nPriority=Default\r\n[Default]\r\nDeployRoot=\\\\main\\Deploy$\r\nUserPassword=Example-3\r\n",
         );
+        write(
+            &share,
+            "Control/W/Unattend.xml",
+            b"<unattend><AdministratorPassword><Value>Example-4</Value></AdministratorPassword></unattend>",
+        );
         write(&share, "Scripts/a.ps1", b"script");
         write(&share, "Operating Systems/W/install.wim", &content(6_000_000, 1));
         write(&share, "Applications/A/setup.exe", &content(400_000, 2));
@@ -209,6 +214,8 @@ impl Site {
                 })
             }),
         };
+        let id = master.sites.list().unwrap()[0].id.clone();
+        master.sites.approve(&id).unwrap();
         let settings = Settings::read(Some(state), |_| None).unwrap();
         let agent = Agent::open(settings, tools, stop.clone()).unwrap();
         agent.start("127.0.0.1:0".parse().unwrap()).unwrap();
@@ -376,7 +383,11 @@ fn passwords_come_from_the_master_and_only_one_is_kept() {
     let rules = std::fs::read_to_string(site.shared("Control/CustomSettings.ini")).unwrap();
     assert!(rules.contains("AdminPassword=\r\n") && !rules.contains("Example"));
     let reply = site.secrets().unwrap();
-    assert_eq!((reply.secrets.len(), reply.offline), (2, false));
+    assert_eq!((reply.secrets.len(), reply.offline), (3, false));
+    assert!(reply
+        .secrets
+        .iter()
+        .any(|s| s.section == "answer:Control/W/Unattend.xml" && s.name == "0" && s.value == "Example-4"));
     assert!(site
         .audit
         .lock()
@@ -386,7 +397,7 @@ fn passwords_come_from_the_master_and_only_one_is_kept() {
 
     let mut disk = Vec::new();
     all_bytes(&site.dir.path().join("agent"), &mut disk);
-    for password in ["Example-1", "Example-2", "Example-3"] {
+    for password in ["Example-1", "Example-2", "Example-3", "Example-4"] {
         assert!(!disk.windows(9).any(|w| w == password.as_bytes()), "{password}");
     }
 

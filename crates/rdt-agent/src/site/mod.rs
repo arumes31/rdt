@@ -8,6 +8,7 @@ pub mod fetch;
 pub mod network;
 pub mod prepare;
 pub mod rewrite;
+pub mod screens;
 pub mod secrets;
 pub mod service;
 pub mod smb;
@@ -36,6 +37,8 @@ use secrets::Vault;
 use store::{Needed, Store, PRIVATE};
 
 const EVERY: Duration = Duration::from_secs(60);
+/// While an admin approves the agent, somebody waits in front of the page.
+const SOON: Duration = Duration::from_secs(5);
 /// A clock further off than this is wrong.
 const CLOCK_TOLERANCE: u64 = 10 * 60;
 /// Between two contacts, the content counts as current.
@@ -57,6 +60,7 @@ pub struct Agent {
     pub store: Arc<Store>,
     pub downloads: Arc<Downloads>,
     pub preparations: Preparations,
+    pub screens: screens::Screens,
     endpoint: Endpoint,
     identity: Identity,
     contact: Arc<Mutex<Contact>>,
@@ -67,6 +71,8 @@ pub struct Agent {
     patch: Box<boot::Patch>,
     find: Box<FindNetwork>,
     dhcp: Mutex<String>,
+    /// Joined, but no admin approved it on the master yet.
+    pending: AtomicBool,
     network: Mutex<Option<Network>>,
     stop: Arc<AtomicBool>,
 }
@@ -125,9 +131,11 @@ impl Agent {
             patch: tools.patch,
             find: tools.network,
             preparations: Preparations::default(),
+            screens: screens::Screens::default(),
             syncing: Mutex::new(()),
             problems: Mutex::default(),
             dhcp: Mutex::default(),
+            pending: AtomicBool::new(false),
             network: Mutex::default(),
             membership,
             settings,
@@ -396,7 +404,10 @@ impl Agent {
     fn contact(&self) -> io::Result<()> {
         let status = self.status_report()?;
         let before = now();
-        let orders: Orders = call(&self.endpoint, "POST", "/agent/v1/status", Some(&status))?;
+        let answer = call(&self.endpoint, "POST", "/agent/v1/status", Some(&status));
+        let pending = matches!(&answer, Err(error) if refused(error) == Some(403));
+        self.pending.store(pending, Ordering::Relaxed);
+        let orders: Orders = answer?;
         let offset = orders.time as i64 - before as i64;
         self.store.set_meta("contact", &orders.time.to_string())?;
         self.store
@@ -572,12 +583,16 @@ impl Agent {
                 agent.round();
                 agent.note("access file", agent.publish_access(address.port()));
                 // Between two rounds, only look whether something became complete.
-                while started.elapsed() < EVERY && !agent.stopping() {
+                let pending = agent.pending.load(Ordering::Relaxed);
+                let every = if pending { SOON } else { EVERY };
+                while started.elapsed() < every && !agent.stopping() {
                     std::thread::sleep(Duration::from_secs(2));
                     agent.settle();
                 }
             }
         });
+        let agent = self.clone();
+        std::thread::spawn(move || screens::watch(&agent));
         let agent = self.clone();
         std::thread::spawn(move || {
             while !agent.stopping() {

@@ -46,6 +46,9 @@ pub struct ManifestPage {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JoinRequest {
     pub code: String,
+    /// Name of the machine, for the admin who approves it.
+    #[serde(default)]
+    pub host: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -184,6 +187,18 @@ pub struct PrepareStatus {
     pub message: String,
     /// The content is as old as this many seconds: the master did not answer since.
     pub age_seconds: u64,
+}
+
+/// The deployments whose screen an admin looks at.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ScreensWanted {
+    pub deployments: Vec<String>,
+}
+
+/// Whether the PC goes on sending its screen.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScreenWanted {
+    pub wanted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

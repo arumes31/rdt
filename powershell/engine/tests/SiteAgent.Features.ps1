@@ -74,6 +74,15 @@ try {
     & $siteModule { param($r) Merge-RdtSiteMachineSecrets -Record $r -Secrets @([pscustomobject]@{ section = 'machine:{1}'; name = 'AdminPassword'; value = 'Example-2' }) } $record
     Assert-Equal 'Example-2' $record.Variables['AdminPassword'] 'a machine record gets its password back'
 
+    $answer = '<unattend xmlns="urn:x"><AutoLogon><Password><Value></Value><PlainText>true</PlainText></Password></AutoLogon><AdministratorPassword><Value></Value></AdministratorPassword><Credentials><Password></Password></Credentials></unattend>'
+    $restored = [xml](& $siteModule { param($t) Restore-RdtAnswerSecrets -Text $t -Secrets @([pscustomobject]@{ section = 'answer:x'; name = '0'; value = 'one' }, [pscustomobject]@{ section = 'answer:x'; name = '2'; value = 'a&b' }) } $answer)
+    Assert-Equal 'one||a&b' "$($restored.unattend.AutoLogon.Password.Value)|$($restored.unattend.AdministratorPassword.Value)|$($restored.unattend.Credentials.Password)" 'passwords of an answer file return to their places'
+    $boot = Join-Path $siteDir 'Bootstrap.ini'
+    Write-TestFile $boot "[Settings]`nPriority=Default`n[Default]`nEventToken=`nUserPassword=agent`n"
+    $more = & $siteModule { param($p) Get-RdtSiteBootstrap -Path $p -Secrets @([pscustomobject]@{ section = 'bootstrap:Default'; name = 'EventToken'; value = 'token-1' }) } $boot
+    Assert-Equal 'token-1|agent' "$($more['EventToken'])|$($more['UserPassword'])" 'passwords of Bootstrap.ini return, and the account of the agent stays'
+
+    Assert-Equal 'a0be5ccc5300039f22da49f5bab6d84e00d9749ec99ae205ed0bc1c92911f357' (& $siteModule { Get-RdtScreenToken -Key 'local key' -Deployment '{1}' }) 'the token of the screen is the one the agent expects'
     Assert-Equal '3.0 of 10.0 GB, 80 MB/s, 2 min left' (& $siteModule { Format-RdtSiteProgress ([pscustomobject]@{ state = 'running'; done_bytes = 3GB; total_bytes = 10GB; bytes_per_second = 80MB; seconds_left = 100 }) }) 'the screen shows amount, speed and time left'
     Assert-Equal 'Waiting for the master' (& $siteModule { Format-RdtSiteProgress ([pscustomobject]@{ state = 'waiting'; done_bytes = 0; total_bytes = 0; bytes_per_second = 0; seconds_left = 0 }) }) 'the screen says what it waits for'
     $row = & $siteModule { Get-RdtProgressDisplayRows -Rows @([pscustomobject]@{ Name = 'P'; Status = 'running'; Group = ''; Items = @(); Percent = 30; Note = '3 of 10 GB' }) }
@@ -99,6 +108,17 @@ try {
     Assert-Equal 2 @(& $siteModule { $script:siteCalls } | Where-Object { $_.Method -eq 'POST' }).Count 'an agent that restarted is asked again with the list'
     Assert-Equal 'disk too small' (& $wait @(, (& $answer 200 'failed' 'disk too small'))) 'the reason of a failure is passed on'
     Assert-Contains (& $wait @(, (& $answer 401 '' 'wrong key'))) 'wrong key' 'a refusal ends the wait at once'
+
+    # The picture. A locked or missing desktop refuses it, which the page explains.
+    if ($IsWindows) {
+        Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+        & $siteModule { Initialize-RdtScreenView }
+        # Only its size: the picture shows whoever runs the tests.
+        $picture = [byte[]]::new(0); $refused = ''
+        try { $picture = [RdtScreenView]::Capture(640, 55) } catch { $refused = $_.Exception.GetBaseException().Message }
+        Write-Host "      screen picture: $($picture.Length) bytes $refused"
+        Assert-True ($refused -or ($picture.Length -gt 100 -and $picture[0] -eq 0xFF -and $picture[1] -eq 0xD8)) 'the screen is a JPEG, or its refusal is an error the loop handles'
+    }
 
     # The step: before the sequence, with a retry, and nothing at all on the main share.
     $log = Join-Path $siteDir 'rdt.log'

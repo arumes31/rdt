@@ -45,7 +45,9 @@ Linux, a scheduled task that starts with Windows and restarts after a failure on
    curl -fsSk --pinnedpubkey 'sha256//...' https://rdt.example.com:8443/install/... | sudo bash
    ```
 
-3. The page changes to **Online** when the agent reports. PCs can start once its boot image is **Current**.
+3. The agent shows up as **Waiting for approval**, with the address and name of the machine it joined from. Select
+   **Approve**. Before that it gets no files and no passwords.
+4. PCs can start once its boot image is **Current**.
 
 The command installs Samba, Kea and wimtools, gets the `rdt` program, joins this server with a key of its own and starts
 the agent as the service `rdt-anywhere`. `curl` accepts only the certificate of this server. The program comes from the folder
@@ -122,12 +124,23 @@ PCs deploy when everything they need is at the site. Reports and finish summarie
 the rules have no passwords, except the default administrator password if the site keeps it. Otherwise the wizard asks for
 one. A domain join by RDT has to wait for the master.
 
+## Watch deployments
+
+**Monitoring** and **History** on the master list the deployments of all sites, with a column for the site.
+
+**View screen** on a running deployment shows the screen of the PC, about once a second. The picture goes from the PC to
+the agent and from there to the master, and nothing is stored. Only an admin can look, the audit trail notes it, and the
+progress screen of the PC says so. There is no picture while the PC restarts, during Windows Setup, or on the sign-in
+screen. Set `ScreenView=NO` in the rules to turn it off.
+
 ## Security
 
-- Agent and master know each other by a certificate fingerprint and a key per agent. **Block agent** ends the access.
-- The master takes passwords out of the rules, answer files and machine records before they leave it. A PC gets them from
-  the master when its deployment starts, and the audit trail notes that. Passwords inside task sequences and scripts are
-  not recognized. Do not keep any there.
+- Agent and master know each other by a certificate fingerprint and a key per agent. An admin must approve each new agent.
+  **Block agent** ends the access.
+- Every deployment gets all passwords it needs. They are only not stored on the agent: its copies of
+  `CustomSettings.ini`, `Bootstrap.ini`, `Machines.xml` and the answer files have empty values. When a deployment starts,
+  the PC asks the master for them through the agent and puts them back into its own copy. The audit trail notes that.
+- Passwords inside task sequences and scripts are not recognized. They reach the PC, but are also stored on the agent.
 - An agent can ask for every file and every password of the rules, as a PC on the main share can. Block a stolen one.
 - The share of the agent is read-only, encrypted and has its own account. As with any network boot, somebody who can
   start a PC from the agent can read that account out of the boot image.

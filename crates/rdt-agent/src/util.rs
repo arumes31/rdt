@@ -32,6 +32,23 @@ pub fn unhex(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
+pub fn base64(bytes: &[u8]) -> String {
+    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for group in bytes.chunks(3) {
+        let number = group
+            .iter()
+            .chain(&[0, 0])
+            .take(3)
+            .fold(0usize, |n, b| n << 8 | usize::from(*b));
+        for at in 0..4 {
+            let sign = SIGNS[number >> (18 - 6 * at) & 63];
+            out.push(if at > group.len() { '=' } else { char::from(sign) });
+        }
+    }
+    out
+}
+
 /// `bytes` random bytes as hex.
 pub fn random_hex(bytes: usize) -> String {
     let mut buffer = vec![0u8; bytes];

@@ -314,6 +314,7 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/settings/{file}", get(get_settings).put(put_settings))
         .route("/monitoring", get(list_monitoring))
         .route("/monitoring/{id}", axum::routing::delete(delete_monitoring))
+        .route("/monitoring/{id}/screen", get(sites::screen))
         .route("/finish", get(finish::list))
         .route("/finish/{id}", get(finish::admin_view))
         .route("/audit", get(audit::list))

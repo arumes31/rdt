@@ -2,16 +2,35 @@
 
 use std::sync::Arc;
 
+use super::screens::{pass_on, token, wait};
 use super::Agent;
 use crate::https::{Request, Response};
-use crate::protocol::{AliveRequest, PrepareRequest, Report, SecretsReply, SecretsRequest};
+use crate::protocol::{AliveRequest, PrepareRequest, Report, ScreenWanted, SecretsReply, SecretsRequest};
 use crate::util::same_secret;
 
 pub fn answer(agent: &Arc<Agent>, request: Request) -> Response {
+    if request.path == "/screen" {
+        return screen(agent, &request);
+    }
     if !same_secret(request.bearer(), &agent.membership.local_key) {
         return Response::error(401, "wrong key");
     }
     route(agent, &request).unwrap_or_else(|response| response)
+}
+
+/// The progress screen of a PC: it has a key for this one thing.
+fn screen(agent: &Arc<Agent>, request: &Request) -> Response {
+    let get = |name: &str| request.query.get(name).map_or("", String::as_str);
+    let deployment = get("deployment");
+    if deployment.is_empty() || !same_secret(request.bearer(), &token(&agent.membership.local_key, deployment)) {
+        return Response::error(401, "wrong key");
+    }
+    let wanted = match request.method.as_str() {
+        "GET" => wait(agent, deployment),
+        "POST" => pass_on(agent, deployment, &request.body, get("note")).unwrap_or(false),
+        _ => return Response::error(405, "GET or POST"),
+    };
+    Response::json(200, &ScreenWanted { wanted })
 }
 
 fn route(agent: &Arc<Agent>, request: &Request) -> Result<Response, Response> {
