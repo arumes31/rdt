@@ -51,8 +51,8 @@ COPY powershell/ /opt/rdt/powershell/
 
 # Create non-root user
 RUN groupadd -g 1001 rdt && useradd -u 1001 -g rdt -m -d /home/rdt rdt && \
-    mkdir -p /data && \
-    chown -R rdt:rdt /data
+    mkdir -p /data /var/lib/rdt && \
+    chown -R rdt:rdt /data /var/lib/rdt
 
 USER rdt
 

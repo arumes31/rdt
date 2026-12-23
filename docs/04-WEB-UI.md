@@ -23,6 +23,8 @@ whether the share is writable, whether another process holds `write.lock`, a pen
   Saving changes the edited lines only; comments and order stay. A file that somebody else saved meanwhile is not
   overwritten: your edits move on top of it, and you save again. **Raw** edits the whole file.
 - **Dashboard** adds a work queue with what needs attention first, and the finished runs per day.
+- **Statistics** shows runs per week, durations and repeated failures for up to two years. See
+  [Monitoring history and statistics](statistics.md).
 
 | Key | Action |
 | --- | --- |
@@ -113,8 +115,8 @@ See [vendor driver packs](guide.md#vendor-driver-packs). Technicians read; the c
 
 ### Server settings
 
-Start the server with `RDT_ENV_FILE=<path of the .env file>` to change tokens, the webhook, legacy reports and the
-retention on the Settings page. A value in that file wins over the environment variable of the same name. The running
+Start the server with `RDT_ENV_FILE=<path of the .env file>` to change tokens, the webhook, legacy reports, the
+retention and `RDT_STATISTICS_DAYS` on the Settings page. A value in that file wins over the environment variable of the same name. The running
 server keeps the values it started with, so restart it after a change. Tokens never leave the server: the page only
 shows whether one is set. The address, the read-only switch and all paths are shown but cannot be changed there.
 
@@ -144,11 +146,12 @@ The token only grants reporting access. Protect the plaintext rules and any medi
 
 Legacy clients use `GET /MDTMonitorEvent/PostEvent`. They appear as unverified, separately
 from authenticated reports with the same ID. Set `RDT_LEGACY_EVENTS=0` to disable this route.
-Filters and sort order persist during refresh. Contact becomes overdue after ten minutes
+The console shows changes as they arrive. Filters and sort order persist. Contact becomes overdue after ten minutes
 by default, or twice the selected timeout after a restart announcement (41016).
 A failed refresh keeps the last result and retries after 6, 12, 24 and then 48 seconds.
 
-- `GET /api/monitoring` lists recent reports in memory. Restarting clears them.
+- `GET /api/monitoring` lists recent reports. They survive a [restart](statistics.md).
+- `GET /api/monitoring/stream` pushes [what changes](statistics.md#the-stream) instead.
 - `DELETE /api/monitoring/{id}` dismisses one row.
 
 Set `RDT_WEBHOOK_URL` (https, or http on the same computer) to get a JSON message when a deployment fails or stays
@@ -202,7 +205,8 @@ inside the retention window; uploads never purge, the hourly purge makes room.
   `Cache-Control: no-store`, and escapes every value from the client.
 - `GET /api/finish` lists the newest 500 kept summaries (API token), including `operatingSystem`, `activeSeconds`, `timingBreakdown`, `warnings`, `errors`, and `topStep`. `GET /api/finish/{id}` returns the same page (API token).
 
-Summaries are deleted after `RDT_FINISH_RETENTION_DAYS` days (default and maximum 14), at start and every hour.
+Summaries are deleted after `RDT_FINISH_RETENTION_DAYS` days (default and maximum 14), at start and every hour. A small
+[record without log and messages](statistics.md#what-a-record-holds) stays longer.
 
 ## Operations, rules simulator, machines CSV, and Autopilot
 

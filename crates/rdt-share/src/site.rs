@@ -175,6 +175,7 @@ fn render_compose() -> &'static str {
       RDT_LEGACY_EVENTS: ${RDT_LEGACY_EVENTS:-0}
     volumes:
       - ${RDT_SHARE_DIR:-./share}:/data
+      - rdt_state:/var/lib/rdt
 
   caddy:
     image: caddy:2-alpine
@@ -211,6 +212,7 @@ fn render_compose() -> &'static str {
       - ${RDT_SHARE_DIR:-./share}:/storage:ro
 
 volumes:
+  rdt_state:
   caddy_data:
   caddy_config:
 "#
@@ -449,6 +451,8 @@ mod tests {
         let compose = fs::read_to_string(site.join("docker-compose.site.yml")).unwrap();
         assert!(!compose.contains("8080:8080"));
         assert!(compose.contains("443:443"));
+        // Beside the share, which Samba shows to every PC.
+        assert!(compose.contains("- rdt_state:/var/lib/rdt\n") && compose.contains("\n  rdt_state:\n"));
         assert!(compose.contains("RW: \"false\""));
     }
 

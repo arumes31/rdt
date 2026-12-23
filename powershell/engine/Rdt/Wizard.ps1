@@ -335,6 +335,7 @@ function Get-RdtWizardChoices {
     if (-not $ts.Count) { $ts.Add([pscustomobject]@{ Value = ''; Label = 'No task sequences available'; DisabledReason = 'No enabled task sequence matches this computer.'; Details = @('No enabled task sequence matches this computer.') }) }
     $appDoc = & $read 'Applications.xml'
     if ($appDoc) {
+        $times = Get-RdtInstallTimes -DeployRoot $DeployRoot
         # Hidden and disabled applications are listed too, marked, so technicians see their state.
         $all = @($appDoc.SelectNodes('//application') |
             ForEach-Object {
@@ -344,10 +345,8 @@ function Get-RdtWizardChoices {
                 if (-not $source) { $source = [string]$_.SelectSingleNode('WorkingDirectory')?.InnerText }
                 $wingetId = if ($comments -match '^winget:(.+)$') { $Matches[1].Trim() }
                     elseif ($cmdLine -match '(?:--id|-i)\s+([^\s"]+)') { $Matches[1].Trim() } else { '' }
-                $est = 0
-                if ([int]::TryParse([string]$_.SelectSingleNode('EstimatedInstallSeconds')?.InnerText, [ref]$est) -and $est -gt 0) { $estimated = $est }
-                elseif (-not [string]::IsNullOrWhiteSpace($cmdLine)) { $estimated = 120 }
-                else { $estimated = 0 }
+                $estimated = Get-RdtInstallSeconds -App $_ -Times $times
+                if (-not $estimated -and -not [string]::IsNullOrWhiteSpace($cmdLine)) { $estimated = 120 }
                 $deps = @($_.SelectNodes('Dependency') | ForEach-Object { $_.InnerText.Trim() } | Where-Object { $_ })
                 [pscustomobject]@{
                     Value            = $_.GetAttribute('guid')

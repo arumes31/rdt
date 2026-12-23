@@ -187,5 +187,8 @@ pub(crate) async fn pc(
 pub(crate) fn heard(state: &AppState, site: &str, event: &monitor::PostEvent) {
     if event.message_id.trim() == "41015" {
         state.screens.close(site, event.unique_id.trim());
+        if let Ok(history) = &state.history {
+            history.closed(site, event.unique_id.trim());
+        }
     }
 }

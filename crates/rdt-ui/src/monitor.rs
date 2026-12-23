@@ -5,14 +5,17 @@
 //! RDT's engine sends the same request when `EventService` is set, so
 //! `EventService=http://<rdt-server>:<port>` works for both.
 //!
-//! shortcut: deployments live in memory (lost on restart, capped at
-//! [`MAX_DEPLOYMENTS`]); persist them if history must survive restarts.
+//! Deployments live in memory, at most [`MAX_DEPLOYMENTS`]. `history` keeps a copy on disk when it is on.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
+
+use crate::history::History;
 
 pub const MAX_DEPLOYMENTS: usize = 1000;
 const MAX_EVENTS: usize = 50;
@@ -49,8 +52,8 @@ pub struct PostEvent {
     pub error_source: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Event {
     pub time: u64,
     pub message_id: u32,
@@ -58,8 +61,8 @@ pub struct Event {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Deployment {
     pub authenticated: bool,
     pub step_started: u64,
@@ -84,11 +87,29 @@ pub struct Deployment {
     pub site: String,
     /// Set while a failed step waits for a decision, and after the deployment failed.
     pub failure: Option<crate::errors::Failure>,
+    /// The change of the list that touched it last.
+    #[serde(skip)]
+    pub(crate) revision: u64,
 }
 
 #[derive(Default)]
 pub struct Monitor {
     deployments: Mutex<HashMap<String, Deployment>>,
+    /// Grows with every change. Only moved while `deployments` is locked.
+    revision: watch::Sender<u64>,
+    /// Finish summaries that arrived since the start.
+    summaries: AtomicU64,
+    closing: AtomicBool,
+    history: OnceLock<Arc<History>>,
+}
+
+/// What happened since a revision.
+#[derive(Debug, Default)]
+pub(crate) struct Changes {
+    pub revision: u64,
+    pub deployments: Vec<Deployment>,
+    pub removed: Vec<String>,
+    pub summaries: u64,
 }
 
 fn clip(text: &str) -> String {
@@ -142,7 +163,9 @@ impl Monitor {
                 return false;
             };
             map.remove(&oldest);
+            self.keep(&oldest);
         }
+        let revision = self.next_revision();
         let entry = map.entry(id.clone()).or_insert_with(|| Deployment {
             id,
             authenticated,
@@ -164,7 +187,9 @@ impl Monitor {
             events: VecDeque::new(),
             site: String::new(),
             failure: None,
+            revision,
         });
+        entry.revision = revision;
         entry.site = site.to_owned();
         entry.last_seen = time;
         if !event.computer_name.trim().is_empty() {
@@ -250,7 +275,90 @@ impl Monitor {
         while entry.events.len() > MAX_EVENTS {
             entry.events.pop_front();
         }
+        // Anybody can send unverified reports: they are shown, but do not count as runs.
+        if authenticated && matches!(message_id, 41014 | 41015) {
+            if let Some(history) = self.history.get() {
+                history.ended(entry);
+            }
+        }
+        self.keep(&entry.id);
+        self.revision.send_replace(revision);
         true
+    }
+
+    /// Only while `deployments` is locked.
+    fn next_revision(&self) -> u64 {
+        *self.revision.borrow() + 1
+    }
+
+    fn keep(&self, id: &str) {
+        if let Some(history) = self.history.get() {
+            history.touch(id);
+        }
+    }
+
+    /// Show what an earlier server process saw, and save every change from now on.
+    pub(crate) fn attach(&self, history: Arc<History>, earlier: Vec<Deployment>) {
+        let mut map = self.deployments.lock().unwrap_or_else(|e| e.into_inner());
+        let revision = self.next_revision();
+        for mut deployment in earlier {
+            deployment.revision = revision;
+            map.entry(deployment.id.clone()).or_insert(deployment);
+        }
+        let _ = self.history.set(history);
+        self.revision.send_replace(revision);
+    }
+
+    /// Drop deployments not heard from since `time`.
+    pub(crate) fn forget_before(&self, time: u64) {
+        let mut map = self.deployments.lock().unwrap_or_else(|e| e.into_inner());
+        let old: Vec<String> = map
+            .values()
+            .filter(|d| d.last_seen < time)
+            .map(|d| d.id.clone())
+            .collect();
+        for id in &old {
+            map.remove(id);
+            self.keep(id);
+        }
+        if !old.is_empty() {
+            self.revision.send_replace(self.next_revision());
+        }
+    }
+
+    /// A finish summary was stored: open pages list the finished runs again.
+    pub(crate) fn summary_stored(&self) {
+        let _map = self.deployments.lock().unwrap_or_else(|e| e.into_inner());
+        self.summaries.fetch_add(1, Ordering::Relaxed);
+        self.revision.send_replace(self.next_revision());
+    }
+
+    pub(crate) fn watch(&self) -> watch::Receiver<u64> {
+        self.revision.subscribe()
+    }
+
+    /// The server stops: open live views end, or it would wait for them.
+    pub(crate) fn close(&self) {
+        let _map = self.deployments.lock().unwrap_or_else(|e| e.into_inner());
+        self.closing.store(true, Ordering::Relaxed);
+        self.revision.send_replace(self.next_revision());
+    }
+
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::Relaxed)
+    }
+
+    /// What changed after `revision` for somebody who knows the deployments `known`.
+    pub(crate) fn changes(&self, revision: u64, known: &mut HashSet<String>) -> Changes {
+        let map = self.deployments.lock().unwrap_or_else(|e| e.into_inner());
+        let changes = Changes {
+            revision: *self.revision.borrow(),
+            deployments: map.values().filter(|d| d.revision > revision).cloned().collect(),
+            removed: known.iter().filter(|id| !map.contains_key(*id)).cloned().collect(),
+            summaries: self.summaries.load(Ordering::Relaxed),
+        };
+        *known = map.keys().cloned().collect();
+        changes
     }
 
     /// Deployments, most recently heard from first.
@@ -268,7 +376,12 @@ impl Monitor {
 
     pub fn remove(&self, id: &str) -> bool {
         let mut map = self.deployments.lock().unwrap_or_else(|e| e.into_inner());
-        map.remove(id).is_some()
+        let known = map.remove(id).is_some();
+        if known {
+            self.keep(id);
+            self.revision.send_replace(self.next_revision());
+        }
+        known
     }
 }
 
@@ -376,6 +489,28 @@ mod tests {
         m.post(&event("a", "41001", "1", "2"));
         let list = m.list();
         assert_eq!((list[0].task_sequence.as_str(), list[0].model.as_str()), ("", ""));
+    }
+
+    #[test]
+    fn changes_name_only_what_is_new_and_what_is_gone() {
+        let m = Monitor::default();
+        m.post(&event("a", "41001", "1", "2"));
+        m.post(&event("b", "41001", "1", "2"));
+        let mut known = HashSet::new();
+        let all = m.changes(0, &mut known);
+        assert_eq!((all.deployments.len(), known.len()), (2, 2));
+        let none = m.changes(all.revision, &mut known);
+        assert!(none.revision == all.revision && none.deployments.is_empty() && none.removed.is_empty());
+        m.post(&event("b", "41001", "2", "2"));
+        assert!(m.remove("a") && !m.remove("a"));
+        let changed = m.changes(all.revision, &mut known);
+        let ids: Vec<&str> = changed.deployments.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!((ids, changed.removed), (vec!["b"], vec!["a".to_string()]));
+        m.summary_stored();
+        let summary = m.changes(changed.revision, &mut known);
+        assert_eq!((summary.deployments.len(), summary.summaries), (0, 1));
+        m.forget_before(now() + 10);
+        assert!(m.list().is_empty());
     }
 
     #[test]

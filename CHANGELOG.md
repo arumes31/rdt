@@ -24,6 +24,32 @@ and uses [Semantic Versioning](https://semver.org/).
   records it for existing images.
 - Common error codes are explained on the failure screen, in the log, the finish summary, Monitoring and History.
 - Steps for BIOS and firmware updates and for BIOS settings (Secure Boot, TPM, boot order) of Lenovo, Dell and HP.
+- The page **Statistics** shows runs per week, success rate, durations by sequence and model, slowest steps and applications and
+  repeated failures, with CSV export. Records stay two years by default (`RDT_STATISTICS_DAYS`).
+- Monitoring marks a step that takes clearly longer than usual on the same model, and the dashboard points out what failed at
+  least three times in seven days.
+- Install times are estimated from finished deployments instead of 120 seconds per application.
+- Alerts by e-mail and webhook for failed, silent, successful and started deployments, finished batches and offline site agents,
+  with filters, quiet hours, an hourly limit and a test button.
+- A reporting token for each PC. `RDT_REQUIRE_PC_TOKEN=1` refuses the shared one.
+- A page for each run with its steps, hardware and a searchable log, a support bundle without passwords, and a hardware
+  inventory with CSV export (`HardwareInventory=NO` turns it off).
+- A QR code on the failure screen opens the record of the PC. An AI draft of the cause of a failed run is optional and off.
+- Passwords on request: the share keeps no passwords, and a PC gets those of its deployment from the server over HTTPS. Off by
+  default.
+- BitLocker recovery keys can go to Entra ID as well as Active Directory, and RDT checks that they arrived.
+- Offline domain join with accounts prepared in the console, a choice of built-in Windows apps to remove per image, a compliance
+  check at the end of a deployment, and a secure wipe with a certificate for PCs that are being retired.
+- `rdt check` and `rdt doctor` find mistakes in rules, sequences and references, missing files, passwords in scripts, too long
+  paths, and files the deployment account cannot read. The page of a task sequence notes a risky order of steps.
+- `rdt storage`, `rdt cleanup`, `rdt backup` and `rdt restore`, also as pages. Cleanup moves unused content to an archive.
+- `rdt import mdt` brings applications, images, drivers, packages, sequences, profiles and rules over from an MDT share.
+- The MCP server has named tools for applications, machine records, rules, history, monitoring, sites and undo.
+  `rdt mcp <server address>` asks a running server. Passwords never reach the client.
+- `Rdt.Admin`, a PowerShell module for administrators. See `docs/powershell.md`.
+- Releases contain the `rdt` program for Linux and Windows with checksums, an SBOM and attestations, and container images are
+  signed. See `docs/releases.md`.
+- rdt-anywhere agents can update themselves from the server and go back when the new program does not report. Off by default.
 - A finish screen: the client sends its deployment summary and log to the server, which shows them at a keyed URL
   and keeps them for up to 14 days.
 - A new web console: share tree, tool bar, grids with column filters, bulk actions, a record pane, a work queue, runs per day,
@@ -36,6 +62,12 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The monitoring list and closed remote access survive a restart of the server (`RDT_STATE_DIR`), and pages get changes from the
+  server instead of asking every three seconds.
+- A click on a run in the history opens the run page. The deployment log names each step when it begins.
+- `BdeRecoveryKey=AD` no longer writes a readable key file when the backup is proven. `BdeRecoveryKeyFile=YES` brings it back.
+- A failed AD backup no longer fails the BitLocker step when the key could be written to another drive.
+- MCP tools that delete or replace something need a `confirm` text.
 - With the progress screen running, a failed deployment keeps its encrypted passwords until somebody decides or the time is over.
 - `rdt drivers` downloads by itself and resumes a cut download. Docker is only used for unpacking.
 - Downloads from a vendor's own catalog must stay on that vendor's domains, redirects included.

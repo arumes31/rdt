@@ -25,8 +25,8 @@ struct Table {
 }
 
 /// What failed on a PC, as the console shows it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct Failure {
     /// The code as the log shows it: decimal up to 65535, else hexadecimal.
     pub code: String,

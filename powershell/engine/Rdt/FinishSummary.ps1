@@ -18,14 +18,28 @@ function Update-RdtFinishRecord {
     <#
         What the summary needs and the progress screen forgets at a restart, kept in variables the saved
         state carries: each step's run time (RdtStepSeconds) and each application's result
-        (RdtApplicationResults, JSON, latest status per name).
+        (RdtApplicationResults, JSON, latest status and install time per name).
     #>
     param([Parameter(Mandatory)][hashtable]$Context, [string]$Key, [string]$Status, [object[]]$Items)
     if ($null -ne $Items) {
+        if (-not $Context.ContainsKey('ApplicationStarted')) { $Context.ApplicationStarted = @{} }
+        $started = $Context.ApplicationStarted
         $results = [ordered]@{}
-        foreach ($r in @(ConvertFrom-RdtApplicationResults (Get-RdtVariable $Context.Variables 'RdtApplicationResults'))) { $results[$r.Name] = $r.Status }
-        foreach ($item in $Items) { $results[[string]$item['Name']] = [string]$item['Status'] }
-        $Context.Variables['RdtApplicationResults'] = ConvertTo-Json -Compress -InputObject @($results.Keys | ForEach-Object { [ordered]@{ Name = $_; Status = $results[$_] } })
+        foreach ($r in @(ConvertFrom-RdtApplicationResults (Get-RdtVariable $Context.Variables 'RdtApplicationResults'))) { $results[$r.Name] = $r }
+        foreach ($item in $Items) {
+            $name = [string]$item['Name']
+            $result = [ordered]@{ Name = $name; Status = [string]$item['Status'] }
+            if ($result.Status -eq 'running') {
+                if (-not $started.ContainsKey($name)) { $started[$name] = [Environment]::TickCount64 }
+            } elseif ($started.ContainsKey($name)) {
+                $result.Seconds = [int](([Environment]::TickCount64 - $started[$name]) / 1000)
+                $started.Remove($name)
+            } elseif ($results.Contains($name) -and $results[$name].Contains('Seconds')) {
+                $result.Seconds = $results[$name].Seconds
+            }
+            $results[$name] = $result
+        }
+        $Context.Variables['RdtApplicationResults'] = ConvertTo-Json -Compress -InputObject @($results.Values)
     }
     if (-not $Key) { return }
     if (-not $Context.ContainsKey('StepStarted')) { $Context.StepStarted = @{} }
@@ -42,8 +56,14 @@ function Update-RdtFinishRecord {
 function ConvertFrom-RdtApplicationResults {
     param([string]$Text)
     if (-not $Text) { return @() }
-    try { @($Text | ConvertFrom-Json -ErrorAction Stop | ForEach-Object { [ordered]@{ Name = [string]$_.Name; Status = [string]$_.Status } }) }
-    catch { @() }
+    try {
+        @(foreach ($entry in @($Text | ConvertFrom-Json -ErrorAction Stop)) {
+                $result = [ordered]@{ Name = [string]$entry.Name; Status = [string]$entry.Status }
+                $seconds = $entry.PSObject.Properties['Seconds']?.Value
+                if ($null -ne $seconds) { $result.Seconds = [int]$seconds }
+                $result
+            })
+    } catch { @() }
 }
 
 function New-RdtFinishSummary {
@@ -61,6 +81,8 @@ function New-RdtFinishSummary {
         UniqueId        = Get-RdtVariable $v 'LTIGUID'
         ComputerName    = Get-RdtVariable $v 'OSDComputerName' (Get-RdtVariable $v 'HostName' $env:COMPUTERNAME)
         TaskSequence    = Get-RdtVariable $v 'TaskSequenceName' (Get-RdtVariable $v 'TaskSequenceID')
+        TaskSequenceId  = Get-RdtVariable $v 'TaskSequenceID'
+        Model           = Get-RdtVariable $v 'Model'
         OperatingSystem = $OperatingSystem
         DriverModel     = Get-RdtDriverModel $v
         Profile         = $ProfileName

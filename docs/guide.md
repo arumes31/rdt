@@ -331,6 +331,7 @@ finish screen. Anyone who can read `Logs` on the share can read the kept logs.
 The server keeps each summary and log in `<share>\Logs\Deployments\<id>` for 14 days at most and deletes older
 ones at start and every hour; a share holding 5000 summaries refuses new ones (a warning in the client's log). `RDT_FINISH_RETENTION_DAYS` (1 to 14) shortens that, never lengthens
 it. The History page lists the kept summaries, and Monitoring links each finished PC to its own.
+[Statistics](statistics.md) keep durations and results for longer.
 
 ### winget applications
 

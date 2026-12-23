@@ -58,7 +58,9 @@ const liveColumns = [
   { key: 'site', label: 'Site', width: 100, value: (d) => d.site || 'Main', html: (d) => (d.site ? escapeHtml(d.site) : '<span class="muted">Main</span>') },
   { key: 'sequence', label: 'Sequence', width: 110, value: (d) => d.taskSequence },
   { key: 'status', label: 'Status', width: 116, value: (d) => deploymentStatus(d)[0], html: (d) => badge(...deploymentStatus(d)) },
-  { key: 'stepName', label: 'Current step', width: 190, value: (d) => d.stepName, html: (d) => d.stepName && `<span class="truncate" title="${escapeHtml(d.stepName)}">${escapeHtml(d.stepName)}</span>` },
+  { key: 'stepName', label: 'Current step', width: 190, value: (d) => d.stepName, html: (d) => d.stepName && (isSlow(d)
+    ? `<span class="st warn" title="${escapeHtml(`${d.stepName}: slower than usual. ${slowText(d)}`)}">${icon('clock', 12, 2.4)}<span class="truncate">${escapeHtml(d.stepName)}</span><span class="sr">, slower than usual</span></span>`
+    : `<span class="truncate" title="${escapeHtml(d.stepName)}">${escapeHtml(d.stepName)}</span>`) },
   { key: 'step', label: 'Step', width: 60, num: true, filter: false, value: (d) => d.currentStep, html: (d) => (d.totalSteps ? `${d.currentStep}/${d.totalSteps}` : '—') },
   { key: 'percent', label: 'Progress', width: 136, filter: false, value: (d) => d.percent,
     html: (d) => `<span class="progress"><span class="meter ${deploymentStatus(d)[1]}" role="progressbar" aria-label="Progress of ${escapeHtml(d.computerName)}" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${d.percent}"><span style="width:${Number(d.percent)}%"></span></span><span class="mono">${d.percent}%</span></span>` },
@@ -115,46 +117,6 @@ function liveMenu(d) {
   ];
 }
 
-// Calls `draw(runsChanged)` after every answer until another page opens. `state.live` holds the
-// deployments, `finishSummaries` the kept runs.
-async function watchDeployments(draw, fail) {
-  const page = pageLoad.signal;
-  let finished;
-  let polls = 0;
-  let failures = 0;
-  async function poll() {
-    if (page.aborted) return;
-    try {
-      state.live = await api('/api/monitoring', { signal: AbortSignal.timeout(15000) });
-      if (page.aborted) return;
-      // A summary arrives just after its deployment ends: list them again then, every fifth poll
-      // while a deployment that ended in the last two minutes has none yet, and every twentieth
-      // poll anyway (a summary can arrive while its last progress report was lost).
-      const ended = state.live.filter((d) => d.status !== 'Running').length;
-      const waiting = state.live.some((d) => d.authenticated && d.status !== 'Running' && Date.now() / 1000 - d.lastSeen < 120 &&
-        !finishByUid.has(d.id));
-      let changed = false;
-      if (ended !== finished || ++polls % (waiting ? 5 : 20) === 0) {
-        const summaries = await api('/api/finish', { signal: AbortSignal.timeout(15000) });
-        if (page.aborted) return;
-        changed = finished === undefined || JSON.stringify(summaries) !== JSON.stringify(finishSummaries);
-        setFinishSummaries(summaries);
-        finished = ended;
-      }
-      failures = 0;
-      fail('');
-      draw(changed);
-      updateTree();
-    } catch (error) {
-      if (page.aborted || error.status === 401) return;
-      failures = Math.min(failures + 1, 4);
-      fail(`${error.message} · Last results may be stale. Retrying in ${3 * 2 ** failures} s.`);
-    }
-    setTimeout(poll, 3000 * 2 ** failures);
-  }
-  await poll();
-}
-
 const showPollError = (message) => {
   const target = $('#monitor-error');
   if (target) target.innerHTML = message ? banner('warn', message) : '';
@@ -178,7 +140,6 @@ const facts = (rows) => `<dl class="facts">${rows.map(([name, value]) => `<dt>${
 
 function liveRecord(d) {
   const summary = d.authenticated && finishByUid.get(d.id);
-  const running = d.status === 'Running' && !d.rebootPending;
   return `<div class="record-cols">${facts([
     ['Status', badge(...deploymentStatus(d))],
     ['Reports', d.authenticated ? badge('Authenticated', 'ok') : badge('Legacy · unverified', 'warn')],
@@ -186,7 +147,8 @@ function liveRecord(d) {
     ...(canViewScreen(d) && isAdmin() ? [['Screen', `<button type="button" class="btn" data-action="screen-view" data-id="${escapeHtml(d.id)}">View screen</button>`]] : []),
     ['Current step', escapeHtml(d.stepName)],
     ...(d.failure ? [['Error', failureHtml(d.failure)]] : []),
-    ['In this step', d.stepName && `<span class="mono">${stepDuration((running ? Date.now() / 1000 : d.lastSeen) - (d.stepStarted || d.started))}</span>`],
+    ['In this step', d.stepName && `<span class="mono">${stepDuration(inStep(d))}</span>${isSlow(d) ? ` ${badge('Slower than usual', 'warn')}` : ''}`],
+    ...(d.usual ? [['Usually', `<span class="mono">${stepDuration(d.usual.seconds)}</span> <span class="muted">${plural(d.usual.runs, 'run')} on this model, slow after ${stepDuration(d.usual.limit)}</span>`]] : []),
     ['Task sequence', escapeHtml(d.taskSequence)],
     ['Model', escapeHtml(d.model)],
     ['MAC address', d.macAddress && `<span class="mono">${escapeHtml(d.macAddress)}</span>`],
@@ -199,7 +161,7 @@ function liveRecord(d) {
 
 async function viewMonitoring([id]) {
   if (id) rememberOpen('monitoring', id);
-  setPage('Monitoring', 'refreshed every 3 seconds', `
+  setPage('Monitoring', liveNote(), `
     <label class="tool-field">Contact timeout <select id="monitor-minutes">${contactMinutes.map((n) => `<option value="${n}" ${n === monitorOptions.minutes ? 'selected' : ''}>${n} min</option>`).join('')}</select></label>
     ${tool('grid-export', 'download', 'Export grid')}`);
   setView('<div id="monitor-error" role="status"></div><div id="monitor-list" class="fill"></div>');
@@ -215,6 +177,7 @@ async function viewMonitoring([id]) {
       { id: 'errors', label: 'Errors', test: (d) => d.status === 'Failed' || d.errors > 0 },
       { id: 'warnings', label: 'Warnings', test: (d) => d.warnings > 0 },
       { id: 'overdue', label: 'Contact overdue', test: (d) => deploymentStatus(d)[0] === 'Contact overdue' },
+      { id: 'slow', label: 'Slow step', test: isSlow },
     ],
     menu: liveMenu,
     record: {
@@ -239,7 +202,10 @@ async function viewMonitoring([id]) {
   });
   exportGrid = () => grid.export('rdt-deployments.csv');
   $('#monitor-minutes').onchange = (event) => { monitorOptions.minutes = Number(event.target.value); grid.draw(); updateTree(); };
-  await watchDeployments(() => grid.update(state.live), showPollError);
+  await watchDeployments(() => {
+    grid.update(state.live);
+    if ($('#page-sub').textContent !== liveNote()) $('#page-sub').textContent = liveNote();
+  }, showPollError);
 }
 
 // ----- history ---------------------------------------------------------------

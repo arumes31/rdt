@@ -122,9 +122,9 @@ try {
     Assert-True $true 'application preflight validates mandatory apps against step-level ImageProcessor'
 
     $stallLog = Join-Path $root 'stall.log'
-    $psi = [Diagnostics.ProcessStartInfo]::new('pwsh', '-NoProfile -Command "[Console]::Out.Write(''partial-line''); [Console]::Out.Flush(); Start-Sleep 5"')
+    $psi = [Diagnostics.ProcessStartInfo]::new('pwsh', '-NoProfile -Command "[Console]::Out.Write(''partial-line''); [Console]::Out.Flush(); Start-Sleep 30"')
     $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
-    $procRes = & $module { param($p, $l) Invoke-RdtInstallerProcess -StartInfo $p -TimeoutSeconds 1 -LogPath $l } $psi $stallLog
+    $procRes = & $module { param($p, $l) Invoke-RdtInstallerProcess -StartInfo $p -TimeoutSeconds 8 -LogPath $l } $psi $stallLog
     Assert-True ($procRes.TimedOut -and (Get-Content -LiteralPath $stallLog -Raw) -match 'partial-line') 'installer timeout flushes pending partial output'
 
     $mbrExt = @{
