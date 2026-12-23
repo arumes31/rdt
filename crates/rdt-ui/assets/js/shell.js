@@ -428,7 +428,8 @@ async function openPalette() {
     const words = input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const groups = new Map();
     for (const item of items) {
-      const text = `${item.group} ${item.label} ${item.hint}`.toLowerCase();
+      const parts = [item.group, item.label, String(item.hint)];
+      const text = [...parts, ...parts.map(t)].join(' ').toLowerCase();
       if (!words.every((word) => text.includes(word)) || (!words.length && !['Go to', 'Do'].includes(item.group))) continue;
       const group = groups.get(item.group) || groups.set(item.group, []).get(item.group);
       if (group.length < (words.length ? 8 : 24)) group.push(item);

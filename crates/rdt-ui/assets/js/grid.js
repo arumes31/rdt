@@ -36,7 +36,11 @@ function createGrid(host, options) {
     const sort = colOf(memory.sort) || cols[0];
     return rows
       .filter((row) => active.every((chip) => chip.test(row)) &&
-        wanted.every(([name, text]) => String(colOf(name).value(row) ?? '').toLowerCase().includes(text.toLowerCase())))
+        wanted.every(([name, text]) => {
+          // The cell may show the value in another language: both are found.
+          const value = String(colOf(name).value(row) ?? '');
+          return value.toLowerCase().includes(text.toLowerCase()) || t(value).toLowerCase().includes(text.toLowerCase());
+        }))
       .sort((a, b) => memory.dir * compareValues(sort.value(a), sort.value(b)) || compareValues(key(a), key(b)));
   };
   const picked = () => rows.filter((row) => selected.has(key(row)));

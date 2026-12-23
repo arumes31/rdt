@@ -50,12 +50,15 @@ function wireBranding(branding) {
   text.oninput = show;
   color.oninput = () => { text.value = color.value; show(); };
   show();
+  guardInput(form);
   const save = (work, message, button) => withBusy(button, async () => {
+    const sent = inputState(form);
     try {
       await work();
+      guardInput(form, sent);
       toast(message);
       await reloadBrand();
-      render();
+      renderWhenIdle('settings');
     } catch (error) {
       toast(error.message, 'error');
     }
@@ -74,5 +77,5 @@ function wireBranding(branding) {
     }, 'Branding saved', $('[form="brand-form"]'));
   };
   const standard = $('#brand-default');
-  if (standard) standard.onclick = () => save(() => api('/api/branding/logo', { method: 'DELETE' }), 'Default logo restored', standard);
+  if (standard) standard.onclick = () => leaveRecord() && save(() => api('/api/branding/logo', { method: 'DELETE' }), 'Default logo restored', standard);
 }

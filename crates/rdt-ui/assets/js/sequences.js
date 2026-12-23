@@ -64,6 +64,7 @@ async function deleteSequence(id) {
       ${active ? `<p>${plural(active, 'PC')} ${active === 1 ? 'is' : 'are'} deploying it right now.</p>` : ''}`,
     run: async () => {
       await api(`/api/task-sequences/${enc(id)}`, { method: 'DELETE' });
+      changedInputs().forEach((root) => guardInput(root)); // Nothing is left to save them to.
       toast(`Task sequence ${id} deleted`);
       if (location.hash === '#/task-sequences') render();
       else location.hash = '#/task-sequences';
@@ -325,11 +326,13 @@ async function viewSequenceForm(id) {
   showLint();
 
   syncAppOrder($('#ts-apps'));
+  $$('#sequence-form, .xml', view).forEach((root) => guardInput(root));
 
   $('#sequence-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    if (unresolvedSelection(form, applications)) return;
+    if (unresolvedSelection(form, applications) || !leaveOtherInputs(form)) return;
+    const sent = inputState(form);
     const payload = {
       name: form.name.value.trim(),
       id: form.id ? form.id.value.trim() : '',
@@ -350,6 +353,7 @@ async function viewSequenceForm(id) {
         const saved = isNew
           ? await api('/api/task-sequences', { method: 'POST', body: payload })
           : await api(`/api/task-sequences/${enc(detail.id)}`, { method: 'PUT', body: payload });
+        guardInput(form, sent);
         toast(isNew ? 'Task sequence created' : 'Task sequence saved');
         if (isNew) location.hash = `#/task-sequences/${enc(saved.id)}`;
         else await render();
@@ -392,5 +396,6 @@ async function viewRawSequence(detail) {
   showLint();
 
   const editor = $('#ts-xml');
-  if (editor && !detail.xml) editor.placeholder = 'The TS.xml body is missing. Paste a sequence document and save to recreate it.';
+  guardInput(editor.parentElement);
+  if (!detail.xml) editor.placeholder = 'The TS.xml body is missing. Paste a sequence document and save to recreate it.';
 }

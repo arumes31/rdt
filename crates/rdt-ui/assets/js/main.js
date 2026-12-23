@@ -62,7 +62,7 @@ const actions = {
     updateTree();
   },
   'close-modal': () => closeModal(),
-  retry: () => render(),
+  retry: () => { if (leaveRecord()) render(); },
   'grid-export': () => exportGrid?.(),
   'clear-selection': () => selectionGrid?.clear(),
   'queue-act': (element) => {
@@ -139,10 +139,12 @@ const actions = {
 
   'save-xml': (element) => {
     const editor = $('#ts-xml');
-    if (!editor) return;
+    if (!editor || !leaveOtherInputs(editor.parentElement)) return;
+    const sent = inputState(editor.parentElement);
     return withBusy(element, async () => {
       try {
         await api(`/api/task-sequences/${enc(element.dataset.id)}/xml`, { method: 'PUT', body: { xml: editor.value } });
+        guardInput(editor.parentElement, sent);
         toast('Task sequence XML saved');
         render();
       } catch (error) {

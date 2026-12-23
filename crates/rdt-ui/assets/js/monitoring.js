@@ -131,9 +131,9 @@ function failureHtml(f) {
   if (!f || !(f.code || f.waiting)) return '';
   return [
     f.code && `<span class="mono">${escapeHtml(`${f.source} ${f.code}`.trim())}</span>`,
-    f.cause && escapeHtml(f.cause),
+    f.cause && `<span translate="yes">${escapeHtml(f.cause)}</span>`,
     f.action && `<span class="muted">${escapeHtml(f.action)}</span>`,
-    f.waiting && escapeHtml('The PC waits: retry, skip or stop on its screen.'),
+    f.waiting && '<span translate="yes">The PC waits: retry, skip or stop on its screen.</span>',
   ].filter(Boolean).join('<br>');
 }
 

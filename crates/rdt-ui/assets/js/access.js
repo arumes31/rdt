@@ -63,7 +63,7 @@ let simFacts = {};
 function openSimulator(facts) {
   simFacts = Object.fromEntries(Object.entries(facts).filter(([, value]) => value));
   simRunOnOpen = Object.keys(simFacts).length > 0;
-  if (currentRoute().name === 'settings') render();
+  if (currentRoute().name === 'settings') { if (leaveRecord()) render(); }
   else location.hash = '#/settings';
 }
 let simRunOnOpen = false;

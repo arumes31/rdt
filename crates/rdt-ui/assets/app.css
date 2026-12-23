@@ -510,7 +510,7 @@ legend { padding: 0 4px; }
 .item .hint { margin-left: 16px; }
 .item:hover, .item:focus, .item[aria-expanded="true"] { background: var(--act-bg); color: #fff; outline: none; text-decoration: none; }
 .item:hover *, .item:focus *, .item[aria-expanded="true"] * { color: inherit; }
-.modal { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 12px; background: #1a1e2280; }
+.modal { position: fixed; inset: 0; z-index: 40; display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; padding: 12px; background: #1a1e2280; }
 .modal-card { display: flex; flex-direction: column; width: min(480px, 100%); max-height: 92vh; border: 1px solid var(--chrome-line); background: var(--pane); box-shadow: 0 6px 24px #0005; }
 .modal-card.wide { width: min(760px, 100%); }
 .modal-head { display: flex; flex: none; align-items: center; justify-content: space-between; height: 28px; padding: 0 4px 0 10px; background: var(--chrome); color: #fff; }

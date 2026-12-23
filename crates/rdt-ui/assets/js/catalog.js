@@ -49,7 +49,7 @@ async function recordHash(system) {
   try {
     await api(`/api/operating-systems/${enc(system.guid)}/hash`, { method: 'POST' });
     toast(`Hash of ${system.name} recorded`);
-    if (currentRoute().name === 'operating-systems') render();
+    renderWhenIdle('operating-systems');
   } catch (error) {
     toast(error.message, 'error');
   }

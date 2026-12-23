@@ -99,7 +99,7 @@ async function loadApps() {
 // Something else was saved while the open record holds unsaved text: the rows follow, the text stays.
 async function refreshRows() {
   if ($('#site-form')) return refreshSites().catch(() => {});
-  if (stepsDirty()) return;
+  if (!$('#app-record')) return;
   try {
     await loadApps();
     appGrid.update(state.apps);
@@ -192,7 +192,7 @@ const formText = (form) => new URLSearchParams(new FormData(form)).toString();
 // A form that is for reading only has its fields disabled, which FormData leaves out.
 const recordChanged = () => {
   if (siteChanged()) return true;
-  if (stepsDirty()) return true;
+  if (stepsDirty() || changedInputs().length) return true;
   const form = $('#app-record');
   return Boolean(form) && allowed({ need: 'admin' }) && formText(form) !== form.dataset.saved;
 };
@@ -201,6 +201,11 @@ function leaveRecord() {
   if (!recordChanged()) return () => {};
   if (!confirm(t('Discard the changes to this record?'))) return false;
   if (stepsDirty()) return discardSteps();
+  const inputs = changedInputs().map((root) => [root, root.dataset.saved]);
+  if (inputs.length) {
+    inputs.forEach(([root]) => guardInput(root));
+    return () => inputs.forEach(([root, was]) => { root.dataset.saved = was; });
+  }
   const form = $('#site-form') || $('#app-record');
   const { saved } = form.dataset;
   form.dataset.saved = form.id === 'site-form' ? siteFormText(form) : formText(form); // Given up: the next redraw need not keep it.

@@ -426,6 +426,7 @@ async function saveSettings(button) {
 }
 
 function discardSettings() {
+  if (!leaveRecord()) return;
   for (const draft of Object.values(settingsDraft.ini)) draft.text = draft.saved;
   settingsDraft.changes = {};
   toast('Draft discarded', 'info');

@@ -304,9 +304,9 @@ fn languages() -> Vec<(String, BTreeMap<String, String>)> {
     out
 }
 
-/// `{n0}` is a number in a translation file and any value in a script.
+/// `{n0}` is a number and `{t0}` a text of the console in a translation file, and any value in a script.
 fn as_in_script(key: &str) -> String {
-    key.replace("{n", "{")
+    key.replace("{n", "{").replace("{t", "{")
 }
 
 fn missing(map: &BTreeMap<String, String>) -> Vec<(String, String)> {
