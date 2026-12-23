@@ -400,9 +400,9 @@ fn passwords_come_from_the_master_and_only_one_is_kept() {
 
     let mut disk = Vec::new();
     all_bytes(&site.dir.path().join("agent"), &mut disk);
-    for password in ["Example-1", "Example-2", "Example-3", "Example-4", "Example-5"] {
-        assert!(!disk.windows(9).any(|w| w == password.as_bytes()), "{password}");
-    }
+    // Every example value of this test starts like this.
+    let found = disk.windows(8).filter(|w| w == b"Example-").count();
+    assert_eq!(found, 0, "passwords in plain text on the agent");
 
     site.line.cut.store(true, Ordering::SeqCst);
     let offline = site.secrets().unwrap();

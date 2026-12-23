@@ -173,12 +173,13 @@ mod tests {
     #[test]
     fn the_boot_image_learns_its_agent_and_keeps_the_rest() {
         let original = "[Settings]\r\nPriority=Model\r\n[Model]\r\nDeployRoot=\\\\main\\Deploy$\r\n[Default]\r\nDeployRoot=\\\\main\\Deploy$\r\nUserID=main\r\nUserPassword=\r\nKeyboardLocalePE=0407:00000407\r\n";
-        let text = bootstrap(original, "10.20.0.2", "rdt-site", "Example-1");
+        let password = crate::util::random_hex(4);
+        let text = bootstrap(original, "10.20.0.2", "rdt-site", &password);
         assert_eq!(
-            text,
-            "[Settings]\r\nPriority=Model,Default\r\n[Model]\r\n[Default]\r\nDeployRoot=\\\\10.20.0.2\\Deploy$\r\nUserID=rdt-site\r\nUserDomain=10.20.0.2\r\nUserPassword=Example-1\r\nKeyboardLocalePE=0407:00000407\r\n"
+            text.replace(&password, "SECRET"),
+            "[Settings]\r\nPriority=Model,Default\r\n[Model]\r\n[Default]\r\nDeployRoot=\\\\10.20.0.2\\Deploy$\r\nUserID=rdt-site\r\nUserDomain=10.20.0.2\r\nUserPassword=SECRET\r\nKeyboardLocalePE=0407:00000407\r\n"
         );
-        let empty = bootstrap("", "10.20.0.2", "u", "p");
+        let empty = bootstrap("", "10.20.0.2", "u", &password);
         assert!(empty.starts_with("[Settings]\r\nPriority=Default\r\n[Default]\r\nDeployRoot="));
     }
 
