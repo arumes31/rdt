@@ -16,6 +16,7 @@ const routes = {
   drivers: () => viewDrivers(),
   'driver-packs': (rest) => viewDriverPacks(rest),
   packages: () => viewPackages(),
+  sites: (rest) => viewSites(rest),
   settings: () => viewSettings(),
   autopilot: () => viewAutopilot(),
   audit: () => viewAudit(),
@@ -23,7 +24,7 @@ const routes = {
 const pageTitles = {
   dashboard: 'Dashboard', 'new-task-sequence': 'New task sequence', 'task-sequences': 'Task sequences', machines: 'Machines', monitoring: 'Monitoring',
   history: 'Deployment history & timing', applications: 'Applications', winget: 'winget catalog', 'operating-systems': 'Operating systems', drivers: 'Drivers',
-  'driver-packs': 'Driver packs', packages: 'Updates & packages', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
+  'driver-packs': 'Driver packs', packages: 'Updates & packages', sites: 'Sites', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
 };
 
 const reported = (work) => work.catch((error) => toast(error.message, 'error'));
@@ -68,6 +69,7 @@ const actions = {
   'winget-refresh': (element) => refreshWinget(element),
   'winget-add': (element) => addFromWinget(element),
 
+  'site-new': () => siteForm(),
   'machine-new': () => withMachines(() => machineForm(null)),
   'machine-delete': (element) => removeMachine(state.machines.find((m) => m.guid === element.dataset.guid)),
   'machine-import': () => machineImportModal(),

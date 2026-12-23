@@ -524,6 +524,7 @@ function Invoke-RdtStep {
             $actionNode = $Step.SelectSingleNode('action')
             $rawAction = if ($null -ne $actionNode) { $actionNode.InnerText.Trim() } else { '' }
             $handler = Get-RdtNativeHandler -Type $type -Action $rawAction
+            Confirm-RdtSiteContent -Context $Context -Handler $handler -Action $rawAction
 
             if ($handler) {
                 $Context.Action = $rawAction
@@ -790,6 +791,8 @@ function Invoke-RdtTaskSequence {
                 $vars['RdtValidatedTpmVersion'] = Get-RdtVariable $vars 'MinimumTpmVersion'
             }
         }
+        # A restart into Windows continues with files the agent keeps for this deployment. A repeated start in WinPE asks again.
+        if (-not $resumed -or $Phase -eq 'WinPE') { Invoke-RdtSitePreparation -Context $context }
         Set-RdtHighPerformancePowerPlan -Variables $vars -LogPath $LogPath -Simulate:$Simulate
         if ($Phase -eq 'FullOS') {
             Set-RdtDefenderStagingExclusions -Variables $vars -LogPath $LogPath -Simulate:$Simulate

@@ -1,4 +1,4 @@
-﻿# Display model, estimates, log diagnostics, stall detection and close policy for Show-RdtProgress.ps1.
+# Display model, estimates, log diagnostics, stall detection and close policy for Show-RdtProgress.ps1.
 # Part of the Rdt module and dot-sourced by Show-RdtProgress.ps1.
 
 function Get-RdtProgressStatusStyle {
@@ -102,6 +102,7 @@ function ConvertTo-RdtProgressView {
             Bold    = $style.Bold
             Seconds = $sec
             Percent = $pct
+            Note    = [string]$s.PSObject.Properties['Note']?.Value
             Items   = @($s.PSObject.Properties['Items']?.Value | Where-Object { $_ })
         }
     }
@@ -281,7 +282,9 @@ function Get-RdtProgressDisplayRows {
         $note = if ($items.Count -and $r.Status -eq 'running') { "$finished of $($items.Count) done" }
         elseif ($items.Count -and $r.Status -eq 'done') { "$($items.Count) apps$dur" }
         elseif ($null -ne $pct -and $r.Status -eq 'running') {
-            if ($r.Group) { "$($r.Group) $([char]0x00B7) $pct%" } else { "$pct%" }
+            $about = [string]$r.PSObject.Properties['Note']?.Value
+            if (-not $about) { $about = [string]$r.Group }
+            if ($about) { "$about $([char]0x00B7) $pct%" } else { "$pct%" }
         } else { "$([string]$r.Group)$dur" }
         [pscustomobject]@{ Name = $r.Name; Status = $r.Status; Note = $note; Sub = $false; Percent = $pct }
         if (-not $items.Count -or $r.Status -notin 'running', 'done', 'failed') { continue }

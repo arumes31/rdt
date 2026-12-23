@@ -259,6 +259,7 @@ const treeItems = [
   { label: 'Models.txt queue', page: 'driver-packs/queue', child: true, count: () => state.ops?.modelQueue.length },
   { label: 'Updates & packages', icon: 'layers', page: 'packages', count: () => state.ui?.counts.packages },
   { group: 'Share' },
+  { label: 'Sites', icon: 'server', page: 'sites' },
   { label: 'Settings', icon: 'sliders', page: 'settings', need: 'read', dot: () => (settingsDirty() ? 'info' : attention('settings')) },
   { label: 'Autopilot hashes', icon: 'key', page: 'autopilot', count: () => state.ops?.autopilotCount },
   { label: 'Audit trail', icon: 'eye', page: 'audit', need: 'read' },

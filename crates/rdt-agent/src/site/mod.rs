@@ -7,6 +7,7 @@ pub mod dhcp;
 pub mod fetch;
 pub mod network;
 pub mod prepare;
+pub mod rewrite;
 pub mod secrets;
 pub mod service;
 pub mod smb;
@@ -400,6 +401,8 @@ impl Agent {
         self.store.set_meta("contact", &orders.time.to_string())?;
         self.store
             .set_meta("settings", &serde_json::to_string(&orders.settings)?)?;
+        self.store
+            .set_meta("share roots", &serde_json::to_string(&orders.share_roots)?)?;
         let mut contact = lock(&self.contact);
         contact.last = orders.time;
         contact.offset = Some(offset);
@@ -515,8 +518,8 @@ impl Agent {
             self.note("administrator password", self.refresh_password());
         }
         self.set_limit();
-        self.note("downloads", self.want());
         self.settle();
+        self.note("downloads", self.want());
         let time = self.time();
         self.note("cache", self.store.tidy(time));
         // Without the master, nothing tells a wrong clock from a month without deployments.
@@ -535,6 +538,13 @@ impl Agent {
 
     /// Put to use what arrived.
     fn settle(&self) {
+        // Without the names of the main share, a script could show up with the far address in it.
+        let roots = self.store.meta("share roots").ok().flatten();
+        let roots: Option<Vec<String>> = roots.and_then(|v| serde_json::from_str(&v).ok());
+        let (Some(roots), Some(network)) = (roots, self.network()) else {
+            return;
+        };
+        self.store.set_rewriter(rewrite::Rewriter::new(&roots, network.address));
         self.note("share", self.store.switch_current(self.time()));
         self.note("boot files", self.activate_boot());
     }

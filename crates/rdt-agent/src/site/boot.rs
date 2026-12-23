@@ -138,7 +138,7 @@ pub fn activate(
     }
     if images == 0 {
         return Err(io::Error::other(
-            "the master offers no boot image: set RDT_AGENT_BOOT there",
+            "the master offers no boot image: set RDT_SITES_BOOT there",
         ));
     }
     if current.exists() {

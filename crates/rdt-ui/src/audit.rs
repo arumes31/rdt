@@ -54,6 +54,19 @@ pub struct AuditEntry {
     pub status: u16,
 }
 
+impl AuditEntry {
+    /// Something a site agent did, which is no API call.
+    pub(crate) fn agent(site: &str, action: &str) -> Self {
+        AuditEntry {
+            time: now(),
+            role: "agent".into(),
+            method: site.into(),
+            path: action.into(),
+            status: 200,
+        }
+    }
+}
+
 /// Check whether a technician bearer token may invoke `(method, stripped_api_path)`.
 pub fn technician_allowed(method: &Method, api_path: &str) -> bool {
     match *method {

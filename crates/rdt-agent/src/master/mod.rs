@@ -39,6 +39,8 @@ pub struct Options {
     pub state: PathBuf,
     /// A prepared PXE folder, as `rdt pxe serve --no-run` makes it.
     pub boot: Option<PathBuf>,
+    /// Further names of the share that scripts use, such as `\\alias\Deploy$`.
+    pub aliases: Vec<String>,
 }
 
 pub struct Master {
@@ -104,6 +106,11 @@ impl Master {
 
     pub fn totals(&self) -> io::Result<[(u64, u64); 2]> {
         lock(&self.index).totals()
+    }
+
+    /// Hash of the boot image agents should have, empty for none.
+    pub fn boot_image(&self) -> io::Result<String> {
+        lock(&self.index).boot_image()
     }
 
     pub fn has_boot_files(&self) -> bool {
@@ -222,6 +229,7 @@ impl Master {
                         time: now(),
                         settings: site.settings,
                         generation: lock(&self.index).generation()?,
+                        share_roots: self.share_roots(),
                     },
                 ))
             }
@@ -300,6 +308,36 @@ impl Master {
             }),
             Some(_) => Err(Response::error(416, "behind the end of the file").into()),
         }
+    }
+
+    /// Every name of this share in its own settings, and those the operator listed.
+    fn share_roots(&self) -> Vec<String> {
+        let read = |name: &str| rdt_share::settings::read_text(&self.options.share.join("Control").join(name));
+        let rules = read("Bootstrap.ini").unwrap_or_default();
+        let settings = read("Settings.xml").unwrap_or_default();
+        let mut found: Vec<String> = self.options.aliases.clone();
+        found.extend(
+            rules
+                .lines()
+                .filter_map(|line| line.split_once('='))
+                .filter(|(name, _)| name.trim().eq_ignore_ascii_case("DeployRoot"))
+                .map(|(_, value)| value.to_string()),
+        );
+        if let Ok(document) = roxmltree::Document::parse(settings.trim_start_matches('\u{feff}')) {
+            found.extend(
+                document
+                    .descendants()
+                    .filter(|n| n.has_tag_name("UNCPath"))
+                    .filter_map(|n| n.text().map(str::to_string)),
+            );
+        }
+        let mut roots: Vec<String> = found
+            .iter()
+            .filter_map(|r| crate::site::rewrite::share_root(r))
+            .collect();
+        roots.sort_by_key(|r| r.to_lowercase());
+        roots.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        roots
     }
 
     /// Read when asked, never stored: the index holds the files without them.

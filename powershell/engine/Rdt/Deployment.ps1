@@ -3,10 +3,10 @@
 function Get-RdtMonitorFields {
     <# legacy monitoring PostEvent URL for EventService; LTIGUID identifies the deployment across reboots. #>
     param([Parameter(Mandatory)]$Variables, [int]$MessageId, [int]$Severity = 1, [string]$Message,
-        [string]$StepName, [int]$CurrentStep, [int]$TotalSteps)
+        [string]$StepName, [int]$CurrentStep, [int]$TotalSteps, [switch]$Site)
 
     $service = Get-RdtVariable $Variables 'EventService'
-    if (-not $service) { return '' }
+    if (-not $service -and -not $Site) { return '' }
     if (-not (Get-RdtVariable $Variables 'LTIGUID')) { $Variables['LTIGUID'] = [guid]::NewGuid().ToString('B') }
     $query = [ordered]@{
         uniqueID     = Get-RdtVariable $Variables 'LTIGUID'
@@ -53,6 +53,15 @@ function Send-RdtMonitorEvent {
     param([Parameter(Mandatory)][hashtable]$Context, [int]$MessageId, [int]$Severity = 1, [string]$Message, [string]$StepName)
 
     if ($Context.Simulate) { return }
+    $site = Get-RdtSiteAgent (Get-RdtVariable $Context.Variables 'DEPLOYROOT')
+    if ($site) {
+        # By way of the agent: it also learns that this deployment is alive, and needs no EventService.
+        $fields = Get-RdtMonitorFields -Site -Variables $Context.Variables -MessageId $MessageId -Severity $Severity -Message $Message -StepName $StepName -CurrentStep $Context.StepNumber -TotalSteps $Context.TotalSteps
+        foreach ($key in @($fields.Keys)) { $fields[$key] = [string]$fields[$key] }
+        $answer = Send-RdtSiteReport -Site $site -Kind event -Body $fields
+        if ($answer.Status -notin 200, 202) { Write-RdtLog -Message "monitoring: the site agent did not take the report $($answer.Error)" -Level WARN -Path $Context.LogPath }
+        return
+    }
     $token = Get-RdtVariable $Context.Variables 'EventToken'
     if ($token) {
         $service = Get-RdtEventService -Variables $Context.Variables -LogPath $Context.LogPath
@@ -478,14 +487,28 @@ function Start-RdtDeployment {
 
     $vars = $gather
     $customPath = if ($controlRoot) { Join-Path $controlRoot 'CustomSettings.ini' } else { '' }
+    # A site agent keeps no passwords in its rules: the master hands them out for this deployment.
+    $site = if (-not $Simulate) { Get-RdtSiteAgent $deployRoot }
+    $siteSecrets = $null
+    if ($site) {
+        if (-not $gather['LTIGUID']) { $gather['LTIGUID'] = [guid]::NewGuid().ToString('B') }
+        $siteSecrets = Get-RdtSiteSecrets -Site $site -Deployment $gather['LTIGUID'] -LogPath $startupLog
+    }
     if ($customPath -and (Test-Path -LiteralPath $customPath)) {
-        $vars = Resolve-RdtSettings -Simulate:$Simulate -Ini (Read-RdtIni $customPath) -Variables $gather `
+        $ini = Read-RdtIni $customPath
+        if ($siteSecrets) { Merge-RdtSiteSecrets -Ini $ini -Secrets $siteSecrets.Secrets }
+        $vars = Resolve-RdtSettings -Simulate:$Simulate -Ini $ini -Variables $gather `
         -ScriptRoot $gather['SCRIPTROOT']
     }
 
     # Pre-staged machine record (Control\Machines.xml) wins over CustomSettings.
     $machine = Get-RdtMachineRecord -Variables $vars -ControlRoot $controlRoot
+    if ($siteSecrets) { Merge-RdtSiteMachineSecrets -Record $machine -Secrets $siteSecrets.Secrets }
     Merge-RdtMachineRecord -Variables $vars -Record $machine
+    if ($siteSecrets -and $siteSecrets.Offline -and -not (Get-RdtVariable $vars 'AdminPassword')) {
+        # Neither the master nor the site has it: the technician must enter one.
+        $vars['SkipAdminPassword'] = 'NO'
+    }
 
     # LiteTouch.wsf: a fresh start in PE begins at PREINSTALL (bare metal),
     # in a full OS at VALIDATION (refresh/upgrade).

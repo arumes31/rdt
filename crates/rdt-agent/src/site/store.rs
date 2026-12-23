@@ -10,6 +10,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
+use super::rewrite::Rewriter;
 use crate::master::index::{open_database, sql};
 use crate::protocol::{Area, CacheItem, FileEntry, LOCAL_DIR};
 use crate::util::{key, private_dir, under};
@@ -28,7 +29,8 @@ CREATE TABLE IF NOT EXISTS manifest (
 CREATE INDEX IF NOT EXISTS manifest_hash ON manifest (hash);
 CREATE TABLE IF NOT EXISTS objects (
   hash TEXT PRIMARY KEY, size INTEGER NOT NULL, downloaded INTEGER NOT NULL, deployed INTEGER NOT NULL) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS links (key TEXT PRIMARY KEY, path TEXT NOT NULL, hash TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS links (
+  key TEXT PRIMARY KEY, path TEXT NOT NULL, hash TEXT NOT NULL, rewrite TEXT NOT NULL) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS links_hash ON links (hash);
 CREATE TABLE IF NOT EXISTS deployments (
   id TEXT PRIMARY KEY, computer TEXT NOT NULL, started INTEGER NOT NULL, alive INTEGER NOT NULL,
@@ -47,6 +49,7 @@ const MAX_REPORTS: i64 = 5000;
 
 pub struct Store {
     db: Mutex<Connection>,
+    rewriter: Mutex<Rewriter>,
     root: PathBuf,
 }
 
@@ -94,8 +97,14 @@ impl Store {
         }
         Ok(Store {
             db: Mutex::new(open_database(&root.join(PRIVATE).join("agent.db"), SCHEMA)?),
+            rewriter: Mutex::default(),
             root: root.to_path_buf(),
         })
+    }
+
+    /// How scripts and rules change on their way into the share.
+    pub fn set_rewriter(&self, rewriter: Rewriter) {
+        *self.rewriter.lock().unwrap_or_else(PoisonError::into_inner) = rewriter;
     }
 
     fn db(&self) -> MutexGuard<'_, Connection> {
@@ -266,30 +275,47 @@ impl Store {
     pub fn link(&self, files: &[Needed]) -> io::Result<()> {
         let db = self.db();
         let share = self.share();
-        let mut linked: HashMap<String, (String, String)> = HashMap::new();
-        let mut statement = db.prepare("SELECT path, hash FROM links WHERE key = ?1").map_err(sql)?;
+        let rewriter = self.rewriter.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let mut linked: HashMap<String, (String, String, String)> = HashMap::new();
+        let mut statement = db
+            .prepare("SELECT path, hash, rewrite FROM links WHERE key = ?1")
+            .map_err(sql)?;
         for file in files {
             let entry = key(&file.path);
-            let old: Option<(String, String)> = statement
-                .query_row([&entry], |row| Ok((row.get(0)?, row.get(1)?)))
+            let version = rewriter.version(&file.path, file.size);
+            let old: Option<(String, String, String)> = statement
+                .query_row([&entry], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
                 .optional()
                 .map_err(sql)?;
             let target = under(&share, &file.path)?;
-            if old.as_ref().is_some_and(|(p, h)| *p == file.path && *h == file.hash) && target.is_file() {
+            if old
+                .as_ref()
+                .is_some_and(|(p, h, v)| *p == file.path && *h == file.hash && v == version)
+                && target.is_file()
+            {
                 continue;
             }
-            if let Some((path, _)) = old.filter(|(p, _)| *p != file.path) {
+            if let Some((path, ..)) = old.filter(|(p, ..)| *p != file.path) {
                 remove_file(&share, &path)?;
             }
-            link_file(&self.object(&file.hash), &target)?;
-            linked.insert(entry, (file.path.clone(), file.hash.clone()));
+            let object = self.object(&file.hash);
+            let changed = if version.is_empty() {
+                None
+            } else {
+                rewriter.apply(&object)?
+            };
+            match changed {
+                Some(bytes) => write_copy(&target, &bytes)?,
+                None => link_file(&object, &target)?,
+            }
+            linked.insert(entry, (file.path.clone(), file.hash.clone(), version.to_string()));
         }
         drop(statement);
         db.execute_batch("BEGIN").map_err(sql)?;
-        for (entry, (path, hash)) in &linked {
+        for (entry, (path, hash, version)) in &linked {
             db.execute(
-                "INSERT OR REPLACE INTO links (key, path, hash) VALUES (?1, ?2, ?3)",
-                [entry, path, hash],
+                "INSERT OR REPLACE INTO links (key, path, hash, rewrite) VALUES (?1, ?2, ?3, ?4)",
+                [entry, path, hash, version],
             )
             .map_err(sql)?;
         }
@@ -644,6 +670,19 @@ fn oldest(now: u64) -> i64 {
     now.saturating_sub(SILENT) as i64
 }
 
+/// A changed copy instead of a link: the stored content must stay as it is.
+fn write_copy(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    std::fs::create_dir_all(target.parent().expect("a file has a folder"))?;
+    // A new file takes the place of the link. Writing into it would change the stored content.
+    rdt_share::mutation::write_atomic(target, bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(target, std::fs::Permissions::from_mode(0o644))?;
+    }
+    Ok(())
+}
+
 /// Hard-link `object` to `target`, replacing what is there without a gap.
 pub fn link_file(object: &Path, target: &Path) -> io::Result<()> {
     let folder = target.parent().expect("a file has a folder");
@@ -808,6 +847,33 @@ mod tests {
         store.tidy(T + 5).unwrap();
         assert_eq!(shown(&store, "Operating Systems/W/install.wim"), None);
         assert!(!store.has(&sha256(b"image 1")).unwrap());
+    }
+
+    #[test]
+    fn scripts_name_the_share_they_are_in() {
+        let (_dir, store) = setup();
+        let script = r"run \\srv\Deploy$\Applications\A\setup.exe";
+        store
+            .apply(2, &[entry("Scripts/a.cmd", script, true)], &[], false)
+            .unwrap();
+        for content in ["rules 1", script] {
+            fetch(&store, content, T);
+        }
+        let roots = [r"\\srv\Deploy$".to_string()];
+        store.set_rewriter(Rewriter::new(&roots, [10, 20, 0, 2].into()));
+        store.switch_current(T).unwrap();
+        let expected = r"run \\10.20.0.2\Deploy$\Applications\A\setup.exe";
+        assert_eq!(shown(&store, "Scripts/a.cmd").as_deref(), Some(expected));
+        // A new address of the agent reaches the script, and the stored content was never touched.
+        store.set_rewriter(Rewriter::new(&roots, [10, 20, 0, 3].into()));
+        store.switch_current(T).unwrap();
+        assert_eq!(
+            shown(&store, "Scripts/a.cmd"),
+            Some(expected.replace("20.0.2", "20.0.3"))
+        );
+        let object = store.object(&sha256(script.as_bytes()));
+        assert_eq!(std::fs::read_to_string(object).unwrap(), script);
+        assert_eq!(shown(&store, "Control/a.xml").as_deref(), Some("rules 1"));
     }
 
     #[test]

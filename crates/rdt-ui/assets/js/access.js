@@ -13,6 +13,7 @@ const permissions = [
   ['Dismiss monitoring rows', 'DELETE /api/monitoring', 1, 1, 0],
   ['Undo an own change', 'POST /api/undo', 1, 1, 0],
   ['Edit rules and simulate them', '/api/settings', 1, 0, 0],
+  ['Add, change and block sites', '/api/sites', 1, 0, 0],
   ['Change tokens and the webhook', '/api/server', 1, 0, 0],
   ['Edit task sequences', '/api/task-sequences', 1, 0, 0],
   ['Edit applications, images, drivers', '/api/applications …', 1, 0, 0],

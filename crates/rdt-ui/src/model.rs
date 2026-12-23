@@ -70,6 +70,9 @@ pub struct ApplicationDto {
     /// that only has dependencies (a bundle).
     #[serde(default)]
     pub dependencies: Vec<String>,
+    /// Further folders of the share it reads. A site agent fetches them with the application.
+    #[serde(default)]
+    pub content_paths: Vec<String>,
     #[serde(default)]
     pub folder_exists: bool,
 }
@@ -101,6 +104,9 @@ pub struct ApplicationInput {
     /// Left out, an update keeps the dependencies the application has.
     #[serde(default)]
     pub dependencies: Option<Vec<String>>,
+    /// Left out, an update keeps the paths the application has.
+    #[serde(default)]
+    pub content_paths: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

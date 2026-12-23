@@ -2,6 +2,20 @@
 
 use super::*;
 
+/// Folders of the share, as `Applications\Fonts`, without repeats.
+fn checked_content_paths(paths: &[String]) -> Result<Vec<String>> {
+    let mut out: Vec<String> = Vec::new();
+    for path in paths.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+        let clean = rdt_agent::util::clean_path(path)
+            .ok_or_else(|| Error::Invalid(format!("'{path}' is not a path in the share")))?
+            .replace('/', "\\");
+        if !out.iter().any(|known| known.eq_ignore_ascii_case(&clean)) {
+            out.push(clean);
+        }
+    }
+    Ok(out)
+}
+
 impl Share {
     fn application_dto(&self, element: &Element) -> ApplicationDto {
         let short_name = element.child_text("ShortName");
@@ -31,6 +45,7 @@ impl Share {
                 platforms
             },
             dependencies: element.children_named("Dependency").map(Element::text).collect(),
+            content_paths: element.children_named("ContentPath").map(Element::text).collect(),
             folder_exists,
         }
     }
@@ -136,6 +151,9 @@ impl Share {
         push_child(&mut element, "UninstallKey", input.uninstall_key.trim());
         push_child(&mut element, "Reboot", bool_text(input.reboot));
         element.set_child_list("Dependency", &dependencies);
+        if let Some(paths) = &input.content_paths {
+            element.set_child_list("ContentPath", &checked_content_paths(paths)?);
+        }
 
         if dependencies.is_empty() || !input.command_line.trim().is_empty() {
             fs::create_dir_all(self.resolve(&format!("{APPLICATIONS}/{short}"))?)?;
@@ -152,6 +170,7 @@ impl Share {
             Some(wanted) => Some(checked_dependencies(&doc, wanted, guid)?),
             None => None,
         };
+        let content_paths = input.content_paths.as_deref().map(checked_content_paths).transpose()?;
         let element = doc
             .children
             .iter_mut()
@@ -196,6 +215,9 @@ impl Share {
         push_platforms(element, &input.platforms)?;
         if let Some(dependencies) = &dependencies {
             element.set_child_list("Dependency", dependencies);
+        }
+        if let Some(paths) = &content_paths {
+            element.set_child_list("ContentPath", paths);
         }
         let has_dependencies = element.children_named("Dependency").next().is_some();
         if !has_dependencies || !input.command_line.trim().is_empty() {

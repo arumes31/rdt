@@ -19,6 +19,7 @@ pub mod osupdate;
 mod server;
 pub mod share;
 mod shares;
+mod sites;
 mod status;
 pub mod ts;
 mod undo;
@@ -60,6 +61,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("machines.js", include_str!("../assets/js/machines.js")),
     ("catalog.js", include_str!("../assets/js/catalog.js")),
     ("osimport.js", include_str!("../assets/js/osimport.js")),
+    ("sites.js", include_str!("../assets/js/sites.js")),
     ("settings.js", include_str!("../assets/js/settings.js")),
     ("access.js", include_str!("../assets/js/access.js")),
     ("main.js", include_str!("../assets/js/main.js")),
@@ -120,6 +122,8 @@ pub struct AppState {
     /// Every share this server offers, and which of them this state serves.
     links: Arc<Vec<shares::ShareLink>>,
     link: String,
+    /// The master for agents at other sites, on the first share only.
+    sites: Option<Arc<sites::Sites>>,
 }
 
 impl AppState {
@@ -145,6 +149,7 @@ impl AppState {
             started: None,
             links: Arc::default(),
             link: String::new(),
+            sites: None,
         }
     }
 
@@ -312,6 +317,7 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/finish", get(finish::list))
         .route("/finish/{id}", get(finish::admin_view))
         .route("/audit", get(audit::list))
+        .nest("/sites", sites::routes())
         .route("/status", get(status::status))
         .route("/undo/{id}", axum::routing::post(undo::undo))
         .route("/server", get(config::get).put(config::put))
@@ -645,6 +651,11 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
         state.writable().await.map_err(|error| error.message.clone())?;
         finish::spawn_retention(state.clone());
     }
+    // Before the first request, and outside the runtime: opening the index can take a moment.
+    let mut state = tokio::task::spawn_blocking(move || sites::start(&mut state).map(|()| state))
+        .await
+        .map_err(|e| e.to_string())??;
+    state.links = links.clone();
     webhook::spawn(state.clone());
     if state.webhook.as_deref().is_some_and(|url| !webhook::valid_url(url)) {
         eprintln!("WARN RDT_WEBHOOK_URL is not an https address (http only works on this computer): no failure messages are sent");

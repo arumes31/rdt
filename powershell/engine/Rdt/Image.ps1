@@ -72,9 +72,16 @@ function ConvertFrom-RdtDismImageInfo {
 }
 
 function Get-RdtWimXmlDocument {
-    <# Read the embedded UTF-16 XML metadata straight from a WIM/ESD header without invoking DISM. #>
+    <# Read the embedded UTF-16 XML metadata straight from a WIM/ESD header without invoking DISM.
+       A site agent has it as a file of its own until the image itself is there. #>
     param([string]$Path)
-    if (-not $Path -or -not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $null }
+    if (-not $Path) { return $null }
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        $side = "$Path.rdt-image.xml"
+        if (-not (Test-Path -LiteralPath $side -PathType Leaf)) { return $null }
+        try { return [xml](Get-Content -LiteralPath $side -Raw -Encoding utf8 -ErrorAction Stop) }
+        catch { Write-Verbose "image metadata ${side}: $($_.Exception.Message)"; return $null }
+    }
     try {
         $fs = [IO.File]::Open($Path, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
         try {
@@ -108,7 +115,7 @@ function Get-RdtWimImageEditions {
     if (-not $Path) { return @() }
     if ($Cache -and $Cache.ContainsKey($Path)) { return @($Cache[$Path]) }
     $editions = [System.Collections.Generic.List[object]]::new()
-    if (Test-Path -LiteralPath $Path -PathType Leaf) {
+    if (Test-RdtImageFile $Path) {
         $doc = Get-RdtWimXmlDocument -Path $Path
         if ($doc) {
             foreach ($node in @($doc.SelectNodes('/WIM/IMAGE'))) {

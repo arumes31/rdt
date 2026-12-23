@@ -120,6 +120,8 @@ pub struct Orders {
     pub time: u64,
     pub settings: SiteSettings,
     pub generation: u64,
+    /// The names of the main share, such as `\\server\Deploy$`. The agent puts its own there.
+    pub share_roots: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

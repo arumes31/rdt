@@ -607,6 +607,7 @@ name = "rdt"
 version = "0.1.0"
 dependencies = [
  "ctrlc",
+ "rdt-agent",
  "rdt-core",
  "rdt-share",
  "rdt-ui",
@@ -654,6 +655,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "quick-xml",
+ "rdt-agent",
  "rdt-core",
  "rdt-share",
  "ring",

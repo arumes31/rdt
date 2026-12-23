@@ -366,6 +366,7 @@ pub(crate) async fn winget_add(
             reboot: false,
             platforms: model::default_platforms(),
             dependencies: None,
+            content_paths: None,
         })
         .collect();
     let lock = state.writable().await?;

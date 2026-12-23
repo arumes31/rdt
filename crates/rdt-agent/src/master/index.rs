@@ -466,6 +466,18 @@ impl Index {
         Ok(None)
     }
 
+    pub fn boot_image(&self) -> io::Result<String> {
+        self.db
+            .query_row(
+                "SELECT hash FROM files WHERE area = 1 AND removed = 0 AND key LIKE '%.wim' ORDER BY key LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map(Option::unwrap_or_default)
+            .map_err(sql)
+    }
+
     /// Bytes and files agents can ask for: always current, and on demand.
     pub fn totals(&self) -> io::Result<[(u64, u64); 2]> {
         let mut totals = [(0, 0); 2];

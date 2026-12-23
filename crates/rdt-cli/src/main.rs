@@ -36,12 +36,14 @@
 //!   --work <dir>         Boot build work directory (default: %TEMP%\rdt-boot)
 //!   --bind <addr>        UI listen address (default: 127.0.0.1:8080)
 
+mod agent;
 mod boot;
 mod drivers;
 mod os;
 mod pxe;
 mod site;
 
+use agent::*;
 use boot::*;
 use drivers::*;
 use pxe::*;
@@ -94,6 +96,11 @@ fn parse_args<'a>(args: &'a [String]) -> Result<ParsedArgs<'a>, String> {
         "--smb-user",
         "--share-dir",
         "--preserve",
+        "--master",
+        "--code",
+        "--state",
+        "--dhcp-range",
+        "--env-file",
     ];
     const SWITCHES: &[&str] = &[
         "--no-prompt",
@@ -103,6 +110,7 @@ fn parse_args<'a>(args: &'a [String]) -> Result<ParsedArgs<'a>, String> {
         "--force",
         "--delete",
         "--dry-run",
+        "--print",
     ];
     const REPEATABLE: &[&str] = &["--driver", "--preserve"];
     let mut pos = Vec::new();
@@ -168,7 +176,7 @@ fn main() -> ExitCode {
 
     let reports_progress = matches!(
         pos.first().copied(),
-        Some("share" | "media" | "boot" | "drivers" | "os" | "pxe" | "site")
+        Some("share" | "media" | "boot" | "drivers" | "os" | "pxe" | "site" | "agent")
     );
     if reports_progress {
         if let Err(error) = ctrlc::set_handler(progress::interrupt) {
@@ -216,7 +224,18 @@ fn main() -> ExitCode {
         ],
         ["pxe", "tftp", _] => &["--bind"],
         ["pxe", "dhcp"] => &["--server", "--bind-dhcp", "--bind-proxy", "--ipxe"],
-        ["serve", _] => &["--bind"],
+        ["agent", "join"] => &[
+            "--master",
+            "--code",
+            "--state",
+            "--dhcp-range",
+            "--interface",
+            "--force",
+        ],
+        ["agent", "run"] => &["--state"],
+        ["service", "install", "agent"] => &["--state", "--print"],
+        ["service", "install", "server", _] => &["--bind", "--env-file", "--print"],
+        ["serve", _] => &["--bind", "--env-file"],
         ["mcp", _] => &[],
         _ => &[],
     };
@@ -286,7 +305,25 @@ fn main() -> ExitCode {
         ),
         ["pxe", "tftp", root] => pxe_tftp(root, one("--bind")),
         ["pxe", "dhcp"] => pxe_dhcp(one("--server"), one("--bind-dhcp"), one("--bind-proxy"), has("--ipxe")),
-        ["serve", share] => ui_serve(share, one("--bind")),
+        ["agent", "join"] => agent_join(
+            one("--master"),
+            one("--code"),
+            one("--state"),
+            one("--dhcp-range"),
+            one("--interface"),
+            has("--force"),
+        ),
+        ["agent", "run"] => agent_run(one("--state")),
+        ["service", "install", "agent"] => service_agent(one("--state"), has("--print")),
+        ["service", "install", "server", share] => {
+            service_server(share, one("--bind"), one("--env-file"), has("--print"))
+        }
+        ["serve", share] => {
+            if let Some(file) = one("--env-file") {
+                std::env::set_var("RDT_ENV_FILE", file);
+            }
+            ui_serve(share, one("--bind"))
+        }
         ["mcp", share] => match rdt_ui::mcp::serve_stdio(Path::new(share)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -318,7 +355,11 @@ fn main() -> ExitCode {
             println!("  rdt pxe serve <media-dir> <pxe-root> --boot-wim <wim> --server <ip> [--interface <nic>] [--ipxe] [--docker] [--no-run]");
             println!("  rdt pxe tftp <pxe-root> [--bind 0.0.0.0:69]   (read-only RFC 7440 TFTP server)");
             println!("  rdt pxe dhcp --server <ip> [--bind-dhcp 0.0.0.0:67] [--bind-proxy 0.0.0.0:4011] [--ipxe]   (native proxyDHCP responder)");
-            println!("  rdt serve <share-dir> [--bind 127.0.0.1:8080]");
+            println!("  rdt serve <share-dir> [--bind 127.0.0.1:8080] [--env-file <file>]");
+            println!("  rdt service install server <share-dir> [--bind <addr>] [--env-file <file>] [--print]   (start with the computer)");
+            println!("  rdt agent join --master <server> --code <code> [--dhcp-range <from>-<to>] [--interface <nic>] [--force]   (site agent, code from the page Sites)");
+            println!("  rdt agent run [--state <dir>]");
+            println!("  rdt service install agent [--state <dir>] [--print]");
             println!("  rdt mcp <share-dir>   (MCP server on stdio: create/update/build task sequences)");
             ExitCode::SUCCESS
         }

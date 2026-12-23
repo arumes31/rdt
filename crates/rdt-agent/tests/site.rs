@@ -142,11 +142,21 @@ impl Site {
         write(
             &share,
             "Control/Bootstrap.ini",
-            b"[Settings]\r\nPriority=Default\r\n[Default]\r\nUserPassword=Example-3\r\n",
+            b"[Settings]\r\nPriority=Default\r\n[Default]\r\nDeployRoot=\\\\main\\Deploy$\r\nUserPassword=Example-3\r\n",
         );
         write(&share, "Scripts/a.ps1", b"script");
         write(&share, "Operating Systems/W/install.wim", &content(6_000_000, 1));
         write(&share, "Applications/A/setup.exe", &content(400_000, 2));
+        write(
+            &share,
+            "Applications/A/run.cmd",
+            br"start \\ALIAS\Deploy$\Applications\B\setup.exe",
+        );
+        write(
+            &share,
+            "Scripts/b.cmd",
+            br"start \\main\Deploy$\Applications\B\setup.exe",
+        );
         write(&share, "Applications/B/setup.exe", &content(300_000, 3));
         write(&share, "DriverPacks/Lenovo/21AB/DriverPack.txt", b"pack");
         write(&share, "DriverPacks/Lenovo/21AB/net/e.inf", b"inf");
@@ -161,6 +171,7 @@ impl Site {
                 share,
                 state: dir.path().join("master"),
                 boot: Some(boot),
+                aliases: vec![r"\\alias\Deploy$".into()],
             },
             Box::new(move |site, report| {
                 sink.lock().unwrap().push((site.to_string(), report));
@@ -302,12 +313,12 @@ fn a_site_fetches_what_a_deployment_needs_and_nothing_twice() {
         waiting.message.contains("Operating Systems/W/install.wim"),
         "{waiting:?}"
     );
-    assert_eq!((waiting.total_bytes, waiting.download_bytes), (6_500_007, 6_500_000));
+    assert_eq!((waiting.total_bytes, waiting.download_bytes), (6_500_053, 6_500_046));
     assert!(!site.shared("Operating Systems/W/install.wim").exists());
     site.line.cut_after.store(u64::MAX, Ordering::SeqCst);
     site.line.cut.store(false, Ordering::SeqCst);
     let done = site.finished("{1}");
-    assert_eq!((done.state.as_str(), done.done_bytes), ("ready", 6_500_007), "{done:?}");
+    assert_eq!((done.state.as_str(), done.done_bytes), ("ready", 6_500_053), "{done:?}");
     for path in [
         "Operating Systems/W/install.wim",
         "Applications/A/setup.exe",
@@ -316,6 +327,13 @@ fn a_site_fetches_what_a_deployment_needs_and_nothing_twice() {
         assert!(site.same(path), "{path}");
     }
     assert!(!site.shared("Applications/B").exists());
+    // Scripts name the share they are in, whatever name of the main share they were written with.
+    for path in ["Applications/A/run.cmd", "Scripts/b.cmd"] {
+        assert_eq!(
+            std::fs::read_to_string(site.shared(path)).unwrap(),
+            r"start \\127.0.0.1\Deploy$\Applications\B\setup.exe"
+        );
+    }
     let used = site.line.down.load(Ordering::SeqCst) - before;
     assert!(used < 6_500_000 * 13 / 10, "resumed instead of started again: {used}");
 

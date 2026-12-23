@@ -307,7 +307,7 @@ function Get-RdtWizardChoices {
                 }
                 $status = Get-RdtTaskSequenceTargetStatus -Variables $Variables -TaskSequencePath $tsFile -DeployRoot $DeployRoot -ImageCache $imageCache -Wizard
                 $details = @(Format-RdtRequirementChecks -Checks $status.Checks -Reasons $status.Reasons)
-                $editions = if ($os.ImageFile -and (Test-Path -LiteralPath $os.ImageFile -PathType Leaf)) {
+                $editions = if (Test-RdtImageFile $os.ImageFile) {
                     @(Get-RdtWimImageEditions -Path $os.ImageFile -Cache $editionCache)
                 } else { @() }
                 if ($isDisabled -or $isHidden) {
