@@ -68,9 +68,7 @@ function Send-RdtMonitorEvent {
         if (-not $service) { return }
         $fields = Get-RdtMonitorFields -Variables $Context.Variables -MessageId $MessageId -Severity $Severity -Message $Message -StepName $StepName -CurrentStep $Context.StepNumber -TotalSteps $Context.TotalSteps
         foreach ($key in @($fields.Keys)) { $fields[$key] = [string]$fields[$key] }
-        try {
-            Invoke-WebRequest -Method Post -Uri "$($service.TrimEnd('/'))/events" -Headers @{ Authorization = "Bearer $token" } -ContentType 'application/json; charset=utf-8' -Body ($fields | ConvertTo-Json -Compress) -MaximumRedirection 0 -TimeoutSec 5 -ErrorAction Stop | Out-Null
-        } catch { Write-RdtLog -Message 'monitoring: authenticated report failed' -Level WARN -Path $Context.LogPath }
+        Send-RdtAuthenticatedReport -Context $Context -Service $service -Body ($fields | ConvertTo-Json -Compress)
         return
     }
     $uri = Get-RdtMonitorUri -Variables $Context.Variables -MessageId $MessageId -Severity $Severity -Message $Message `

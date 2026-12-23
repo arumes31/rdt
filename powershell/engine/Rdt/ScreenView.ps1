@@ -20,7 +20,7 @@ function Get-RdtScreenAccess {
     $query = "deployment=$([uri]::EscapeDataString($id))&control=$(if ($mode -ieq 'VIEW') { 0 } else { 1 })"
     $site = Get-RdtSiteAgent (Get-RdtVariable $Variables 'DEPLOYROOT')
     if ($site) { return [ordered]@{ Uri = "$($site.Uri)/screen?$query"; Fingerprint = $site.Fingerprint; Token = Get-RdtScreenToken -Key $site.Key -Deployment $id } }
-    $key = Get-RdtVariable $Variables 'EventToken'
+    $key = Get-RdtReportToken $Variables
     if (-not $key) { return $null }
     $service = Get-RdtEventService -Variables $Variables
     if (-not $service) { return $null }
@@ -56,19 +56,21 @@ public static class RdtScreenView {
     // The deployment is over: this never starts again.
     static volatile bool finished;
     static Thread worker;
+    // Changes when the PC gets a token of its own.
+    static volatile string bearer;
 
     public static void Start(string uri, string fingerprint, string token) {
+        bearer = token;
         if (worker != null) return;
-        worker = new Thread(() => Run(uri, fingerprint, token)) { IsBackground = true, Priority = ThreadPriority.BelowNormal };
+        worker = new Thread(() => Run(uri, fingerprint)) { IsBackground = true, Priority = ThreadPriority.BelowNormal };
         worker.Start();
     }
 
-    static void Run(string uri, string fingerprint, string token) {
+    static void Run(string uri, string fingerprint) {
         var handler = new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false };
         handler.ServerCertificateCustomValidationCallback = (message, cert, chain, errors) =>
             fingerprint.Length == 0 ? errors == System.Net.Security.SslPolicyErrors.None : cert != null && string.Equals(Convert.ToHexString(SHA256.HashData(cert.RawData)), fingerprint, StringComparison.OrdinalIgnoreCase);
         using (var client = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(60) }) {
-            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
             while (!finished) {
                 try {
                     if (!Wanted(client, new HttpRequestMessage(HttpMethod.Get, uri))) { Thread.Sleep(200); continue; }
@@ -83,6 +85,7 @@ public static class RdtScreenView {
     }
 
     static bool Wanted(HttpClient client, HttpRequestMessage request) {
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
         using (request)
         using (var response = client.Send(request)) {
             response.EnsureSuccessStatusCode();

@@ -56,6 +56,8 @@ function Invoke-RdtStep {
     # Use document order so resumed monitoring includes earlier phases.
     $Context.StepNumber = Get-RdtStepPosition -Step $Step
     Write-RdtProgress -Context $Context -Key $Key -Status running
+    # The log viewer of the console cuts the log here.
+    Write-RdtLog -Message "step: $name" -Path $Context.LogPath
     Send-RdtMonitorEvent -Context $Context -MessageId 41001 -Message "Running step $name" -StepName $name
     $successCodes = @(0, 3010)
     $rawCodes = $Step.GetAttribute('successCodeList')
@@ -343,6 +345,8 @@ function Invoke-RdtTaskSequence {
     $rootChildren = @(Get-RdtChildElements $doc.DocumentElement |
         Where-Object { $_.LocalName -in @('group', 'step') })
     try {
+        # Before the progress screen starts: its access is derived from this token.
+        [void](Request-RdtReportToken -Context $context)
         if ($resumed) {
             Send-RdtMonitorEvent -Context $context -MessageId 41018 -Message "Resumed in $Phase"
         } else {

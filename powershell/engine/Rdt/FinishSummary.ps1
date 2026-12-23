@@ -61,6 +61,8 @@ function New-RdtFinishSummary {
         UniqueId        = Get-RdtVariable $v 'LTIGUID'
         ComputerName    = Get-RdtVariable $v 'OSDComputerName' (Get-RdtVariable $v 'HostName' $env:COMPUTERNAME)
         TaskSequence    = Get-RdtVariable $v 'TaskSequenceName' (Get-RdtVariable $v 'TaskSequenceID')
+        TaskSequenceId  = Get-RdtVariable $v 'TaskSequenceID'
+        EngineVersion   = $script:RdtVersion
         OperatingSystem = $OperatingSystem
         Profile         = $ProfileName
         Result          = if ($Succeeded) { 'Success' } else { 'Failed' }
@@ -160,7 +162,7 @@ function Send-RdtFinishSummary {
     param([Parameter(Mandatory)][hashtable]$Context, [switch]$Succeeded, [string]$Message, [string]$LogText)
     if ($Context.Simulate) { return }
     $v = $Context.Variables
-    $token = Get-RdtVariable $v 'EventToken'
+    $token = Get-RdtReportToken $v
     $site = Get-RdtSiteAgent (Get-RdtVariable $v 'DEPLOYROOT')
     if (-not $token -and -not $site) { return }
     try {
@@ -176,6 +178,8 @@ function Send-RdtFinishSummary {
         $steps = if ($Context.ContainsKey('ProgressSteps')) { @($Context.ProgressSteps) } else { @() }
         $summary = New-RdtFinishSummary -Variables $v -Steps $steps -Succeeded:$Succeeded -ExitCode $Context.ExitCode -Message $Message `
             -LogText $log -OperatingSystem $os -ProfileName $bundle -Network @(Get-RdtNetworkStatus)
+        $hardware = Get-RdtHardwareInventory -Variables $v -LogPath $Context.LogPath
+        if ($hardware) { $summary.Hardware = $hardware }
         if ($summary.TimingBreakdown) {
             Write-RdtLog -Message "timing breakdown: $($summary.TimingBreakdown)" -Path $Context.LogPath
         }

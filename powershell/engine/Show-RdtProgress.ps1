@@ -18,6 +18,7 @@ param(
 . (Join-Path $PSScriptRoot 'Rdt\SystemLoad.ps1')
 . (Join-Path $PSScriptRoot 'Rdt\ProgressView.ps1')
 . (Join-Path $PSScriptRoot 'Rdt\ScreenView.ps1')
+. (Join-Path $PSScriptRoot 'Rdt\QrCode.ps1')
 
 if (-not $ProgressPath) { return }
 
@@ -110,6 +111,8 @@ $errorBox = [System.Windows.Forms.TextBox]@{
 }
 $failTop.Controls.AddRange(@($failTitle, $copyUsbBtn))
 $failPanel.Controls.AddRange(@($errorBox, $copyStatus, $failTop))
+$recordBox = New-RdtRecordBox
+$failPanel.Controls.Add($recordBox)
 $copyUsbBtn.Add_Click({
         $path = if ($script:view) { $script:view.LogPath } else { '' }
         $res = Copy-RdtLogToRemovableMedia -LogPath $path
@@ -505,7 +508,7 @@ $timer.Add_Tick({
             if ($stamp -ne $script:stamp) {
                 $data = Get-Content -LiteralPath $ProgressPath -Raw | ConvertFrom-Json
                 $script:stamp = $stamp; $script:data = $data; $script:dataClock.Restart()
-                if (-not $script:screenStarted -and $data.PSObject.Properties['Screen']?.Value) {
+                if ($data.PSObject.Properties['Screen']?.Value) {
                     $script:screenStarted = $true
                     Start-RdtScreenView -Access $data.Screen
                 }
@@ -536,6 +539,7 @@ $timer.Add_Tick({
             $failPanel.Visible = $v.Failed
             if ($v.Failed) {
                 $form.TopMost = $false
+                Show-RdtRecordBox -Box $recordBox -Data $d
                 $failTitle.Text = if ($v.LogPath) { "Deployment failed $([char]0x2014) log is at $($v.LogPath)" } else { 'Deployment failed' }
                 $logStamp = "$($v.LogPath)|$($script:stamp)"
                 if ($logStamp -ne $script:failLogStamp) {
