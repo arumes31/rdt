@@ -166,7 +166,8 @@ pub(crate) fn spawn(state: AppState) {
         return;
     };
     tokio::spawn(async move {
-        let mut told = HashMap::new();
+        // What the monitoring list still has from before a restart was told then.
+        let mut told = news(&state.monitor.list(), &HashMap::new(), monitor::now()).1;
         let mut waiting = VecDeque::new();
         loop {
             let tries = waiting.front().map_or(0, |m: &Waiting| m.tries);

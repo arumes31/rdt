@@ -202,10 +202,12 @@ const serverEffects = {
   RDT_WEBHOOK_URL: 'Gets a message when a deployment fails or goes quiet.',
   RDT_LEGACY_EVENTS: 'Accept unverified reports on /MDTMonitorEvent/PostEvent.',
   RDT_FINISH_RETENTION_DAYS: 'Finish summaries are deleted after this many days.',
+  RDT_STATISTICS_DAYS: 'Records for the page Statistics are deleted after this many days. 0 keeps none.',
   RDT_BIND: 'Outside loopback the server refuses to start without RDT_TOKEN.',
   RDT_READ_ONLY: 'Blocks every change to the share.',
   RDT_ISO_DIR: 'Folder with Windows ISO files for the import.',
   RDT_SHARES: 'Further shares for the switcher.',
+  RDT_STATE_DIR: 'Folder on this server for the monitoring list and the statistics.',
 };
 
 function serverRow(setting) {
@@ -216,7 +218,7 @@ function serverRow(setting) {
   const control = !editable
     ? `<span class="mono">${secret ? (setting.set ? '•'.repeat(8) + (value ? ` ${escapeHtml(value)}` : '') : '<span class="muted">not set</span>') : escapeHtml(value) || '<span class="muted">default</span>'}</span>`
     : key === 'RDT_LEGACY_EVENTS' ? valueCell({ id, attributes: `data-server="${key}"`, value: legacyValue(now), pair: ['1', '0'] })
-      : `<span class="value">${valueCell({ id, attributes: `data-server="${key}"`, value: secret ? settingsDraft.changes[key] ?? '' : now, secret, number: key === 'RDT_FINISH_RETENTION_DAYS', placeholder: secret ? (setting.set ? (value ? `set: ${value}` : 'set, not shown') : 'not set') : 'default' })}
+      : `<span class="value">${valueCell({ id, attributes: `data-server="${key}"`, value: secret ? settingsDraft.changes[key] ?? '' : now, secret, number: key === 'RDT_FINISH_RETENTION_DAYS' || key === 'RDT_STATISTICS_DAYS', placeholder: secret ? (setting.set ? (value ? `set: ${value}` : 'set, not shown') : 'not set') : 'default' })}
         ${/_TOKEN$/.test(key) ? `<button type="button" class="icon-btn" data-set="rotate" data-key="${key}" title="Generate a new ${key}" aria-label="Generate a new ${key}">${icon('refresh', 13)}</button>` : ''}
         ${secret && setting.set && key !== 'RDT_TOKEN' ? `<button type="button" class="icon-btn" data-set="clear" data-key="${key}" title="Clear ${key}" aria-label="Clear ${key}">${icon('x', 12)}</button>` : ''}</span>`;
   return `<tr class="${changed ? 'on' : ''}" data-key="${key}"><td>${editable ? `<label class="mono" for="${id}">${key}</label>` : `<span class="mono">${key}</span>`}</td><td>${control}</td>

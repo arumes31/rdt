@@ -9,18 +9,23 @@ mod audit;
 pub mod config;
 mod finish;
 mod finish_page;
+mod history;
 pub mod inf;
+mod install_times;
+mod live;
 pub mod mcp;
 pub mod model;
 pub mod monitor;
 mod ops;
 pub mod osimport;
 pub mod osupdate;
+mod run;
 mod screens;
 mod server;
 pub mod share;
 mod shares;
 mod sites;
+mod statistics;
 mod status;
 pub mod ts;
 mod undo;
@@ -53,8 +58,10 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("core.js", include_str!("../assets/js/core.js")),
     ("shell.js", include_str!("../assets/js/shell.js")),
     ("grid.js", include_str!("../assets/js/grid.js")),
+    ("live.js", include_str!("../assets/js/live.js")),
     ("monitoring.js", include_str!("../assets/js/monitoring.js")),
     ("dashboard.js", include_str!("../assets/js/dashboard.js")),
+    ("statistics.js", include_str!("../assets/js/statistics.js")),
     ("sequences.js", include_str!("../assets/js/sequences.js")),
     ("conditions.js", include_str!("../assets/js/conditions.js")),
     ("applications.js", include_str!("../assets/js/applications.js")),
@@ -106,6 +113,10 @@ pub struct AppState {
     event_token: Option<String>,
     legacy_events: bool,
     finish_days: u64,
+    /// The monitoring list and the statistics on disk, or why there are none.
+    history: Result<Arc<history::History>, Arc<str>>,
+    statistics_days: u64,
+    streams: Arc<tokio::sync::Semaphore>,
     imports: osimport::Imports,
     read_only: bool,
     /// Serializes every load-edit-save of the share's control files.
@@ -140,6 +151,9 @@ impl AppState {
             event_token: None,
             legacy_events: true,
             finish_days: finish::MAX_RETENTION_DAYS,
+            history: Err("only a running server keeps statistics (rdt serve)".into()),
+            statistics_days: history::statistics_days(None),
+            streams: Arc::new(tokio::sync::Semaphore::new(live::MAX_STREAMS)),
             imports: osimport::Imports::default(),
             read_only,
             write_lock: Arc::default(),
@@ -172,6 +186,7 @@ impl AppState {
         state.legacy_events = config::var("RDT_LEGACY_EVENTS")
             .is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"));
         state.finish_days = finish::retention_days(config::var("RDT_FINISH_RETENTION_DAYS").as_deref());
+        state.statistics_days = history::statistics_days(config::var(history::DAYS).as_deref());
         state.webhook = config::var("RDT_WEBHOOK_URL")
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
@@ -316,13 +331,17 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/ops/models/remove", axum::routing::post(ops::remove_model))
         .route("/settings/simulate", axum::routing::post(ops::simulate_settings))
         .route("/settings/{file}", get(get_settings).put(put_settings))
-        .route("/monitoring", get(list_monitoring))
+        .route("/monitoring", get(live::list))
+        .route("/monitoring/stream", get(live::stream))
         .route("/monitoring/{id}", axum::routing::delete(delete_monitoring))
         .route("/monitoring/{id}/screen", get(screens::look))
         .route("/monitoring/{id}/control", axum::routing::post(screens::control))
         .route("/monitoring/{id}/input", axum::routing::post(screens::input))
         .route("/finish", get(finish::list))
         .route("/finish/{id}", get(finish::admin_view))
+        .route("/statistics", get(statistics::get))
+        .route("/statistics/repeated", get(statistics::repeated))
+        .route("/statistics/{file}", get(statistics::export))
         .route("/audit", get(audit::list))
         .nest("/sites", sites::routes())
         .route("/status", get(status::status))
@@ -410,10 +429,6 @@ async fn post_monitor_event(State(state): State<AppState>, Query(event): Query<m
     } else {
         (StatusCode::BAD_REQUEST, "uniqueID or computerName required").into_response()
     }
-}
-
-async fn list_monitoring(State(state): State<AppState>) -> Json<Vec<monitor::Deployment>> {
-    Json(state.monitor.list())
 }
 
 async fn delete_monitoring(State(state): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
@@ -660,11 +675,14 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
         state.writable().await.map_err(|error| error.message.clone())?;
         finish::spawn_retention(state.clone());
     }
+    let mut state = history::attach(state).await?;
     // Before the first request, and outside the runtime: opening the index can take a moment.
     let mut state = tokio::task::spawn_blocking(move || sites::start(&mut state).map(|()| state))
         .await
         .map_err(|e| e.to_string())??;
     state.links = links.clone();
+    install_times::spawn(state.clone());
+    let mut open = vec![state.clone()];
     webhook::spawn(state.clone());
     if state.webhook.as_deref().is_some_and(|url| !webhook::valid_url(url)) {
         eprintln!("WARN RDT_WEBHOOK_URL is not an https address (http only works on this computer): no failure messages are sent");
@@ -698,14 +716,23 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
                 }
             }
         }
+        let state = history::attach(state).await?;
+        install_times::spawn(state.clone());
+        open.push(state.clone());
         webhook::spawn(state.clone());
         println!("share:  {} at /s/{}/", link.path, link.id);
         app = app.nest_service(&format!("/s/{}", link.id), router(state));
     }
-    axum::serve(listener, app)
-        .with_graceful_shutdown(server::shutdown_signal())
-        .await
-        .map_err(|e| e.to_string())
+    let open = Arc::new(open);
+    let closing = open.clone();
+    let served = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            server::shutdown_signal().await;
+            closing.iter().for_each(|state| state.monitor.close());
+        })
+        .await;
+    let _ = tokio::task::spawn_blocking(move || open.iter().for_each(history::stop)).await;
+    served.map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

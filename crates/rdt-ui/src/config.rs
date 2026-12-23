@@ -14,7 +14,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use serde_json::{json, Value};
 
-use crate::{blocking, finish, share, webhook, ApiError, AppState};
+use crate::{blocking, finish, history, share, webhook, ApiError, AppState};
 
 const FILE: &str = "RDT_ENV_FILE";
 const TOKENS: [&str; 3] = ["RDT_TOKEN", "RDT_TECH_TOKEN", "RDT_EVENT_TOKEN"];
@@ -23,7 +23,13 @@ const LEGACY: &str = "RDT_LEGACY_EVENTS";
 const RETENTION: &str = "RDT_FINISH_RETENTION_DAYS";
 /// Shown, never changed here: a path must not come from a request, and a wrong address or a
 /// read-only switch would lock the admin out of this page.
-const SHOWN: [&str; 4] = ["RDT_BIND", "RDT_READ_ONLY", "RDT_ISO_DIR", "RDT_SHARES"];
+const SHOWN: [&str; 5] = [
+    "RDT_BIND",
+    "RDT_READ_ONLY",
+    "RDT_ISO_DIR",
+    "RDT_SHARES",
+    history::FOLDER,
+];
 const MIN_TOKEN: usize = 16;
 
 /// The values the server started with.
@@ -133,7 +139,8 @@ pub(crate) fn flag(key: &str) -> bool {
 }
 
 fn keys() -> impl Iterator<Item = &'static str> {
-    TOKENS.into_iter().chain([WEBHOOK, LEGACY, RETENTION]).chain(SHOWN)
+    let editable = [WEBHOOK, LEGACY, RETENTION, history::DAYS];
+    TOKENS.into_iter().chain(editable).chain(SHOWN)
 }
 
 pub(crate) fn started() -> Started {
@@ -199,6 +206,13 @@ fn validate(changes: &BTreeMap<String, String>, listed: &HashMap<String, String>
                     .parse::<u64>()
                     .is_ok_and(|days| (1..=finish::MAX_RETENTION_DAYS).contains(&days)) => {}
             RETENTION => return Err(format!("{RETENTION} must be 1 to {}", finish::MAX_RETENTION_DAYS)),
+            history::DAYS if value.parse::<u64>().is_ok_and(|days| days <= history::MAX_DAYS) => {}
+            history::DAYS => {
+                return Err(format!(
+                    "{key} must be 0 to {}; 0 keeps no statistics",
+                    history::MAX_DAYS
+                ))
+            }
             _ => return Err(format!("{key} cannot be changed here")),
         }
     }
@@ -285,12 +299,15 @@ mod tests {
         assert!(one("RDT_TECH_TOKEN", "").is_ok());
         assert!(one("RDT_WEBHOOK_URL", "https://hooks.example.com/x").is_ok());
         assert!(one("RDT_FINISH_RETENTION_DAYS", "7").is_ok());
+        assert!(one("RDT_STATISTICS_DAYS", "0").is_ok() && one("RDT_STATISTICS_DAYS", "3650").is_ok());
         for (key, value) in [
             ("RDT_TOKEN", ""),
             ("RDT_TOKEN", "short"),
             ("RDT_TECH_TOKEN", "aaaaaaaaaaaaaaaa\nRDT_READ_ONLY=0"),
             ("RDT_WEBHOOK_URL", "https://x/\nRDT_TOKEN=a"),
             ("RDT_FINISH_RETENTION_DAYS", "90"),
+            ("RDT_STATISTICS_DAYS", "3651"),
+            ("RDT_STATE_DIR", "C:\\Elsewhere"),
             ("RDT_LEGACY_EVENTS", "maybe"),
             ("RDT_ISO_DIR", "C:\\"),
             ("RDT_BIND", "0.0.0.0:80"),

@@ -12,6 +12,8 @@ rdt-core.workspace = true
 rdt-share.workspace = true
 rdt-agent.workspace = true
 axum = "0.8"
+# The stream type of axum's server-sent events; axum brings the crate anyway.
+futures-util = { version = "0.3", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "signal", "time"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

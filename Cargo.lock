@@ -654,6 +654,7 @@ name = "rdt-ui"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures-util",
  "quick-xml",
  "rdt-agent",
  "rdt-core",

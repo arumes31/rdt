@@ -149,6 +149,14 @@ fn read(share: &FsPath, id: &str) -> Option<Stored> {
     serde_json::from_slice(&std::fs::read(root(share).join(id).join(SUMMARY)).ok()?).ok()
 }
 
+/// ID, time and summary of every kept run, for statistics that begin later than the runs.
+pub(crate) fn kept(share: &FsPath) -> Vec<(String, u64, Value)> {
+    folders(share)
+        .into_iter()
+        .filter_map(|(id, _)| read(share, &id).map(|stored| (id, stored.received.min(now()), stored.summary)))
+        .collect()
+}
+
 /// Delete every stored summary older than `days`; returns how many went. Runs under the write lock.
 pub fn purge(share: &FsPath, now: u64, days: u64) -> usize {
     let mut removed = 0;
@@ -220,7 +228,10 @@ pub(crate) async fn upload(State(state): State<AppState>, headers: HeaderMap, bo
     let days = state.finish_days;
     let stored = tokio::task::spawn_blocking(move || {
         let _lock = lock;
-        store(&share, upload, now(), MAX_STORED)
+        let summary = Value::Object(upload.summary.clone());
+        let stored = store(&share, upload, now(), MAX_STORED)?;
+        crate::history::finished(&state, "", &stored.0, now(), &summary);
+        std::io::Result::Ok(stored)
     })
     .await;
     match stored {
@@ -251,8 +262,12 @@ pub(crate) fn take(state: &AppState, site: &str, body: Value) -> Result<Value, (
         return Err((413, "summary too large".into()));
     }
     let _lock = state.finish_lock.blocking_lock();
+    let summary = Value::Object(upload.summary.clone());
     match store(state.share.root(), upload, now(), MAX_STORED) {
-        Ok((id, key)) => Ok(json!({ "id": id, "url": format!("/finish/{id}?k={key}"), "days": state.finish_days })),
+        Ok((id, key)) => {
+            crate::history::finished(state, site, &id, now(), &summary);
+            Ok(json!({ "id": id, "url": format!("/finish/{id}?k={key}"), "days": state.finish_days }))
+        }
         Err(error) => Err((507, error.to_string())),
     }
 }

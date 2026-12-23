@@ -174,12 +174,13 @@ function Get-RdtApplicationPreflight {
     $seconds = 0L
     $fallback = 0
     $installers = 0
+    $times = Get-RdtInstallTimes -DeployRoot $root
     foreach ($id in $queue) {
         $app = $byGuid[$id]
         if ([string]::IsNullOrWhiteSpace($app.SelectSingleNode('CommandLine')?.InnerText)) { continue }
         $installers++
-        $estimate = 0
-        if (-not [int]::TryParse($app.SelectSingleNode('EstimatedInstallSeconds')?.InnerText, [ref]$estimate) -or $estimate -le 0) {
+        $estimate = Get-RdtInstallSeconds -App $app -Times $times
+        if (-not $estimate) {
             $estimate = 120
             $fallback++
         }
