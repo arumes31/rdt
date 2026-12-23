@@ -18,11 +18,13 @@ whether the share is writable, whether another process holds `write.lock`, a pen
 - **Remove** also takes an application out of the sequences and machine records that still use it, once you confirm that.
 - **Undo** in the message after a change puts the files of the share back, as long as nobody changed them since. The
   message closes after twelve seconds, or later while the pointer or the focus is on it. Changes to the `.env` file have no undo.
+  Later, the [version history](editor.md#version-history) brings files back.
 - **Settings** shows both rule files and the server settings in one grid. Edits stay a draft until you save, also when
   you open another page. **Simulate** resolves the draft for one PC and marks the section that supplies each value.
   Saving changes the edited lines only; comments and order stay. A file that somebody else saved meanwhile is not
   overwritten: your edits move on top of it, and you save again. **Raw** edits the whole file.
 - **Dashboard** adds a work queue with what needs attention first, and the finished runs per day.
+- [Editing in the console](editor.md) covers the step editor, uploads of installers, the version history, German and branding.
 
 | Key | Action |
 | --- | --- |

@@ -26,6 +26,7 @@ const effects = {
   UILanguage: 'Display language.',
   UserLocale: 'Formats for dates and numbers.',
   KeyboardLocale: 'Keyboard layout.',
+  RdtLanguage: 'Language of the wizard and the progress screen: de or en.',
   EventService: 'Address of this server. PCs report their progress to it.',
   EventToken: 'Must match RDT_EVENT_TOKEN. Sent over HTTPS only.',
   ApplicationTimeoutMinutes: 'An installer still running then is stopped. 0 turns it off.',

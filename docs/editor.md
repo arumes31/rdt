@@ -103,7 +103,9 @@ wizard and the progress screen show them. Leave a field empty for the default.
   Lighter and darker shades for the dark theme and the dark deployment screens are derived from it.
 - The settings are in `Control\Branding.json` and `Control\BrandingLogo.png` or `.jpg`, so offline media and other sites
   carry them. The boot image keeps the default look until it has reached the share.
-- Every share has its own. The console loads name, colour and logo without a token, because the sign-in shows them too.
+- Every share has its own, but `rdt share sync` copies them like every control file. To keep those of the other share, add
+  `--preserve Control/Branding.json --preserve Control/BrandingLogo.png`.
+- The console loads name, colour and logo without a token, because the sign-in shows them too.
 
 - `GET /api/branding`, and for admins `PUT /api/branding` with `{"name": "...", "accent": "#0f5ea8"}`, `PUT` and `DELETE
   /api/branding/logo` with the picture as the body

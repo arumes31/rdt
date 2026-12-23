@@ -83,6 +83,20 @@ fn default_dir() -> PathBuf {
     }
 }
 
+fn outside(dir: &FsPath, share: &FsPath) -> io::Result<()> {
+    // A share that is offline is not served either.
+    let Ok(share) = std::fs::canonicalize(share) else {
+        return Ok(());
+    };
+    if std::fs::canonicalize(dir)?.starts_with(share) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the folder must not be inside the share: versions hold passwords, and PCs could read them",
+        ));
+    }
+    Ok(())
+}
+
 /// Open the history of a share. A folder that the operator chose must work; without the default
 /// one, for example in a container without a volume for it, the console says why there is none.
 pub(crate) fn start(state: &mut AppState) -> Result<(), String> {
@@ -97,7 +111,14 @@ pub(crate) fn start(state: &mut AppState) -> Result<(), String> {
     let keep = number("RDT_VERSIONS_KEEP", KEEP as u64)? as usize;
     let days = number("RDT_VERSIONS_DAYS", DAYS)?;
     let dir = chosen.clone().unwrap_or_else(default_dir);
-    match Versions::open(&dir, state.share.root(), keep, days) {
+    let opened = Versions::open(&dir, state.share.root(), keep, days).and_then(|versions| {
+        // Nor in another share of this server: its PCs could read them as well.
+        for link in state.links.iter() {
+            outside(&dir, FsPath::new(&link.path))?;
+        }
+        Ok(versions)
+    });
+    match opened {
         Ok(versions) => state.versions = Ok(versions.into()),
         Err(error) => {
             let message = format!("{}: {error}", dir.display());
@@ -163,13 +184,8 @@ pub(crate) async fn remember(state: &AppState, role: Role, action: String, chang
 impl Versions {
     pub(crate) fn open(dir: &FsPath, share: &FsPath, keep: usize, days: u64) -> io::Result<Self> {
         private_dir(dir)?;
+        outside(dir, share)?;
         let share = std::fs::canonicalize(share)?;
-        if std::fs::canonicalize(dir)?.starts_with(&share) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the folder must not be inside the share: versions hold passwords, and PCs could read them",
-            ));
-        }
         // One file per share: the name must not depend on how the share is called in RDT_SHARES.
         let id = &sha256(share.to_string_lossy().to_lowercase().as_bytes())[..16];
         let db = Connection::open(dir.join(format!("{id}.db"))).map_err(sql)?;

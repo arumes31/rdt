@@ -115,10 +115,10 @@ function formatBytes(bytes) {
 }
 
 function formatDate(unixSeconds) {
-  return unixSeconds ? new Date(unixSeconds * 1000).toLocaleString() : '—';
+  return unixSeconds ? new Date(unixSeconds * 1000).toLocaleString(dateLocale) : '—';
 }
 
-const formatTime = (unixSeconds) => new Date(unixSeconds * 1000).toLocaleTimeString();
+const formatTime = (unixSeconds) => new Date(unixSeconds * 1000).toLocaleTimeString(dateLocale);
 const ageInDays = (unixSeconds) => Math.max(0, Math.floor((Date.now() / 1000 - unixSeconds) / 86400));
 
 const authHeaders = () => ({
@@ -219,7 +219,7 @@ function setPage(title, subtitle = '', actionsHtml = '') {
   $('#page-title').textContent = title;
   $('#page-sub').textContent = subtitle;
   $('#page-actions').innerHTML = actionsHtml;
-  document.title = title === 'Dashboard' && brand === 'RDT' ? 'RDT · Deployment Toolkit' : `${title} · ${brand}`;
+  document.title = title === 'Dashboard' && brand === 'RDT' ? 'RDT · Deployment Toolkit' : `${t(title)} · ${brand}`;
 }
 
 // A tool bar button. `need` is who may use it: `admin`, `read` for what only an admin may see, or `any` for
@@ -240,7 +240,7 @@ function toast(message, kind = 'ok', undo = null) {
   if (!undo && ids.length) undo = () => undoChanges(ids);
   const element = document.createElement('div');
   element.className = `toast ${kind}`;
-  element.innerHTML = `${kind === 'info' ? '' : icon(kind === 'error' ? 'x' : 'check', 14, 2.2)}<span>${escapeHtml(message)}</span><time class="mono">${new Date().toLocaleTimeString()}</time>`;
+  element.innerHTML = `${kind === 'info' ? '' : icon(kind === 'error' ? 'x' : 'check', 14, 2.2)}<span>${escapeHtml(message)}</span><time class="mono">${new Date().toLocaleTimeString(dateLocale)}</time>`;
   if (undo) {
     // Only the newest change can be taken back safely.
     $$('.toast .undo', toastRoot).forEach((button) => button.remove());

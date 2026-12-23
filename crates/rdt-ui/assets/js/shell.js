@@ -217,6 +217,7 @@ function shareMenu() {
     ...(roles ? ['-', { heading: 'View as' },
       { label: 'Admin', hint: 'RDT_TOKEN', checked: !state.view, run: () => viewAs('') },
       { label: 'Technician', hint: 'RDT_TECH_TOKEN', checked: state.view === 'technician', run: () => viewAs('technician') }] : []),
+    ...languageItems(),
     ...(state.token ? ['-', { label: 'Lock this browser', icon: 'lock', run: lockBrowser }] : []),
   ];
 }

@@ -124,7 +124,7 @@ try {
         # The console wizard takes the German answer as well.
         $answers = [Collections.Queue]::new(@('J'))
         $console = @{ DeploymentType = 'NEWCOMPUTER'; SkipTaskSequence = 'YES'; SkipComputerName = 'YES'; SkipDomainMembership = 'YES'; SkipProductKey = 'YES'; SkipLocaleSelection = 'YES'; SkipTimeZone = 'YES'
-            SkipAdminPassword = 'YES'; SkipBitLocker = 'YES'; SkipDriverSelection = 'YES'; SkipWindowsUpdate = 'YES' }
+            SkipAdminPassword = 'YES'; SkipBitLocker = 'YES'; SkipDriverSelection = 'YES'; SkipWindowsUpdate = 'YES'; SkipUserData = 'YES' }
         $result = Invoke-RdtWizard -Variables $console -Reader { param($Prompt, $Default, $Secret) $answers.Dequeue() }.GetNewClosure() -Writer { param($Text) }
         Assert-Equal 'NEWCOMPUTER' $result['DeploymentType'] 'J begins the deployment'
     } finally {

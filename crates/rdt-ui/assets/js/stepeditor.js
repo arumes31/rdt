@@ -116,7 +116,7 @@ function kindOf(node) {
   return same?.id || 'command';
 }
 
-const stepTitle = (node) => (node.xml ? node.xml.match(/<step[^>]*?\sname="([^"]*)"/)?.[1] : node.name) || (node.group ? 'Group without a name' : 'Step without a name');
+const stepTitle = (node) => (node.xml ? node.xml.match(/<step[^>]*?\sname="([^"]*)"/)?.[1] : node.name) || t(node.group ? 'Group without a name' : 'Step without a name');
 
 function stepRow({ node, level }) {
   const selected = stepEdit.selected === node.key;

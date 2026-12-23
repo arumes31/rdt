@@ -653,7 +653,7 @@ mod tests {
         ] {
             assert!(checked_name(bad).is_err(), "{bad:?}");
         }
-        assert!(checked_name(&"a/".repeat(100).trim_end_matches('/').to_string()).is_ok());
+        assert!(checked_name("a/".repeat(100).trim_end_matches('/')).is_ok());
         assert!(checked_name(&"a".repeat(201)).is_err());
     }
 

@@ -186,7 +186,7 @@ const recordChanged = () => {
 // False to stay, else what to call when the action fails and the text stays on the screen after all.
 function leaveRecord() {
   if (!recordChanged()) return () => {};
-  if (!confirm('Discard the changes to this record?')) return false;
+  if (!confirm(t('Discard the changes to this record?'))) return false;
   if (stepsDirty()) return discardSteps();
   const form = $('#app-record');
   const { saved } = form.dataset;

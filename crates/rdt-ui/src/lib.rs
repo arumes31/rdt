@@ -59,6 +59,7 @@ const INDEX_HTML: &str = include_str!("../assets/index.html");
 /// The UI scripts, in the order index.html loads them.
 const SCRIPTS: &[(&str, &str)] = &[
     ("core.js", include_str!("../assets/js/core.js")),
+    ("language.js", include_str!("../assets/js/language.js")),
     ("shell.js", include_str!("../assets/js/shell.js")),
     ("grid.js", include_str!("../assets/js/grid.js")),
     ("monitoring.js", include_str!("../assets/js/monitoring.js")),
@@ -80,6 +81,8 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("versions.js", include_str!("../assets/js/versions.js")),
     ("main.js", include_str!("../assets/js/main.js")),
 ];
+/// Translations of the UI. English is in the scripts.
+const LANGUAGES: &[(&str, &str)] = &[("de.json", include_str!("../assets/lang/de.json"))];
 const APP_CSS: &str = include_str!("../assets/app.css");
 /// IBM Plex (SIL Open Font License, assets/fonts/OFL.txt), Latin subset.
 const FONTS: &[(&str, &[u8])] = &[
@@ -380,6 +383,7 @@ pub fn router(state: AppState) -> Router<()> {
     Router::new()
         .route("/", get(index))
         .route("/js/{file}", get(script))
+        .route("/lang/{file}", get(language))
         .route("/app.css", get(stylesheet))
         .route("/fonts/{file}", get(font))
         .route("/favicon.ico", get(|| image("image/x-icon", FAVICON_ICO)))
@@ -629,6 +633,20 @@ async fn script(Path(file): Path<String>) -> Response {
         Some((_, body)) => (
             [
                 (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+                (header::CACHE_CONTROL, "no-cache"),
+            ],
+            *body,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn language(Path(file): Path<String>) -> Response {
+    match LANGUAGES.iter().find(|(name, _)| *name == file) {
+        Some((_, body)) => (
+            [
+                (header::CONTENT_TYPE, "application/json"),
                 (header::CACHE_CONTROL, "no-cache"),
             ],
             *body,

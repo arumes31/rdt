@@ -211,5 +211,8 @@ $('#nav-toggle').innerHTML = icon('list', 15);
 $('#palette-open').innerHTML = `${icon('search', 13)}<span>Search or run</span><kbd>Ctrl K</kbd>`;
 
 loadBrand();
-refreshShell();
-render();
+// The first page waits for its language, so that it does not change under the eyes.
+loadLanguage().finally(() => {
+  refreshShell();
+  render();
+});
