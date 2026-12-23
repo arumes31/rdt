@@ -82,6 +82,7 @@ async function viewMachines([guid]) {
       { label: 'Open record', run: () => machineForm(m) },
       { label: 'Simulate rules', need: 'read', run: () => openSimulator({ SerialNumber: m.serialNumber, MacAddress001: m.macAddresses[0], AssetTag: m.assetTag, UUID: m.uuid }) },
       { label: 'Copy row', run: () => copyRow(machineColumns, m) },
+      { label: 'Prepare offline domain join', need: 'admin', run: () => { location.hash = `#/domain-join/${enc(machineVar(m, 'OSDComputerName'))}`; } },
       '-',
       { label: 'Remove', danger: true, need: 'any', run: () => removeMachine(m) },
     ],

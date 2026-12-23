@@ -223,6 +223,12 @@ pub struct TaskSequenceRequest {
     pub online_updates: bool,
     #[serde(default)]
     pub capture: bool,
+    /// Remove the built-in Windows apps chosen for the image.
+    #[serde(default)]
+    pub remove_apps: bool,
+    /// Check the finished PC against the Compliance rules.
+    #[serde(default)]
+    pub compliance: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]

@@ -257,6 +257,18 @@ pub(crate) fn take(state: &AppState, site: &str, body: Value) -> Result<Value, (
     }
 }
 
+/// The kept summaries, newest first, as `(id, received, summary)`. Blocks.
+pub(crate) fn summaries(state: &AppState) -> Vec<(String, u64, Value)> {
+    let share = state.share.root();
+    let mut list: Vec<_> = folders(share)
+        .into_iter()
+        .filter_map(|(id, _)| read(share, &id).map(|s| (id, s.received, s.summary)))
+        .filter(|(_, received, _)| !expired(*received, now(), state.finish_days))
+        .collect();
+    list.sort_by_key(|(_, received, _)| std::cmp::Reverse(*received));
+    list
+}
+
 async fn load(state: &AppState, id: String, key: Option<String>) -> Option<(Stored, String)> {
     let share = state.share.root().to_path_buf();
     let days = state.finish_days;

@@ -25,6 +25,7 @@ mod detach;
 mod machines;
 mod restore;
 mod task_sequences;
+mod wipes;
 
 const APPLICATIONS: &str = "Applications";
 const MACHINES: &str = "Machines.xml";

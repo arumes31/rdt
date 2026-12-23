@@ -363,7 +363,8 @@ impl Share {
             ));
         }
         // The list and the guided builder read TS.xml with this parser: refuse what it cannot read.
-        rdt_core::ts::parse(&xml).map_err(|e| Error::Invalid(format!("task sequence XML: {e}")))?;
+        let sequence = rdt_core::ts::parse(&xml).map_err(|e| Error::Invalid(format!("task sequence XML: {e}")))?;
+        wipes::check_alone(&sequence)?;
 
         if let Some(name) = parsed.attr("name").filter(|v| !v.trim().is_empty()) {
             entry.set_child_text("Name", name.trim());

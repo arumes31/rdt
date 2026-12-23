@@ -364,6 +364,24 @@ fn vendor_update_step() -> Node {
     node
 }
 
+/// Steps that only this engine knows: their action is their type.
+fn engine_step(step_type: &str, name: &str, continue_on_error: bool) -> Node {
+    let mut node = step(
+        Some(step_type),
+        name,
+        step_type,
+        Vec::new(),
+        None,
+        None,
+        Some(""),
+        &[0, 3010],
+    );
+    if let Node::Step(s) = &mut node {
+        s.continue_on_error = continue_on_error;
+    }
+    node
+}
+
 fn capture_step() -> Node {
     step(
         None,
@@ -443,6 +461,10 @@ fn build_sequence(req: &TaskSequenceRequest, apps: &[(String, String)], wizard_s
     if req.offline_updates {
         nodes.push(offline_updates_step());
     }
+    if req.remove_apps {
+        // An app that stays is no reason to stop a deployment.
+        nodes.push(engine_step("RDTRemoveApps", "Remove built-in apps", true));
+    }
 
     nodes.push(reboot_step());
     nodes.push(gather_step());
@@ -460,6 +482,9 @@ fn build_sequence(req: &TaskSequenceRequest, apps: &[(String, String)], wizard_s
         nodes.push(chosen_applications_step());
     }
     nodes.push(vendor_update_step());
+    if req.compliance {
+        nodes.push(engine_step("RDTCompliance", "Check compliance", false));
+    }
     if req.capture {
         nodes.extend(capture_tail());
     }
@@ -524,6 +549,8 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
     let mut offline_updates = false;
     let mut online_updates = false;
     let mut capture = false;
+    let mut remove_apps = false;
+    let mut compliance = false;
     let mut apply_count = 0;
 
     for node in &ts.nodes {
@@ -554,6 +581,8 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
             }
             "BDD_InstallUpdatesOffline" => offline_updates = true,
             "RDTVendorUpdate" => {}
+            "RDTRemoveApps" => remove_apps = true,
+            "RDTCompliance" => compliance = true,
             "BDD_InstallApplication" => {
                 let guid = step_var(step, "ApplicationGUID")?;
                 if guid.trim().is_empty() {
@@ -593,6 +622,8 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
         offline_updates,
         online_updates,
         capture,
+        remove_apps,
+        compliance,
     };
     let original = rdt_core::ts::write(ts);
     let same = |request: &TaskSequenceRequest, wizard_steps| {
@@ -701,6 +732,9 @@ fn summarize_step(step: &Step, apps: &HashMap<String, String>) -> StepDto {
             ("application", name)
         }
         "SMS_TaskSequence_RebootAction" => ("reboot", "Restart computer".into()),
+        "RDTRemoveApps" => ("built-in-apps", "Built-in Windows apps chosen for the image".into()),
+        "RDTCompliance" => ("compliance", "Compare the PC with the Compliance rules".into()),
+        "RDTSecureWipe" => ("wipe", "Erase every internal disk, with a certificate".into()),
         "BDD_Gather" => ("gather", "Collect local deployment information".into()),
         _ if action.contains("ztiwindowsupdate.wsf") => {
             ("updates-online", "Install updates from Windows Update".into())
@@ -743,6 +777,8 @@ mod tests {
             offline_updates: true,
             online_updates: true,
             capture: false,
+            remove_apps: true,
+            compliance: true,
         }
     }
 
@@ -764,6 +800,7 @@ mod tests {
         assert_eq!(recovered.applications, vec!["{APP1}"]);
         assert_eq!(recovered.driver_profile.as_deref(), Some("All Drivers"));
         assert!(recovered.offline_updates && recovered.online_updates);
+        assert!(recovered.remove_apps && recovered.compliance);
         assert!(!recovered.capture);
         let vendor = ts.nodes.iter().find_map(|n| match n {
             Node::Step(s) if s.step_type.as_deref() == Some("RDTVendorUpdate") => Some(s),

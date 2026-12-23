@@ -102,6 +102,8 @@ fn take(state: &AppState, site: &str, report: Report) -> Result<Value, (u16, Str
             }
         }
         "summary" => finish::take(state, site, report.body),
+        "offline-join" => crate::odj::take(state, site, report.body),
+        "wipe" => crate::wipes::take(state, site, report.body),
         _ => Err((400, "unknown kind of report".into())),
     }
 }

@@ -17,6 +17,7 @@ use rdt_agent::site::config::{join, Settings};
 use rdt_agent::site::network::Network;
 use rdt_agent::site::secrets::Seal;
 use rdt_agent::site::{Agent, Tools};
+use rdt_share::passwords::Store;
 
 /// Stands for the VPN: passes bytes on, counts them, and can be cut.
 struct Line {
@@ -411,6 +412,24 @@ fn passwords_come_from_the_master_and_only_one_is_kept() {
     assert_eq!(offline.secrets.len(), 1);
     assert_eq!(offline.secrets[0].value, "Example-1");
     site.line.cut.store(false, Ordering::SeqCst);
+
+    // Passwords on request: the main share loses them too, and the PC at the site gets the same ones.
+    let main = site.dir.path().join("share");
+    let mut store = Store::create(&main, &site.dir.path().join("passwords")).unwrap();
+    let changes = store.collect().unwrap();
+    let writes: Vec<_> = changes.iter().map(|(p, d)| (p.as_path(), d.as_deref())).collect();
+    store
+        .publish(|| rdt_share::mutation::write_control(&main, &writes))
+        .unwrap();
+    assert!(!std::fs::read_to_string(main.join("Control/CustomSettings.ini"))
+        .unwrap()
+        .contains("Example"));
+    let mut stored = site.secrets().unwrap().secrets;
+    let mut before = reply.secrets.clone();
+    for list in [&mut stored, &mut before] {
+        list.sort_by(|a, b| (&a.section, &a.name).cmp(&(&b.section, &b.name)));
+    }
+    assert_eq!(stored, before);
 
     // The key in the file on the share is needed for everything.
     let mut stranger = site.local();

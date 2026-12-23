@@ -15,6 +15,8 @@ const permissions = [
   ['View and control a PC during its deployment', '/api/monitoring/{id}/screen, /control', 1, 0, 0],
   ['Edit rules and simulate them', '/api/settings', 1, 0, 0],
   ['Add, change and block sites', '/api/sites', 1, 0, 0],
+  ['Prepare offline domain joins', '/api/domain-join', 1, 0, 0],
+  ['Choose built-in apps, offer secure wipe', '/api/built-in-apps, /api/wipes', 1, 0, 0],
   ['Keep passwords on the server and replace them', '/api/passwords', 1, 0, 0],
   ['Change tokens and the webhook', '/api/server', 1, 0, 0],
   ['Edit task sequences', '/api/task-sequences', 1, 0, 0],

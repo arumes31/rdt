@@ -19,13 +19,17 @@ const routes = {
   sites: (rest) => viewSites(rest),
   settings: () => viewSettings(),
   passwords: () => viewPasswords(),
+  'built-in-apps': (rest) => viewBuiltInApps(rest),
+  'domain-join': (rest) => viewDomainJoin(rest),
+  compliance: () => viewCompliance(),
+  wipes: () => viewWipes(),
   autopilot: () => viewAutopilot(),
   audit: () => viewAudit(),
 };
 const pageTitles = {
   dashboard: 'Dashboard', 'new-task-sequence': 'New task sequence', 'task-sequences': 'Task sequences', machines: 'Machines', monitoring: 'Monitoring',
   history: 'Deployment history & timing', applications: 'Applications', winget: 'winget catalog', 'operating-systems': 'Operating systems', drivers: 'Drivers',
-  'driver-packs': 'Driver packs', packages: 'Updates & packages', sites: 'Sites', settings: 'Settings', passwords: 'Passwords', autopilot: 'Autopilot hashes', audit: 'Audit trail',
+  'driver-packs': 'Driver packs', packages: 'Updates & packages', sites: 'Sites', settings: 'Settings', passwords: 'Passwords', 'built-in-apps': 'Built-in apps', 'domain-join': 'Offline domain join', compliance: 'Compliance', wipes: 'Wipe certificates', autopilot: 'Autopilot hashes', audit: 'Audit trail',
 };
 
 const reported = (work) => work.catch((error) => toast(error.message, 'error'));
@@ -107,6 +111,12 @@ const actions = {
   },
   'delete-ts': () => deleteSequence(currentRoute().rest[0]),
 
+  'apps-save': (element) => reported(saveBuiltInApps(element)),
+  'apps-scan': (element) => reported(scanBuiltInApps(element)),
+  'join-new': () => joinForm('new'),
+  'join-upload': () => joinForm('upload'),
+  'compliance-csv': () => reported(downloadText('/api/compliance.csv', 'rdt-compliance.csv')),
+  'wipe-sequence': () => offerWipe(),
   'passwords-on': () => passwordsOn(),
   'passwords-off': () => passwordsOff(),
   'passwords-move': (element) => withBusy(element, () => reported(switchPasswords({ on: true }, 'Passwords moved to the server'))),
