@@ -1,9 +1,11 @@
 //! Byte-identical files of the vendor driver packs are kept once and hard-linked into every pack.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
+use std::time::SystemTime;
 
 /// Identical files of all packs, by content. Every file in it is a link to one in a pack.
 pub(crate) const PAYLOADS: &str = ".rdt-payloads";
@@ -26,10 +28,37 @@ pub(super) fn payload_hash(path: &Path) -> io::Result<String> {
     Ok(hex)
 }
 
+/// Size and time of the pool files whose content is known to be right.
+pub(super) type Checked = HashMap<String, (u64, SystemTime)>;
+
+fn stamp(path: &Path) -> io::Result<(u64, SystemTime)> {
+    let meta = fs::metadata(path)?;
+    Ok((meta.len(), meta.modified()?))
+}
+
+/// Read the pool files with these hashes. Do it before taking the share lock: for a large pack it
+/// takes minutes, and everybody else who writes would wait for it.
+pub(super) fn check_payloads<'a>(share: &Path, hashes: impl Iterator<Item = &'a String>) -> Checked {
+    let pool = share.join("DriverPacks").join(PAYLOADS).join("sha256");
+    let mut checked = Checked::new();
+    for hash in hashes {
+        let path = pool.join(&hash[..2]).join(hash);
+        if checked.contains_key(hash) {
+            continue;
+        }
+        if let Ok(stamp) = stamp(&path) {
+            if payload_hash(&path).is_ok_and(|found| found == *hash) {
+                checked.insert(hash.clone(), stamp);
+            }
+        }
+    }
+    checked
+}
+
 /// Keep every model's file layout while sharing identical bytes. The share
 /// lock serializes pool updates, and links are only installed in the unpublished
 /// pack directory. Filesystems without hard links keep their original copies.
-pub(super) fn link_driver_payload(share: &Path, path: &Path, hash: &str) -> io::Result<()> {
+pub(super) fn link_driver_payload(share: &Path, path: &Path, hash: &str, checked: &Checked) -> io::Result<()> {
     let relative = Path::new("DriverPacks").join(PAYLOADS).join("sha256").join(&hash[..2]);
     crate::mutation::ensure_plain(share, &relative)?;
     let folder = share.join(&relative);
@@ -41,7 +70,10 @@ pub(super) fn link_driver_payload(share: &Path, path: &Path, hash: &str) -> io::
         } else {
             format!("{hash}.{shard}")
         };
-        crate::mutation::ensure_plain(share, &relative.join(&name))?;
+        // Not a plain file: a link, or one that Windows Data Deduplication took over. The staged copy will do.
+        if crate::mutation::ensure_plain(share, &relative.join(&name)).is_err() {
+            return Ok(());
+        }
         let canonical = folder.join(name);
         if !canonical.try_exists()? {
             // The staged file is already a correct copy. A failed pool link
@@ -49,7 +81,11 @@ pub(super) fn link_driver_payload(share: &Path, path: &Path, hash: &str) -> io::
             let _ = fs::hard_link(path, canonical);
             return Ok(());
         }
-        if payload_hash(&canonical)? != hash {
+        let known = shard == 0
+            && checked
+                .get(hash)
+                .is_some_and(|before| stamp(&canonical).is_ok_and(|now| now == *before));
+        if !known && payload_hash(&canonical)? != hash {
             shard += 1;
             continue;
         }
@@ -98,7 +134,13 @@ fn link_count(path: &Path) -> io::Result<u64> {
 
 /// Delete what no pack uses any more, or every refresh of a pack would leave the old one behind.
 /// Only a name in the pool goes: a pack never loses a file. Call it under the share lock.
-pub(super) fn prune_payloads(share: &Path) -> io::Result<()> {
+pub(super) fn prune_payloads(share: &Path) {
+    if let Err(error) = prune(share) {
+        eprintln!("rdt: warning: could not remove driver files that no pack uses: {error}");
+    }
+}
+
+fn prune(share: &Path) -> io::Result<()> {
     let relative = Path::new("DriverPacks").join(PAYLOADS).join("sha256");
     crate::mutation::ensure_plain(share, &relative)?;
     let pool = share.join(relative);

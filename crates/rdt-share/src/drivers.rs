@@ -18,7 +18,7 @@ use crate::boot::{docker_volume, Invocation, Runner};
 
 mod payloads;
 pub(crate) use payloads::PAYLOADS;
-use payloads::{link_driver_payload, payload_hash, prune_payloads};
+use payloads::{check_payloads, link_driver_payload, payload_hash, prune_payloads};
 
 /// Lenovo's catalog of SCCM driver packs per machine type.
 pub const LENOVO_CATALOG_URL: &str = "https://download.lenovo.com/cdrt/td/catalogv2.xml";
@@ -705,6 +705,7 @@ fn install(
         )
         .as_bytes(),
     )?;
+    let checked = check_payloads(share, payloads.iter().map(|(hash, _)| hash));
     // Lock around pool publication and the final directory swap.
     let _lock = crate::mutation::ShareLock::acquire(share)?;
     for (hash, path) in payloads {
@@ -714,7 +715,7 @@ fn install(
         {
             continue;
         }
-        link_driver_payload(share, &path, &hash)?;
+        link_driver_payload(share, &path, &hash, &checked)?;
     }
     for path in [&previous, &dest] {
         crate::mutation::ensure_plain(share, path.strip_prefix(share).unwrap())?;
@@ -745,9 +746,7 @@ fn install(
                 previous.display()
             );
         }
-        if let Err(error) = prune_payloads(share) {
-            eprintln!("rdt: warning: could not remove driver files that no pack uses: {error}");
-        }
+        prune_payloads(share);
     }
     crate::progress::checkpoint(&dest);
     Ok(Fetched { pack, dest })
@@ -902,6 +901,13 @@ pub fn sync(
                 }
             };
             report.push((vendor, key.clone(), outcome));
+        }
+    }
+    // Also what a pack deleted by hand, or an install that failed, left behind.
+    if share.join("DriverPacks").join(PAYLOADS).is_dir() && !crate::progress::interrupted() {
+        match crate::mutation::ShareLock::acquire(share) {
+            Ok(_lock) => prune_payloads(share),
+            Err(error) => eprintln!("rdt: warning: could not look for unused driver files: {error}"),
         }
     }
     report

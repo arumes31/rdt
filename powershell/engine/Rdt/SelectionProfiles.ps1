@@ -58,16 +58,22 @@ function Select-RdtProfileItems {
             }
         }
     }
+    # The last rule that names the folder or one of its parents decides.
+    $ruleFor = {
+        param([string]$Folder)
+        $rules | Where-Object {
+            !$_.Path -or $_.Path -eq '.' -or $Folder -ieq $_.Path -or $Folder.StartsWith("$($_.Path)\", 'OrdinalIgnoreCase')
+        } | Select-Object -Last 1
+    }
     foreach ($item in $Items) {
         $source = (([string]$item.SelectSingleNode('Source')?.InnerText).Replace('/', '\') -replace '^\.\\', '').Trim('\')
-        $paths = @($source) + @($driverFolders[$item.GetAttribute('guid')])
-        $included = $false
-        foreach ($rule in $rules) {
-            $applies = !$rule.Path -or $rule.Path -eq '.' -or ($paths | Where-Object {
-                $_ -and ($_ -ieq $rule.Path -or $_.StartsWith("$($rule.Path)\", 'OrdinalIgnoreCase'))
-            } | Select-Object -First 1)
-            if ($applies) { $included = $rule.Include }
+        $deciding = & $ruleFor $source
+        $folders = $driverFolders[$item.GetAttribute('guid')]
+        # As in MDT, a driver is in when one of its logical folders is: excluding one of them must not
+        # drop a driver that another one brings. A rule below the root can still name the source folder.
+        if ($folders -and [string]${deciding}?.Path -notlike '*\*') {
+            $deciding = $folders | ForEach-Object { & $ruleFor $_ } | Where-Object Include | Select-Object -First 1
         }
-        if ($included) { $item }
+        if (${deciding}?.Include) { $item }
     }
 }

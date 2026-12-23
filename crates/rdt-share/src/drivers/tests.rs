@@ -75,7 +75,8 @@ fn driver_payload_pool_shares_only_identical_files_across_models() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, bytes).unwrap();
         let hash = payload_hash(path).unwrap();
-        link_driver_payload(share, path, &hash).unwrap();
+        let checked = check_payloads(share, [&hash].into_iter());
+        link_driver_payload(share, path, &hash, &checked).unwrap();
     }
     fs::write(&first, "shared").unwrap();
     assert_eq!(fs::read_to_string(&second).unwrap(), "shared");
@@ -91,9 +92,22 @@ fn driver_payload_pool_shares_only_identical_files_across_models() {
     };
     for (gone, left) in [(&first, 2), (&second, 1), (&different, 0)] {
         fs::remove_file(gone).unwrap();
-        prune_payloads(share).unwrap();
+        prune_payloads(share);
         assert_eq!(pooled(), left, "{}", gone.display());
     }
+
+    // A pool file that changed after it was checked is not used.
+    let hash = {
+        fs::write(&first, "first").unwrap();
+        payload_hash(&first).unwrap()
+    };
+    link_driver_payload(share, &first, &hash, &Default::default()).unwrap();
+    let checked = check_payloads(share, [&hash].into_iter());
+    assert_eq!(checked.len(), 1);
+    fs::write(&first, "damaged").unwrap();
+    fs::write(&second, "first").unwrap();
+    link_driver_payload(share, &second, &hash, &checked).unwrap();
+    assert_eq!(fs::read_to_string(&second).unwrap(), "first");
 }
 
 #[test]

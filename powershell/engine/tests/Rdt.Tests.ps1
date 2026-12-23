@@ -2384,6 +2384,8 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     <Definition>&lt;SelectionProfile&gt;&lt;Include path="Out-of-Box Drivers\Aud" /&gt;&lt;/SelectionProfile&gt;</Definition></selectionProfile>
   <selectionProfile guid="{P4}" enable="True"><Name>Logical</Name><ReadOnly>False</ReadOnly>
     <Definition>&lt;SelectionProfile&gt;&lt;Include path="Out-of-Box Drivers\Logical" /&gt;&lt;Exclude path="Out-of-Box Drivers\Logical\Excluded" /&gt;&lt;/SelectionProfile&gt;</Definition></selectionProfile>
+  <selectionProfile guid="{P5}" enable="True"><Name>Without Logical</Name><ReadOnly>False</ReadOnly>
+    <Definition>&lt;SelectionProfile&gt;&lt;Include path="Out-of-Box Drivers" /&gt;&lt;Exclude path="Out-of-Box Drivers\Logical" /&gt;&lt;/SelectionProfile&gt;</Definition></selectionProfile>
 </selectionProfiles>
 '@
     Write-TestFile (Join-Path $selShare 'Control\DriverGroups.xml') '<groups><group guid="{G}"><Name>Win11\Lenovo</Name><Member>{C}</Member></group><group guid="{G2}"><Name>Logical\Included</Name><Member>{C}</Member></group><group guid="{G3}"><Name>Logical\Excluded</Name><Member>{A}</Member></group></groups>'
@@ -2403,6 +2405,7 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     Assert-Equal 'Wifi,Audio' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'Q' }) @()) 'profile: the last matching rule wins, paths compare case- and slash-insensitively'
     Assert-Equal '' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'Prefix' }) @()) 'profile: a folder name prefix is not a parent folder'
     Assert-Equal 'Audio' (& $names ($sel + @{ DriverSelectionProfile = 'Logical' }) @('PCI\VEN_8086&DEV_15F3', 'HDAUDIO\FUNC_01')) 'MDT profile: resolves logical group paths while respecting exclusions and legacy PnP IDs'
+    Assert-Equal 'Wifi,Audio' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'Without Logical' }) @()) 'MDT profile: excluding one logical folder keeps a driver that another folder brings'
     Assert-Equal 'Nic,Wifi,Audio' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'All Drivers' }) @()) 'All Drivers keeps every driver without a profile entry'
     Assert-Equal '' (& $names ($sel + @{ DriverInjectionMode = 'All'; DriverSelectionProfile = 'Missing' }) @()) 'a profile that is not in the file selects no driver'
     Assert-Contains ((& $mod { param($v) Get-RdtDriverPlan $v -HardwareIds @('HDAUDIO\FUNC_01') } $sel).Notes -join '|') 'Audio matches HDAUDIO\FUNC_01' 'the log says what matched'

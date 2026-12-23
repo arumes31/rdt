@@ -174,10 +174,14 @@ hardware IDs when that mode is set.
 Configure the step after applying the OS image to inject into the deployed OS.
 Keep the separate WinPE boot image profile focused on boot-critical drivers.
 
+A driver selection profile can name the logical folders of `Control\DriverGroups.xml`. A driver in
+several of them is used when at least one is included. Offline media does not know logical folders
+yet and goes by the source folder alone.
+
 New and refreshed vendor packs share byte-identical payload files using hard
 links on supported filesystems. Each model retains its own pack manifest and
 the paths needed by its INF files. The shared files are in `DriverPacks\.rdt-payloads`;
-media and share sync leave that folder out, and a refresh removes what no pack uses any more.
+media and share sync leave that folder out, and `rdt drivers sync` removes what no pack uses any more.
 Update packs through import or sync so that
 the importer replaces the files instead of editing shared payloads in place.
 

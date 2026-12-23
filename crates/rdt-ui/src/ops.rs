@@ -124,13 +124,9 @@ fn scan_driver_packs(share: &FsPath) -> Vec<DriverPackInfo> {
         let mut folders = Vec::new();
         for (key, path, meta) in pack_folders(&make_path) {
             // A pack for one operating system is a level deeper: DriverPacks\<root>\<Make>\<Key>.
-            let scoped: Vec<_> = if path.join("DriverPack.txt").is_file() {
-                Vec::new()
-            } else {
-                let has_marker = |(_, path, _): &(String, PathBuf, Metadata)| path.join("DriverPack.txt").is_file();
-                pack_folders(&path).into_iter().filter(has_marker).collect()
-            };
-            if scoped.is_empty() {
+            let has_marker = |path: &FsPath| path.join("DriverPack.txt").is_file();
+            let scoped = pack_folders(&path);
+            if has_marker(&path) || !scoped.iter().any(|(_, path, _)| has_marker(path)) {
                 folders.push((make.clone(), key, path, meta));
             } else {
                 let make = format!("{make}\\{key}");
@@ -800,6 +796,7 @@ mod tests {
         let scoped = dir.path().join("DriverPacks/Windows 11 x64/HP/8B41");
         fs::create_dir_all(&scoped).unwrap();
         fs::write(scoped.join("DriverPack.txt"), "v1\n").unwrap();
+        fs::create_dir_all(scoped.with_file_name("8B42")).unwrap();
         fs::create_dir_all(dir.path().join("Servicing/Previous")).unwrap();
         fs::write(dir.path().join("Servicing/Previous/old.wim"), b"wim").unwrap();
         fs::create_dir_all(dir.path().join("Boot/x64")).unwrap();
@@ -836,7 +833,12 @@ mod tests {
             .collect();
         assert_eq!(
             json!(packs),
-            json!([["Dell", false], ["Lenovo", true], ["Windows 11 x64\\HP", true]])
+            json!([
+                ["Dell", false],
+                ["Lenovo", true],
+                ["Windows 11 x64\\HP", true],
+                ["Windows 11 x64\\HP", false]
+            ])
         );
         assert_eq!(st["modelQueue"][0]["hasPack"], true);
         assert_eq!(st["previousBackups"], 1);
