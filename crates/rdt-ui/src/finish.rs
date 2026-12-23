@@ -305,6 +305,14 @@ pub(crate) async fn admin_view(State(state): State<AppState>, Path(id): Path<Str
     }
 }
 
+/// Summary and log as data, for scripts and the MCP server.
+pub(crate) async fn data(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let (stored, log) = load(&state, id, None)
+        .await
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "summary not found"))?;
+    Ok(Json(json!({ "received": stored.received, "summary": stored.summary, "log": log })))
+}
+
 /// Stored summaries, newest first (at most [`LIST_MAX`]), for the monitoring view.
 pub(crate) async fn list(State(state): State<AppState>) -> Json<Vec<Value>> {
     let share = state.share.root().to_path_buf();

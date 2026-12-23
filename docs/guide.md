@@ -347,23 +347,45 @@ The matched record (or no match) is logged.
 ## MCP server
 
 `rdt mcp <share-dir>` speaks the Model Context Protocol on stdio, so an AI client
-can create, edit and build task sequences. Catalog tools use the web API. Web and MCP
+can create, edit and build task sequences. The tools use the web API. Web and MCP
 writers coordinate through a [share lock and recovery journal](share.md).
 `rdt_build` launches the CLI and rejects write operations under `RDT_READ_ONLY=1`.
 
+`rdt mcp <server address>` asks a running RDT server instead of the share. Only the server knows running deployments
+and [sites](sites.md). It needs the token in `RDT_TOKEN`, and the token decides what is allowed: a technician's token
+gives a client that can read and manage machine records. The address must be https, or http on this computer.
+
 ```json
-{ "mcpServers": { "rdt": { "command": "C:/src/rdt/target/release/rdt.exe", "args": ["mcp", "C:/Deploy"] } } }
+{ "mcpServers": {
+  "rdt": { "command": "C:/src/rdt/target/release/rdt.exe", "args": ["mcp", "C:/Deploy"] },
+  "rdt-server": { "command": "C:/src/rdt/target/release/rdt.exe", "args": ["mcp", "http://127.0.0.1:8080"], "env": { "RDT_TOKEN": "..." } }
+} }
 ```
 
-| Tool | Does |
+| Tools | Do |
 |------|------|
+| `rdt_state`, `get_status`, `get_audit_trail` | overview, write lock, last changes |
 | `list_task_sequences`, `get_task_sequence` | read task sequences, steps and TS.xml |
 | `create_task_sequence`, `update_task_sequence` | build from wizard settings (OS, apps, drivers, updates, capture) |
-| `set_task_sequence_xml` | write an edited TS.xml back (step-level changes) |
-| `delete_task_sequence` | remove one |
-| `list_operating_systems`, `list_applications`, `winget_search`, `rdt_state` | lookups |
-| `rdt_api` | any other `/api/...` endpoint (apps, drivers, packages, machines, settings) |
-| `rdt_build` | runs `rdt share/media/boot/drivers/settings ...` (e.g. `boot wim`, `boot iso`) and returns the output |
+| `set_task_sequence_xml`, `delete_task_sequence` | write an edited TS.xml back (step-level changes), remove one |
+| `list_applications`, `get_application`, `create_application`, `update_application`, `remove_application`, `add_applications_to_sequences` | the application catalog |
+| `winget_search`, `winget_add`, `winget_versions` | applications from winget |
+| `list_operating_systems` | images for a sequence |
+| `list_machines`, `get_machine`, `create_machine`, `update_machine`, `delete_machine` | machine records |
+| `get_rules`, `set_rule`, `remove_rule`, `save_rules`, `simulate_rules` | `CustomSettings.ini` and `Bootstrap.ini` |
+| `list_finished_deployments`, `get_finished_deployment` | history, summary and log |
+| `list_deployments`, `get_deployment`, `dismiss_deployment` | running deployments, with a server address only |
+| `list_sites`, `get_site`, `update_site`, `approve_site`, `block_site`, `unblock_site`, `remove_site` | sites, with a server address only |
+| `undo_change` | takes a change back within ten minutes |
+| `rdt_api` | any other `/api/...` endpoint (drivers, packages, ...) |
+| `rdt_build` | runs `rdt share/media/boot/drivers/settings ...` (e.g. `boot wim`, `boot iso`) and returns the output, with a share only |
+
+- **Read-only tools** are marked as such, so a client can allow them without asking.
+- **Tools that remove or replace something** do nothing at first. Their answer says what would happen and which text
+  confirms it, usually the name of the thing.
+- **Passwords** never reach the client. Rules, sequences, machine records, command lines and logs show `[hidden-1]` where
+  one stands. A client that saves the text with the mark in its place keeps the password. RDT recognizes passwords by
+  the name beside them, such as `AdminPassword=`, `PASSWORD="..."` or `/password:`. One without such a name is not recognized.
 
 ## Target engine
 

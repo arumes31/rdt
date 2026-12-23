@@ -363,7 +363,7 @@ fn main() -> ExitCode {
             println!("  rdt agent join --master <server> --code <code> [--dhcp on|proxy|off] [--dhcp-range <from>-<to>] [--interface <nic>] [--force]   (site agent, code from the page Sites)");
             println!("  rdt agent run [--state <dir>]");
             println!("  rdt service install agent [--state <dir>] [--print]");
-            println!("  rdt mcp <share-dir>   (MCP server on stdio: create/update/build task sequences)");
+            println!("  rdt mcp <share-dir>|<server address>   (MCP server on stdio, for AI clients)");
             ExitCode::SUCCESS
         }
         _ => {

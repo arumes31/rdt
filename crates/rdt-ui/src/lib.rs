@@ -323,6 +323,7 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/monitoring/{id}/input", axum::routing::post(screens::input))
         .route("/finish", get(finish::list))
         .route("/finish/{id}", get(finish::admin_view))
+        .route("/finish/{id}/data", get(finish::data))
         .route("/audit", get(audit::list))
         .nest("/sites", sites::routes())
         .route("/status", get(status::status))

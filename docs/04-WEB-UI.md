@@ -184,7 +184,7 @@ inside the retention window; uploads never purge, the hourly purge makes room.
 - `GET /finish/{id}?k={key}` is the finish page. It needs no API token, only the key; the server keeps just the
   key's SHA-256. A wrong key, an unknown id and an expired summary all answer 404. The page is read-only, sent with
   `Cache-Control: no-store`, and escapes every value from the client.
-- `GET /api/finish` lists the newest 500 kept summaries (API token), including `operatingSystem`, `activeSeconds`, `timingBreakdown`, `warnings`, `errors`, and `topStep`. `GET /api/finish/{id}` returns the same page (API token).
+- `GET /api/finish` lists the newest 500 kept summaries (API token), including `operatingSystem`, `activeSeconds`, `timingBreakdown`, `warnings`, `errors`, and `topStep`. `GET /api/finish/{id}` returns the same page and `GET /api/finish/{id}/data` summary and log as JSON (API token).
 
 Summaries are deleted after `RDT_FINISH_RETENTION_DAYS` days (default and maximum 14), at start and every hour.
 
