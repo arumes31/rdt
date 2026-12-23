@@ -17,7 +17,7 @@ const MAX_TRIES: u32 = 5;
 const RETRY: u64 = 30;
 const HOUR: u64 = 3600;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Message {
     pub subject: String,
     /// All of it in one line, for a chat.
@@ -41,17 +41,18 @@ impl Message {
     }
 }
 
-/// The alerts that are not in a message yet. This part survives a restart of the server.
+/// The alerts that are not in a message yet.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub(crate) struct Held {
-    pub alerts: VecDeque<Alert>,
+struct Held {
+    alerts: VecDeque<Alert>,
     dropped: usize,
     /// They were held back: what goes out is a summary.
     late: bool,
 }
 
-#[derive(Default)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 struct Lane {
     held: Held,
     waiting: VecDeque<Message>,
@@ -59,8 +60,9 @@ struct Lane {
 }
 
 /// Verified and unverified reports go separate ways, each with its own limit: whoever floods the
-/// server with unverified ones cannot keep the others back.
-#[derive(Default)]
+/// server with unverified ones cannot keep the others back. All of it survives a restart of the server.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub(crate) struct Outbox {
     lanes: [Lane; 2],
 }
@@ -117,19 +119,6 @@ fn single(share: &str, alerts: &[Alert]) -> Message {
 }
 
 impl Outbox {
-    /// Continue with what an earlier server process held back.
-    pub fn with(held: [Held; 2]) -> Self {
-        let mut outbox = Outbox::default();
-        for (lane, held) in outbox.lanes.iter_mut().zip(held) {
-            lane.held = held;
-        }
-        outbox
-    }
-
-    pub fn held(&self) -> [Held; 2] {
-        [self.lanes[0].held.clone(), self.lanes[1].held.clone()]
-    }
-
     /// Alerts and messages that did not go out yet.
     pub fn len(&self) -> usize {
         self.lanes
@@ -181,21 +170,18 @@ impl Outbox {
         }
     }
 
-    /// The next message to try, verified ones first.
-    pub fn due(&self, now: u64) -> Option<&Message> {
+    /// The next message to try, verified ones first, and its lane for `settle`.
+    pub fn due(&self, now: u64) -> Option<(usize, &Message)> {
         self.lanes
             .iter()
-            .filter_map(|lane| lane.waiting.front())
-            .find(|message| message.next <= now)
+            .enumerate()
+            .filter_map(|(number, lane)| Some((number, lane.waiting.front()?)))
+            .find(|(_, message)| message.next <= now)
     }
 
     /// The result of the message that `due` named. Returns whether it stays for another try.
-    pub fn settle(&mut self, sent: bool, now: u64) -> bool {
-        let lane = self
-            .lanes
-            .iter_mut()
-            .find(|lane| lane.waiting.front().is_some_and(|m| m.next <= now));
-        let Some(lane) = lane else { return false };
+    pub fn settle(&mut self, lane: usize, sent: bool, now: u64) -> bool {
+        let lane = &mut self.lanes[lane];
         if let Some(message) = lane.waiting.front_mut().filter(|_| !sent) {
             message.tries += 1;
             if message.tries < MAX_TRIES {
@@ -227,9 +213,9 @@ mod tests {
 
     fn take(outbox: &mut Outbox, now: u64) -> Vec<Message> {
         let mut out = Vec::new();
-        while let Some(message) = outbox.due(now).cloned() {
-            out.push(message);
-            assert!(!outbox.settle(true, now));
+        while let Some((lane, message)) = outbox.due(now) {
+            out.push(message.clone());
+            assert!(!outbox.settle(lane, true, now));
         }
         out
     }
@@ -245,8 +231,8 @@ mod tests {
         assert!(outbox.due(8000).is_none());
         assert_eq!(outbox.len(), 31);
         // A restart in the night loses nothing.
-        let saved = serde_json::to_string(&outbox.held()).unwrap();
-        let mut outbox = Outbox::with(serde_json::from_str(&saved).unwrap());
+        let saved = serde_json::to_string(&outbox).unwrap();
+        let mut outbox: Outbox = serde_json::from_str(&saved).unwrap();
         outbox.pack("Lab", 9000, false, Some(12), 60);
         let sent = take(&mut outbox, 9000);
         assert_eq!(sent.len(), 1);
@@ -293,12 +279,28 @@ mod tests {
         outbox.pack("Lab", 0, false, None, 0);
         let mut now = 0;
         for _ in 1..MAX_TRIES {
-            assert!(outbox.due(now).is_some());
-            assert!(outbox.settle(false, now));
+            let (lane, _) = outbox.due(now).unwrap();
+            assert!(outbox.settle(lane, false, now));
             assert!(outbox.due(now).is_none(), "not again at once");
             now += 2000;
         }
-        assert!(!outbox.settle(false, now));
+        assert!(!outbox.settle(0, false, now));
         assert!(outbox.due(now + 9000).is_none());
+    }
+
+    #[test]
+    fn a_slow_send_settles_its_own_message() {
+        let mut outbox = Outbox::default();
+        outbox.add(alert(Kind::Failed, 1, true));
+        outbox.pack("Lab", 0, false, None, 0);
+        assert!(outbox.settle(0, false, 0));
+        outbox.add(alert(Kind::Started, 2, false));
+        outbox.pack("Lab", 55, false, None, 0);
+        let (lane, message) = outbox.due(55).unwrap();
+        assert!(message.subject.contains("Started"));
+        // Meanwhile the next try of the verified one is due.
+        assert!(!outbox.settle(lane, true, 62));
+        let left: Vec<String> = take(&mut outbox, 62).into_iter().map(|m| m.subject).collect();
+        assert_eq!(left, ["RDT Lab: PC-1 Failed"]);
     }
 }

@@ -491,3 +491,24 @@ async fn the_coverage_report_joins_records_and_deployments() {
     let response = tower::ServiceExt::oneshot(crate::router(state), request).await.unwrap();
     assert_eq!(response.headers()["content-type"], "text/csv; charset=utf-8");
 }
+
+#[test]
+fn a_job_that_could_not_be_saved_can_be_started_again() {
+    static OWN: Kind = Kind {
+        id: "unsaved",
+        lane: "unsaved",
+        run: act,
+        ..Kind::NEW
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let jobs = dir.path().join(FOLDER);
+    // A folder in the place of the file: the job list cannot be written.
+    fs::create_dir_all(jobs.join("jobs.json")).unwrap();
+    let error = start(&state, &OWN, Vec::new(), true).unwrap_err();
+    assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(state.jobs.runs(state.share.root(), "unsaved").is_empty());
+    assert_eq!(fs::read_dir(&jobs).unwrap().count(), 1, "its log is gone too");
+    fs::remove_dir(jobs.join("jobs.json")).unwrap();
+    assert!(start(&state, &OWN, Vec::new(), true).is_ok());
+}

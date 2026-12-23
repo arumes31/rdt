@@ -30,7 +30,7 @@ async function loadAlerts() {
 
 function targetState(target) {
   if (!target.enabled) return '<span class="muted">Off</span>';
-  if (target.report.error) return `<span title="${escapeHtml(target.report.error)}">${badge('Not delivered', 'error')}</span>`;
+  if (target.report.error) return `<span title="${escapeHtml(target.report.error)}">${target.report.partly ? badge('Not to everybody', 'warn') : badge('Not delivered', 'error')}</span>`;
   return badge('On', 'ok');
 }
 

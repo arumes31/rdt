@@ -181,12 +181,16 @@ impl<S: Read + Write> Session<S> {
         }
     }
 
-    /// `what` names the step for the error: the command itself can hold the password.
-    fn command(&mut self, command: &str, expected: &[u16], what: &str) -> Result<String, String> {
+    fn say(&mut self, command: &str) -> Result<(), String> {
         self.stream
             .write_all(format!("{command}\r\n").as_bytes())
             .and_then(|()| self.stream.flush())
-            .map_err(|error| format!("{} stopped answering: {error}", self.host))?;
+            .map_err(|error| format!("{} stopped answering: {error}", self.host))
+    }
+
+    /// `what` names the step for the error: the command itself can hold the password.
+    fn command(&mut self, command: &str, expected: &[u16], what: &str) -> Result<String, String> {
+        self.say(command)?;
         self.expect(expected, what)
     }
 
@@ -195,8 +199,12 @@ impl<S: Read + Write> Session<S> {
         if expected.contains(&code) {
             return Ok(text);
         }
+        Err(self.refusal(what, code, &text))
+    }
+
+    fn refusal(&self, what: &str, code: u16, text: &str) -> String {
         let text: String = text.replace('\n', " ").chars().take(200).collect();
-        Err(format!("{} refused {what}: {code} {text}", self.host))
+        format!("{} refused {what}: {code} {text}", self.host)
     }
 
     fn hello(&mut self) -> Result<String, String> {
@@ -302,27 +310,31 @@ fn deliver<S: Read + Write>(
     to: &[String],
     subject: &str,
     text: &str,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let offers = session.hello()?;
     sign_in(session, mail, &offers)?;
     session.command(&format!("MAIL FROM:<{}>", mail.from), &[250], "the sender")?;
+    let mut refused = Vec::new();
     for address in to {
-        session.command(
-            &format!("RCPT TO:<{address}>"),
-            &[250, 251],
-            &format!("the recipient {address}"),
-        )?;
+        session.say(&format!("RCPT TO:<{address}>"))?;
+        let (code, text) = session.reply()?;
+        if !matches!(code, 250 | 251) {
+            refused.push(session.refusal(&format!("the recipient {address}"), code, &text));
+        }
+    }
+    if refused.len() == to.len() {
+        return Err(refused.join("; "));
     }
     session.command("DATA", &[354], "the message")?;
     let message = compose(mail, to, subject, text, crate::monitor::now());
     session.command(&message, &[250], "the message")?;
     // It is delivered: a server that hangs up now changes nothing.
     let _ = session.command("QUIT", &[221], "the end");
-    Ok(())
+    Ok(refused)
 }
 
-/// Blocks: not for the async runtime.
-pub(crate) fn send(mail: &Mail, to: &[String], subject: &str, text: &str) -> Result<(), String> {
+/// Returns the refusals when only some of the recipients get it. Blocks: not for the async runtime.
+pub(crate) fn send(mail: &Mail, to: &[String], subject: &str, text: &str) -> Result<Vec<String>, String> {
     let unreachable = |error: io::Error| format!("cannot reach {}:{}: {error}", mail.host, mail.port);
     let mut last = io::Error::new(io::ErrorKind::NotFound, "the name has no address");
     let mut stream = None;
@@ -493,6 +505,22 @@ pub(crate) mod tests {
         assert!(error.contains("recipient nobody@example.com: 550"), "{error}");
         assert!(!error.contains("Example-1"));
         server.join().unwrap();
+    }
+
+    #[test]
+    fn a_refused_recipient_does_not_stop_the_mail_for_the_others() {
+        let (mail, server) = server(true, "PLAIN", 1);
+        let to = ["nobody@example.com".to_string(), "ops@example.com".into()];
+        let refused = send(&mail, &to, "x", "y").unwrap();
+        assert!(
+            refused.len() == 1 && refused[0].contains("nobody@example.com: 550"),
+            "{refused:?}"
+        );
+        let seen = server.join().unwrap().remove(0);
+        assert!(
+            seen.contains(&"RCPT TO:<ops@example.com>".into()) && seen.contains(&"DATA".into()),
+            "{seen:?}"
+        );
     }
 
     #[test]
