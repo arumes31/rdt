@@ -80,7 +80,7 @@ impl Schedule {
             Every::Weekly => weekday(day) == i64::from(self.weekday),
             Every::PatchDay => {
                 let patch = day - i64::from(self.days);
-                weekday(patch) == 1 && (8..=14).contains(&day_of_month(patch))
+                weekday(patch) == 1 && (8..=14).contains(&rdt_share::time::civil(patch).2)
             }
         }
     }
@@ -102,15 +102,6 @@ impl Schedule {
 /// 0 is Monday. 1970-01-01 was a Thursday.
 fn weekday(day: i64) -> i64 {
     (day + 3).rem_euclid(7)
-}
-
-/// Howard Hinnant's civil_from_days.
-fn day_of_month(day: i64) -> i64 {
-    let doe = (day + 719_468).rem_euclid(146_097);
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    doy - (153 * mp + 2) / 5 + 1
 }
 
 /// Between Unix seconds and the local wall clock, counted in seconds as if it were UTC.
@@ -204,7 +195,7 @@ mod tests {
     fn patch_day_is_the_second_tuesday_plus_days() {
         // 2026-12-08 is the second Tuesday, 2026-12-01 the first; day 20795 is 2026-12-08.
         let patch = 20_795;
-        assert_eq!((weekday(patch), day_of_month(patch)), (1, 8));
+        assert_eq!((weekday(patch), rdt_share::time::civil(patch).2), (1, 8));
         let mut plan = schedule(Every::PatchDay, "03:00");
         assert_eq!(plan.next(at(patch - 7, 0), &Fake), Some(at(patch, 3600)));
         assert_eq!(

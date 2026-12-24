@@ -10,8 +10,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
 
+pub(crate) use rdt_share::time::now;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -124,13 +124,6 @@ pub(crate) struct Changes {
 
 fn clip(text: &str) -> String {
     text[..text.floor_char_boundary(MAX_TEXT.min(text.len()))].to_string()
-}
-
-pub(crate) fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 impl Monitor {
@@ -375,6 +368,11 @@ impl Monitor {
         list
     }
 
+    pub(crate) fn count(&self, status: &str) -> usize {
+        let map = self.deployments.lock().unwrap_or_else(|e| e.into_inner());
+        map.values().filter(|d| d.status == status).count()
+    }
+
     pub(crate) fn get(&self, id: &str) -> Option<Deployment> {
         let map = self.deployments.lock().unwrap_or_else(|e| e.into_inner());
         map.get(id).cloned()
@@ -414,6 +412,7 @@ mod tests {
         assert!(m.post(&event("a", "41001", "5", "20")));
         let d = &m.list()[0];
         assert_eq!((d.percent, d.status.as_str()), (25, "Running"));
+        assert_eq!((m.count("Running"), m.count("Failed")), (1, 0));
         assert!(m.post(&event("a", "41015", "", "")));
         let d = &m.list()[0];
         assert_eq!((d.percent, d.status.as_str(), d.events.len()), (100, "Success", 2));

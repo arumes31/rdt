@@ -121,7 +121,7 @@ async function viewDashboard() {
     tool('grid-export', 'download', 'Export grid'),
   ].join(''));
   const failed = (result) => banner('error', result.error);
-  const auditRows = () => (audit.error ? failed(audit) : table([['Time'], ['Role'], ['Call'], ['Status', 1]], audit.slice(0, 25).map(auditRow), 'No changes recorded yet.'));
+  const auditRows = () => (audit.error ? failed(audit) : table([['Time'], ['Role'], ['Call'], ['Status', 1]], audit.filter((e) => e.role !== 'agent').slice(0, 25).map(auditRow), 'No changes recorded yet.'));
   setView(`<div class="dash">
     <div id="kpis"></div>
     <div id="monitor-error" role="status"></div>

@@ -90,7 +90,19 @@ fn write(folder: &FsPath, prepared: &Prepared) -> std::io::Result<()> {
     )
 }
 
-/// All prepared joins, without those a PC took and never confirmed.
+/// The joins a PC took and never confirmed go after a day, also when nobody opens the page.
+pub(crate) async fn purge(state: &AppState) {
+    let folder = folder(state);
+    let _ = tokio::task::spawn_blocking(move || {
+        let _store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(error) = all(&folder) {
+            eprintln!("WARN offline domain join: {error}");
+        }
+    })
+    .await;
+}
+
+/// All prepared joins, without those a PC took and never confirmed. A broken file does not hide the others.
 fn all(folder: &FsPath) -> std::io::Result<Vec<Prepared>> {
     let mut found = Vec::new();
     let entries = match std::fs::read_dir(folder) {
@@ -103,7 +115,14 @@ fn all(folder: &FsPath) -> std::io::Result<Vec<Prepared>> {
         if path.extension().is_none_or(|ext| ext != "json") {
             continue;
         }
-        let prepared: Prepared = serde_json::from_slice(&std::fs::read(&path)?)?;
+        let read = || -> std::io::Result<Prepared> { Ok(serde_json::from_slice(&std::fs::read(&path)?)?) };
+        let prepared = match read() {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                eprintln!("WARN offline domain join: {}: {error}", path.display());
+                continue;
+            }
+        };
         if prepared.taken > 0 && monitor::now().saturating_sub(prepared.taken) > TAKEN {
             std::fs::remove_file(&path)?;
         } else {
@@ -537,9 +556,13 @@ mod tests {
         let mut old = read(&folder(&state), "PC-1").unwrap().unwrap();
         old.taken = monitor::now() - TAKEN - 1;
         write(&folder(&state), &old).unwrap();
+        // The hourly task does it, and a broken file stops neither that nor the page.
+        std::fs::write(folder(&state).join("BROKEN.json"), "{").unwrap();
+        purge(&state).await;
+        assert!(read(&folder(&state), "PC-1").unwrap().is_none());
         assert_eq!(
-            send("GET", "/api/domain-join", "admin".into(), Value::Null).await.1["prepared"],
-            json!([])
+            send("GET", "/api/domain-join", "admin".into(), Value::Null).await,
+            (200, json!({ "canProvision": cfg!(windows), "prepared": [] }))
         );
         assert_eq!(
             send("DELETE", "/api/domain-join/PC-1", "admin".into(), Value::Null)
@@ -547,7 +570,7 @@ mod tests {
                 .0,
             404
         );
-        let audit = std::fs::read_to_string(dir.path().join("share/Logs/audit.jsonl")).unwrap();
+        let audit = std::fs::read_to_string(dir.path().join("share/Logs/audit-pcs.jsonl")).unwrap();
         assert!(audit.contains("PC-1 took its offline domain join") && !audit.contains(&data));
     }
 }

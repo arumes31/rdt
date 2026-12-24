@@ -11,7 +11,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -359,7 +359,7 @@ impl Tuning {
 
     /// The record helps to choose the sizes. A folder that cannot be written costs only the record.
     fn write(&self, address: IpAddr, mut transfer: Transfer) {
-        transfer.time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        transfer.time = crate::time::now();
         transfer.address = address.to_string();
         transfer.mac = (self.neighbour)(address).unwrap_or_default();
         let _one = locked(&self.log);

@@ -222,7 +222,7 @@ mod tests {
                 StatusCode::CREATED
             );
         }
-        history::stop(&state);
+        history::tests::stop_and_learn(&state);
         report(&state, "", "6", "41001", "Apply");
         let get = |path: &'static str, token: &'static str| {
             let app = app.clone();

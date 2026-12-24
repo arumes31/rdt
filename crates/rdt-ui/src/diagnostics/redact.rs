@@ -267,7 +267,7 @@ impl Redactor {
             all.push(value.to_string());
         }
         // Longest first: a secret that contains a shorter one must not stay partly visible.
-        all.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        all.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
         all.dedup();
         Redactor { values: all }
     }
@@ -400,7 +400,11 @@ pub(crate) fn rules(text: &str) -> (String, Vec<Removed>) {
 /// The secrets of an XML file by their place: elements and attributes with the name of a secret,
 /// `<variable name="AdminPassword">`, and the value beside a variable name that a step sets.
 fn xml_places(text: &str) -> Result<Vec<(Range<usize>, String)>, String> {
-    let document = roxmltree::Document::parse(text).map_err(|e| e.to_string())?;
+    let options = roxmltree::ParsingOptions {
+        allow_dtd: true,
+        ..Default::default()
+    };
+    let document = roxmltree::Document::parse_with_options(text, options).map_err(|e| e.to_string())?;
     let mut found: Found = Vec::new();
     for node in document.descendants().filter(roxmltree::Node::is_element) {
         for attribute in node.attributes() {
@@ -462,7 +466,7 @@ pub(crate) fn xml(text: &str) -> Result<(String, Vec<Removed>), String> {
 }
 
 /// The values behind the secret places of a file, to find them again elsewhere.
-pub(crate) fn values_of_xml(text: &str) -> Vec<String> {
+pub(crate) fn values_of_xml(text: &str) -> Result<Vec<String>, String> {
     let unescape = |text: &str| {
         text.replace("&lt;", "<")
             .replace("&gt;", ">")
@@ -470,11 +474,8 @@ pub(crate) fn values_of_xml(text: &str) -> Vec<String> {
             .replace("&apos;", "'")
             .replace("&amp;", "&")
     };
-    xml_places(text)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(place, _)| unescape(&text[place]))
-        .collect()
+    let places = xml_places(text)?.into_iter();
+    Ok(places.map(|(place, _)| unescape(&text[place])).collect())
 }
 
 pub(crate) fn values_of_rules(text: &str) -> Vec<String> {
@@ -588,8 +589,8 @@ mod tests {
         assert_eq!(out.matches("keep").count(), 2);
         assert!(out.contains("<PlainText>true") && roxmltree::Document::parse(&out).is_ok());
         assert_eq!((removed.len(), removed[0].line), (5, 2));
-        assert_eq!(values_of_xml(text), ["one", "two", "a&b", "three", "four"]);
-        assert!(xml("<broken").is_err());
+        assert_eq!(values_of_xml(text).unwrap(), ["one", "two", "a&b", "three", "four"]);
+        assert!(xml("<broken").is_err() && values_of_xml("<broken").is_err());
 
         let value = json!({ "a": { "apiKey": "x" }, "list": ["-p s3cret"], "n": 1 });
         let (out, removed) = Redactor::new([]).json(&value);

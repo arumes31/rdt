@@ -8,7 +8,8 @@ use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Extension;
-use rdt_share::settings::read_text;
+use rdt_share::passwords::{control_files, is_filtered};
+use rdt_share::settings::decode_text;
 use serde_json::{json, Value};
 use zip::write::SimpleFileOptions;
 
@@ -52,26 +53,18 @@ impl Bundle {
         self.files.push((name.into(), bytes));
     }
 
-    fn rules(&mut self, name: &str, path: &FsPath) {
-        if let Ok(text) = read_text(path) {
-            let (clean, removed) = redact::rules(&text);
+    /// A file of the share, without what stands in its places for passwords. One that is not there is left out.
+    fn file(&mut self, name: &str, root: &FsPath, path: &str) -> Result<(), ApiError> {
+        if let Some(text) = texts(root, path)?.first() {
+            let (clean, removed) = if path.ends_with(".ini") {
+                redact::rules(text)
+            } else {
+                redact::xml(text).map_err(|error| refuse(path, &error))?
+            };
             self.note(name, removed);
             self.text(name, &clean);
         }
-    }
-
-    fn xml(&mut self, name: &str, path: &FsPath) {
-        let Ok(text) = read_text(path) else { return };
-        match redact::xml(&text) {
-            Ok((clean, removed)) => {
-                self.note(name, removed);
-                self.text(name, &clean);
-            }
-            // What cannot be checked for passwords is not passed on.
-            Err(error) => self
-                .removed
-                .push(format!("{name}: the whole file, because it is not valid XML ({error})")),
-        }
+        Ok(())
     }
 
     fn pack(mut self) -> zip::result::ZipResult<Vec<u8>> {
@@ -91,33 +84,60 @@ impl Bundle {
     }
 }
 
+fn refuse(path: &str, error: &dyn std::fmt::Display) -> ApiError {
+    let text = format!("nothing was passed on, because {path} cannot be checked for passwords: {error}");
+    ApiError::new(StatusCode::CONFLICT, text)
+}
+
+/// A file of the share as text, nothing when it is not there or empty. MDT also saved files in the code page
+/// of Windows. Those give two texts: with their letters, and as the engine reads them (it takes everything
+/// for UTF-8), because a log has a password the way the engine used it.
+fn texts(root: &FsPath, path: &str) -> Result<Vec<String>, ApiError> {
+    let bytes = match std::fs::read(root.join(path)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(refuse(path, &error)),
+    };
+    let mut texts = match decode_text(bytes.clone()) {
+        Ok(text) => vec![text],
+        Err(error) if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) => {
+            return Err(refuse(path, &error))
+        }
+        Err(_) => vec![
+            bytes.iter().map(|byte| char::from(*byte)).collect(),
+            String::from_utf8_lossy(&bytes).into_owned(),
+        ],
+    };
+    texts.retain(|text| !text.trim().is_empty());
+    Ok(texts)
+}
+
 /// Values of all rules, machine records, answer files and sequences: one of them can stand in any log.
-fn share_secrets(root: &FsPath) -> Vec<String> {
-    let control = root.join("Control");
+fn share_secrets(root: &FsPath) -> Result<Vec<String>, ApiError> {
+    let wanted = |path: &str| {
+        let path = path.to_lowercase();
+        is_filtered(&path)
+            || path.ends_with("/ts.xml")
+            || (path.starts_with("task sequences/") && path.ends_with(".xml"))
+    };
     let mut values = Vec::new();
-    for name in RULES {
-        values.extend(redact::values_of_rules(
-            &read_text(&control.join(name)).unwrap_or_default(),
-        ));
-    }
-    let of_xml = |path: &FsPath| redact::values_of_xml(&read_text(path).unwrap_or_default());
-    values.extend(of_xml(&control.join("Machines.xml")));
-    for folder in std::fs::read_dir(&control).into_iter().flatten().flatten() {
-        for file in std::fs::read_dir(folder.path()).into_iter().flatten().flatten() {
-            let name = file.file_name().to_string_lossy().to_ascii_lowercase();
-            if name == "ts.xml" || (name.starts_with("unattend") && name.ends_with(".xml")) {
-                values.extend(of_xml(&file.path()));
+    for path in control_files(root, wanted).map_err(|error| refuse("Control", &error))? {
+        for text in texts(root, &path)? {
+            if path.to_lowercase().ends_with(".ini") {
+                values.extend(redact::values_of_rules(&text));
+            } else {
+                values.extend(redact::values_of_xml(&text).map_err(|error| refuse(&path, &error))?);
             }
         }
     }
-    values
+    Ok(values)
 }
 
 /// Knows every secret of the server and its share. An error when it cannot know them all: then nothing
 /// may leave the server.
 pub(super) fn redactor(state: &AppState) -> Result<Redactor, ApiError> {
     let mut values = super::known_secrets(state);
-    values.extend(share_secrets(state.share.root()));
+    values.extend(share_secrets(state.share.root())?);
     let stored = state.share.store().map_err(|error| {
         let text = format!("nothing was passed on, because its passwords could not be hidden: {error}");
         ApiError::new(StatusCode::CONFLICT, text)
@@ -162,7 +182,7 @@ fn collect(state: &AppState, received: u64, summary: &Value, log: &str) -> Resul
         files: Vec::new(),
         removed: Vec::new(),
     };
-    let control = state.share.root().join("Control");
+    let root = state.share.root();
     bundle.text("deployment.log", log);
     bundle.json("summary.json", summary);
 
@@ -178,13 +198,13 @@ fn collect(state: &AppState, received: u64, summary: &Value, log: &str) -> Resul
     });
     if let Some(sequence) = &sequence {
         if let Ok(folder) = share::validate_component(&sequence.id) {
-            let folder = control.join(folder);
-            bundle.xml("sequence/TS.xml", &folder.join("TS.xml"));
-            for file in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let folder = format!("Control/{folder}");
+            bundle.file("sequence/TS.xml", root, &format!("{folder}/TS.xml"))?;
+            for file in std::fs::read_dir(root.join(&folder)).into_iter().flatten().flatten() {
                 let name = file.file_name().to_string_lossy().into_owned();
                 let lower = name.to_ascii_lowercase();
                 if lower.starts_with("unattend") && lower.ends_with(".xml") {
-                    bundle.xml(&format!("sequence/{name}"), &file.path());
+                    bundle.file(&format!("sequence/{name}"), root, &format!("{folder}/{name}"))?;
                 }
             }
         }
@@ -201,7 +221,7 @@ fn collect(state: &AppState, received: u64, summary: &Value, log: &str) -> Resul
         bundle.json("sequence/applications.json", &json!(used));
     }
     for name in RULES {
-        bundle.rules(&format!("rules/{name}"), &control.join(name));
+        bundle.file(&format!("rules/{name}"), root, &format!("Control/{name}"))?;
     }
     if let Some(machine) = machine_of(state.share.machines().unwrap_or_default(), summary) {
         bundle.json("rules/machine.json", &json!(machine));
@@ -332,6 +352,15 @@ mod tests {
         let id = upload(&state, summary, log).await;
         let path = format!("/api/finish/{id}/bundle");
         assert_eq!(send(&state, "GET", &path, "tech", &Value::Null).await.0, 403);
+        // The passwords of a broken file cannot be known: nothing leaves the server, for the AI neither.
+        let (status, error) = send(&state, "GET", &path, "admin", &Value::Null).await;
+        let error = String::from_utf8(error).unwrap();
+        assert!(
+            status == 409 && error.contains("Control/W11/Unattend_x64.xml"),
+            "{error}"
+        );
+        assert!(redactor(&state).is_err());
+        write("W11/Unattend_x64.xml", "");
         let (status, bytes) = send(&state, "GET", &path, "admin", &Value::Null).await;
         assert_eq!(status, 200);
         let files = unpack(bytes);
@@ -364,7 +393,6 @@ mod tests {
             "rules/CustomSettings.ini, line 2: AdminPassword",
             "rules/CustomSettings.ini, line 3: DomainAdminPassword",
             "sequence/TS.xml, line 1: BDEPin",
-            "sequence/Unattend_x64.xml: the whole file",
             "rules/machine.json: OSDJoinPassword",
             "deployment.log, line 1: known secret",
             "reports.json: pwd",
@@ -372,5 +400,38 @@ mod tests {
             assert!(removed.contains(wanted), "{wanted}: {removed}");
         }
         assert!(!names.contains(&"sequence/Unattend_x64.xml"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn passwords_of_files_from_mdt_are_known_too() {
+        let (_dir, state) = state();
+        let root = state.share.root();
+        // Saved in the code page of Windows. The engine takes it for UTF-8 and uses the password it gets.
+        std::fs::write(
+            root.join("Control/CustomSettings.ini"),
+            b"[Default]\r\nOrgName=B\xFCro\r\nAdminPassword=planted-1\r\nDomainAdminPassword=pl\xE4nted-2\r\n",
+        )
+        .unwrap();
+        // The folder of older sequences.
+        std::fs::create_dir_all(root.join("Task Sequences/OLD")).unwrap();
+        let sequence =
+            "<sequence><step name=\"x\"><variable name=\"JoinPassword\">planted-3</variable></step></sequence>";
+        std::fs::write(root.join("Task Sequences/OLD/OLD.xml"), sequence).unwrap();
+        let answers = "<!DOCTYPE unattend><unattend><Password>planted-4</Password></unattend>";
+        std::fs::write(root.join("Task Sequences/OLD/Unattend.xml"), answers).unwrap();
+        let log = "with planted-1 and pl\u{e4}nted-2 or pl\u{fffd}nted-2, planted-3, planted-4\n";
+        let id = upload(&state, json!({ "UniqueId": "{1}", "Result": "Failed" }), log).await;
+        let path = format!("/api/finish/{id}/bundle");
+        let (status, bytes) = send(&state, "GET", &path, "admin", &Value::Null).await;
+        assert_eq!(status, 200);
+        let files = unpack(bytes);
+        for (name, text) in &files {
+            assert!(!text.contains("nted-"), "{name}: {text}");
+        }
+        let rules = files
+            .iter()
+            .find(|(name, _)| name == "rules/CustomSettings.ini")
+            .unwrap();
+        assert!(rules.1.contains("OrgName=B\u{fc}ro") && rules.1.contains("AdminPassword=********"));
     }
 }

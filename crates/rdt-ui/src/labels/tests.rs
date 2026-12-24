@@ -110,7 +110,8 @@ fn settings_that_cannot_print_are_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_finished_pc_gets_one_label_at_its_site_and_can_get_another() {
     let dir = tempfile::tempdir().unwrap();
-    let app = crate::router(state(dir.path()));
+    let state = state(dir.path());
+    let app = crate::router(state.clone());
     let desk = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let (_, shown) = call(&app, "GET", "/api/labels", "tech", &Value::Null).await;
     let mut own = printer(&desk.local_addr().unwrap().to_string());
@@ -134,16 +135,11 @@ async fn a_finished_pc_gets_one_label_at_its_site_and_can_get_another() {
         ("Vienna", "Success", "3"),
         ("Vienna", "Success", "3"),
     ] {
-        let (status, answer) = call(
-            &app,
-            "POST",
-            "/events/summary",
-            "reporter",
-            &summary(site, result, finished),
-        )
-        .await;
-        assert_eq!(status, StatusCode::CREATED);
-        last = answer;
+        // Only an agent speaks for a site.
+        let (state, body) = (state.clone(), summary(site, result, finished));
+        last = tokio::task::spawn_blocking(move || finish::take(&state, site, body).unwrap())
+            .await
+            .unwrap();
     }
     let label = receive(&desk, 10_000).expect("a label");
     assert!(label.starts_with("^XA^PW464^LL184^") && label.ends_with("^PQ1^XZ\n"));

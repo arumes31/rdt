@@ -42,8 +42,8 @@ again: the saved one goes to no other server.
 ## A token for each PC
 
 All PCs know `EventToken`, so it cannot prove which of them reports. At its first report a PC exchanges it for a token
-that works for its own deployment only: for reports, the finish summary and the screen view. It ends when the summary of
-the finished deployment has arrived, and after 48 hours at the latest. After a failure it stays valid until then,
+that works for its own deployment only: for reports, the finish summary and the screen view. It ends ten minutes after the
+summary of the finished deployment has arrived, and after 48 hours at the latest. After a failure it stays valid until then,
 because the deployment can go on. Once a deployment has its own token, the shared one no longer speaks for it.
 
 PCs with an older engine go on with the shared token. To refuse that, turn on `RDT_REQUIRE_PC_TOKEN` on the Settings
@@ -64,8 +64,9 @@ place.
 
 **Support bundle** (admin only) downloads a ZIP file: log, summary, sequence and answer files, rules, the machine record,
 the last reports and versions. Passwords, tokens, product keys and recovery keys are taken out, and `REMOVED.txt` lists
-every place. An XML file that cannot be read is left out as a whole. Names, addresses and serial numbers stay in it: read
-it before you pass it on.
+every place. When a file with rules, machine records, answers or a sequence cannot be checked for passwords, there is no
+bundle and no AI summary: the error names the file to repair. Names, addresses and serial numbers stay in it: read it
+before you pass it on.
 
 ### QR code on the failure screen
 

@@ -12,9 +12,8 @@ pub(crate) async fn status(
     State(state): State<AppState>,
     Extension(role): Extension<Role>,
 ) -> Result<Json<Value>, ApiError> {
-    let deployments = state.monitor.list();
-    let running = deployments.iter().filter(|d| d.status == "Running").count();
-    let failed = deployments.iter().filter(|d| d.status == "Failed").count();
+    let running = state.monitor.count("Running");
+    let failed = state.monitor.count("Failed");
     let share = state.share.clone();
     let (lock, last) = blocking(move || {
         let lock = rdt_share::mutation::lock_state(share.root()).map_err(share::Error::from)?;

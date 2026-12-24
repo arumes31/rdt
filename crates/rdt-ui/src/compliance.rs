@@ -4,8 +4,10 @@ use axum::extract::State;
 use axum::http::header;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use rdt_share::csv::cell;
 use serde_json::{json, Value};
 
+use crate::statistics::utc;
 use crate::{blocking, finish, ApiError, AppState};
 
 fn text<'a>(value: &'a Value, name: &str) -> &'a str {
@@ -42,23 +44,14 @@ pub(crate) async fn list(State(state): State<AppState>) -> Result<Json<Vec<Value
     blocking(move || Ok(Json(collect(&state)))).await
 }
 
-/// A PC chooses some of these values: a leading = + - @ must not become a formula.
-fn cell(value: &str) -> String {
-    let guard = value.starts_with(['=', '+', '-', '@', '\t', '\r']);
-    let value = format!("{}{value}", if guard { "'" } else { "" });
-    match value.contains([',', '"', '\r', '\n']) {
-        true => format!("\"{}\"", value.replace('"', "\"\"")),
-        false => value,
-    }
-}
-
 /// One line per PC and check.
 pub(crate) async fn csv(State(state): State<AppState>) -> Result<Response, ApiError> {
     blocking(move || {
-        let mut out = String::from("\u{feff}Received,ComputerName,Site,TaskSequence,Check,Result,Wanted,Found\r\n");
+        let mut out =
+            String::from("\u{feff}Received (UTC),ComputerName,Site,TaskSequence,Check,Result,Wanted,Found\r\n");
         for pc in collect(&state) {
             for check in pc["checks"].as_array().into_iter().flatten() {
-                let received = pc["received"].as_u64().unwrap_or(0).to_string();
+                let received = utc(pc["received"].as_u64().unwrap_or(0));
                 let fields = [
                     received.as_str(),
                     text(&pc, "computerName"),

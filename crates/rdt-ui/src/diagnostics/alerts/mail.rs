@@ -16,7 +16,9 @@ use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, RootCertStore, SignatureScheme, StreamOwned};
 use serde::{Deserialize, Serialize};
 
-const TIMEOUT: Duration = Duration::from_secs(15);
+const CONNECT: Duration = Duration::from_secs(15);
+/// A server that scans a mail takes its time to confirm it. Giving up early would send it again.
+const ANSWER: Duration = Duration::from_secs(60);
 const MAX_REPLY: usize = 16 * 1024;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -248,20 +250,11 @@ fn date(time: u64) -> String {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
     let days = time / 86_400;
-    // Days to a date in the Gregorian calendar, with years that begin in March.
-    let shifted = days + 719_468;
-    let era = shifted / 146_097;
-    let of_era = shifted % 146_097;
-    let year = (of_era - of_era / 1460 + of_era / 36_524 - of_era / 146_096) / 365;
-    let of_year = of_era - (365 * year + year / 4 - year / 100);
-    let month = (5 * of_year + 2) / 153;
-    let day = of_year - (153 * month + 2) / 5 + 1;
-    let (month, next) = if month < 10 { (month + 2, 0) } else { (month - 10, 1) };
+    let (year, month, day) = rdt_share::time::civil(days as i64);
     format!(
-        "{}, {day:02} {} {} {:02}:{:02}:{:02} +0000",
+        "{}, {day:02} {} {year} {:02}:{:02}:{:02} +0000",
         DAYS[(days % 7) as usize],
-        MONTHS[month as usize],
-        era * 400 + year + next,
+        MONTHS[month as usize - 1],
         time / 3600 % 24,
         time / 60 % 60,
         time % 60
@@ -297,7 +290,8 @@ fn compose(mail: &Mail, to: &[String], subject: &str, text: &str, time: u64) -> 
          Content-Transfer-Encoding: base64\r\n\r\n{}\r\n.",
         date(time),
         mail.from,
-        to.join(", "),
+        // One address a line: no line of a mail may be longer than 998 characters.
+        to.join(",\r\n "),
         subject.join("\r\n "),
         random_hex(16),
         lines.join("\r\n"),
@@ -339,7 +333,7 @@ pub(crate) fn send(mail: &Mail, to: &[String], subject: &str, text: &str) -> Res
     let mut last = io::Error::new(io::ErrorKind::NotFound, "the name has no address");
     let mut stream = None;
     for address in (mail.host.as_str(), mail.port).to_socket_addrs().map_err(unreachable)? {
-        match TcpStream::connect_timeout(&address, TIMEOUT) {
+        match TcpStream::connect_timeout(&address, CONNECT) {
             Ok(open) => {
                 stream = Some(open);
                 break;
@@ -348,8 +342,8 @@ pub(crate) fn send(mail: &Mail, to: &[String], subject: &str, text: &str) -> Res
         }
     }
     let stream = stream.ok_or(last).map_err(unreachable)?;
-    stream.set_read_timeout(Some(TIMEOUT)).map_err(unreachable)?;
-    stream.set_write_timeout(Some(TIMEOUT)).map_err(unreachable)?;
+    stream.set_read_timeout(Some(ANSWER)).map_err(unreachable)?;
+    stream.set_write_timeout(Some(ANSWER)).map_err(unreachable)?;
     let host = mail.host.clone();
     let mut session = if mail.security == Security::Tls {
         let mut session = Session {
@@ -488,7 +482,7 @@ pub(crate) mod tests {
                 base64("RDT Lab: Büro-1 failed".as_bytes())
             )));
             assert!(text.contains(&base64("Büro-1 failed at Apply\r\n.\r\nsecond".as_bytes())));
-            assert!(text.contains("To: ops@example.com, team@example.com"));
+            assert!(text.contains("To: ops@example.com,\n team@example.com"));
             let secret = base64(if tls { b"\0rdt\0Example-1" } else { b"Example-1" });
             assert!(text.contains(&secret), "{text}");
         }
@@ -568,7 +562,8 @@ pub(crate) mod tests {
         assert!(valid_host("smtp.example.com") && valid_host("10.20.0.5") && !valid_host("a b") && !valid_host(""));
         let long = "ü".repeat(200);
         let mail = Mail::default();
-        let head = compose(&mail, &[], &long, "", 0);
+        let many = vec!["somebody-with-a-name@example.com".to_string(); 50];
+        let head = compose(&mail, &many, &long, "", 0);
         assert!(head.lines().all(|l| l.len() <= 78), "{head}");
     }
 }

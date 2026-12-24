@@ -10,6 +10,7 @@ use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use rdt_share::csv::{cell, quoted, value};
 use rdt_share::passwords::is_secret_name;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -399,14 +400,6 @@ pub(crate) async fn simulate_settings(Json(input): Json<SimulateInput>) -> Resul
 
 // ----- machine CSV import / export --------------------------------------
 
-fn csv_escape(field: &str) -> String {
-    if field.contains([',', '"', '\r', '\n']) {
-        format!("\"{}\"", field.replace('"', "\"\""))
-    } else {
-        field.to_string()
-    }
-}
-
 /// RFC 4180. Excel separates by semicolons in countries with a decimal comma: the header line tells.
 fn parse_csv(input: &str) -> Vec<Vec<String>> {
     let text = input.strip_prefix('\u{feff}').unwrap_or(input);
@@ -496,7 +489,7 @@ pub(crate) async fn export_machines_csv(State(state): State<AppState>) -> Result
                 machine_var(&m, "TimeZoneName").to_string(),
                 m.applications.join(";"),
             ];
-            out.push_str(&fields.iter().map(|s| csv_escape(s)).collect::<Vec<_>>().join(","));
+            out.push_str(&fields.iter().map(|s| cell(s)).collect::<Vec<_>>().join(","));
             out.push_str("\r\n");
         }
         Ok(out)
@@ -565,7 +558,7 @@ pub(crate) async fn import_machines_csv(
                 let mut dto = MachineDto::default();
                 let mut vars = Vec::new();
                 for (col, raw_val) in header_names.iter().zip(row.iter()) {
-                    let val = raw_val.trim();
+                    let val = value(raw_val.trim());
                     if col.is_empty() || val.is_empty() {
                         continue;
                     }
@@ -685,7 +678,7 @@ fn merge_csv(texts: &[String]) -> String {
         }
     }
     let line = |fields: Vec<String>| fields.join(",") + "\r\n";
-    let mut out = line(columns.iter().map(|name| csv_escape(name)).collect());
+    let mut out = line(columns.iter().map(|name| quoted(name)).collect());
     for rows in &files {
         let Some((header, body)) = rows.split_first() else {
             continue;
@@ -697,7 +690,7 @@ fn merge_csv(texts: &[String]) -> String {
             let field = |column: &&str| {
                 let at = header.iter().position(|name| name.trim().eq_ignore_ascii_case(column));
                 at.and_then(|at| row.get(at))
-                    .map_or(String::new(), |field| csv_escape(field))
+                    .map_or(String::new(), |field| quoted(field))
             };
             out.push_str(&line(columns.iter().map(field).collect()));
         }
@@ -921,7 +914,7 @@ mod tests {
             .header("Authorization", "Bearer tech-tok")
             .header("Content-Type", "application/json")
             .body(Body::from(
-                json!({"csv": "ComputerName,SerialNumber\r\nPC-1-NEW,SN1\r\n", "updateExisting": true}).to_string(),
+                json!({"csv": "ComputerName,SerialNumber,Description\r\nPC-1-NEW,SN1,'-spare\r\n", "updateExisting": true}).to_string(),
             ))
             .unwrap();
         let upd_res: Value =
@@ -933,7 +926,8 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         let exp_text = read_body(app.clone().oneshot(exp).await.unwrap()).await;
-        assert!(exp_text.contains("PC-1-NEW") && exp_text.contains("SN1"));
+        // What a spreadsheet would take for a formula is marked as text, and the mark goes with the import.
+        assert!(exp_text.contains("PC-1-NEW,'-spare,SN1,"), "{exp_text}");
 
         let all_ap = Request::get("/api/autopilot/all.csv")
             .header("Authorization", "Bearer tech-tok")
