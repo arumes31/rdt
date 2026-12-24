@@ -74,7 +74,7 @@ function Get-RdtApplicationQueue {
         # $Path: the applications that led here, with a > before one that came in the place of an old one.
         param([string]$Guid, [string[]]$Path)
         $node = $byGuid[$Guid.Trim('{}')]
-        if (-not $node) { $skipped.Add("$Guid (not in Applications.xml)"); return }
+        if (-not $node) { $skipped.Add("$Guid ($(Get-RdtMissingReason -Otherwise 'not in Applications.xml'))"); return }
         $newest = Resolve-RdtReplacedApplication -Node $node -ByGuid $byGuid -Architecture $arch
         if ($newest -ne $node) {
             $replaced.Add("$($node.SelectSingleNode('Name')?.InnerText) by $($newest.SelectSingleNode('Name')?.InnerText)")
@@ -203,7 +203,7 @@ function Invoke-RdtInstallApplication {
     param([hashtable]$Context)
 
     $shareRoot = Get-RdtVariable $Context.Variables 'DEPLOYROOT'
-    $appsPath = if ($shareRoot) { Join-Path $shareRoot 'Control\Applications.xml' }
+    $appsPath = Get-RdtCatalogFile $Context.Variables 'Applications.xml'
     $mandatory = @(Get-RdtMandatoryApplicationIds $Context.Variables)
     $explicit = Get-RdtVariable $Context.Variables 'ApplicationGUID'
     try {
@@ -244,7 +244,10 @@ function Invoke-RdtInstallApplication {
     # XPath compares case-sensitively; GUIDs from rules or the wizard may differ in case from the catalog. @{} keys do not.
     $nodeOf = @{}
     foreach ($n in $catalog.SelectNodes('//application')) { $g = $n.GetAttribute('guid'); if (-not $nodeOf.ContainsKey($g)) { $nodeOf[$g] = $n } }
+    # Not chosen in "Finish RDT deployment": what is known about them stays as it is.
+    $held = @((Get-RdtVariable $Context.Variables 'RdtHeldApplications').Split(' ', [StringSplitOptions]::RemoveEmptyEntries))
     $items = @(foreach ($guid in $plan.Queue) {
+            if ($guid -in $held) { continue }
             $node = $nodeOf[$guid]
             if ($node -and -not $node.SelectSingleNode('CommandLine')?.InnerText -and $node.SelectNodes('Dependency').Count) { continue }
             $itemOf[$guid] = [ordered]@{ Name = if ($node) { [string]$node.SelectSingleNode('Name')?.InnerText } else { $guid }
@@ -253,6 +256,10 @@ function Invoke-RdtInstallApplication {
         })
     for ($i = 0; $i -lt $plan.Queue.Count; $i++) {
         $guid = $plan.Queue[$i]
+        if ($guid -in $held) {
+            Write-RdtLog -Message "install application: $guid was not chosen, skipped" -Path $Context.LogPath
+            continue
+        }
         if ($installed -contains $guid) {
             Write-RdtLog -Message "install application: $guid is already installed, skipped" -Path $Context.LogPath
             continue
@@ -305,9 +312,10 @@ function Complete-RdtOptionalApplications {
     param([hashtable]$Context)
 
     $vars = $Context.Variables
-    $failed = @(Get-RdtListVariable $vars 'RdtOptionalApplicationFailures')
+    $held = @((Get-RdtVariable $vars 'RdtHeldApplications').Split(' ', [StringSplitOptions]::RemoveEmptyEntries))
+    $failed = @(Get-RdtListVariable $vars 'RdtOptionalApplicationFailures' | Where-Object { $_ -notin $held })
     if (-not $failed.Count -or $Context.Simulate) { return }
-    $appsPath = Join-Path (Get-RdtVariable $vars 'DeployRoot') 'Control\Applications.xml'
+    $appsPath = Get-RdtCatalogFile $vars 'Applications.xml'
     $names = @{}
     try {
         $catalog = [xml](Get-Content -LiteralPath $appsPath -Raw -ErrorAction Stop)
@@ -354,14 +362,23 @@ function Complete-RdtOptionalApplications {
     })
     if ($restarting -and $remaining.Count) { $vars['RdtOptionalApplicationsOffered'] = '' }
     Set-RdtListVariable -Variables $vars -Name 'InstalledApplications' -Values $installed
-    Set-RdtListVariable -Variables $vars -Name 'RdtOptionalApplicationFailures' -Values $remaining
+    Set-RdtListVariable -Variables $vars -Name 'RdtOptionalApplicationFailures' -Values @($remaining + @(Get-RdtListVariable $vars 'RdtOptionalApplicationFailures' | Where-Object { $_ -in $held }))
     if ($remaining.Count) { Write-RdtLog -Message "optional applications still failing after retry: $($remaining -join ', ')" -Level WARN -Path $Context.LogPath }
+}
+
+function Get-RdtSystemModulePath {
+    <#
+        The module folders for programs that RDT starts. With those of PowerShell 7, which cmd.exe hands on, Windows
+        PowerShell finds modules it cannot load. PowerShell 7 adds its own folders again when it starts.
+    #>
+    [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
 }
 
 function Invoke-RdtInstallerProcess {
     <# Runs one installer; past TimeoutSeconds (0: no limit) it ends the installer with every process it started. #>
     param([System.Diagnostics.ProcessStartInfo]$StartInfo, [int]$TimeoutSeconds = 0, [string]$LogPath)
 
+    if ($modules = Get-RdtSystemModulePath) { $StartInfo.EnvironmentVariables['PSModulePath'] = $modules }
     $process = [System.Diagnostics.Process]::Start($StartInfo)
     try {
         $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -518,7 +535,7 @@ function Install-RdtApplication {
     $appGuid = $Guid
     $shareRoot = Get-RdtVariable $Context.Variables 'DEPLOYROOT'
     if (-not $App) {
-        $appsPath = Join-Path $shareRoot 'Control\Applications.xml'
+        $appsPath = Get-RdtCatalogFile $Context.Variables 'Applications.xml'
         if (-not (Test-Path -LiteralPath $appsPath)) {
             Write-RdtLog -Message "install application: $appsPath not found" -Level ERROR -Path $Context.LogPath
             return 1

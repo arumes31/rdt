@@ -109,6 +109,10 @@ $failTop = [System.Windows.Forms.Panel]@{ Dock = 'Top'; Height = 34; BackColor =
 $failTitle = [System.Windows.Forms.Label]@{ Dock = 'Fill'; ForeColor = $fg; TextAlign = 'MiddleLeft'; Font = [System.Drawing.Font]::new('Segoe UI', 12, [System.Drawing.FontStyle]::Bold); Text = 'Deployment failed' }
 $copyUsbBtn = [System.Windows.Forms.Button]@{ Dock = 'Right'; Width = 148; Text = 'Copy log to USB'; FlatStyle = 'Flat'; BackColor = $well; ForeColor = $fg; Cursor = 'Hand' }
 $copyUsbBtn.FlatAppearance.BorderColor = $border
+# The way to the desktop once the deployment has ended in the installed Windows.
+$closeBtn = [System.Windows.Forms.Button]@{ Dock = 'Right'; Width = 120; Text = 'Close'; FlatStyle = 'Flat'; BackColor = $well; ForeColor = $fg; Cursor = 'Hand'; Visible = $false }
+$closeBtn.FlatAppearance.BorderColor = $border
+$closeBtn.Add_Click({ $form.Close() })
 $copyStatus = [System.Windows.Forms.Label]@{ Dock = 'Bottom'; Height = 22; ForeColor = $muted; TextAlign = 'MiddleLeft'; Font = [System.Drawing.Font]::new($script:regular, 9) }
 $errorBox = [System.Windows.Forms.TextBox]@{
     Dock = 'Fill'; Multiline = $true; ReadOnly = $true; ScrollBars = 'Vertical'; WordWrap = $true
@@ -139,7 +143,7 @@ foreach ($entry in @('retry', 'Retry this step'), @('skip', 'Skip this step'), @
 }
 $choiceBar.Controls.Add($choiceHint)
 $script:choiceView = $null
-$failTop.Controls.AddRange(@($failTitle, $copyUsbBtn))
+$failTop.Controls.AddRange(@($failTitle, $copyUsbBtn, $closeBtn))
 $failPanel.Controls.AddRange(@($errorBox, $copyStatus, $choiceBar, $failTop))
 $recordBox = New-RdtRecordBox
 $failPanel.Controls.Add($recordBox)
@@ -198,6 +202,7 @@ function Set-RdtProgressLook {
     $colors = Get-RdtAccentColors ([string]$Look.Accent)
     $script:accent = & $c $colors.Accent; $script:accentHi = & $c $colors.Hover; $script:accentLo = & $c $colors.Down; $script:sel = & $c $colors.Selected
     $copyUsbBtn.Text = Get-RdtText 'Copy log to USB'
+    $closeBtn.Text = Get-RdtText 'Close'
     foreach ($entry in @('retry', 'Retry this step'), @('skip', 'Skip this step'), @('stop', 'Stop')) { $choiceButtons[$entry[0]].Text = Get-RdtText $entry[1] }
     if ($Look.Logo -and (Test-Path -LiteralPath $Look.Logo -PathType Leaf)) {
         # Through memory: an open file would stay behind when the cleanup removes its folder.
@@ -340,7 +345,8 @@ $left.Add_Paint({
             $leftSec = [Math]::Max(0, [int]$v.RebootSeconds - [int][Math]::Floor($(if ($script:rebootClock) { $script:rebootClock.Elapsed.TotalSeconds } else { 0 })))
             Get-RdtText "Restarting in {0}s$([char]0x2026)" $leftSec
         }
-        elseif ($v.Succeeded -or $v.Percent -ge 100) { Get-RdtText 'Deployment complete' }
+        elseif ($v.Succeeded) { $v.Title }
+        elseif ($v.Percent -ge 100) { Get-RdtText 'Deployment complete' }
         else { $v.Current }
         [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$current, (& $font 24 'Bold'),
             [System.Drawing.Rectangle]::new($x, [int](266 * $k), $w, [int](58 * $k)), $fg,
@@ -465,9 +471,7 @@ $right.Add_Paint({
         $innerBottom = $cardY + $cardH - [int](18 * $k)
         $viewH = [Math]::Max(60, $innerBottom - $innerTop)
         $rh = [int](56 * $k); $sh = [int](36 * $k)
-        $at = 0; $totalH = 0
-        foreach ($r in $rows) { if ($r.Status -in 'running', 'failed' -and -not $r.Sub) { $at = $totalH }; $totalH += $(if ($r.Sub) { $sh } else { $rh }) }
-        $y = $innerTop - [Math]::Max(0, [Math]::Min($at - $viewH / 3, $totalH - $viewH))
+        $y = $innerTop - (Get-RdtProgressOffset -Rows $rows -RowHeight $rh -SubHeight $sh -ViewHeight $viewH -Failed:$v.Failed)
 
         foreach ($r in $rows) {
             $h = if ($r.Sub) { $sh } else { $rh }
@@ -647,7 +651,9 @@ $timer.Add_Tick({
                     foreach ($b in $choiceButtons.Values) { $b.Enabled = $true }
                 }
                 $choiceButtons['skip'].Visible = $ask.CanSkip
+                $choiceButtons['stop'].Text = Get-RdtText $(if ($ask.Later) { 'Stop, finish later' } else { 'Stop' })
                 $choiceBar.Visible = $ask.Open
+                $closeBtn.Visible = $ask.CanClose
                 $failPanel.Height = if ($ask.Open) { 290 } else { 220 }
                 $choiceHint.Text = if ($ask.Open -and $script:choiceSent -eq $ask.Id) { Get-RdtText 'Sent. One moment.' } else { Get-RdtText $ask.Hint }
                 $failTitle.Text = if ($ask.Open) { Get-RdtText $ask.Title } elseif ($v.LogPath) { Get-RdtText "Deployment failed $([char]0x2014) log is at {0}" $v.LogPath } else { Get-RdtText 'Deployment failed' }

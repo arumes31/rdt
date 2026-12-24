@@ -694,6 +694,24 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_run_that_goes_on_after_its_failure_stays_one_record() {
+        let (share, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let state = serve(share.path(), folder.path());
+        report(&state, "", "1", "41001", "Apply");
+        report(&state, "", "1", "41014", "Drivers");
+        let summary = |result: &str| json!({"UniqueId": "1", "Result": result, "CanFinish": result == "Failed"});
+        finished(&state, "", "aa", now(), &summary("Failed"));
+        report(&state, "", "1", "41018", "");
+        report(&state, "", "1", "41001", "Drivers");
+        report(&state, "", "1", "41015", "");
+        finished(&state, "", "bb", now(), &summary("Success"));
+        stop(&state);
+        let runs = history(&state).runs(0).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!((runs[0].summary.as_str(), runs[0].success), ("bb", true));
+    }
+
+    #[test]
     fn records_go_after_their_time_and_0_days_keep_none() {
         let (share, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let state = serve(share.path(), folder.path());

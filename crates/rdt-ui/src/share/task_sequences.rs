@@ -123,6 +123,7 @@ impl Share {
             offline_updates: false,
             online_updates: false,
             capture: false,
+            sites: site_release::of(entry).ids(),
             steps: Vec::new(),
         };
 
@@ -239,7 +240,11 @@ impl Share {
         } else {
             self.answer_template(&request.os_guid)?
         };
-        doc.children.push(Node::Element(new_ts_entry(&id, &request)));
+        let mut entry = new_ts_entry(&id, &request);
+        if let Some(sites) = &request.sites {
+            site_release::set(&mut entry, &site_release::parse(sites)?);
+        }
+        doc.children.push(Node::Element(entry));
         let index = self.control_path(TS_INDEX);
         let catalog = doc.write();
         let mut changes = vec![(body.as_path(), Some(xml.as_bytes()))];
@@ -321,6 +326,9 @@ impl Share {
             .ok_or_else(|| Error::NotFound(format!("task sequence {id} not found")))?;
         entry.set_child_text("Name", &normalized.name);
         entry.set_child_text("Comments", normalized.description.trim());
+        if let Some(sites) = &normalized.sites {
+            site_release::set(entry, &site_release::parse(sites)?);
+        }
         let answer = body.with_file_name("Unattend.xml");
         let index = self.control_path(TS_INDEX);
         let catalog = doc.write();

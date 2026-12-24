@@ -47,6 +47,14 @@ pub struct Inventory {
 pub type Probe<'a> = &'a (dyn Fn(&Path, bool) -> Access + Sync);
 
 impl Inventory {
+    /// Of files that somebody listed already.
+    pub(super) fn of(entries: Vec<Entry>) -> Self {
+        Inventory {
+            entries,
+            ..Inventory::default()
+        }
+    }
+
     pub fn get(&self, path: &str) -> Option<&Entry> {
         self.by_key.get(&path.to_lowercase()).map(|&at| &self.entries[at])
     }

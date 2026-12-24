@@ -27,6 +27,7 @@ mod lint;
 mod machines;
 mod replace;
 mod restore;
+mod site_release;
 mod task_sequences;
 mod wipes;
 

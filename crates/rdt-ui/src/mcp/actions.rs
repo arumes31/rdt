@@ -7,7 +7,8 @@ use super::{build, encode, rules, Answer, Session};
 use crate::share::guid_key;
 
 /// The fields an application is saved with.
-const APPLICATION: [&str; 13] = [
+const APPLICATION: [&str; 14] = [
+    "sites",
     "name",
     "shortName",
     "version",

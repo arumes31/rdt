@@ -137,6 +137,10 @@ pub fn render(summary: &Value, log: &str, days: u64, link: &str) -> String {
             facts.push(("What to do", f.action));
         }
     }
+    if summary.get("CanFinish") == Some(&Value::Bool(true)) {
+        let how = "At the PC: \"Finish RDT deployment\" on the desktop repeats failed steps or runs the rest";
+        facts.push(("Can be finished", how.into()));
+    }
     let skipped: Vec<&str> = list(summary, "SkippedAfterError")
         .iter()
         .filter_map(Value::as_str)

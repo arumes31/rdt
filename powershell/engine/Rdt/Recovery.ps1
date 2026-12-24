@@ -34,10 +34,11 @@ function Invoke-RdtStepWithRecovery {
         $Context.Failure = Get-RdtStepFailure -Context $Context -ExitCode $exit
         $message = Get-RdtVariable $v 'RdtFailedMessage' "$name failed"
         $answer = Wait-RdtFailureDecision -Context $Context -Step $Step -Key $Key -Message $message -ExitCode $exit
-        if ($answer -eq 'skip') { Complete-RdtSkippedStep -Context $Context -Name $name -Key $Key; return }
+        if ($answer -eq 'skip') { Complete-RdtSkippedStep -Context $Context -Name $name -Key $Key -ExitCode $exit; return }
         if ($answer -ne 'retry') {
             $Context.ExitCode = if ($exit) { $exit } else { 1 }
             $Context.Stop = $true
+            Set-RdtStepResult -Variables $v -Key $Key -ExitCode $Context.ExitCode -Stopped
             Write-RdtProgress -Context $Context -Key $Key -Status failed -State failed -Message $message
             return
         }
@@ -77,6 +78,9 @@ function Invoke-RdtStepWithRecovery {
         $Context.Failure = Get-RdtStepFailure -Context $Context -ExitCode $exit
         $answer = Wait-RdtFailureDecision -Context $Context -Step $Step -Key $Key -Message $message -ExitCode $(if ($exit) { $exit } else { 1 })
         if ($answer -eq 'stop') {
+            Set-RdtStepResult -Variables $v -Key $Key -ExitCode $(if ($exit) { $exit } else { 1 }) -Stopped
+            # What is thrown reaches the end without the variables: it reads them from the saved state.
+            if ($thrown -and $Context.Phase -eq 'FullOS') { Save-RdtState -Path $Context.StatePath -TaskSequence $Context.TaskSequence -Completed $Context.Completed -Variables $v }
             Write-RdtProgress -Context $Context -Key $Key -Status failed -State failed -Message $message
             if ($thrown) { throw $thrown }
             return
@@ -84,15 +88,16 @@ function Invoke-RdtStepWithRecovery {
         $Context.ExitCode = 0
         $Context.Stop = $false
         $Context.Failure = $null
-        if ($answer -eq 'skip') { Complete-RdtSkippedStep -Context $Context -Name $name -Key $Key; return }
+        if ($answer -eq 'skip') { Complete-RdtSkippedStep -Context $Context -Name $name -Key $Key -ExitCode $exit; return }
         $left = $limits.Retries
     }
 }
 
 function Complete-RdtSkippedStep {
     <# The technician goes on without the failed step. Log, summary and monitoring keep it: the PC is not what the sequence describes. #>
-    param([Parameter(Mandatory)][hashtable]$Context, [string]$Name, [string]$Key)
+    param([Parameter(Mandatory)][hashtable]$Context, [string]$Name, [string]$Key, [int]$ExitCode)
     $v = $Context.Variables
+    Set-RdtStepResult -Variables $v -Key $Key -ExitCode $(if ($ExitCode) { $ExitCode } else { 1 })
     Write-RdtLog -Message "skipped after an error, by the technician: $Name" -Level WARN -Path $Context.LogPath
     $v['RdtSkippedAfterError'] = @((Get-RdtVariable $v 'RdtSkippedAfterError') -split "`n" | Where-Object { $_ }; $Name) -join "`n"
     [void]$Context.Completed.Add($Key)
@@ -175,7 +180,7 @@ function Wait-RdtFailureDecision {
     $handoff = Save-RdtFailureHandoff -Context $Context
 
     $answerPath = Get-RdtAnswerPath $progress
-    $choice = [ordered]@{ Id = $id; Step = $name; CanSkip = $safety.CanSkip; Erases = $safety.Erases; Until = $until }
+    $choice = [ordered]@{ Id = $id; Step = $name; CanSkip = $safety.CanSkip; Erases = $safety.Erases; Until = $until; Later = Test-RdtCanFinish -Variables $v -Phase $Context.Phase }
     $answer = ''
     try {
         try {

@@ -76,6 +76,7 @@ const appColumns = [
   { key: 'installers', label: 'Installer hashes', width: 130, value: (a) => pinText(a), html: (a) => pinHtml(a) },
   { key: 'reboot', label: 'Reboot', width: 62, filter: false, value: (a) => (a.reboot ? 'Yes' : 'No'), html: (a) => (a.reboot ? 'Yes' : '<span class="muted">No</span>') },
   { key: 'time', label: 'Est. time', width: 74, num: true, filter: false, value: (a) => Math.round(averageOf(a)), html: (a) => { const sum = appContext.seconds.get(a.name.toLowerCase()); return sum ? `<span title="Average of ${plural(sum.runs, 'run')}">${sum.total / sum.runs < 60 ? '< 1' : Math.round(sum.total / sum.runs / 60)} min</span>` : '<span class="muted">—</span>'; } },
+  availableColumn,
   { key: 'used', label: 'Used by', width: 150, value: usedText, html: (a) => escapeHtml(usedText(a)) || '<span class="muted">Unused</span>' },
 ];
 
@@ -90,7 +91,7 @@ function payloadOf(app) {
 let appGrid = null;
 
 async function loadApps() {
-  const [apps, sequences, machines, versions, runs, cache] = await Promise.all([api('/api/applications'), api('/api/task-sequences'), optional('/api/machines', []), optional('/api/winget/versions', []), optional('/api/finish', []), optional('/api/winget/cache', [])]);
+  const [apps, sequences, machines, versions, runs, cache] = await Promise.all([api('/api/applications'), api('/api/task-sequences'), optional('/api/machines', []), optional('/api/winget/versions', []), optional('/api/finish', []), optional('/api/winget/cache', []), loadSiteContent()]);
   state.apps = apps;
   state.sequences = sequences;
   appContext = { versions, uses: usesOfApps(apps, sequences, machines), seconds: installSeconds(runs), cache };
@@ -141,6 +142,7 @@ async function viewApplications([part]) {
       { id: 'missing', label: 'Payload missing', test: (a) => payloadOf(a) === 'Missing' },
       { id: 'changed', label: 'Installer changed', test: (a) => pinOf(a)?.changed > 0 },
       { id: 'replaced', label: 'Replaced', test: (a) => Boolean(a.replacedBy) },
+      availableChip,
     ],
     bulk: () => [
       tool('app-update', 'refresh', 'Update from winget', { main: true, need: 'admin' }),
@@ -148,12 +150,14 @@ async function viewApplications([part]) {
       tool('app-bundle', 'layers', 'Bundle as customer profile', { need: 'admin' }),
       tool('pins-record', 'check', 'Record hashes', { need: 'admin' }),
       tool('cache-set', 'disc', 'Keep on share', { need: 'admin' }),
+      ...(siteContent.sites.length ? [tool('app-release', 'server', 'Available at', { need: 'admin' })] : []),
       tool('app-export', 'download', 'Export rows'),
       '<button type="button" class="btn err" data-need="admin" data-action="app-remove">Remove</button>',
     ].join(''),
     menu: (app) => [
       { label: 'Open record', run: () => appGrid.openRow(app) },
       { label: 'Add to sequence', need: 'admin', run: () => addToSequences([app]) },
+      ...(siteContent.sites.length ? [{ label: 'Available at', need: 'admin', run: () => releaseForm({ applications: [app] }) }] : []),
       ...(isProfile(app) ? [] : [{ label: 'Upload files', need: 'admin', run: () => uploadForm(app) }]),
       ...(app.folderExists ? [{ label: 'Suggest a command line', need: 'admin', run: () => suggestCommand(app) }] : []),
       ...(canUpdate(app) ? [{ label: 'Update from winget', need: 'admin', run: () => updateFromWinget([app]) }] : []),
@@ -233,6 +237,7 @@ function appFields(value, prefix, isNew) {
       <label class="check"><input type="checkbox" name="platform" value="x64" ${platforms.has('x64') ? 'checked' : ''}><span>x64</span></label>
       <label class="check"><input type="checkbox" name="reboot" ${value.reboot ? 'checked' : ''}><span>Requests a reboot</span></label>
       <label class="check" title="With parallel downloads an application runs from a copy on the PC. Tick this when it needs the path of the share."><input type="checkbox" name="runFromShare" ${value.runFromShare ? 'checked' : ''}><span>Needs the share path</span></label></span></div>
+    <div class="span-2">${siteField(value.sites, prefix)}</div>
   </div>`;
 }
 
@@ -243,18 +248,20 @@ function profileFields(value, chosen, prefix) {
   return `<div class="field"><label for="${prefix}-name">Name</label><input type="text" id="${prefix}-name" name="name" required value="${escapeHtml(value.name)}" placeholder="Contoso office"></div>
     <fieldset><legend>Applications in this profile</legend>
       ${choices.length ? `<div class="app-order-list" id="${prefix}-members">${applicationChoices(choices, chosen, 'member')}</div>` : '<span class="hint">Register applications first.</span>'}
-    </fieldset>`;
+    </fieldset>${siteField(value.sites, prefix)}`;
 }
 
 // The body for the API, or null after telling the user what is missing.
 function readApp(form, app) {
+  const sites = readSites(form);
+  if (sites === null) return null;
   // Applications can have been removed since the form was drawn.
   const known = (guid) => state.apps.some((entry) => catalogKey(entry.guid) === catalogKey(guid));
   if (form.id === 'profile-form' || (app && isProfile(app))) {
     const dependencies = $$('input[name="member"]:checked', form).map((input) => input.value).filter(known);
     if (!dependencies.length) return toast('Select at least one application', 'error'), null;
     // An edit keeps what the form does not show (version, platforms, ...).
-    return { ...(app || {}), name: form.elements.name.value.trim(), dependencies };
+    return { ...(app || {}), name: form.elements.name.value.trim(), dependencies, sites };
   }
   const platforms = $$('input[name="platform"]:checked', form).map((input) => input.value);
   if (!platforms.length) return toast('Select at least one platform.', 'error'), null;
@@ -266,6 +273,7 @@ function readApp(form, app) {
     platforms,
     dependencies: (app?.dependencies || []).filter(known),
     contentPaths: text('contentPaths').split('\n').map((line) => line.trim()).filter(Boolean),
+    sites,
     revision: app?.revision,
   };
 }
@@ -276,12 +284,14 @@ async function saveApp(form, app, button, message) {
   const sent = formText(form);
   await withBusy(button, async () => {
     try {
-      if (app) await api(`/api/applications/${enc(app.guid)}`, { method: 'PUT', body: payload });
-      else await api('/api/applications', { method: 'POST', body: payload });
+      const saved = app
+        ? await api(`/api/applications/${enc(app.guid)}`, { method: 'PUT', body: payload })
+        : await api('/api/applications', { method: 'POST', body: payload });
       form.dataset.saved = sent;
       toast(message);
       closeModal();
-      render();
+      await render();
+      showGaps(saved.siteGaps);
     } catch (error) {
       toast(error.message, 'error');
     }

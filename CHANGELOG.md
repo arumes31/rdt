@@ -10,6 +10,12 @@ and uses [Semantic Versioning](https://semver.org/).
 - `rdt-anywhere`, an agent for other sites: a small Linux box boots and deploys PCs there. It fetches what a deployment
   needs before the disk is erased, keeps it for 30 days, and works without the server when everything is there.
   The page **Sites** installs it with one command, and an admin approves it. See `docs/sites.md`.
+- Applications and task sequences say which sites get them: only the main share (the default), all sites, or selected
+  ones. The server never sends a site anything else. **After this update a site gets no application, sequence or image
+  until you release it there.** The console names what a site would miss and releases it with one click.
+- Finish a deployment later: when Windows works but steps failed or did not run, **Finish RDT deployment** on the PC
+  repeats single steps or applications, or runs the rest of the sequence. See `docs/recovery.md`.
+- Monitoring and History show which deployments can be finished later, and keep them as one deployment.
 - Admins can view and control a PC during its deployment (**View screen**). The access ends with the deployment.
 - Monitoring and History show the site of a deployment.
 - Applications can list further folders they read, and `rdt service install` starts the server or an agent with the computer.
@@ -113,6 +119,11 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `rdt check` no longer reports the step **Add Windows Recovery (WinRE)** of MDT sequences: it does nothing on Windows 10 and 11.
+- After a failure the progress screen shows the failed step instead of the top of the list, and has a **Close** button once
+  the deployment has ended in the installed Windows. It no longer guesses the time left from the first percent of a step.
+- Applications and command steps that use `powershell.exe` find their own modules again: they got the module folders of
+  PowerShell 7, so signatures, certificates and module installs failed in them.
 - `rdt os update` finds updates for Windows 11 23H2 and older, whose release pages no longer link files.
 - Driver packs with very long paths no longer fail to unpack. Files that DISM and pnputil cannot read are reported.
 - Network boot recovers from a lost first TFTP block at once instead of after the timeout, and slows down for clients

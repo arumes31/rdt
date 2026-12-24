@@ -15,6 +15,7 @@ mod references;
 pub mod restore;
 pub mod rights;
 mod rules;
+pub mod sites;
 mod steps;
 pub mod storage;
 mod texts;

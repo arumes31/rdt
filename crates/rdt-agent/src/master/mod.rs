@@ -6,6 +6,7 @@ pub mod install;
 pub mod programs;
 pub mod screens;
 pub mod sites;
+pub mod views;
 
 use std::fs::File;
 use std::io;
@@ -68,6 +69,7 @@ pub struct Master {
     options: Options,
     pub identity: Identity,
     index: Mutex<Index>,
+    views: views::Views,
     pub sites: Sites,
     known_programs: programs::Programs,
     pub screens: Arc<screens::Screens>,
@@ -117,6 +119,7 @@ impl Master {
             identity: Identity::load_or_create(&options.state, "rdt-master")?,
             sites: Sites::open(&options.state.join("sites.db"))?,
             index: Mutex::new(index),
+            views: views::Views::default(),
             known_programs: programs::Programs::default(),
             screens: options.screens.clone(),
             last: Mutex::default(),
@@ -134,6 +137,24 @@ impl Master {
 
     pub fn totals(&self) -> io::Result<[(u64, u64); 2]> {
         lock(&self.index).totals()
+    }
+
+    fn view(&self, site: &str) -> io::Result<Arc<views::SiteView>> {
+        self.views.get(&self.index, &self.options.share, site)
+    }
+
+    /// The applications, sequences and images this site gets. `None` before the first look at the share.
+    pub fn received(&self, site: &str) -> io::Result<Option<views::Received>> {
+        if lock(&self.index).generation()? == 0 {
+            return Ok(None);
+        }
+        Ok(Some(self.view(site)?.received.clone()))
+    }
+
+    pub fn remove_site(&self, id: &str) -> io::Result<()> {
+        self.sites.remove(id)?;
+        self.views.forget(id);
+        Ok(())
     }
 
     /// Hash of the boot image agents should have, empty for none.
@@ -330,9 +351,16 @@ impl Master {
             ("GET", "manifest") => {
                 let since = request.query.get("since").and_then(|s| s.parse().ok()).unwrap_or(0);
                 let after = request.query.get("after").map(String::as_str);
-                Ok(Response::json(200, &lock(&self.index).manifest(since, after)?))
+                if lock(&self.index).generation()? == 0 {
+                    return Ok(Response::json(200, &lock(&self.index).unfinished()?));
+                }
+                let view = self.view(&id)?;
+                let page = lock(&self.index).manifest(since, after, &view)?;
+                Ok(Response::json(200, &page))
             }
-            ("GET", path) if path.starts_with("objects/") => self.object(&path["objects/".len()..], request),
+            ("GET", path) if path.starts_with("objects/") => {
+                self.object(&path["objects/".len()..], request, &*self.view(&id)?)
+            }
             ("POST", "status") => {
                 let status: StatusReport = request.json()?;
                 let site = self
@@ -427,7 +455,7 @@ impl Master {
                 Ok(Response::json(
                     200,
                     &SecretsReply {
-                        secrets: self.secrets()?,
+                        secrets: self.secrets(&*self.view(&id)?)?,
                         offline: false,
                     },
                 ))
@@ -459,11 +487,11 @@ impl Master {
         ))
     }
 
-    fn object(&self, hash: &str, request: &Request) -> Result<Response, Failure> {
+    fn object(&self, hash: &str, request: &Request, view: &views::SiteView) -> Result<Response, Failure> {
         if !is_hash(hash) {
             return Err(Response::error(400, "not a hash").into());
         }
-        let object = lock(&self.index).object(hash)?;
+        let object = lock(&self.index).object(hash, view)?;
         let start = request.range_start().unwrap_or(0);
         let kind = "application/octet-stream";
         match object {
@@ -471,6 +499,8 @@ impl Master {
                 self.stale.store(true, Ordering::Release);
                 Err(Response::error(409, "this version of the file is gone").into())
             }
+            // Said the same way: the agent then asks for its list, which does not have it any more.
+            Some(Object::Withheld) => Err(Response::error(409, "this version of the file is gone").into()),
             Some(Object::Bytes(bytes)) if start <= bytes.len() as u64 => Ok(Response {
                 status: if start == 0 { 200 } else { 206 },
                 kind,
@@ -524,11 +554,13 @@ impl Master {
         roots
     }
 
-    /// Read when asked, never stored: the index holds the files without them.
-    fn secrets(&self) -> io::Result<Vec<Secret>> {
+    /// Read when asked, never stored: the index holds the files without them. Only of files the site has.
+    fn secrets(&self, view: &views::SiteView) -> io::Result<Vec<Secret>> {
         // Whatever the filter takes out of a file must be handed out here, or a deployment misses it.
         let mut secrets = Vec::new();
-        for name in rdt_share::passwords::files(&self.options.share)? {
+        let mut names = rdt_share::passwords::files(&self.options.share)?;
+        names.retain(|name| view.shows(name));
+        for name in names.clone() {
             let found = match std::fs::read(self.options.share.join(Path::new(&name))) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => Err(error),
@@ -560,7 +592,7 @@ impl Master {
         }
         // With passwords on request the files are empty, and the values are in the store of the server.
         if let Some(store) = Store::open(&self.options.share, &self.options.passwords)? {
-            for name in rdt_share::passwords::files(&self.options.share)? {
+            for name in names {
                 match store.secrets(|stored| name.eq_ignore_ascii_case(stored)) {
                     Ok(found) => secrets.extend(found),
                     Err(error) if name.eq_ignore_ascii_case(RULES) => return Err(error),

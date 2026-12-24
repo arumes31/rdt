@@ -25,6 +25,7 @@ function Invoke-RdtStep {
         }
         return
     }
+    $forced = Test-RdtForcedStep -Context $Context -Key $Key
     if (-not (Test-RdtStepPhase -Step $Step -CurrentPhase $Context.Phase)) {
         Write-RdtLog -Message "skip (phase mismatch): $name (requires $($Step.GetAttribute('runIn')), current $($Context.Phase))" -Path $Context.LogPath
         Write-RdtProgress -Context $Context -Key $Key -Status skipped
@@ -32,7 +33,7 @@ function Invoke-RdtStep {
     }
 
     $condition = $Step.SelectSingleNode('condition')
-    if ($null -ne $condition -and -not (Test-RdtCondition -Condition $condition -Variables $variables)) {
+    if ($null -ne $condition -and -not $forced -and -not (Test-RdtCondition -Condition $condition -Variables $variables)) {
         Write-RdtLog -Message "skip (condition): $name" -Path $Context.LogPath
         Write-RdtProgress -Context $Context -Key $Key -Status skipped
         return
@@ -111,12 +112,14 @@ function Invoke-RdtStep {
                 } else {
                     $startIn = Expand-RdtVariables -Text $Step.GetAttribute('startIn') -Variables $variables
                     $pushed = $false
+                    $ownModules = $env:PSModulePath
                     try {
                         if ($startIn) {
                             Push-Location -LiteralPath $startIn -ErrorAction Stop
                             $pushed = $true
                         }
                         $comspec = if ($env:ComSpec) { $env:ComSpec } else { 'cmd.exe' }
+                        if ($modules = Get-RdtSystemModulePath) { $env:PSModulePath = $modules }
                         & $comspec /d /c $command 2>&1 | ForEach-Object {
                             Write-RdtLog -Message "[$name] $_" -Path $Context.LogPath
                         }
@@ -126,6 +129,7 @@ function Invoke-RdtStep {
                         Write-RdtLog -Message "[$name] $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
                         $exitCode = 1
                     } finally {
+                        $env:PSModulePath = $ownModules
                         if ($pushed) { Pop-Location }
                     }
                 }
@@ -145,6 +149,8 @@ function Invoke-RdtStep {
         $Context.StepRetryCode = $exitCode
         return
     }
+    if ($ok) { Set-RdtStepResult -Variables $variables -Key $Key }
+    elseif ($continueOnError) { Set-RdtStepResult -Variables $variables -Key $Key -ExitCode $(if ($exitCode) { $exitCode } else { 1 }) }
     # A failed step stays failed even when it also asked for a restart; the request stays set.
     if (($ok -or $continueOnError) -and $variables['SMSTSRebootRequested'] -ieq 'true') {
         $variables['SMSTSRebootRequested'] = ''
@@ -197,6 +203,15 @@ function Invoke-RdtStep {
     }
 }
 
+function Test-RdtForcedStep {
+    <# Whether a technician chose this step, or one in this group, although its condition is not met (Finish RDT deployment). #>
+    param([Parameter(Mandatory)][hashtable]$Context, [string]$Key)
+    foreach ($forced in (Get-RdtVariable $Context.Variables 'RdtForcedSteps').Split(' ', [StringSplitOptions]::RemoveEmptyEntries)) {
+        if ($forced -eq $Key -or $forced.StartsWith("$Key/")) { return $true }
+    }
+    $false
+}
+
 function Invoke-RdtNodes {
     param(
         $Nodes,
@@ -227,7 +242,7 @@ function Invoke-RdtNodes {
             }
 
             $condition = $node.SelectSingleNode('condition')
-            if ($null -ne $condition -and
+            if ($null -ne $condition -and -not (Test-RdtForcedStep -Context $Context -Key $key) -and
                 -not (Test-RdtCondition -Condition $condition -Variables $Context.Variables)) {
                 Write-RdtLog -Message "skip (group condition): $name" -Path $Context.LogPath
                 Write-RdtProgress -Context $Context -Key $key -Status skipped
@@ -361,7 +376,7 @@ function Invoke-RdtTaskSequence {
         # Before the progress screen starts: its access is derived from this token.
         [void](Request-RdtReportToken -Context $context)
         if ($resumed) {
-            Send-RdtMonitorEvent -Context $context -MessageId 41018 -Message "Resumed in $Phase"
+            Send-RdtMonitorEvent -Context $context -MessageId 41018 -Message $(if (Test-RdtYes $vars 'RdtFinishRun') { 'Finishing the deployment' } else { "Resumed in $Phase" })
         } else {
             $vars['RdtValidatedTpmVersion'] = ''
             Get-RdtApplicationPreflight -Variables $vars -Sequence $doc -Context $context
@@ -386,6 +401,7 @@ function Invoke-RdtTaskSequence {
         Invoke-RdtSequencePhases -Nodes $rootChildren -Context $context -SimulateReboots:($Simulate -and $SimulateReboots)
     } catch {
         $stopped = $_
+        $vars['RdtCanFinish'] = if (Test-RdtCanFinish -Variables $vars -Phase $Phase) { 'YES' } else { '' }
         # Include the failure in monitoring even when a safety guard bypasses the normal step result.
         Send-RdtMonitorEvent -Context $context -MessageId 41014 -Severity 3 -Message 'Deployment stopped by the engine. Check the deployment log.'
         # Like a failed exit (Complete-RdtPhase): a stopped deployment starts again, its saved secrets must not stay readable.
@@ -412,6 +428,18 @@ function Invoke-RdtTaskSequence {
         Stop-RdtPeerCache -Context $context -Keep:$context.RebootRequired
     }
 
+    $vars['RdtCanFinish'] = if (Test-RdtCanFinish -Variables $vars -Phase $context.Phase -Succeeded:($context.ExitCode -eq 0)) { 'YES' } else { '' }
+    $ended = "Deployment failed, exit $($context.ExitCode)"
+    $open = if ($context.ExitCode -eq 0 -and -not $context.RebootRequired) { @((Get-RdtVariable $vars 'RdtOpenSteps').Split(' ', [StringSplitOptions]::RemoveEmptyEntries)).Count } else { 0 }
+    if ($open) {
+        # Only the chosen steps ran. Without the others the deployment is not complete: no cleanup, and the record stays.
+        $ended = "The selected steps are done. $open more step(s) of the sequence are still open."
+        Write-RdtLog -Message $ended -Path $LogPath
+        $context.OpenSteps = $open
+        Write-RdtProgress -Context $context -State succeeded
+        $context.ExitCode = 1
+        $vars['RdtCanFinish'] = 'YES'
+    }
     if ($context.ExitCode -eq 0) {
         # A finish that cleans up (Start-Rdt sets RDT_CLEANUP) ends on that step: "complete" must not show before it.
         if (-not $context.RebootRequired -and $env:RDT_CLEANUP -eq '1') { Add-RdtCleanupStep -Context $context }
@@ -423,8 +451,8 @@ function Invoke-RdtTaskSequence {
             Remove-RdtDefenderStagingExclusions -Variables $vars -LogPath $LogPath
             Restore-RdtPowerPlan -Variables $vars -LogPath $LogPath
         }
-        Send-RdtMonitorEvent -Context $context -MessageId 41014 -Severity 3 -Message "Deployment failed, exit $($context.ExitCode)"
-        Send-RdtFinishSummary -Context $context -Message "Deployment failed, exit $($context.ExitCode)"
+        Send-RdtMonitorEvent -Context $context -MessageId 41014 -Severity $(if ($open) { 2 } else { 3 }) -Message $ended
+        Send-RdtFinishSummary -Context $context -Message $ended
     } elseif (-not $context.RebootRequired) {
         $context.StepNumber = $context.TotalSteps
         Send-RdtMonitorEvent -Context $context -MessageId 41015 -Message 'Deployment completed successfully'

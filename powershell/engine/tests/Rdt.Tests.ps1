@@ -430,6 +430,9 @@ GoodKey=1
     Assert-True ((& $paced 300) -gt (& $paced 120)) 'progress estimate: a step past its pace makes the time left grow'
     Assert-Equal 40 ([int](& $paced 30)) 'progress estimate: half the expected step time done leaves half the step plus the rest'
     Assert-Equal 'Estimating time left' (Get-RdtProgressEstimate -Steps @((& $mk 'apply' 'done' @()), (& $mk 'other' 'pending' @())) -ActiveSeconds 60 -State running).TimeLeft 'progress estimate: no guess in the first 90 seconds'
+    $early = { param($percent) (Get-RdtProgressEstimate -Steps (@(1..9 | ForEach-Object { & $mk 'other' 'done' @() }) + @([pscustomobject]@{ Kind = 'apply'; Status = 'running'; Items = @(); Percent = $percent })) -ActiveSeconds 120 -StepSeconds 83 -State running).TimeLeft }
+    Assert-Equal 'Estimating time left' (& $early 1) 'progress estimate: no guess from the first percent of a step'
+    Assert-True ((& $early 20) -match '^About \d+ min left') 'progress estimate: a guess once the step is at 5 percent'
     Assert-Equal 99 (Get-RdtProgressEstimate -Steps @((& $mk 'apply' 'done' @())) -ActiveSeconds 600 -State running).Percent 'progress estimate: 100 percent only once the run succeeded'
     $mkNic = { param($ip, $dhcp, $speed, $gw) [pscustomobject]@{ Name = 'eth'; Address = $ip; Prefix = 24; Dhcp = $dhcp; Speed = $speed; Gateway = $gw } }
     Assert-Equal "IP 10.77.0.5/24 $([char]0x00B7) DHCP|10 Gbit/s $([char]0x00B7) gateway 10.77.0.1" ((Format-RdtNetworkStatus -Status @((& $mkNic '192.168.9.9' $false 0 ''), (& $mkNic '10.77.0.5' $true 10e9 '10.77.0.1'))) -join '|') 'network lines: the adapter with a gateway, its address, DHCP, speed and gateway'

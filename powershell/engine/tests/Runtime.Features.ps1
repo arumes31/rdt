@@ -116,6 +116,21 @@ exit 42
         }
     } finally { Remove-Job -Job $job -Force }
 
+    # Windows PowerShell behind cmd.exe loads its own modules, not those of the PowerShell 7 that runs RDT.
+    $ownModules = '-NoProfile -Command "if ($null -ne (Get-AuthenticodeSignature $env:ComSpec) -and (Test-Path Cert:\LocalMachine)) { exit 7 }; exit 1"'
+    $viaCmd = & (Get-Module Rdt) {
+        param($arguments)
+        $psi = [Diagnostics.ProcessStartInfo]@{ FileName = $env:ComSpec; Arguments = "/d /c powershell.exe $arguments"; UseShellExecute = $false; RedirectStandardOutput = $true; RedirectStandardError = $true }
+        Invoke-RdtInstallerProcess -StartInfo $psi -TimeoutSeconds 60
+    } $ownModules
+    Assert-Equal 7 $viaCmd.ExitCode 'an installer script in Windows PowerShell can use its own modules'
+    $modulesBefore = $env:PSModulePath
+    $moduleSequence = Join-Path $runtimeTemp 'modules.xml'
+    Write-TestFile $moduleSequence "<sequence name=`"M`"><step type=`"SMS_TaskSequence_RunCommandLineAction`" name=`"Own modules`" successCodeList=`"7`"><action>powershell.exe $([Security.SecurityElement]::Escape($ownModules))</action></step></sequence>"
+    $moduleRun = Invoke-RdtTaskSequence -Path $moduleSequence -LogPath (Join-Path $runtimeTemp 'modules.log')
+    Assert-True ($moduleRun.Completed -contains '1') 'a command step in Windows PowerShell can use its own modules'
+    Assert-Equal $modulesBefore $env:PSModulePath 'the engine keeps its own module folders after a command step'
+
     # A stalled installer (a prompt nobody answers) is ended with the processes it started.
     $stalledInstaller = Join-Path $runtimeTemp 'install-stalls.ps1'
     $grandchildFile = Join-Path $runtimeTemp 'grandchild.pid'

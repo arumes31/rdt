@@ -152,7 +152,9 @@ function Write-RdtProgress {
         if ($State -eq 'failed') {
             if ($Context['Failure']) { $data.Failure = $Context.Failure }
             if ($Context['FailureChoice']) { $data.Choice = $Context.FailureChoice }
+            $data.Later = Test-RdtCanFinish -Variables $v -Phase $Context.Phase
         }
+        if ($Context['OpenSteps']) { $data.OpenSteps = $Context.OpenSteps }
         $data.RecordUrl = Get-RdtRecordUrl -Variables $v
         if ($script:RdtLook) { $data.Look = $script:RdtLook }
         if ($State -eq 'rebooting' -and $null -ne $RebootSeconds) { $data.RebootSeconds = [int]$RebootSeconds }

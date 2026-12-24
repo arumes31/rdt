@@ -13,6 +13,9 @@
     resumes a deployment handed off at a reboot instead of starting a fresh
     run. In the full OS a pending reboot restarts the machine. Simulation
     traverses reboot boundaries in memory until the sequence finishes.
+
+    -Finish opens the window that repeats steps of a deployment that ended,
+    or runs the rest of it (Finish-Rdt.cmd starts it with administrator rights).
 #>
 [CmdletBinding()]
 param(
@@ -24,12 +27,14 @@ param(
     [switch]$SkipGather,
     [string]$LogPath,
     [string]$TargetRoot,
-    [string]$StatePath
+    [string]$StatePath,
+    [switch]$Finish
 )
 
 $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path $PSScriptRoot 'Rdt.psm1') -Force
+if ($Finish) { exit @(Show-RdtFinishWindow)[-1] }
 
 function Wait-RdtFailure {
     <# In WinPE winpeshl reboots as soon as this script exits, losing X:\ and its

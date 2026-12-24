@@ -275,13 +275,16 @@ pub(crate) async fn upload(State(state): State<AppState>, headers: HeaderMap, bo
     }
     let text = |name: &str| upload.summary.get(name).and_then(Value::as_str).unwrap_or_default();
     let (deployment, result) = (text("UniqueId").to_owned(), text("Result").to_owned());
+    let goes_on = upload.summary.get("CanFinish") == Some(&Value::Bool(true));
     if let Err(status) = reporter.may_report(&state, &deployment) {
         return status.into_response();
     }
     let server = state.clone();
     match tokio::task::spawn_blocking(move || keep(&server, "", upload)).await {
         Ok(Ok(answer)) => {
-            crate::diagnostics::tokens::finished(&state, &deployment, &result);
+            if !goes_on {
+                crate::diagnostics::tokens::finished(&state, &deployment, &result);
+            }
             (StatusCode::CREATED, Json(answer)).into_response()
         }
         Ok(Err(error)) if error.kind() == std::io::ErrorKind::StorageFull => {
@@ -404,6 +407,29 @@ pub(crate) async fn data(State(state): State<AppState>, Path(id): Path<String>) 
     ))
 }
 
+/// A deployment that a technician finished later sends one summary for each part. It stays one row, the newest
+/// part, which names the others in `earlier`.
+fn join_continued(newest_first: impl Iterator<Item = Value>) -> Vec<Value> {
+    let mut rows: Vec<Value> = Vec::new();
+    let mut known = std::collections::HashMap::new();
+    for part in newest_first {
+        let key = ["site", "uniqueId", "started"].map(|name| part[name].as_str().unwrap_or_default().to_owned());
+        if key[1].is_empty() || key[2].is_empty() {
+            rows.push(part);
+        } else if let Some(&at) = known.get(&key) {
+            let row: &mut Value = &mut rows[at];
+            match row["earlier"].as_array_mut() {
+                Some(earlier) => earlier.push(part["id"].clone()),
+                None => row["earlier"] = json!([part["id"]]),
+            }
+        } else {
+            known.insert(key, rows.len());
+            rows.push(part);
+        }
+    }
+    rows
+}
+
 /// Stored summaries, newest first (at most [`LIST_MAX`]), for the monitoring view.
 pub(crate) async fn list(State(state): State<AppState>) -> Json<Vec<Value>> {
     let share = state.share.root().to_path_buf();
@@ -468,6 +494,8 @@ pub(crate) async fn list(State(state): State<AppState>) -> Json<Vec<Value>> {
                                     "taskSequence": field("TaskSequence"),
                                     "operatingSystem": field("OperatingSystem"),
                                     "result": field("Result"),
+                                    "started": field("Started"),
+                                    "canFinish": s.summary.get("CanFinish") == Some(&Value::Bool(true)),
                                     "activeSeconds": active_seconds,
                                     "timingBreakdown": field("TimingBreakdown"),
                                     "warnings": num("Warnings").unwrap_or(0),
@@ -486,7 +514,7 @@ pub(crate) async fn list(State(state): State<AppState>) -> Json<Vec<Value>> {
             })
             .collect();
         list.sort_by_key(|a| std::cmp::Reverse(a.0));
-        list.into_iter().map(|(_, v)| v).collect()
+        join_continued(list.into_iter().map(|(_, v)| v))
     })
     .await
     .unwrap_or_default();
@@ -537,6 +565,26 @@ mod tests {
                 "Applications": [{ "Name": "App<b>", "Status": "failed" }] },
             "log": "2026-12-18 10:00:00 [INFO] start\n2026-12-18 10:00:01 [ERROR] </pre><script>bad()</script>\n"
         })
+    }
+
+    #[test]
+    fn a_deployment_finished_later_stays_one_row() {
+        let part = |id: &str, unique: &str, started: &str| json!({ "id": id, "site": "", "uniqueId": unique, "started": started });
+        let rows = join_continued(
+            [
+                part("d", "{1}", "t"),
+                part("c", "{2}", "t"),
+                part("b", "{1}", "t"),
+                part("a", "{1}", "t"),
+                part("x", "{1}", "before"),
+                part("y", "", ""),
+                part("z", "", ""),
+            ]
+            .into_iter(),
+        );
+        let ids: Vec<&str> = rows.iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["d", "c", "x", "y", "z"]);
+        assert_eq!(rows[0]["earlier"], json!(["b", "a"]));
     }
 
     #[tokio::test]

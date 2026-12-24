@@ -4,11 +4,12 @@
 use super::catalog::{key, list, Catalog, Item, Kind};
 use super::mdt_rules::{convert, replace_roots, RuleChange};
 use super::references::names_applications;
+use super::sites::ELEMENT;
 use super::steps::{assigned, commands, handler};
 use super::texts::{is_stock_script, mentions, servers, Roots};
 use super::walk::{walk, Inventory};
 use super::{display, invalid, lint, relative, share_root, shown, Watch};
-use crate::media_catalog::parse;
+use crate::media_catalog::{named, parse, rewrite_ranges};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -117,6 +118,11 @@ pub fn analyze(source: &Path, target: &Path, address: &str, watch: &Watch) -> io
 
 /// The entry of the old catalog as it goes into the new one.
 pub(super) fn converted(shares: &Shares, kind: Kind, item: &Item) -> String {
+    let item = &Item {
+        // The IDs are those of the other server: here, somebody decides anew which sites get it.
+        xml: without(&item.xml, ELEMENT),
+        ..item.clone()
+    };
     match kind {
         Kind::Application => {
             // The engine passes the command line of an application to cmd.exe as it is, without
@@ -137,6 +143,14 @@ fn convert_command(shares: &Shares, command: &str) -> String {
     let mut roots = shares.roots.clone();
     roots.extend(["%deployroot%".into(), "%deployshare%".into()]);
     replace_roots(command, &roots, &shares.address)
+}
+
+fn without(xml: &str, element: &str) -> String {
+    let Ok(doc) = parse(xml, element) else {
+        return xml.to_string();
+    };
+    let nodes = doc.root_element().children().filter(|n| named(*n, element));
+    rewrite_ranges(xml, nodes.map(|n| (n.range(), String::new())).collect())
 }
 
 /// Replace the text of the first element with this name.

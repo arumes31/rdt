@@ -213,9 +213,11 @@ fn save_soon(state: &AppState) {
     });
 }
 
-/// The last report of a deployment: its token is good for the summary and then no more.
+/// The last report of a deployment: its token is good for the summary and then no more. One that can be
+/// finished later keeps it for the rest of its time.
 pub(crate) fn heard(state: &AppState, event: &PostEvent) {
     if event.message_id.trim() == "41015"
+        && !event.can_finish()
         && state
             .diagnostics
             .tokens
@@ -344,6 +346,13 @@ mod tests {
         };
         assert_eq!(upload(summary("{2}", "Success"), again.clone()).await, 403);
         assert_eq!(upload(summary("{1}", "Failed"), again.clone()).await, 201);
+        // Neither is a success with failed steps the end: a technician can finish it later.
+        let open = json!({ "uniqueID": "{1}", "messageID": "41015", "canFinish": "YES" });
+        assert_eq!(send(&state, "POST", "/events", &again, &open).await.0, 204);
+        let open = json!({ "summary": { "UniqueId": "{1}", "Result": "Success", "CanFinish": true }, "log": "" });
+        assert_eq!(upload(open, again.clone()).await, 201);
+        assert!(state.diagnostics.tokens.records()["{1}"].expires - now() > AFTER_FINISH);
+        assert!(!state.screens.is_closed("", "{1}"));
         assert_eq!(report(again.clone(), "{1}", "41015").await, 204);
         assert_eq!(upload(summary("{1}", "Success"), again.clone()).await, 201);
         // The answer can get lost: for a while the PC may send it again.

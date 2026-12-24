@@ -92,6 +92,7 @@ function siteRecord(site) {
       <div class="field"><label for="site-pins">Pinned: always present and never removed</label><textarea id="site-pins" class="code" rows="3" placeholder="DriverPacks\\Lenovo\\21AB">${escapeHtml(settings.pins.join('\n'))}</textarea><span class="hint">One folder or file of the share per line.</span></div>
       <button type="submit" class="btn btn-primary" data-need="admin">Save</button>
     </form>
+    ${siteReceives(site)}
     <table class="g mt"><thead><tr><th>Cached content</th><th class="num">Size</th><th>Last new deployment</th><th>Kept until</th></tr></thead>
       <tbody>${cache.map((item) => `<tr><td>${escapeHtml(item.name)}</td><td class="num">${formatBytes(item.bytes)}</td><td>${item.lastDeployment ? escapeHtml(formatDate(item.lastDeployment)) : '<span class="muted">None yet</span>'}</td><td>${cacheUntil(item)}</td></tr>`).join('') || '<tr class="none"><td colspan="4">Nothing yet. Content arrives with the first deployment.</td></tr>'}</tbody></table></div>`;
 }
@@ -250,11 +251,11 @@ function siteSteps(name, answer) {
 function siteIndexText({ index, address }) {
   if (index.error) return `The share could not be read: ${index.error}`;
   if (!index.generation) return 'Reading the share for the first time. Agents wait until this is done, which can take hours on a large share.';
-  return `${address} · ${formatBytes(index.alwaysBytes)} always at every site, ${formatBytes(index.demandBytes)} on request`;
+  return `${address} · ${t(`${formatBytes(index.alwaysBytes)} always at every site, ${formatBytes(index.demandBytes)} on request`)}`;
 }
 
 async function viewSites([id]) {
-  siteData = await api('/api/sites');
+  [siteData] = await Promise.all([api('/api/sites'), loadSiteContent()]);
   if (!siteData.enabled) {
     setPage('Sites', 'rdt-anywhere agents at other places');
     return setView(emptyState('rdt-anywhere is off', 'An rdt-anywhere agent is a small Linux box that boots and deploys PCs at another place. Set RDT_SITES_BIND, for example to 0.0.0.0:8443, and restart the server.'));

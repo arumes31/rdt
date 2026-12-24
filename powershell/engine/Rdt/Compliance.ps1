@@ -32,7 +32,7 @@ function Get-RdtComplianceFacts {
                 Where-Object { Test-Path -LiteralPath $_ } | ForEach-Object { Get-ChildItem -LiteralPath $_ } | ForEach-Object PSChildName)
         $root = Get-RdtVariable $Variables 'DEPLOYROOT'
         $known = @{}
-        $file = if ($root) { Join-Path $root 'Control/Applications.xml' }
+        $file = Get-RdtCatalogFile $Variables 'Applications.xml'
         if ($file -and (Test-Path -LiteralPath $file -PathType Leaf)) {
             foreach ($app in ([xml](Get-Content -LiteralPath $file -Raw)).SelectNodes('//application')) { $known[[string]$app.SelectSingleNode('Name')?.InnerText] = ([string]$app.SelectSingleNode('UninstallKey')?.InnerText).Trim() }
         }

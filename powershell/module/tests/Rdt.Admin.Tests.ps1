@@ -180,6 +180,17 @@ try {
         $site | Set-RdtSite -LimitKbps 500 -Pin 'DriverPacks\Lenovo\21AB'
         $site = Get-RdtSite
         Assert-Equal '500 True DriverPacks/Lenovo/21AB' "$($site.Setting.LimitKbps) $($site.Setting.KeepAdminPassword) $($site.Setting.Pins)" 'only the named settings change'
+        $tool = New-RdtApplication Tool -CommandLine x
+        $null = New-RdtApplication Suite -CommandLine y -Dependency $tool.Guid
+        $warnings = @(Get-RdtApplication Suite | Set-RdtAvailability -Site Branch 3>&1)
+        Assert-True ("$warnings" -like '*Suite needs*Branch*Tool*') 'a missing application is a warning'
+        $tool | Set-RdtAvailability -Site Branch -Add
+        $null = Get-RdtApplication Tool | Set-RdtApplication -Version 3
+        Assert-Equal $site.Id ((Get-RdtApplication Tool).Sites -join ',') 'another change keeps the sites'
+        Get-RdtApplication Suite | Set-RdtAvailability -Site All
+        Get-RdtApplication Tool | Set-RdtAvailability -Site Master 3>$null
+        Assert-Equal 'all|' "$((Get-RdtApplication Suite).Sites)|$((Get-RdtApplication Tool).Sites)" 'all sites, and the main share only'
+        Assert-Throw { $tool | Set-RdtAvailability -Site Nowhere } "There are 0 sites 'Nowhere'*" 'an unknown site is an error'
         $site | Block-RdtSite
         Assert-Equal 'Blocked' (Get-RdtSite).State 'the agent is blocked'
         $site | Unblock-RdtSite
