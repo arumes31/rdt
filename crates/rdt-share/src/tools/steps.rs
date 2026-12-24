@@ -78,6 +78,16 @@ pub fn handler(kind: &str, action: &str) -> &'static str {
     if is(&["rdtvendorupdate"]) {
         return "vendorupdate";
     }
+    const OWN: &[(&str, &str)] = &[
+        ("rdtfirmwareupdate", "firmware"),
+        ("rdtfirmwaresettings", "firmwaresettings"),
+        ("rdtremoveapps", "removeapps"),
+        ("rdtcompliance", "compliance"),
+        ("rdtsecurewipe", "securewipe"),
+    ];
+    if let Some((_, name)) = OWN.iter().find(|(own, _)| kind == *own) {
+        return name;
+    }
     if is(&["rdtautopilothash"]) || runs("rdtautopilothash") {
         return "autopilot-hash";
     }
@@ -314,6 +324,10 @@ mod tests {
             seen += 1;
         }
         assert!(seen > 25, "{seen}");
+        for (at, start) in body.match_indices("$Type -eq '") {
+            let kind = body[at + start.len()..].split('\'').next().unwrap();
+            assert_ne!(handler(kind, ""), "", "{kind}");
+        }
     }
 
     #[test]

@@ -236,12 +236,12 @@ async function viewBackups() {
     const command = `rdt restore ${quoted(`${folder}${folder.includes('\\') ? '\\' : '/'}${backups[0]?.name || 'rdt-backup-….zip'}`)} ${quoted(share())}`;
     list.innerHTML = `${pane('On the server', `<span class="mono muted truncate" title="${escapeHtml(folder)}">${escapeHtml(folder)}</span>`,
       toolTable(['File', 'Made', 'Size'], backups.map((b) => `<tr><td class="mono">${escapeHtml(b.name)}</td><td>${escapeHtml(formatDate(b.modified))}</td>${sizeCell(b.bytes)}</tr>`), 'No backup yet.'))}
-      <div class="pad"><p>The newest ${keep} are kept. They hold the passwords of the rules, so they are never offered for download. Copy them to another device: a backup on the same server does not survive its loss.</p>
+      <div class="pad"><p>The newest ${keep} are kept, those with content counted apart. They hold the passwords of the rules, so they are never offered for download. Copy them to another device: a backup on the same server does not survive its loss.</p>
       <p class="mt">To restore, run this on the server. It lists the changes first and writes them only with <span class="mono">--yes</span>.</p><pre class="code mt">${escapeHtml(command)}</pre></div>`;
   };
   followJob('backup', host, (job) => {
     host.innerHTML = job.state === 'done'
-      ? `<div class="pad">${banner('ok', `Backed up ${job.result.files.toLocaleString()} files, ${formatBytes(job.result.bytes)}, on ${formatDate(job.finished)}. The file was read back and compared.`)}${job.result.skipped.length ? banner('warn', `Not in the backup, because they are links to other places: ${job.result.skipped.join(', ')}`) : ''}</div>`
+      ? `<div class="pad">${banner('ok', `Backed up ${job.result.files.toLocaleString()} files, ${formatBytes(job.result.bytes)}, on ${formatDate(job.finished)}. The file was read back and compared.`)}${job.result.skipped.length ? banner('warn', `Not in the backup: ${job.result.skipped.join(', ')}`) : ''}${job.result.problems.map((problem) => banner('warn', problem)).join('')}</div>`
       : job.state === 'none' ? '' : jobProblem(job, '', '', '');
     reported(show());
   });
@@ -250,7 +250,7 @@ async function viewBackups() {
 function backupForm() {
   openModal('Back up the share', `<form id="backup-form">
     <p>Rules, catalogs, task sequences, scripts, machine records and settings go into one file on the server.</p>
-    <label class="check"><input type="checkbox" id="backup-content"><span>Applications, images, drivers and packages too<small>As large as the share. Nobody can save changes meanwhile.</small></span></label>
+    <label class="check"><input type="checkbox" id="backup-content"><span>Applications, images, drivers and packages too<small>As large as the share. What changes meanwhile is left out and named.</small></span></label>
     <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Cancel</button><button class="btn btn-primary" type="submit">Back up now</button></div></form>`);
   $('#backup-form').onsubmit = (event) => {
     event.preventDefault();

@@ -6,7 +6,7 @@ Use synthetic shares and submit only work you can license under MIT.
 
 ## Local checks
 
-Use Rust 1.99.1, the platform's C toolchain, Git and PowerShell 7.
+Use Rust 1.100.1, the platform's C toolchain, Git and PowerShell 7.
 Install the formatter, linter and hook once per clone.
 
 ```powershell

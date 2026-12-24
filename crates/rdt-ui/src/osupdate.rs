@@ -854,8 +854,9 @@ fn service(
         let staged = staging.path().join("serviced.wim");
         rdt_share::share::copy_file(&out, &staged).map_err(|e| io(&staged, e))?;
         let previous = Path::new("Servicing").join("Previous").join(relative);
-        let _lock = rdt_share::mutation::ShareLock::acquire_within(share, std::time::Duration::from_secs(300))
-            .map_err(|e| format!("cannot lock the share: {e}"))?;
+        // Hours of work wait here: no limit.
+        let _lock =
+            rdt_share::mutation::ShareLock::acquire(share).map_err(|e| format!("cannot lock the share: {e}"))?;
         ensure_plain(share, relative).map_err(|e| e.to_string())?;
         ensure_plain(share, &previous).map_err(|e| e.to_string())?;
         if identity(&target.wim)? != source_identity {

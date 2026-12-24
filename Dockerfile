@@ -6,15 +6,8 @@ FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7de
 
 WORKDIR /build
 
-# Copy manifests first for better layer caching
-COPY Cargo.toml Cargo.lock ./
-COPY crates/rdt-core/Cargo.toml crates/rdt-core/
-COPY crates/rdt-agent/Cargo.toml crates/rdt-agent/
-COPY crates/rdt-cli/Cargo.toml crates/rdt-cli/
-COPY crates/rdt-share/Cargo.toml crates/rdt-share/
-COPY crates/rdt-ui/Cargo.toml crates/rdt-ui/
-
 # Copy source code
+COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
 # The server embeds the error explanations of the engine.
 COPY powershell/engine/Rdt/ErrorCodes.json powershell/engine/Rdt/

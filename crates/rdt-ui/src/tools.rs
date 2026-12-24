@@ -20,7 +20,7 @@ use rdt_share::tools::{archive, backup, catalog::Catalog, doctor, mdt, mdt_copy,
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::{blocking, config, share, ApiError, AppState};
+use crate::{blocking, config, jobs, share, ApiError, AppState};
 
 /// A PC that has not reported for this long is not deploying any more.
 const SILENT: u64 = 24 * 3600;
@@ -238,7 +238,7 @@ async fn start(
             let inventory = walk::walk(&root, watch, None)?;
             let report = storage::report(&root, &Catalog::load(&root)?, &inventory, input.duplicates, watch)?;
             // The same list with what must wait, and why.
-            let plan = archive::plan(&root, archive::IDLE_HOURS, watch)?;
+            let plan = archive::sort_out(&root, &report, archive::IDLE_HOURS);
             Ok(json!({ "report": report, "plan": plan }))
         })?,
         Kind::Cleanup => {
@@ -274,6 +274,8 @@ async fn start(
                 passwords: Some(state.share.password_folder().to_path_buf()),
             };
             state.tools.start(kind, move |watch| {
+                watch.begin("Waiting for another backup", 0);
+                let _turn = jobs::turn(BACKUP, || watch.check())?;
                 open_backup_folder(&root, &folder)?;
                 value(&backup::make(&root, &folder, &options, watch)?)
             })?;
@@ -343,8 +345,11 @@ pub(crate) fn scheduled_backup(run: &crate::jobs::Run) -> Result<String, String>
     for old in &made.removed {
         run.log(&format!("removed the old backup {old}"));
     }
-    for link in &made.skipped {
-        run.log(&format!("not in the backup: {link} is a link to another place"));
+    for problem in &made.problems {
+        run.log(problem);
+    }
+    for left_out in &made.skipped {
+        run.log(&format!("not in the backup: {left_out}"));
     }
     Ok(format!("{} files", made.files))
 }

@@ -12,14 +12,20 @@ pub struct Line {
     pub value: String,
 }
 
+/// The name in `[name]`. As for the engine, a line with text behind the bracket is no section.
+fn section_of(line: &str) -> Option<&str> {
+    let name = line.strip_prefix('[')?.strip_suffix(']')?;
+    (!name.is_empty()).then(|| name.trim())
+}
+
 /// The assignments of a rule file in their order, read as the engine reads them.
 pub fn lines(text: &str) -> Vec<Line> {
     let mut section = String::new();
     let mut found = Vec::new();
     for (at, raw) in text.trim_start_matches('\u{feff}').lines().enumerate() {
         let line = raw.trim();
-        if let Some(name) = line.strip_prefix('[').and_then(|l| l.split_once(']')) {
-            section = name.0.trim().to_string();
+        if let Some(name) = section_of(line) {
+            section = name.to_string();
         } else if !line.starts_with([';', '#']) && !section.is_empty() {
             if let Some((key, value)) = line.split_once('=').filter(|(key, _)| !key.trim().is_empty()) {
                 found.push(Line {
@@ -35,7 +41,7 @@ pub fn lines(text: &str) -> Vec<Line> {
 }
 
 /// What the engine finds out about a PC, so a rule may choose a section by it.
-const GATHERED: [&str; 40] = [
+const GATHERED: [&str; 43] = [
     "make",
     "model",
     "serialnumber",
@@ -43,6 +49,7 @@ const GATHERED: [&str; 40] = [
     "uuid",
     "macaddress",
     "product",
+    "systemsku",
     "systemskunumber",
     "manufacturer",
     "defaultgateway",
@@ -55,6 +62,8 @@ const GATHERED: [&str; 40] = [
     "isdesktop",
     "islaptop",
     "isserver",
+    "isserveros",
+    "isservercoreos",
     "isuefi",
     "isvm",
     "vmplatform",
@@ -108,7 +117,8 @@ pub fn unsupported(key: &str, value: &str) -> Option<(&'static str, &'static str
     }
 }
 
-pub fn check(file: &str, text: &str, findings: &mut Vec<Finding>) {
+/// `before` is what the engine read earlier: its variables can choose a section too.
+pub fn check(file: &str, text: &str, before: &str, findings: &mut Vec<Finding>) {
     let place = |line: usize| format!("Control\\{file}, line {line}");
     if text.trim().is_empty() {
         findings.push(
@@ -128,16 +138,21 @@ pub fn check(file: &str, text: &str, findings: &mut Vec<Finding>) {
         if line.is_empty() || line.starts_with([';', '#']) {
             continue;
         }
-        if let Some(rest) = line.strip_prefix('[') {
-            let Some((name, _)) = rest.split_once(']') else {
-                findings.push(Finding::error(
-                    "rules-syntax",
-                    place(at + 1),
-                    "The name of the section has no closing bracket",
-                ));
+        if line.starts_with('[') {
+            let Some(name) = section_of(line) else {
+                let what = if line.contains(']') {
+                    "Text stands behind the bracket of the section"
+                } else {
+                    "The name of the section has no closing bracket"
+                };
+                let above = "PCs ignore this line, and what follows belongs to the section above";
+                findings.push(
+                    Finding::error("rules-syntax", place(at + 1), format!("{what}: {above}"))
+                        .fix("Write only [name] in the line. A comment gets a line of its own, with ; in front."),
+                );
                 continue;
             };
-            let name = name.trim().to_lowercase();
+            let name = name.to_lowercase();
             sections.entry(name.clone()).or_insert(at + 1);
             section = Some(name);
         } else if section.is_none() {
@@ -199,7 +214,9 @@ pub fn check(file: &str, text: &str, findings: &mut Vec<Finding>) {
         );
     }
     variables.extend(
-        all.iter()
+        lines(before)
+            .iter()
+            .chain(&all)
             .map(|l| l.key.trim_end_matches(|c: char| c.is_ascii_digit()).to_lowercase()),
     );
     let mut literal_only = true;
@@ -252,7 +269,7 @@ mod tests {
 
     fn ids(text: &str) -> Vec<(&'static str, String)> {
         let mut findings = Vec::new();
-        check("CustomSettings.ini", text, &mut findings);
+        check("CustomSettings.ini", text, "[Default]\nSite=Berlin\n", &mut findings);
         findings
             .into_iter()
             .map(|f| (f.id, f.place.replace("Control\\CustomSettings.ini, line ", "")))
@@ -265,6 +282,27 @@ mod tests {
             ids("[Settings]\nPriority=Site, Model, Default\nProperties=Site\n; note\n[Default]\nSkipWizard=NO\n[21CB]\nX=1\n"),
             []
         );
+    }
+
+    /// What the engine gathers, and what Bootstrap.ini sets, chooses a section.
+    #[test]
+    fn a_section_for_a_fact_of_the_pc_is_no_mistake() {
+        let engine = include_str!("../../../../powershell/engine/Rdt/Gather.ps1");
+        let facts = engine.split("$data['").skip(1).filter_map(|rest| rest.split_once("']"));
+        let facts: BTreeSet<&str> = facts.map(|(name, _)| name).collect();
+        assert!(facts.contains("SystemSKU") && facts.len() > 12, "{facts:?}");
+        for fact in facts.into_iter().chain(["Site"]) {
+            let text = format!("[Settings]\nPriority={fact},Default\n[Default]\nA=1\n[0A1B]\nB=1\n");
+            assert_eq!(ids(&text), [], "{fact}");
+        }
+    }
+
+    /// As in `ConvertFrom-RdtIniText`: the keys below such a line belong to the section above.
+    #[test]
+    fn text_behind_the_bracket_makes_no_section() {
+        let text = "[Settings]\nPriority=Default\n[Default]\nA=1\n[LENOVO] ; notebooks\nB=1\n";
+        assert_eq!(ids(text), [("rules-syntax", "5".into())]);
+        assert!(lines(text).iter().any(|l| l.key == "B" && l.section == "Default"));
     }
 
     #[test]

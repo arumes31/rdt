@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use rdt_share::mutation::ShareLock;
 use rdt_share::progress;
+use rdt_share::tools::backup::JOBS;
 use rdt_share::tools::storage::Folder;
 use rdt_share::tools::{
     archive, backup, cases, catalog::Catalog, check, count, doctor, lint, mdt, mdt_copy, restore, share_root,
@@ -148,7 +149,14 @@ pub fn run(args: &[String]) -> Option<ExitCode> {
             ExitCode::from(USAGE)
         }
         Err(Failure::Failed(error)) if progress::interrupted() || error.kind() == io::ErrorKind::Interrupted => {
-            eprintln!("rdt: interrupted. The same command goes on where it stopped.");
+            eprintln!(
+                "rdt: interrupted.{}",
+                match command {
+                    "cleanup" | "restore" | "import" => " The same command goes on where it stopped.",
+                    "backup" => " No backup was made.",
+                    _ => "",
+                }
+            );
             ExitCode::from(130)
         }
         Err(Failure::Failed(error)) => {
@@ -483,8 +491,11 @@ fn run_backup(args: &Args) -> Outcome {
     for old in &made.removed {
         println!("removed {old}");
     }
-    for link in &made.skipped {
-        eprintln!("rdt: not in the backup: {link} is a link to another place");
+    for problem in &made.problems {
+        eprintln!("rdt: {problem}");
+    }
+    for left_out in &made.skipped {
+        eprintln!("rdt: not in the backup: {left_out}");
     }
     let whose = if made.on_request {
         "The backup holds the passwords of the share, also those this server keeps for passwords on request."
@@ -517,11 +528,17 @@ fn run_restore(args: &Args) -> Outcome {
     for extra in &plan.extra {
         println!("keep    {extra} (not in the backup)");
     }
+    for left_out in &plan.left_out {
+        println!("skip    {left_out}");
+    }
     println!("{} change(s), {} file(s) are the same", plan.changes.len(), plan.same);
     if plan.on_request {
         println!("Passwords of the backup go to the store of this server, not into the files.");
     } else if plan.was_on_request {
         println!("The share of the backup had its passwords on request. This one has not: they are readable in its files. Turn it on again on the page Passwords.");
+    }
+    if plan.changes.iter().any(|change| change.path == JOBS) {
+        println!("The schedules of the page Jobs count from the next start of the server. Stop the server before the restore: a running one writes its own schedules over them. A job that missed its time then starts with the server, if it is set to make up for that.");
     }
     if !yes && !plan.changes.is_empty() {
         println!(

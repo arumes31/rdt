@@ -43,7 +43,7 @@ $root = Join-Path ([System.IO.Path]::GetTempPath()) ('rdt-module-' + [guid]::New
 $control = Join-Path (Join-Path $root 'share') 'Control'
 $null = New-Item -ItemType Directory -Force $control
 $utf8 = [System.Text.UTF8Encoding]::new($false)
-$rules = "[Settings]`r`nPriority=Default`r`n`r`n[Default]`r`nAdminPassword=Example-1`r`nTimeZoneName=UTC`r`n; end`r`n`r`n[PC-1]`r`nX=1`r`n"
+$rules = "[Settings]`r`nPriority=Default`r`n`r`n[Default]`r`nAdminPassword=Example-1`r`nTimeZoneName=UTC`r`n; end`r`n`r`n[PC-1]`r`nX=1`r`n[Old] ; note`r`nY=1`r`n"
 [System.IO.File]::WriteAllText((Join-Path $control 'CustomSettings.ini'), $rules, $utf8)
 $run = Join-Path (Join-Path (Join-Path (Join-Path $root 'share') 'Logs') 'Deployments') ('a' * 32)
 $null = New-Item -ItemType Directory -Force $run
@@ -127,6 +127,7 @@ try {
     $path = Join-Path $control 'CustomSettings.ini'
     Assert-Equal '(hidden)' (Get-RdtRule AdminPassword).Value 'a password in the rules is hidden'
     Assert-Equal 'Example-1' (Get-RdtRule AdminPassword -ShowSecret).Value 'and shown on request'
+    Assert-Equal 'PC-1' (Get-RdtRule Y).Section 'text behind the bracket makes no section, as on a PC'
     Set-RdtRule TimeZoneName 'UTC+1'
     Set-RdtRule JoinDomain example.com
     Set-RdtRule X 2 -Section PC-2

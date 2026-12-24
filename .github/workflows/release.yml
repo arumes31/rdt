@@ -62,9 +62,9 @@ jobs:
           RUSTFLAGS: -C target-feature=+crt-static
           TARGET: x86_64-pc-windows-msvc
         run: |
-          rustup toolchain install 1.99.1 --profile minimal --target $env:TARGET
+          rustup toolchain install 1.100.1 --profile minimal --target $env:TARGET
           if ($LASTEXITCODE) { throw 'The toolchain could not be installed' }
-          cargo +1.99.1 build --locked --release --bin rdt --target $env:TARGET
+          cargo +1.100.1 build --locked --release --bin rdt --target $env:TARGET
           if ($LASTEXITCODE) { throw 'The build failed' }
           Copy-Item "target/$env:TARGET/release/rdt.exe" rdt-windows-x64.exe
           if (-not (./rdt-windows-x64.exe --help | Select-String 'rdt serve')) { throw 'The program does not run' }

@@ -154,8 +154,8 @@ See [vendor driver packs](guide.md#vendor-driver-packs). Technicians read; the c
 
 ### Server settings
 
-Start the server with `RDT_ENV_FILE=<path of the .env file>` to change tokens, the webhook, legacy reports, the
-retention and `RDT_STATISTICS_DAYS` on the Settings page. A value in that file wins over the environment variable of the same name. The running
+Start the server with `RDT_ENV_FILE=<path of the .env file>` to change tokens, the webhook, legacy reports,
+`RDT_REQUIRE_PC_TOKEN`, the retention and `RDT_STATISTICS_DAYS` on the Settings page. A value in that file wins over the environment variable of the same name. The running
 server keeps the values it started with, so restart it after a change. Tokens never leave the server: the page only
 shows whether one is set. The address, the read-only switch and all paths are shown but cannot be changed there.
 
@@ -254,7 +254,7 @@ At the end of a deployment the client posts `{"summary": {...}, "log": "..."}` t
 same `Authorization: Bearer <RDT_EVENT_TOKEN>` as `POST /events`; without `RDT_EVENT_TOKEN` the route answers 404, and
 legacy clients get no finish screen. The server checks the token before it reads the body. Requests may carry 8 MB
 (more answers 413, a summary over 256 KB too, bad JSON 400); the server keeps the last 2 MB of the log. It stores the
-upload in `Logs\Deployments\<id>` under the share write lock and returns `201` with
+upload in `Logs\Deployments\<id>`, without waiting for the share write lock, and returns `201` with
 `{"id": "<32 hex>", "url": "/finish/<id>?k=<64 hex>", "days": 14}`; `url` continues the EventService address, so it
 also works below `/s/<id>/`. A read-only share answers 403. The share keeps at most 5000 summaries: a full store answers 507 (the client logs a warning) rather than delete a summary still
 inside the retention window; uploads never purge, the hourly purge makes room.

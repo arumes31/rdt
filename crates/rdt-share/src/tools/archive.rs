@@ -72,14 +72,19 @@ pub fn plan(share: &Path, idle_hours: u64, watch: &Watch) -> io::Result<Plan> {
     let inventory = walk(&root, watch, None)?;
     let catalog = Catalog::load(&root)?;
     let report = storage::report(&root, &catalog, &inventory, false, watch)?;
+    Ok(sort_out(&root, &report, idle_hours))
+}
+
+/// What of a finished report can go, and what waits.
+pub fn sort_out(root: &Path, report: &storage::Report, idle_hours: u64) -> Plan {
     let mut plan = Plan {
-        notes: report.notes,
+        notes: report.notes.clone(),
         ..Plan::default()
     };
     let quiet = now().saturating_sub(idle_hours * 3600);
     // A time nobody knows can be a moment ago.
     let recent = |time: Option<u64>| idle_hours > 0 && time.is_none_or(|t| t == 0 || t > quiet);
-    for unused in report.unused {
+    for unused in report.unused.iter().cloned() {
         let key = unused.path.to_lowercase();
         let catalog = Kind::ALL
             .into_iter()
@@ -88,7 +93,7 @@ pub fn plan(share: &Path, idle_hours: u64, watch: &Watch) -> io::Result<Plan> {
             .catalog();
         let why = if recent(Some(unused.modified)) {
             format!("It changed less than {idle_hours} hours ago: somebody may still be adding it.")
-        } else if recent(storage::changed(&root, catalog)) {
+        } else if recent(storage::changed(root, catalog)) {
             format!(
                 "{catalog} changed less than {idle_hours} hours ago: a deployment that began before may still need it."
             )
@@ -102,7 +107,7 @@ pub fn plan(share: &Path, idle_hours: u64, watch: &Watch) -> io::Result<Plan> {
             why,
         });
     }
-    Ok(plan)
+    plan
 }
 
 fn place(root: &Path) -> io::Result<PathBuf> {
@@ -169,6 +174,22 @@ pub fn archive(
     if take.is_empty() {
         return Ok(outcome);
     }
+    // The recorded hash of a file goes with it, and comes back with it.
+    let records: Vec<Unused> = take
+        .iter()
+        .filter_map(|unused| {
+            let path = format!("{}{}", unused.path, storage::RECORD);
+            let meta = fs::metadata(root.join(relative(&path)?)).ok()?;
+            Some(Unused {
+                path,
+                bytes: meta.len(),
+                files: 1,
+                why: "The recorded hash of the file above.".into(),
+                ..unused.clone()
+            })
+        })
+        .collect();
+    take.extend(records);
     let created = now();
     let base = place(&root)?;
     let id = (1..)
@@ -320,7 +341,12 @@ pub fn purge(share: &Path, _lock: &ShareLock, days: u64, watch: &Watch) -> io::R
     watch.begin("Deleting from the archive", gone.len() as u64);
     for archive in &gone {
         watch.check()?;
-        remove_tree(&base.join(&archive.id))?;
+        let folder = base.join(&archive.id);
+        // The list goes last: without it nobody would find what a crash left of the files.
+        if folder.join("files").exists() {
+            remove_tree(&folder.join("files"))?;
+        }
+        remove_tree(&folder)?;
         watch.add(1);
     }
     Ok(gone)
@@ -358,6 +384,8 @@ mod tests {
                 ("Applications/Old/setup.exe", "MZ"),
                 ("Applications/Old/sub/data.txt", "data"),
                 ("Packages/KB1/kb.msu", "update"),
+                ("Servicing/Previous/install.wim", "image"),
+                ("Servicing/Previous/install.wim.hash.json", "{}"),
                 ("Control/Packages.xml", "<packages/>"),
             ],
         );
@@ -370,18 +398,19 @@ mod tests {
         let lock = old(dir.path());
         let watch = Watch::default();
         let fresh = plan(dir.path(), IDLE_HOURS, &watch).unwrap();
-        assert!(fresh.take.is_empty() && fresh.kept.len() == 2);
+        assert!(fresh.take.is_empty() && fresh.kept.len() == 3);
         assert!(fresh.kept[0].why.contains("less than 24 hours"));
         let nothing = archive(dir.path(), &lock, IDLE_HOURS, None, &watch).unwrap();
         assert!(nothing.moved.is_empty() && list(dir.path()).unwrap().is_empty());
 
         let done = archive(dir.path(), &lock, 0, None, &watch).unwrap();
-        assert_eq!(done.moved.len(), 2, "{done:?}");
+        assert_eq!(done.moved.len(), 4, "{done:?}");
+        assert!(!dir.path().join("Servicing/Previous/install.wim.hash.json").exists());
         assert!(!dir.path().join("Applications/Old").exists() && dir.path().join("Applications/Tool").exists());
         let kept = list(dir.path()).unwrap();
         assert_eq!(
             (kept.len(), kept[0].id.as_str(), kept[0].bytes()),
-            (1, done.archive.as_str(), 12)
+            (1, done.archive.as_str(), 19)
         );
         assert!(
             plan(dir.path(), 0, &watch).unwrap().take.is_empty(),
@@ -391,7 +420,7 @@ mod tests {
         // Somebody has put something else in one of the places.
         seed(dir.path(), &[("Packages/KB1/new.msu", "")]);
         let back = restore(dir.path(), &lock, &done.archive, &watch).unwrap();
-        assert_eq!((back.moved.len(), back.problems.len()), (1, 1));
+        assert_eq!((back.moved.len(), back.problems.len()), (3, 1));
         assert!(back.problems[0].contains("exists already"));
         assert_eq!(
             fs::read_to_string(dir.path().join("Applications/Old/sub/data.txt")).unwrap(),

@@ -428,7 +428,7 @@ impl Run {
 static LANES: LazyLock<Mutex<HashMap<&'static str, VecDeque<String>>>> = LazyLock::new(Mutex::default);
 
 /// A place in a lane, given up when it goes.
-struct Place(&'static str, String);
+pub(crate) struct Place(&'static str, String);
 
 impl Place {
     fn take(lane: &'static str, id: &str) -> Self {
@@ -450,6 +450,16 @@ impl Drop for Place {
             queue.retain(|id| *id != self.1);
         }
     }
+}
+
+/// Wait for a turn in a lane, for work that is no job. `check` ends the wait. The turn ends with the value.
+pub(crate) fn turn(lane: &'static str, check: impl Fn() -> std::io::Result<()>) -> std::io::Result<Place> {
+    let place = Place::take(lane, &uuid::Uuid::new_v4().simple().to_string());
+    while !place.first() {
+        check()?;
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Ok(place)
 }
 
 /// Start a job, for `items` only when there are some. Returns the ID of the run.

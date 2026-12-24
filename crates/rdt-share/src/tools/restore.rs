@@ -3,8 +3,8 @@
 //! The files of a backup have their passwords in them. A share with passwords on request gets them in
 //! its store, any other share in its files.
 
-use super::backup::{open, verify, Stored, FILES};
-use super::{display, hex, invalid, named, pump, relative, write_files, Watch};
+use super::backup::{open, verify, Stored, ALSO, CERTIFICATES, FILES};
+use super::{display, hex, invalid, named, pump, relative, shown, write_files, Watch};
 use crate::mutation::{ensure_plain, write_control_with_permissions, ShareLock};
 use crate::passwords::{is_filtered, Changes, Store, MARKER};
 use serde::Serialize;
@@ -38,6 +38,8 @@ pub struct Plan {
     pub same: usize,
     /// Files in `Control` and `Scripts` that the backup does not have. They stay.
     pub extra: Vec<String>,
+    /// Files of the backup that are not taken, with the reason.
+    pub left_out: Vec<String>,
     /// The share of the backup had its passwords on request.
     pub was_on_request: bool,
     /// This share has. Otherwise the passwords are readable in its files afterwards.
@@ -76,12 +78,17 @@ pub fn plan(backup: &Path, share: &Path, passwords: &Path, watch: &Watch) -> io:
     );
     for (name, stored) in &manifest.files {
         // The names come from a file: they must not lead out of the share.
-        if relative(name).as_deref() != Some(name) || name.starts_with('.') {
+        if relative(name).as_deref() != Some(name) {
             return Err(invalid(format!(
                 "the backup holds the path '{name}', which is not allowed"
             )));
         }
         if name.eq_ignore_ascii_case(MARKER) {
+            continue;
+        }
+        // Older backups have `.DS_Store` and the like. The state of the share itself is never replaced.
+        if name.starts_with('.') && !ALSO.contains(&name.as_str()) {
+            plan.left_out.push(format!("{} (hidden)", shown(name)));
             continue;
         }
         let path = share.join(name);
@@ -107,6 +114,11 @@ pub fn plan(backup: &Path, share: &Path, passwords: &Path, watch: &Watch) -> io:
                 };
                 if same {
                     plan.same += 1;
+                    continue;
+                }
+                if name.starts_with(CERTIFICATES) {
+                    plan.left_out
+                        .push(format!("{} (the share has it: a certificate is final)", shown(name)));
                     continue;
                 }
                 Action::Replace
@@ -163,7 +175,7 @@ fn place(target: &Path, source: &mut dyn Read, stored: &Stored, watch: &Watch) -
     }
     let _ = staged
         .as_file()
-        .set_modified(UNIX_EPOCH + Duration::from_secs(stored.modified));
+        .set_modified(UNIX_EPOCH + Duration::from_secs(stored.modified) + Duration::from_millis(stored.millis.into()));
     // A temporary file is only for its owner. A file of the share is for the PCs.
     #[cfg(unix)]
     {
@@ -300,6 +312,46 @@ mod tests {
         assert_eq!(fs::read(fresh.join("Control/CustomSettings.ini")).unwrap(), before);
     }
 
+    /// Schedules, boot image settings and certificates lie in folders a backup leaves out otherwise.
+    #[test]
+    fn state_comes_back_and_a_certificate_stays_as_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let (share, file) = (dir.path().join("share"), dir.path().join("b.zip"));
+        testing::share(&share);
+        let kept = [
+            (".rdt-state/boot.json", "boot"),
+            (".rdt-state/jobs/jobs.json", "jobs"),
+            ("Logs/WipeCertificates/a.json", "erased"),
+            ("Logs/WipeCertificates/b.json", "erased"),
+        ];
+        seed(&share, &kept);
+        let image = share.join("Operating Systems/W11/install.wim");
+        let time = UNIX_EPOCH + Duration::from_millis(1_700_000_000_123);
+        File::options()
+            .write(true)
+            .open(&image)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        let watch = Watch::default();
+        let all = Options {
+            content: true,
+            ..Options::default()
+        };
+        make(&share, &file, &all, &watch).unwrap();
+
+        let fresh = dir.path().join("fresh");
+        seed(&fresh, &[("Logs/WipeCertificates/a.json", "another")]);
+        let done = apply(&file, &fresh, dir.path(), &watch).unwrap();
+        assert_eq!(done.left_out.len(), 1, "{done:?}");
+        let read = |name: &str| fs::read_to_string(fresh.join(name)).unwrap();
+        assert_eq!(read(kept[0].0) + &read(kept[1].0), "bootjobs");
+        assert_eq!(read(kept[2].0) + &read(kept[3].0), "anothererased");
+        // Hashes are recorded for the exact time of a file.
+        let copy = fresh.join("Operating Systems/W11/install.wim");
+        assert_eq!(fs::metadata(copy).unwrap().modified().unwrap(), time);
+    }
+
     const ANSWER: &str = "<unattend><AdministratorPassword><Value></Value></AdministratorPassword></unattend>";
 
     /// The sample share with passwords in its rules and in two answer files.
@@ -425,20 +477,29 @@ mod tests {
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("evil.zip");
-        let mut zip = zip::ZipWriter::new(File::create(&file).unwrap());
-        let options = zip::write::SimpleFileOptions::default();
-        zip.start_file("files/../out.txt", options).unwrap();
-        zip.write_all(b"x").unwrap();
-        zip.start_file(super::super::backup::MANIFEST, options).unwrap();
-        let hash = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881";
-        let text = format!(
-            r#"{{"version":1,"created":0,"share":"","content":true,"files":{{"../out.txt":{{"size":1,"sha256":"{hash}","modified":0}}}}}}"#
-        );
-        zip.write_all(text.as_bytes()).unwrap();
-        zip.finish().unwrap();
         let share = dir.path().join("share");
-        let error = apply(&file, &share, dir.path(), &Watch::default()).unwrap_err();
+        // As an older version wrote it, without the part of a second.
+        let restore = |name: &str| {
+            let mut zip = zip::ZipWriter::new(File::create(&file).unwrap());
+            let options = zip::write::SimpleFileOptions::default();
+            zip.start_file(format!("files/{name}"), options).unwrap();
+            zip.write_all(b"x").unwrap();
+            zip.start_file(super::super::backup::MANIFEST, options).unwrap();
+            let hash = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881";
+            let text = format!(
+                r#"{{"version":1,"created":0,"share":"","content":true,"files":{{"{name}":{{"size":1,"sha256":"{hash}","modified":0}}}}}}"#
+            );
+            zip.write_all(text.as_bytes()).unwrap();
+            zip.finish().unwrap();
+            apply(&file, &share, dir.path(), &Watch::default())
+        };
+        let error = restore("../out.txt").unwrap_err();
         assert!(error.to_string().contains("not allowed"), "{error}");
         assert!(!dir.path().join("out.txt").exists());
+        // Hidden files stay out, and do not stop the rest.
+        for hidden in [".DS_Store", ".rdt-state/write.lock"] {
+            assert_eq!(restore(hidden).unwrap().left_out.len(), 1, "{hidden}");
+        }
+        assert!(!share.join(".DS_Store").exists());
     }
 }
