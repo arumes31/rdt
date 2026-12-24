@@ -16,6 +16,7 @@ const routes = {
   drivers: () => viewDrivers(),
   'driver-packs': (rest) => viewDriverPacks(rest),
   packages: () => viewPackages(),
+  sites: (rest) => viewSites(rest),
   settings: () => viewSettings(),
   autopilot: () => viewAutopilot(),
   audit: () => viewAudit(),
@@ -23,7 +24,7 @@ const routes = {
 const pageTitles = {
   dashboard: 'Dashboard', 'new-task-sequence': 'New task sequence', 'task-sequences': 'Task sequences', machines: 'Machines', monitoring: 'Monitoring',
   history: 'Deployment history & timing', applications: 'Applications', winget: 'winget catalog', 'operating-systems': 'Operating systems', drivers: 'Drivers',
-  'driver-packs': 'Driver packs', packages: 'Updates & packages', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
+  'driver-packs': 'Driver packs', packages: 'Updates & packages', sites: 'Sites', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
 };
 
 const reported = (work) => work.catch((error) => toast(error.message, 'error'));
@@ -53,6 +54,7 @@ const actions = {
     else location.hash = `#/applications/${element.dataset.chip}`;
   },
   conditions: () => editConditions(),
+  'screen-view': (element) => { const d = state.live.find((entry) => entry.id === element.dataset.id); if (d) viewScreen(d); },
   'finish-view': (element) => openFinishSummary(element.dataset.id),
 
   'app-new': () => appForm(),
@@ -68,6 +70,11 @@ const actions = {
   'winget-refresh': (element) => refreshWinget(element),
   'winget-add': (element) => addFromWinget(element),
 
+  'site-approve': (element) => { const site = siteData.sites.find((entry) => entry.id === element.dataset.id); if (site) approveSite(site).then(render); },
+  'site-new': () => {
+    if (currentRoute().name === 'sites') siteForm();
+    else location.hash = '#/sites/new';
+  },
   'machine-new': () => withMachines(() => machineForm(null)),
   'machine-delete': (element) => removeMachine(state.machines.find((m) => m.guid === element.dataset.guid)),
   'machine-import': () => machineImportModal(),

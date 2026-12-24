@@ -161,10 +161,11 @@ function Send-RdtFinishSummary {
     if ($Context.Simulate) { return }
     $v = $Context.Variables
     $token = Get-RdtVariable $v 'EventToken'
-    if (-not $token) { return }
+    $site = Get-RdtSiteAgent (Get-RdtVariable $v 'DEPLOYROOT')
+    if (-not $token -and -not $site) { return }
     try {
-        $service = Get-RdtEventService -Variables $v -LogPath $Context.LogPath
-        if (-not $service) { return }
+        $service = if ($token) { Get-RdtEventService -Variables $v -LogPath $Context.LogPath }
+        if (-not $service -and -not $site) { return }
         $log = if ($PSBoundParameters.ContainsKey('LogText')) { $LogText }
             elseif ($Context.LogPath -and (Test-Path -LiteralPath $Context.LogPath)) { [string](Get-Content -LiteralPath $Context.LogPath -Raw) } else { '' }
         $root = Get-RdtVariable $v 'DEPLOYROOT'
@@ -180,9 +181,19 @@ function Send-RdtFinishSummary {
         }
         # Counted on the whole log above; only its tail is sent.
         if ($log.Length -gt 2MB) { $log = $log.Substring($log.Length - 2MB) }
+        if ($site) {
+            $answer = Send-RdtSiteReport -Site $site -Kind summary -Body @{ summary = $summary; log = $log } -TimeoutSeconds 60
+            if ($Succeeded) { Complete-RdtSiteDeployment -Variables $v }
+            if ($answer.Status -eq 202) { Write-RdtLog -Message 'finish summary: kept by the rdt-anywhere agent until the master answers' -Path $Context.LogPath; return }
+            if ($answer.Status -ne 200) { throw "the rdt-anywhere agent did not take it $($answer.Error)" }
+            $reply = $answer.Body
+            # The page is on the master's web server. Without its address, only the server's History page shows it.
+            if (-not $service) { Write-RdtLog -Message 'finish summary sent by way of the rdt-anywhere agent' -Path $Context.LogPath; return }
+        } else {
         $body = [Text.Encoding]::UTF8.GetBytes((@{ summary = $summary; log = $log } | ConvertTo-Json -Depth 6 -Compress))
         $reply = Invoke-RestMethod -Method Post -Uri "$service/events/summary" -Headers @{ Authorization = "Bearer $token" } `
             -ContentType 'application/json; charset=utf-8' -Body $body -MaximumRedirection 0 -TimeoutSec 30 -ErrorAction Stop
+        }
         if ([string]$reply.url -notmatch '^/finish/[0-9a-f]{32}\?k=[0-9a-f]{64}$') { throw 'the server sent no finish page address' }
         Write-RdtLog -Message "finish summary sent, kept on the server for $($reply.days) days" -Path $Context.LogPath
         if ($Succeeded -and (Get-RdtFinishCommand -FinishAction (Get-RdtVariable $v 'FinishAction'))) {

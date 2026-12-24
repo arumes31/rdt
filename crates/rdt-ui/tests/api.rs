@@ -671,6 +671,7 @@ async fn customer_profile_is_an_application_with_dependencies() {
     .await;
     let updated: serde_json::Value = json_body(res).await;
     assert_eq!(updated["dependencies"], serde_json::json!([member]));
+    assert_eq!(updated["contentPaths"], serde_json::json!([]));
 
     // A deleted application leaves no dangling member behind.
     let res = request(

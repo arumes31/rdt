@@ -16,9 +16,11 @@ pub mod monitor;
 mod ops;
 pub mod osimport;
 pub mod osupdate;
+mod screens;
 mod server;
 pub mod share;
 mod shares;
+mod sites;
 mod status;
 pub mod ts;
 mod undo;
@@ -60,6 +62,8 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("machines.js", include_str!("../assets/js/machines.js")),
     ("catalog.js", include_str!("../assets/js/catalog.js")),
     ("osimport.js", include_str!("../assets/js/osimport.js")),
+    ("screen.js", include_str!("../assets/js/screen.js")),
+    ("sites.js", include_str!("../assets/js/sites.js")),
     ("settings.js", include_str!("../assets/js/settings.js")),
     ("access.js", include_str!("../assets/js/access.js")),
     ("main.js", include_str!("../assets/js/main.js")),
@@ -120,6 +124,9 @@ pub struct AppState {
     /// Every share this server offers, and which of them this state serves.
     links: Arc<Vec<shares::ShareLink>>,
     link: String,
+    /// The master for agents at other sites, on the first share only.
+    sites: Option<Arc<sites::Sites>>,
+    screens: Arc<rdt_agent::master::screens::Screens>,
 }
 
 impl AppState {
@@ -145,6 +152,8 @@ impl AppState {
             started: None,
             links: Arc::default(),
             link: String::new(),
+            sites: None,
+            screens: Arc::default(),
         }
     }
 
@@ -309,9 +318,13 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/settings/{file}", get(get_settings).put(put_settings))
         .route("/monitoring", get(list_monitoring))
         .route("/monitoring/{id}", axum::routing::delete(delete_monitoring))
+        .route("/monitoring/{id}/screen", get(screens::look))
+        .route("/monitoring/{id}/control", axum::routing::post(screens::control))
+        .route("/monitoring/{id}/input", axum::routing::post(screens::input))
         .route("/finish", get(finish::list))
         .route("/finish/{id}", get(finish::admin_view))
         .route("/audit", get(audit::list))
+        .nest("/sites", sites::routes())
         .route("/status", get(status::status))
         .route("/undo/{id}", axum::routing::post(undo::undo))
         .route("/server", get(config::get).put(config::put))
@@ -332,6 +345,7 @@ pub fn router(state: AppState) -> Router<()> {
         .nest("/api", api)
         // Event-only credentials never grant editor access.
         .route("/events", axum::routing::post(verified_monitor_event))
+        .route("/events/screen", get(screens::pc).post(screens::pc))
         // Reads its body only once the event token checks out, up to finish::UPLOAD_LIMIT.
         .route("/events/summary", axum::routing::post(finish::upload))
         // The key in the URL opens one deployment's finish page, nothing else.
@@ -379,6 +393,7 @@ async fn verified_monitor_event(
     let Ok(event) = serde_json::from_slice::<monitor::PostEvent>(&bytes) else {
         return StatusCode::BAD_REQUEST;
     };
+    screens::heard(&state, "", &event);
     if state.monitor.record(&event, true) {
         StatusCode::NO_CONTENT
     } else {
@@ -645,6 +660,11 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
         state.writable().await.map_err(|error| error.message.clone())?;
         finish::spawn_retention(state.clone());
     }
+    // Before the first request, and outside the runtime: opening the index can take a moment.
+    let mut state = tokio::task::spawn_blocking(move || sites::start(&mut state).map(|()| state))
+        .await
+        .map_err(|e| e.to_string())??;
+    state.links = links.clone();
     webhook::spawn(state.clone());
     if state.webhook.as_deref().is_some_and(|url| !webhook::valid_url(url)) {
         eprintln!("WARN RDT_WEBHOOK_URL is not an https address (http only works on this computer): no failure messages are sent");

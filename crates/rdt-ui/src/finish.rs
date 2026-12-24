@@ -240,6 +240,23 @@ pub(crate) async fn upload(State(state): State<AppState>, headers: HeaderMap, bo
 }
 
 /// A kept summary and its log; with `key`, only when the key matches, checked before the log is read.
+/// A summary that came by way of a site agent. Blocks: not for the async runtime.
+pub(crate) fn take(state: &AppState, site: &str, body: Value) -> Result<Value, (u16, String)> {
+    if state.read_only {
+        return Err((403, "the share is read-only".into()));
+    }
+    let mut upload: Upload = serde_json::from_value(body).map_err(|e| (400, e.to_string()))?;
+    upload.summary.insert("Site".into(), site.into());
+    if serde_json::to_vec(&upload.summary).map_or(true, |s| s.len() > MAX_SUMMARY) {
+        return Err((413, "summary too large".into()));
+    }
+    let _lock = state.finish_lock.blocking_lock();
+    match store(state.share.root(), upload, now(), MAX_STORED) {
+        Ok((id, key)) => Ok(json!({ "id": id, "url": format!("/finish/{id}?k={key}"), "days": state.finish_days })),
+        Err(error) => Err((507, error.to_string())),
+    }
+}
+
 async fn load(state: &AppState, id: String, key: Option<String>) -> Option<(Stored, String)> {
     let share = state.share.root().to_path_buf();
     let days = state.finish_days;
@@ -353,6 +370,7 @@ pub(crate) async fn list(State(state): State<AppState>) -> Json<Vec<Value>> {
                                     "received": s.received,
                                     "uniqueId": field("UniqueId"),
                                     "computerName": field("ComputerName"),
+                                    "site": field("Site"),
                                     "taskSequence": field("TaskSequence"),
                                     "operatingSystem": field("OperatingSystem"),
                                     "result": field("Result"),

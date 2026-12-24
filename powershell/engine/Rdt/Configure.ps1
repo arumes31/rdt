@@ -363,6 +363,7 @@ function Invoke-RdtConfigure {
                 Copy-Item -LiteralPath (Join-Path $buildPath 'Unattend.xml') -Destination $unattendXml -Force
                 # Media on a DVD copies read-only, and the local copy is edited next.
                 (Get-Item -LiteralPath $unattendXml -Force).IsReadOnly = $false
+                Restore-RdtAnswerFile -Source (Join-Path $buildPath 'Unattend.xml') -Path $unattendXml -Variables $variables -LogPath $Context.LogPath
             }
         }
         if ($unattendTxt -and $unattendXml) {
@@ -429,7 +430,10 @@ function Invoke-RdtConfigure {
         }
     }
     $mergeXml = $null
-    if ($mergePath) { $mergeXml = Get-Content -LiteralPath $mergePath -Raw }
+    if ($mergePath) {
+        $mergeXml = Get-Content -LiteralPath $mergePath -Raw
+        if (-not $Context.Simulate) { $mergeXml = Restore-RdtAnswerSecrets -Text $mergeXml -Secrets @(Get-RdtAnswerSecrets -Source $mergePath -Variables $variables -LogPath $Context.LogPath) }
+    }
     $unattendText = $null
     if ($iniPath) {
         if (Test-Path -LiteralPath $iniPath -PathType Leaf) { $unattendText = Get-Content -LiteralPath $iniPath -Raw }

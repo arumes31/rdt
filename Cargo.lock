@@ -607,9 +607,25 @@ name = "rdt"
 version = "0.1.0"
 dependencies = [
  "ctrlc",
+ "rdt-agent",
  "rdt-core",
  "rdt-share",
  "rdt-ui",
+ "tempfile",
+]
+
+[[package]]
+name = "rdt-agent"
+version = "0.1.0"
+dependencies = [
+ "httparse",
+ "rdt-share",
+ "ring",
+ "roxmltree",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 
@@ -639,6 +655,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "quick-xml",
+ "rdt-agent",
  "rdt-core",
  "rdt-share",
  "ring",

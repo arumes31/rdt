@@ -22,6 +22,8 @@ const AUDIT_REL: &str = "Logs/audit.jsonl";
 const AUDIT_PREV_REL: &str = "Logs/audit.jsonl.1";
 const MAX_AUDIT_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_LIST: usize = 200;
+/// Entries of site agents tell what they read. They are no changes to the share.
+const AGENT: &str = "agent";
 
 /// Authenticated API caller role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +54,19 @@ pub struct AuditEntry {
     pub method: String,
     pub path: String,
     pub status: u16,
+}
+
+impl AuditEntry {
+    /// Something a site agent did, which is no API call.
+    pub(crate) fn agent(site: &str, action: &str) -> Self {
+        AuditEntry {
+            time: now(),
+            role: AGENT.into(),
+            method: site.into(),
+            path: action.into(),
+            status: 200,
+        }
+    }
 }
 
 /// Check whether a technician bearer token may invoke `(method, stripped_api_path)`.
@@ -139,7 +154,7 @@ pub(crate) fn last_change(share: &FsPath) -> Option<AuditEntry> {
         .lines()
         .rev()
         .filter_map(|line| serde_json::from_str::<AuditEntry>(line).ok())
-        .find(|entry| entry.status < 400)
+        .find(|entry| entry.status < 400 && entry.role != AGENT)
 }
 
 pub(crate) async fn middleware(State(state): State<AppState>, request: Request, next: Next) -> Response {
@@ -147,7 +162,9 @@ pub(crate) async fn middleware(State(state): State<AppState>, request: Request, 
     let api_path = request.uri().path().to_string();
     let role = request.extensions().get::<Actor>().map_or(Role::Admin, |actor| actor.0);
     let response = next.run(request).await;
-    let should_log = api_path != "/settings/simulate" && response.status() != StatusCode::UNAUTHORIZED;
+    // Mouse and keyboard of a remote session: its start is recorded.
+    let input = api_path.starts_with("/monitoring/") && api_path.ends_with("/input");
+    let should_log = !input && api_path != "/settings/simulate" && response.status() != StatusCode::UNAUTHORIZED;
     if should_log {
         record(&state, role, &method, &api_path, response.status()).await;
     }

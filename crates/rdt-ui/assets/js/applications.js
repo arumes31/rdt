@@ -95,6 +95,7 @@ async function loadApps() {
 
 // Something else was saved while the open record holds unsaved text: the rows follow, the text stays.
 async function refreshRows() {
+  if ($('#site-form')) return refreshSites().catch(() => {});
   try {
     await loadApps();
     appGrid.update(state.apps);
@@ -174,6 +175,7 @@ async function viewApplications([part]) {
 const formText = (form) => new URLSearchParams(new FormData(form)).toString();
 // A form that is for reading only has its fields disabled, which FormData leaves out.
 const recordChanged = () => {
+  if (siteChanged()) return true;
   const form = $('#app-record');
   return Boolean(form) && allowed({ need: 'admin' }) && formText(form) !== form.dataset.saved;
 };
@@ -181,12 +183,12 @@ const recordChanged = () => {
 function leaveRecord() {
   if (!recordChanged()) return () => {};
   if (!confirm('Discard the changes to this record?')) return false;
-  const form = $('#app-record');
+  const form = $('#site-form') || $('#app-record');
   const { saved } = form.dataset;
-  form.dataset.saved = formText(form); // Given up: the next redraw need not keep it.
+  form.dataset.saved = form.id === 'site-form' ? siteFormText(form) : formText(form); // Given up: the next redraw need not keep it.
   return () => { form.dataset.saved = saved; };
 }
-const newApp = { guid: '', name: '', shortName: '', version: '', publisher: '', language: '', commandLine: '', workingDirectory: '', uninstallKey: '', comments: '', reboot: false, platforms: ['x86', 'x64'], dependencies: [] };
+const newApp = { guid: '', name: '', shortName: '', version: '', publisher: '', language: '', commandLine: '', workingDirectory: '', uninstallKey: '', comments: '', reboot: false, platforms: ['x86', 'x64'], dependencies: [], contentPaths: [] };
 
 function appFields(value, prefix, isNew) {
   const platforms = new Set((value.platforms || []).map((p) => p.toLowerCase()));
@@ -201,6 +203,7 @@ function appFields(value, prefix, isNew) {
     ${field('uninstallKey', 'Uninstall key', { attributes: 'placeholder="{GUID}"' })}
     ${field('commandLine', 'Command line', { wide: true, code: true, attributes: 'placeholder="setup.exe /S"', hint: isNew ? 'Relative commands run from the working directory below.' : '' })}
     ${field('workingDirectory', 'Working dir', { wide: true, code: true, attributes: 'placeholder=".\\Applications\\7-Zip"', hint: isNew ? 'Share-relative path, usually .\\Applications\\&lt;short name&gt;.' : '' })}
+    <div class="field span-2"><label for="${prefix}-contentPaths">Also reads</label><textarea id="${prefix}-contentPaths" name="contentPaths" class="mono" rows="2" placeholder="Applications\\Fonts">${escapeHtml((value.contentPaths || []).join('\n'))}</textarea>${isNew ? '<span class="hint">Further folders of the share, one per line. An rdt-anywhere agent fetches them with the application. Folders that its scripts name are found by themselves.</span>' : ''}</div>
     <div class="field span-2"><label for="${prefix}-comments">Comments</label><textarea id="${prefix}-comments" name="comments" rows="2">${escapeHtml(value.comments)}</textarea></div>
     <div class="field span-2"><span class="label">Options</span><span class="options">
       <label class="check"><input type="checkbox" name="platform" value="x86" ${platforms.has('x86') ? 'checked' : ''}><span>x86</span></label>
@@ -237,6 +240,7 @@ function readApp(form, app) {
     reboot: form.elements.reboot.checked,
     platforms,
     dependencies: (app?.dependencies || []).filter(known),
+    contentPaths: text('contentPaths').split('\n').map((line) => line.trim()).filter(Boolean),
   };
 }
 

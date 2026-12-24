@@ -54,6 +54,7 @@ async function openFinishSummary(id) {
 
 const liveColumns = [
   { key: 'computer', label: 'Computer', width: 130, value: (d) => d.computerName, html: (d) => `<strong>${escapeHtml(d.computerName || '—')}</strong>` },
+  { key: 'site', label: 'Site', width: 100, value: (d) => d.site || 'Main', html: (d) => (d.site ? escapeHtml(d.site) : '<span class="muted">Main</span>') },
   { key: 'sequence', label: 'Sequence', width: 110, value: (d) => d.taskSequence },
   { key: 'status', label: 'Status', width: 116, value: (d) => deploymentStatus(d)[0], html: (d) => badge(...deploymentStatus(d)) },
   { key: 'stepName', label: 'Current step', width: 190, value: (d) => d.stepName, html: (d) => d.stepName && `<span class="truncate" title="${escapeHtml(d.stepName)}">${escapeHtml(d.stepName)}</span>` },
@@ -93,6 +94,7 @@ function liveMenu(d) {
   return [
     { label: 'Show event log', run: () => { rememberOpen('monitoring', d.id); currentRoute().name === 'monitoring' ? render() : location.hash = '#/monitoring'; } },
     ...(summary ? [{ label: 'Open finish summary', run: () => openFinishSummary(summary) }] : []),
+    ...(canViewScreen(d) ? [{ label: 'View screen', need: 'read', run: () => viewScreen(d) }] : []),
     { label: 'Open machine record', run: () => openMachineOf(d) },
     { label: 'Copy row', run: () => copyRow(liveColumns, d) },
     '-',
@@ -168,6 +170,8 @@ function liveRecord(d) {
   return `<div class="record-cols">${facts([
     ['Status', badge(...deploymentStatus(d))],
     ['Reports', d.authenticated ? badge('Authenticated', 'ok') : badge('Legacy · unverified', 'warn')],
+    ['Site', d.site && `<a href="#/sites">${escapeHtml(d.site)}</a>`],
+    ...(canViewScreen(d) && isAdmin() ? [['Screen', `<button type="button" class="btn" data-action="screen-view" data-id="${escapeHtml(d.id)}">View screen</button>`]] : []),
     ['Current step', escapeHtml(d.stepName)],
     ['In this step', d.stepName && `<span class="mono">${stepDuration((running ? Date.now() / 1000 : d.lastSeen) - (d.stepStarted || d.started))}</span>`],
     ['Task sequence', escapeHtml(d.taskSequence)],
@@ -254,6 +258,7 @@ const runKpis = (runs) => {
 
 const historyColumns = [
   { key: 'computer', label: 'Computer', width: 130, value: (s) => s.computerName, html: (s) => `<strong>${escapeHtml(s.computerName || '—')}</strong>` },
+  { key: 'site', label: 'Site', width: 100, value: (s) => s.site || 'Main', html: (s) => (s.site ? escapeHtml(s.site) : '<span class="muted">Main</span>') },
   { key: 'sequence', label: 'Task sequence', width: 170, value: (s) => s.taskSequence },
   { key: 'os', label: 'Operating system', width: 170, value: (s) => s.operatingSystem },
   { key: 'result', label: 'Result', width: 90, value: (s) => (s.result === 'Success' ? 'Success' : 'Failed'), html: (s) => (s.result === 'Success' ? badge('Success', 'ok') : badge('Failed', 'error')) },

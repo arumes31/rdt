@@ -67,7 +67,7 @@ function Get-RdtInstallImageIssues {
         }
         $source = Find-RdtOsImage -Variables $Variables
         if ($Preflight -and ($source.ImageFile -match '%[^%]+%' -or $source.ImageIndex -match '%[^%]+%')) { return $result }
-        if (-not (Test-Path -LiteralPath $source.ImageFile -PathType Leaf -ErrorAction Stop)) {
+        if (-not (Test-RdtImageFile $source.ImageFile)) {
             throw "Image file is missing or inaccessible: $($source.ImageFile)"
         }
         $index = 0

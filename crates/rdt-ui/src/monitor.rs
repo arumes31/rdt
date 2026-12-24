@@ -75,6 +75,8 @@ pub struct Deployment {
     pub started: u64,
     pub last_seen: u64,
     pub events: VecDeque<Event>,
+    /// The site whose agent reports it, empty for the main share.
+    pub site: String,
 }
 
 #[derive(Default)]
@@ -101,6 +103,10 @@ impl Monitor {
     }
 
     pub(crate) fn record(&self, event: &PostEvent, authenticated: bool) -> bool {
+        self.record_from(event, authenticated, "")
+    }
+
+    pub(crate) fn record_from(&self, event: &PostEvent, authenticated: bool, site: &str) -> bool {
         let id = if event.unique_id.trim().is_empty() {
             event.computer_name.trim()
         } else {
@@ -149,7 +155,9 @@ impl Monitor {
             started: time,
             last_seen: time,
             events: VecDeque::new(),
+            site: String::new(),
         });
+        entry.site = site.to_owned();
         entry.last_seen = time;
         if !event.computer_name.trim().is_empty() {
             entry.computer_name = clip(event.computer_name.trim());
@@ -230,6 +238,11 @@ impl Monitor {
         let mut list: Vec<Deployment> = map.values().cloned().collect();
         list.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then_with(|| a.id.cmp(&b.id)));
         list
+    }
+
+    pub(crate) fn get(&self, id: &str) -> Option<Deployment> {
+        let map = self.deployments.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(id).cloned()
     }
 
     pub fn remove(&self, id: &str) -> bool {
