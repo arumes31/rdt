@@ -170,17 +170,22 @@ mod tests {
     #[test]
     fn a_password_never_shows_in_a_failed_case() {
         let catalog = Catalog {
-            rules: "[Settings]\nPriority=Default\n[Default]\nAdminPassword=sample-value\nNote=is %AdminPassword%\n"
+            rules: "[Settings]\nPriority=Default\n[Default]\nAdminPassword=sample-value\nNote=is %AdminPassword%\nOSDBitLockerCreateRecoveryPassword=AD\n"
                 .into(),
             ..Catalog::default()
         };
         let case = Case {
             name: "leak".into(),
             given: BTreeMap::new(),
-            expect: BTreeMap::from([("Note".into(), None)]),
+            expect: BTreeMap::from([
+                ("Note".into(), None),
+                ("OSDBitLockerCreateRecoveryPassword".into(), None),
+            ]),
         };
         let mut findings = Vec::new();
         check(&catalog, &[case], &mut findings);
         assert_eq!(findings[0].message, "Note is not what the case expects");
+        // Not a password, but whether one is made.
+        assert!(findings[1].message.contains("is 'AD'"), "{}", findings[1].message);
     }
 }
