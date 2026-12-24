@@ -84,7 +84,7 @@ enum Phase {
 }
 
 /// These do nothing useful, or harm, in Windows PE.
-const IN_WINDOWS: [&str; 14] = [
+const IN_WINDOWS: [&str; 13] = [
     "application",
     "windowsupdate",
     "vendorupdate",
@@ -98,7 +98,6 @@ const IN_WINDOWS: [&str; 14] = [
     "postapply",
     "userstate-restore",
     "autopilot-hash",
-    "winre",
 ];
 const IN_WINPE: [&str; 2] = ["partition", "apply"];
 
@@ -378,6 +377,8 @@ mod tests {
         assert_eq!(order(&["app", "ZTIConfigure", "image"]), [("wrong-phase", 1)]);
         // Every client sequence of MDT has this step before the disk is formatted. In Windows PE it does nothing.
         assert_eq!(order(&["ZTIGroups", "ZTIConfigure", "image"]), []);
+        // Neither does the recovery step, which MDT puts between the image and the restart.
+        assert_eq!(order(&["disk", "ZTIConfigure", "image", "ZTIWinRE"]), []);
         assert_eq!(
             order(&["ZTIConfigure", "image", "restart", "ZTIDomainJoin", "ZTINicConfig"]),
             [("join-before-network", 4)]

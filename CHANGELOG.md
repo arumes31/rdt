@@ -119,6 +119,7 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `rdt check` no longer reports the step **Add Windows Recovery (WinRE)** of MDT sequences: it does nothing on Windows 10 and 11.
 - After a failure the progress screen shows the failed step instead of the top of the list, and has a **Close** button once
   the deployment has ended in the installed Windows. It no longer guesses the time left from the first percent of a step.
 - Applications and command steps that use `powershell.exe` find their own modules again: they got the module folders of
