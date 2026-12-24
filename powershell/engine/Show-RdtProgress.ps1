@@ -30,6 +30,7 @@ if (-not ('RdtForeground' -as [type])) {
     Add-Type -Namespace '' -Name RdtForeground -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string className, string title);
 [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
 [DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);
 '@
@@ -558,7 +559,13 @@ foreach ($box in $left, $right) {
 $script:stamp = $null; $script:screenStarted = $false; $script:screenAllowed = $null
 $timer = [System.Windows.Forms.Timer]@{ Interval = 500 }
 $script:ticks = 0; $script:startKills = 0
+# This screen covers everything: a dialog of the engine that opened before it, or beside which somebody clicked, would wait for ever.
+$giveWay = {
+    $dialog = [RdtForeground]::FindWindow([NullString]::Value, 'RDT Setup')
+    if ($dialog -ne [IntPtr]::Zero -and [RdtForeground]::GetForegroundWindow() -eq $form.Handle) { [void][RdtForeground]::SetForegroundWindow($dialog) }
+}
 $timer.Add_Tick({
+        & $giveWay
         if ($script:startKills -lt 3 -and $script:ticks -lt 120 -and $script:ticks % 4 -eq 0 -and $script:data -and $script:data.Phase -eq 'FullOS' -and
             [RdtForeground]::GetForegroundWindow() -ne $form.Handle) {
             $startHost = @(Get-Process -Name StartMenuExperienceHost -ErrorAction SilentlyContinue)
@@ -672,6 +679,6 @@ $form.Add_FormClosed({
         }
     })
 
-$form.Add_Shown({ $form.Activate(); $timer.Start(); $animation.Start() })
+$form.Add_Shown({ $form.Activate(); & $giveWay; $timer.Start(); $animation.Start() })
 [void][RdtForeground]::SetThreadExecutionState(0x80000003u)
 [void]$form.ShowDialog()

@@ -56,8 +56,8 @@ try {
     # --- WinPE calls the volume F:, the old Windows called it C:.
     $kept = & $hoModule {
         function Test-RdtCleanDriveTarget { '' }
-        function Test-Path { $true }
-        function Get-ChildItem { param($LiteralPath, [switch]$Directory, [switch]$File, [switch]$Force) $null = $LiteralPath, $File, $Force; if ($Directory) { 'F:\Windows', 'F:\StateStore' | ForEach-Object { [pscustomobject]@{ FullName = $_ } } } }
+        Set-Item function:Test-Path { $true }
+        Set-Item function:Get-ChildItem { param($LiteralPath, [switch]$Directory, [switch]$File, [switch]$Force) $null = $LiteralPath, $File, $Force; if ($Directory) { 'F:\Windows', 'F:\StateStore' | ForEach-Object { [pscustomobject]@{ FullName = $_ } } } }
         function Get-RdtCleanDrivePlan { param($Folders, $StateStorePath) $null = $Folders; $script:hoStore = $StateStorePath }
         foreach ($old in 'C:', '') { Clear-RdtTargetDrive -Context @{ Simulate = $false; LogPath = ''; Variables = New-RdtVariableTable @{ OSDStateStorePath = 'C:\StateStore\USMT'; RdtOldSystemDrive = $old } } -Drive 'F:'; $script:hoStore }
     }
@@ -95,7 +95,7 @@ try {
     # --- The first sign-in.
     $signed = & $hoModule {
         $script:hoDesktop = $null
-        function Get-Process { $script:hoDesktop }
+        Set-Item function:Get-Process { $script:hoDesktop }
         function Send-RdtMonitorEvent { }
         $ask = { param($v) if (Test-RdtSignedIn $v) { 'yes' } else { 'no' } }
         $restart = { param($v) Request-RdtPhaseReboot -StepName 's' -Context @{ Variables = $v; Phase = 'FullOS'; Simulate = $false; MarkRestart = $false; StatePath = ''; TaskSequence = ''; Completed = @(); LogPath = ''; Reboots = [Collections.Generic.List[object]]::new() } }
@@ -130,8 +130,8 @@ try {
     $logons = & $hoModule { param($root)
         $calls = [Collections.Generic.List[string]]::new()
         function schtasks.exe { }
-        function Set-ItemProperty { param($Path, $Name, $Value, $ErrorAction) $null = $Path, $ErrorAction; $calls.Add("$Name=$Value") }
-        function Remove-ItemProperty { param($Path, $Name, $ErrorAction) $null = $Path, $ErrorAction; $calls.Add("-$($Name -join '-')") }
+        Set-Item function:Set-ItemProperty { param($Path, $Name, $Value, $ErrorAction) $null = $Path, $ErrorAction; $calls.Add("$Name=$Value") }
+        Set-Item function:Remove-ItemProperty { param($Path, $Name, $ErrorAction) $null = $Path, $ErrorAction; $calls.Add("-$($Name -join '-')") }
         if (Get-Command Set-ItemProperty, Remove-ItemProperty, schtasks.exe | Where-Object CommandType -NE Function) { throw 'the registry is not faked' }
         $oldDrive = $env:SystemDrive
         try {

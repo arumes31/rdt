@@ -8,11 +8,11 @@ Assert-Equal '8|8' "$($none.Count)|$(@($none | Where-Object Result -EQ 'not appl
 Assert-Equal 'not applicable' (& $one 'BitLocker' @{ ComplianceBitLocker = 'NO' } @{}).Result 'NO turns a check off'
 
 $asked = & $coModule {
-    function New-Object { throw 'asked Windows Update' }
+    Set-Item function:New-Object { throw 'asked Windows Update' }
     function Invoke-RdtWuaJob { throw 'asked Windows Update' }
     (Get-RdtComplianceFacts -Variables @{ ComplianceUpdates = 'NO'; ComplianceJoin = 'no' }).Count
     (Get-RdtComplianceFacts -Variables @{ ComplianceUpdates = 'YES' }).Updates.Problem
-    function New-Object { [pscustomobject]@{} }
+    Set-Item function:New-Object { [pscustomobject]@{} }
     function Invoke-RdtWuaJob { param($Start, $Finish, $Timeout, $Label) $null = $Start, $Finish; throw "$Label $($Timeout.TotalMinutes)" }
     (Get-RdtComplianceFacts -Variables @{ ComplianceUpdates = 'YES' }).Updates.Problem
 }

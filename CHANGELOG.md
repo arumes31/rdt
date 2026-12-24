@@ -129,6 +129,8 @@ and uses [Semantic Versioning](https://semver.org/).
 - Rules saved in an old Windows code page keep their umlauts, also in passwords.
 - Capturing over an image that exists works, and the old image stays until the new one is complete.
 - Success codes of an Install Application step count, and long lists of applications no longer run out of drive letters.
+- A deployment from a stick or DVD could wait for ever, because the wizard opened behind the progress screen. A click beside
+  it had the same effect.
 - The progress screen and the finish page open on laptops without mains power. The finish summary is sent again when the server
   restarts, and kept once.
 - A failed save could lose passwords on request. On Windows, saving waits for a PC that reads the file.

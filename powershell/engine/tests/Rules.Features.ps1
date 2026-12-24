@@ -59,9 +59,9 @@ try {
     # New-Item -Force empties a registry key that exists. Fakes only: never the registry of this PC.
     $keys = & $rulesModule {
         $made = [Collections.Generic.List[string]]::new()
-        function Test-Path { param($LiteralPath) $LiteralPath -like '*SQMClient*' }
-        function New-Item { param($Path, [switch]$Force) $null = $Force; $made.Add($Path) }
-        function Set-ItemProperty { }
+        Set-Item function:Test-Path { param($LiteralPath) $LiteralPath -like '*SQMClient*' }
+        Set-Item function:New-Item { param($Path, [switch]$Force) $null = $Force; $made.Add($Path) }
+        Set-Item function:Set-ItemProperty { }
         if (Get-Command Test-Path, New-Item, Set-ItemProperty | Where-Object CommandType -NE Function) { throw 'the registry is not faked' }
         $null = Invoke-RdtOptIn -Context @{ Variables = @{}; Simulate = $false; LogPath = '' } -Arguments '/CEIP:YES /WER:YES'
         $made -join ','

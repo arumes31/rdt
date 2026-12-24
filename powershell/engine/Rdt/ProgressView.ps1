@@ -160,7 +160,7 @@ function ConvertTo-RdtProgressView {
         LogPath         = [string]$Data.PSObject.Properties['LogPath']?.Value
         Failed          = $Data.State -eq 'failed'
         Succeeded       = $Data.State -eq 'succeeded'
-        Error           = if ($Data.State -eq 'failed') { "$(Get-RdtText $Data.Message)`n$(Get-RdtText 'Log: {0}' $Data.LogPath)" } else { '' }
+        Error           = if ($Data.State -eq 'failed') { @(Get-RdtText $Data.Message; if ($Data.LogPath) { Get-RdtText 'Log: {0}' $Data.LogPath }) -join "`r`n" } else { '' }
         Rows            = @($rows)
     }
 }

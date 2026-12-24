@@ -21,6 +21,9 @@ cleanup() {
 master=
 trap cleanup EXIT
 
+# An installation keeps the settings of the device, here those of a test before this one.
+rm -f /etc/rdt/anywhere.env
+
 mkdir -p "$work/share/Control" "$work/pxe/sources" "$work/image/Deploy/Scripts" "$work/programs"
 printf '[Default]\r\n' >"$work/share/Control/CustomSettings.ini"
 cp "$work/share/Control/CustomSettings.ini" "$work/image/Deploy/Scripts/Bootstrap.ini"
