@@ -6,28 +6,44 @@
 const routes = {
   dashboard: () => viewDashboard(),
   'new-task-sequence': () => viewSequenceForm(null),
-  'task-sequences': ([id]) => (id ? viewSequenceForm(id) : viewSequences()),
+  'task-sequences': ([id, part]) => (part === 'steps' ? viewStepEditor(id) : id ? viewSequenceForm(id) : viewSequences()),
   machines: (rest) => viewMachines(rest),
   monitoring: (rest) => viewMonitoring(rest),
   history: () => viewHistory(),
+  statistics: (rest) => viewStatistics(rest),
+  run: (rest) => viewRun(rest),
+  hardware: () => viewHardware(),
   applications: (rest) => viewApplications(rest),
   winget: () => viewWinget(),
   'operating-systems': () => viewOperatingSystems(),
   drivers: () => viewDrivers(),
   'driver-packs': (rest) => viewDriverPacks(rest),
   packages: () => viewPackages(),
+  jobs: (rest) => viewJobs(rest),
+  'boot-images': () => viewBootImages(),
+  labels: () => viewLabels(),
   sites: (rest) => viewSites(rest),
   settings: () => viewSettings(),
+  passwords: () => viewPasswords(),
+  'built-in-apps': (rest) => viewBuiltInApps(rest),
+  'domain-join': (rest) => viewDomainJoin(rest),
+  compliance: () => viewCompliance(),
+  wipes: () => viewWipes(),
   autopilot: () => viewAutopilot(),
   audit: () => viewAudit(),
+  versions: (rest) => viewVersions(rest),
+  ...shareToolRoutes,
 };
 const pageTitles = {
   dashboard: 'Dashboard', 'new-task-sequence': 'New task sequence', 'task-sequences': 'Task sequences', machines: 'Machines', monitoring: 'Monitoring',
-  history: 'Deployment history & timing', applications: 'Applications', winget: 'winget catalog', 'operating-systems': 'Operating systems', drivers: 'Drivers',
-  'driver-packs': 'Driver packs', packages: 'Updates & packages', sites: 'Sites', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
+  history: 'Deployment history & timing', statistics: 'Statistics', applications: 'Applications', winget: 'winget catalog', 'operating-systems': 'Operating systems', drivers: 'Drivers',
+  'driver-packs': 'Driver packs', packages: 'Updates & packages', jobs: 'Jobs', labels: 'Labels', 'boot-images': 'Boot images', sites: 'Sites', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
+  run: 'Deployment run', hardware: 'Hardware',
+  ...shareToolTitles,
+  versions: 'Version history', passwords: 'Passwords', 'built-in-apps': 'Built-in apps', 'domain-join': 'Offline domain join', compliance: 'Compliance', wipes: 'Wipe certificates',
 };
 
-const reported = (work) => work.catch((error) => toast(error.message, 'error'));
+const reported = (work) => work.catch(showError);
 
 const actions = {
   skip: () => view.focus(),
@@ -46,7 +62,7 @@ const actions = {
     updateTree();
   },
   'close-modal': () => closeModal(),
-  retry: () => render(),
+  retry: () => { if (leaveRecord()) render(); },
   'grid-export': () => exportGrid?.(),
   'clear-selection': () => selectionGrid?.clear(),
   'queue-act': (element) => {
@@ -56,8 +72,16 @@ const actions = {
   conditions: () => editConditions(),
   'screen-view': (element) => { const d = state.live.find((entry) => entry.id === element.dataset.id); if (d) viewScreen(d); },
   'finish-view': (element) => openFinishSummary(element.dataset.id),
+  'statistics-runs': () => exportStatistics('runs.csv'),
+  'statistics-durations': () => exportStatistics('durations.csv'),
+  'run-summary': () => openFinishSummary(openRun.id),
+  'run-log': () => downloadRunLog(),
+  'run-bundle': (element) => downloadBundle(element),
+  'run-ai': (element) => draftCause(element),
 
   'app-new': () => appForm(),
+  'app-upload': () => uploadForm(),
+  'app-files': (element) => { if (leaveRecord()) uploadForm(appByGuid(element.dataset.guid)); },
   'profile-new': () => withApps(() => profileForm()),
   'app-delete': (element) => removeApps([appByGuid(element.dataset.guid)]),
   'app-remove': () => removeApps(selectionGrid.picked()),
@@ -65,11 +89,16 @@ const actions = {
   'app-update-one': (element) => updateFromWinget([appByGuid(element.dataset.guid)], element),
   'app-sequence': () => addToSequences(selectionGrid.picked()),
   'app-bundle': () => profileForm(selectionGrid.picked().filter((app) => !isProfile(app)).map((app) => app.guid)),
+  'pins-record': (element) => pinInstallers(selectionGrid.picked().filter((app) => !isProfile(app)), true, element),
+  'pins-record-one': (element) => pinInstallers([appByGuid(element.dataset.guid)], true, element),
+  'pins-remove-one': (element) => pinInstallers([appByGuid(element.dataset.guid)], false, element),
+  'cache-set': () => wingetCacheForm(selectionGrid.picked()),
   'app-export': () => appGrid.export('rdt-applications.csv', selectionGrid.picked()),
   'app-move': (element) => moveAppRow(element, Number(element.dataset.dir)),
   'winget-refresh': (element) => refreshWinget(element),
   'winget-add': (element) => addFromWinget(element),
 
+  ...shareToolActions,
   'site-approve': (element) => { const site = siteData.sites.find((entry) => entry.id === element.dataset.id); if (site) approveSite(site).then(render); },
   'site-new': () => {
     if (currentRoute().name === 'sites') siteForm();
@@ -88,15 +117,34 @@ const actions = {
   'image-update': () => commands.images(),
   'driver-new': () => driverForm(),
   'driver-sync': () => commands.drivers(),
+  'packs-update': () => updatePacks(selectionGrid.picked()),
+  'coverage-load': () => loadCoverage(),
+  'coverage-refresh': (element) => refreshCoverage(element),
+  'coverage-csv': () => reported(downloadText('/api/driver-packs/report.csv', 'rdt-driver-coverage.csv')),
+  'run-cancel': (element) => cancelRun(element),
+  'label-template': (element) => editTemplate(element.dataset.id),
+  'label-template-new': () => editTemplate(null),
+  'label-template-remove': (element) => removeTemplate(element.dataset.id),
+  'label-printer': (element) => printerForm(element.dataset.id),
+  'label-printer-new': () => printerForm(null),
+  'label-printer-remove': (element) => removePrinter(element.dataset.id),
+  'label-test': (element) => testLabel(element.dataset.id, element),
+  'job-run': (element) => runJob(jobById(element.dataset.id), element),
+  'job-schedule': (element) => scheduleForm(jobById(element.dataset.id)),
+  'job-log': (element) => showRunLog(element.dataset),
+  'boot-build': () => buildBootImage(),
+  'boot-restore': () => restoreBootImage(),
   'model-queue': () => queueForm(),
   'package-new': () => packageForm(),
 
   'save-xml': (element) => {
     const editor = $('#ts-xml');
-    if (!editor) return;
+    if (!editor || !leaveOtherInputs(editor.parentElement)) return;
+    const sent = inputState(editor.parentElement);
     return withBusy(element, async () => {
       try {
-        await api(`/api/task-sequences/${enc(element.dataset.id)}/xml`, { method: 'PUT', body: { xml: editor.value } });
+        await api(`/api/task-sequences/${enc(element.dataset.id)}/xml`, { method: 'PUT', body: { xml: editor.value, revision: editor.dataset.revision } });
+        guardInput(editor.parentElement, sent);
         toast('Task sequence XML saved');
         render();
       } catch (error) {
@@ -105,6 +153,23 @@ const actions = {
     });
   },
   'delete-ts': () => deleteSequence(currentRoute().rest[0]),
+  'duplicate-ts': () => duplicateSequence(currentRoute().rest[0]),
+  'steps-save': (element) => saveSteps(element),
+  'steps-undo': () => travelSteps(stepEdit.past, stepEdit.future),
+  'steps-redo': () => travelSteps(stepEdit.future, stepEdit.past),
+  'step-add': (element) => stepAddMenu(element),
+  'step-add-group': () => addGroup(),
+
+  'apps-save': (element) => reported(saveBuiltInApps(element)),
+  'apps-scan': (element) => reported(scanBuiltInApps(element)),
+  'join-new': () => joinForm('new'),
+  'join-upload': () => joinForm('upload'),
+  'compliance-csv': () => reported(downloadText('/api/compliance.csv', 'rdt-compliance.csv')),
+  'wipe-sequence': () => offerWipe(),
+  'passwords-on': () => passwordsOn(),
+  'passwords-off': () => passwordsOff(),
+  'passwords-abandon': () => passwordsAbandon(),
+  'passwords-move': (element) => withBusy(element, () => reported(switchPasswords({ on: true }, 'Passwords moved to the server'))),
 
   'sim-run': () => runSimulation(),
   'settings-save': (element) => saveSettings(element),
@@ -113,6 +178,9 @@ const actions = {
     for (const [name, { file }] of Object.entries(iniFiles)) saveFile(new Blob([settingsDraft.ini[name].saved], { type: 'text/plain' }), file);
   },
   'copy-mcp': () => copyText(`rdt mcp ${quoted(share())}`, 'Command copied'),
+  'alert-new': () => alertForm(),
+  'alert-mail': () => mailForm(),
+  'ai-settings': () => aiForm(),
   'webhook-test': (element) => withBusy(element, async () => {
     try {
       await api('/api/server/webhook-test', { method: 'POST' });
@@ -131,8 +199,11 @@ document.addEventListener('click', (event) => {
   handler(target, event);
 });
 
+// Text that is marked up to a place beside the dialog ends in a click there, too.
+let pressedOn = null;
+modalRoot.addEventListener('pointerdown', (event) => { pressedOn = event.target; });
 modalRoot.addEventListener('click', (event) => {
-  if (event.target === modalRoot) closeModal();
+  if (event.target === modalRoot && pressedOn === modalRoot) leaveModal();
 });
 
 // Below 1024 px the tree lies over the page: a tap beside it closes it.
@@ -142,7 +213,8 @@ document.addEventListener('pointerdown', (event) => {
 
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
-    if (!modalRoot.hidden) closeModal();
+    if (event.isComposing || event.defaultPrevented) return;
+    if (!modalRoot.hidden) leaveModal();
     else if (document.body.classList.contains('nav-open')) {
       actions['nav-toggle']();
       $('#nav-toggle').focus();
@@ -201,5 +273,9 @@ $('#menus').addEventListener('pointerover', (event) => {
 $('#nav-toggle').innerHTML = icon('list', 15);
 $('#palette-open').innerHTML = `${icon('search', 13)}<span>Search or run</span><kbd>Ctrl K</kbd>`;
 
-refreshShell();
-render();
+loadBrand();
+// The first page waits for its language, so that it does not change under the eyes.
+loadLanguage().finally(() => {
+  refreshShell();
+  render();
+});

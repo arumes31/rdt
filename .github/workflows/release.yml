@@ -14,19 +14,104 @@ concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 jobs:
-  publish:
+  # The program as the container image has it: it runs on every system with the C library of Debian 12 or newer.
+  linux:
     if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - name: Build and take the program out of the build stage
+        env:
+          PROGRAM: rdt-linux-${{ matrix.arch }}
+        run: |
+          docker build --target builder -t rdt:build .
+          id=$(docker create rdt:build)
+          docker cp "$id:/usr/local/bin/rdt-built" "$PROGRAM"
+          docker rm "$id"
+          "./$PROGRAM" --help | grep "rdt serve"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: program-linux-${{ matrix.arch }}
+          path: rdt-linux-*
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    if: github.event_name == 'push' || github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - name: Build a program that needs no Visual C++ runtime
+        shell: pwsh
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+          TARGET: x86_64-pc-windows-msvc
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --target $env:TARGET
+          if ($LASTEXITCODE) { throw 'The toolchain could not be installed' }
+          cargo +1.100.1 build --locked --release --bin rdt --target $env:TARGET
+          if ($LASTEXITCODE) { throw 'The build failed' }
+          Copy-Item "target/$env:TARGET/release/rdt.exe" rdt-windows-x64.exe
+          if (-not (./rdt-windows-x64.exe --help | Select-String 'rdt serve')) { throw 'The program does not run' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: program-windows-x64
+          path: rdt-windows-x64.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [linux, windows]
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
+    # Holds the key for agent programs. Limit it to tags and ask for a review there, see docs/releases.md.
+    environment: release
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: program-*
+          path: dist
+          merge-multiple: true
+      - name: Add signatures, scripts, the list of packages and checksums
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          RDT_RELEASE_KEY: ${{ secrets.RDT_RELEASE_KEY }}
+        run: bash scripts/release-assets.sh "$TAG" dist
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: |
+            dist/rdt-linux-x64
+            dist/rdt-linux-arm64
+            dist/rdt-windows-x64.exe
+          sbom-path: dist/rdt.cdx.json
       - name: Publish or verify the tagged changelog
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
-        run: bash scripts/release.sh "$TAG"
+        run: bash scripts/release.sh "$TAG" dist/*

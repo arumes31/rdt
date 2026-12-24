@@ -65,18 +65,8 @@ function Get-RdtGatherData {
         } catch {
             Write-Verbose "gather: Win32_ComputerSystem failed: $_"
         }
-        try {
-            $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
-            if ($os.Version) { $data['OSCurrentVersion'] = ([string]$os.Version).Trim() }
-            if ($null -ne $os.ProductType) {
-                $isServer = [int]$os.ProductType -in 2, 3
-                $data['IsServerOS'] = if ($isServer) { 'True' } else { 'False' }
-                $installType = [string](Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name InstallationType -ErrorAction SilentlyContinue)
-                $data['IsServerCoreOS'] = if ($isServer -and $installType -ieq 'Server Core') { 'True' } else { 'False' }
-            }
-        } catch {
-            Write-Verbose "gather: Win32_OperatingSystem failed: $_"
-        }
+        $facts = Get-RdtWindowsFacts
+        foreach ($name in $facts.Keys) { $data[$name] = $facts[$name]; $data["RdtGathered$name"] = $facts[$name] }
         try {
             $bios = Get-CimInstance -ClassName Win32_BIOS -ErrorAction Stop
             if ($bios.SerialNumber) { $data['SerialNumber'] = ([string]$bios.SerialNumber).Trim() }
@@ -139,6 +129,35 @@ function Get-RdtGatherData {
     return $vars
 }
 
+function Get-RdtWindowsFacts {
+    <# What the running Windows is. WinPE, the old and the new Windows of one deployment differ in it. #>
+    $facts = @{}
+    try {
+        $os = Get-CimInstance -ClassName Win32_OperatingSystem -ErrorAction Stop
+        if ($os.Version) { $facts['OSCurrentVersion'] = ([string]$os.Version).Trim() }
+        if ($null -ne $os.ProductType) {
+            $isServer = [int]$os.ProductType -in 2, 3
+            $facts['IsServerOS'] = if ($isServer) { 'True' } else { 'False' }
+            $installType = [string](Get-ItemPropertyValue -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name InstallationType -ErrorAction SilentlyContinue)
+            $facts['IsServerCoreOS'] = if ($isServer -and $installType -ieq 'Server Core') { 'True' } else { 'False' }
+        }
+    } catch {
+        Write-Verbose "gather: Win32_OperatingSystem failed: $_"
+    }
+    $facts
+}
+
+function Update-RdtWindowsFacts {
+    <# After a restart into another Windows the gathered facts are wrong. One that a rule, a machine record or a step set stays: it is not what was gathered. #>
+    param([Parameter(Mandatory)]$Variables)
+    $facts = Get-RdtWindowsFacts
+    foreach ($name in $facts.Keys) {
+        $now = Get-RdtVariable $Variables $name
+        if (-not $now -or $now -ieq (Get-RdtVariable $Variables "RdtGathered$name")) { $Variables[$name] = $facts[$name] }
+        $Variables["RdtGathered$name"] = $facts[$name]
+    }
+}
+
 function ConvertTo-RdtMacAddress {
     param([string]$Address)
     $normal = ($Address.Trim() -replace '[:.\-]', '').ToUpperInvariant()
@@ -158,6 +177,7 @@ function Invoke-RdtGatherStep {
         }
     }
     # The environment can change across a reboot; never keep a stale OSVersion.
+    if (-not $Context.Simulate) { Update-RdtWindowsFacts $Context.Variables }
     if ($Context.Simulate -and $Context.Phase -eq 'WinPE') { $Context.Variables['OSVersion'] = 'WinPE' }
     elseif ($data['OSVersion']) { $Context.Variables['OSVersion'] = [string]$data['OSVersion'] }
     Write-RdtLog -Message "gather: $($data.Count) variable(s), $updated new" -Path $Context.LogPath

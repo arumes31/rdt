@@ -11,6 +11,28 @@ const STATE: &str = ".rdt-state";
 /// Name prefix of control replacements staged beside their destination.
 pub(crate) const ATOMIC_PREFIX: &str = ".rdt-atomic-";
 
+/// How long a control write waits for somebody who reads the file.
+const PATIENCE: Duration = Duration::from_secs(2);
+
+/// Names that RDT gives to what is not finished or its own: staged copies, imports, driver packs, state.
+pub(crate) fn is_own(name: &str) -> bool {
+    name.get(..5).is_some_and(|start| start.eq_ignore_ascii_case(".rdt-"))
+}
+
+/// Windows neither replaces nor deletes a file that somebody has open, such as a PC that reads its rules.
+fn patiently(mut change: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    let until = Instant::now() + PATIENCE;
+    loop {
+        match change() {
+            // ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION
+            Err(error) if cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32)) && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            done => return done,
+        }
+    }
+}
+
 /// Keep the same lock file across runs and leave its lifetime to the OS.
 /// A process exit releases the lock, including on an SMB file server.
 pub struct ShareLock {
@@ -221,14 +243,9 @@ pub fn ensure_plain(root: &Path, relative: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// A symbolic link or junction: it can lead anywhere. A file that Windows Data Deduplication took over
+/// is a reparse point too, but no link.
 pub fn is_link(metadata: &Metadata) -> bool {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const REPARSE_POINT: u32 = 0x400;
-        metadata.file_attributes() & REPARSE_POINT != 0
-    }
-    #[cfg(not(windows))]
     metadata.is_symlink()
 }
 
@@ -515,7 +532,7 @@ fn recover_control(root: &Path) -> io::Result<()> {
                     fs::create_dir_all(path.parent().expect("validated control path"))?;
                     #[cfg(windows)]
                     crate::share::make_writable(&path)?;
-                    if let Err(error) = fs::rename(&staged, &path) {
+                    if let Err(error) = patiently(|| fs::rename(&staged, &path)) {
                         if change.staged.is_some() || error.kind() != io::ErrorKind::CrossesDevices {
                             return Err(error);
                         }
@@ -533,7 +550,7 @@ fn recover_control(root: &Path) -> io::Result<()> {
             } else {
                 #[cfg(windows)]
                 crate::share::make_writable(&path)?;
-                match fs::remove_file(path) {
+                match patiently(|| fs::remove_file(&path)) {
                     Ok(()) => {
                         dirs.insert(parent);
                     }
@@ -722,6 +739,27 @@ mod tests {
         read_only(&ini);
         write_atomic(&ini, b"again").unwrap();
         assert_eq!(fs::read(&ini).unwrap(), b"again");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_is_being_read_is_replaced_and_deleted_a_moment_later() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let ini = root.join("Control/CustomSettings.ini");
+        write_atomic(&ini, b"old").unwrap();
+        for new in [Some(b"new".as_slice()), None] {
+            // As PowerShell reads: others may read, but not replace.
+            let reader = File::options().read(true).share_mode(1).open(&ini).unwrap();
+            let reading = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(300));
+                drop(reader);
+            });
+            write_control(root, &[(&ini, new)]).unwrap();
+            assert_eq!(fs::read(&ini).ok().as_deref(), new);
+            reading.join().unwrap();
+        }
     }
 
     #[cfg(unix)]

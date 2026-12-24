@@ -663,6 +663,7 @@ function Invoke-RdtDomainJoin {
                     return 0
                 }
                 Write-RdtLog -Message "domainjoin: JoinDomainOrWorkgroup returned $rc" -Path $Context.LogPath
+                Set-RdtStepError -Context $Context -Source domainjoin -Code $rc
             }
             catch {
                 Write-RdtLog -Message "domainjoin: JoinDomainOrWorkgroup failed: $($_.Exception.Message)" `
@@ -735,7 +736,7 @@ function Invoke-RdtTattoo {
     }
     # Without the MOF (not shipped by RDT) the facts go to the registry external tools also reads.
     $key = 'HKLM:\SOFTWARE\Microsoft\Deployment 4'
-    New-Item -Path $key -Force | Out-Null
+    Add-RdtRegistryKey $key
     foreach ($p in $plan.Properties.GetEnumerator()) { Set-ItemProperty -Path $key -Name $p.Key -Value ([string]$p.Value) }
     if ($plan.CMDslid) {
         Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -Name CM_DSLID -Value $plan.CMDslid
@@ -852,6 +853,12 @@ function Invoke-RdtNicConfig {
     return 0
 }
 
+function Add-RdtRegistryKey {
+    <# New-Item -Force on a key that exists replaces it with an empty one, and its values are gone. #>
+    param([Parameter(Mandatory)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { New-Item -Path $Path -Force | Out-Null }
+}
+
 function Get-RdtOptInPlan {
     <# Pure planner for ZTIOptIn.wsf: /CEIP:YES and /WER:YES switches (or variables). #>
     param($Variables, [string]$Arguments = '')
@@ -869,7 +876,7 @@ function Invoke-RdtOptIn {
     foreach ($v in (Get-RdtOptInPlan -Variables $Context.Variables -Arguments $Arguments)) {
         Write-RdtLog -Message "opt-in: $($v.Key)\$($v.Name)=$($v.Value)" -Path $Context.LogPath
         if ($Context.Simulate) { continue }
-        New-Item -Path $v.Key -Force | Out-Null
+        Add-RdtRegistryKey $v.Key
         Set-ItemProperty -Path $v.Key -Name $v.Name -Value $v.Value -Type DWord
     }
     return 0

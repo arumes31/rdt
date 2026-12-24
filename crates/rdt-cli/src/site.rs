@@ -59,13 +59,18 @@ pub(super) fn share_sync(source: &str, dest: &str, delete: bool, dry_run: bool, 
     match rdt_share::sync::sync_share(Path::new(source), Path::new(dest), &opts) {
         Ok(stats) => {
             let prefix = if stats.dry_run { "dry-run" } else { "share synced" };
+            if stats.dry_run {
+                for file in &stats.deleted {
+                    println!("would delete {}", file.display());
+                }
+            }
             println!(
                 "{prefix}: {} copied ({} B), {} skipped, {} preserved, {} deleted, {} control updated",
                 stats.copied_files,
                 stats.copied_bytes,
                 stats.skipped_files,
                 stats.preserved_files,
-                stats.deleted_files,
+                stats.deleted.len(),
                 stats.control_updated
             );
             ExitCode::SUCCESS

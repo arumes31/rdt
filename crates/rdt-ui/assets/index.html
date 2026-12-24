@@ -6,13 +6,14 @@
   <title>RDT · Deployment Toolkit</title>
   <link rel="icon" href="favicon.ico">
   <link rel="stylesheet" href="app.css">
+  <link rel="stylesheet" href="branding.css" id="brand-css">
 </head>
 <body>
   <a class="skip" href="#view" data-action="skip">Skip to content</a>
   <div class="app">
     <header class="menubar">
       <button type="button" id="nav-toggle" class="bar-btn" data-action="nav-toggle" title="Navigation" aria-label="Navigation" aria-expanded="false" aria-controls="tree"></button>
-      <img class="mark" src="logo.png" alt="" width="18" height="18"><b>RDT</b>
+      <img class="mark" src="logo.png" alt="" height="18"><b id="brand">RDT</b>
       <div id="menus" class="menus"></div>
       <span class="grow"></span>
       <button type="button" id="palette-open" data-action="palette" aria-label="Search or run a command"></button>
@@ -23,7 +24,7 @@
       <div id="bulk-actions" role="toolbar" aria-label="Actions for the selected rows" hidden></div>
     </div>
     <div class="body">
-      <nav id="tree" aria-label="Main"></nav>
+      <nav id="tree" aria-label="Main navigation"></nav>
       <main>
         <header class="page-head">
           <h1 id="page-title">Dashboard</h1>
@@ -42,21 +43,43 @@
   <div id="modal" class="modal" hidden></div>
   <div id="toast" role="status" aria-live="polite"></div>
   <script src="js/core.js" defer></script>
+  <script src="js/language.js" defer></script>
   <script src="js/shell.js" defer></script>
   <script src="js/grid.js" defer></script>
+  <script src="js/live.js" defer></script>
   <script src="js/monitoring.js" defer></script>
+  <script src="js/runs.js" defer></script>
   <script src="js/dashboard.js" defer></script>
+  <script src="js/statistics.js" defer></script>
   <script src="js/sequences.js" defer></script>
   <script src="js/conditions.js" defer></script>
+  <script src="js/stepeditor.js" defer></script>
   <script src="js/applications.js" defer></script>
+  <script src="js/uploads.js" defer></script>
+  <script src="js/apptools.js" defer></script>
   <script src="js/winget.js" defer></script>
   <script src="js/machines.js" defer></script>
   <script src="js/catalog.js" defer></script>
+  <script src="js/driverpacks.js" defer></script>
   <script src="js/osimport.js" defer></script>
+  <script src="js/imageupdate.js" defer></script>
+  <script src="js/jobs.js" defer></script>
+  <script src="js/bootimages.js" defer></script>
+  <script src="js/labels.js" defer></script>
   <script src="js/screen.js" defer></script>
   <script src="js/sites.js" defer></script>
+  <script src="js/sharetools.js" defer></script>
+  <script src="js/mdtimport.js" defer></script>
+  <script src="js/builtinapps.js" defer></script>
+  <script src="js/compliance.js" defer></script>
+  <script src="js/domainjoin.js" defer></script>
+  <script src="js/wipes.js" defer></script>
+  <script src="js/passwords.js" defer></script>
   <script src="js/settings.js" defer></script>
+  <script src="js/alerts.js" defer></script>
   <script src="js/access.js" defer></script>
+  <script src="js/branding.js" defer></script>
+  <script src="js/versions.js" defer></script>
   <script src="js/main.js" defer></script>
 </body>
 </html>

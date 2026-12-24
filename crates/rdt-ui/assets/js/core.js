@@ -36,6 +36,7 @@ const icons = {
   laptop: 'M5 5h14v10H5zM2.5 19h19',
   pulse: 'M3 12h4l3-8 4 16 3-8h4',
   clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3.5 2',
+  chart: 'M4 20h16M7 16v-5M12 16V5M17 16V9',
   box: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9',
   disc: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4z',
   chip: 'M7 7h10v10H7zM10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4',
@@ -55,9 +56,12 @@ const icons = {
   check: 'M5 12.5l4.5 4.5L19 7.5',
   warn: 'M12 4l9 16H3zM12 10v4.5M12 17.2h.01',
   copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
+  undo: 'M4 9h10.5a5.5 5.5 0 0 1 0 11H8M4 9l4.5-4.5M4 9l4.5 4.5',
+  redo: 'M20 9H9.5a5.5 5.5 0 0 0 0 11H16M20 9l-4.5-4.5M20 9l-4.5 4.5',
   trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13',
   refresh: 'M20 11a8 8 0 0 0-14-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14 4.5L20 16M20 20v-4h-4',
   download: 'M12 4v11M7 10.5l5 5 5-5M4 20h16',
+  upload: 'M12 15V4M7 8.5l5-5 5 5M4 20h16',
 };
 
 const icon = (name, size = 14, weight = 1.75) =>
@@ -97,12 +101,6 @@ const badge = (text, kind = '') => signs[kind]
   ? `<span class="st ${kind}">${icon(signs[kind], 12, 2.4)}${escapeHtml(text)}</span>`
   : `<span class="badge">${escapeHtml(text)}</span>`;
 
-const badges = {
-  ok: 'OK',
-  warn: 'Warning',
-  error: 'Error',
-};
-
 function formatBytes(bytes) {
   const n = Number(bytes) || 0;
   if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`;
@@ -112,10 +110,14 @@ function formatBytes(bytes) {
 }
 
 function formatDate(unixSeconds) {
-  return unixSeconds ? new Date(unixSeconds * 1000).toLocaleString() : '—';
+  return unixSeconds ? new Date(unixSeconds * 1000).toLocaleString(dateLocale) : '—';
 }
 
-const formatTime = (unixSeconds) => new Date(unixSeconds * 1000).toLocaleTimeString();
+const formatTime = (unixSeconds) => new Date(unixSeconds * 1000).toLocaleTimeString(dateLocale);
+const formatDay = (unixSeconds) => new Date(unixSeconds * 1000).toLocaleDateString(dateLocale);
+const formatCount = (n) => n.toLocaleString(dateLocale);
+// 2026-12-24 13:45, as people in Sweden write it: a spreadsheet reads that as a time in every language.
+const sheetTime = (unixSeconds) => (unixSeconds ? new Date(unixSeconds * 1000).toLocaleString('sv-SE', { dateStyle: 'short', timeStyle: 'short' }) : '');
 const ageInDays = (unixSeconds) => Math.max(0, Math.floor((Date.now() / 1000 - unixSeconds) / 86400));
 
 const authHeaders = () => ({
@@ -158,7 +160,8 @@ async function api(path, options = {}) {
     headers,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
   });
-  if (changes) {
+  // `quiet`: a POST that only asks, such as a preview.
+  if (changes && !options.quiet) {
     const undo = response.headers.get('x-rdt-undo');
     if (undo) undoIds.push(undo);
     refreshShellSoon();
@@ -210,14 +213,17 @@ async function copyText(text, what = 'Copied') {
   }
 }
 
+let brand = 'RDT'; // The name that the share gives itself, see branding.js.
+
 function setPage(title, subtitle = '', actionsHtml = '') {
   $('#page-title').textContent = title;
   $('#page-sub').textContent = subtitle;
   $('#page-actions').innerHTML = actionsHtml;
-  document.title = title === 'Dashboard' ? 'RDT · Deployment Toolkit' : `${title} · RDT`;
+  document.title = title === 'Dashboard' && brand === 'RDT' ? 'RDT · Deployment Toolkit' : `${t(title)} · ${brand}`;
 }
 
-// A tool bar button. `need` is who may use it: `admin`, or `any` for changes a technician may make.
+// A tool bar button. `need` is who may use it: `admin`, `read` for what only an admin may see, or `any` for
+// changes a technician may make.
 const tool = (action, iconName, label, { main = false, need = '', href = '' } = {}) => {
   const attributes = `class="btn ${main ? 'btn-primary' : 'btn-tool'}" ${need ? `data-need="${need}"` : ''}`;
   return href
@@ -234,7 +240,7 @@ function toast(message, kind = 'ok', undo = null) {
   if (!undo && ids.length) undo = () => undoChanges(ids);
   const element = document.createElement('div');
   element.className = `toast ${kind}`;
-  element.innerHTML = `${kind === 'info' ? '' : icon(kind === 'error' ? 'x' : 'check', 14, 2.2)}<span>${escapeHtml(message)}</span><time class="mono">${new Date().toLocaleTimeString()}</time>`;
+  element.innerHTML = `${kind === 'info' ? '' : icon(kind === 'error' ? 'x' : 'check', 14, 2.2)}<span>${escapeHtml(message)}</span><time class="mono">${new Date().toLocaleTimeString(dateLocale)}</time>`;
   if (undo) {
     // Only the newest change can be taken back safely.
     $$('.toast .undo', toastRoot).forEach((button) => button.remove());
@@ -263,8 +269,11 @@ function toast(message, kind = 'ok', undo = null) {
     if (element.matches(':hover, :focus-within')) setTimeout(dismiss, 2000);
     else element.remove();
   };
-  setTimeout(dismiss, undo ? 12000 : 4500);
+  setTimeout(dismiss, kind === 'error' ? 15000 : undo ? 12000 : 4500);
 }
+
+// An abort only means that another page was opened meanwhile.
+const showError = (error) => { if (error.name !== 'AbortError') toast(error.message, 'error'); };
 
 async function undoChanges(ids) {
   try {
@@ -296,6 +305,9 @@ const skeleton = () => `<div class="pane skeleton" role="status" aria-label="Loa
   .map((width) => `<i style="width:${width}%"></i>`).join('')}</div>`;
 
 let modalInvoker;
+let modalInput = ''; // What the fields of the open dialog hold as long as nobody typed.
+const rememberModal = () => { modalInput = inputState(modalRoot); };
+
 modalRoot.addEventListener('keydown', (event) => {
   if (event.key !== 'Tab') return;
   const controls = $$('button, input, select, textarea, a[href], [tabindex]', modalRoot)
@@ -318,13 +330,23 @@ function openModal(title, html, wide = false, danger = false) {
   modalRoot.hidden = false;
   const first = modalRoot.querySelector('.modal-body input, .modal-body select, .modal-body textarea, .modal-body button');
   (first || modalRoot.querySelector('.modal-close')).focus();
+  queueMicrotask(rememberModal); // The caller fills the fields first.
+}
+
+// Escape or a click beside a dialog can be a slip: it must not throw away text or stop long work unasked.
+function leaveModal() {
+  const card = $('.modal-card:not(.danger)', modalRoot);
+  const question = card && ($('[data-busy]', card) ? 'Close this dialog? That stops its work.'
+    : inputState(modalRoot) !== modalInput && 'Close this dialog and discard what you entered?');
+  if (!question || confirm(t(question))) closeModal();
 }
 
 function closeModal() {
-  $('#os-import-form')?.dispatchEvent(new Event('dismiss'));
+  $('#os-import-form, #upload-form')?.dispatchEvent(new Event('dismiss'));
   modalRoot.hidden = true;
   modalRoot.innerHTML = '';
-  modalInvoker?.focus();
+  // A list that was drawn again meanwhile has another button there: at least stay on the page.
+  if (modalInvoker) (modalInvoker.isConnected ? modalInvoker : view).focus({ preventScroll: true });
   modalInvoker = null;
 }
 
@@ -401,6 +423,33 @@ function currentRoute() {
   return { name: parts[0] || 'dashboard', rest: parts.slice(1) };
 }
 
+// ----- input that is not saved -----------------------------------------------------
+// A form or box that is guarded asks before a change of page, and is not drawn again over what was typed.
+
+const inputState = (root) => $$('input, select, textarea', root).filter((field) => !('free' in field.dataset))
+  .map((field) => (['checkbox', 'radio'].includes(field.type) ? `${field.value}=${field.checked}` : field.value)).join('\u0000');
+
+// As it is now it counts as saved. `sent` is what a request took along: typing goes on meanwhile.
+function guardInput(root, sent = inputState(root)) {
+  root.dataset.guard = '';
+  root.dataset.saved = sent;
+}
+
+const changedInputs = () => $$('[data-guard]', view).filter((root) => allowed({ need: root.dataset.edit }) && inputState(root) !== root.dataset.saved);
+
+// Before a save that draws the page again: what stands in another form of it would be lost.
+function leaveOtherInputs(own) {
+  const others = changedInputs().filter((root) => root !== own);
+  if (others.length && !confirm(t('Discard the other changes on this page?'))) return false;
+  others.forEach((root) => guardInput(root));
+  return true;
+}
+
+// The end of long work must not take away what somebody opened or typed in the meantime.
+function renderWhenIdle(page) {
+  if (currentRoute().name === page && modalRoot.hidden && !recordChanged()) render();
+}
+
 let renderedHash = null;
 // False while a page only draws itself again, for example after a save.
 let routeMoved = true;
@@ -412,13 +461,14 @@ function setView(html) {
 }
 
 async function render() {
-  pageLoad.abort();
-  const current = pageLoad = new AbortController();
   closeModal();
   const route = currentRoute();
   routeMoved = renderedHash !== location.hash;
   renderedHash = location.hash;
+  // The page stays, and with it what it still loads.
   if (!routeMoved && recordChanged()) return refreshRows();
+  pageLoad.abort();
+  const current = pageLoad = new AbortController();
   resetSelection();
   $('#page-filters').replaceChildren();
   document.body.dataset.page = route.name;

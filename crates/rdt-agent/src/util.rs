@@ -3,14 +3,11 @@
 use std::fs::File;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use ring::digest::{Context, SHA256};
 use ring::rand::{SecureRandom, SystemRandom};
 
-pub fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
+pub use rdt_share::time::now;
 
 pub fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
@@ -83,8 +80,13 @@ pub fn same_secret(a: &str, b: &str) -> bool {
 /// Opens the screen of one deployment and nothing else. `key` never leaves server and engine: the
 /// progress screen, which uses the token, runs as the signed-in user.
 pub fn screen_token(key: &str, deployment: &str) -> String {
+    deployment_token(key, "screen", deployment)
+}
+
+/// Proves that the caller knows `key`, for one purpose and one deployment only.
+pub fn deployment_token(key: &str, purpose: &str, deployment: &str) -> String {
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key.as_bytes());
-    hex(ring::hmac::sign(&key, format!("screen:{deployment}").as_bytes()).as_ref())
+    hex(ring::hmac::sign(&key, format!("{purpose}:{deployment}").as_bytes()).as_ref())
 }
 
 /// A SHA-256 that is fed piece by piece.
@@ -161,28 +163,7 @@ pub fn key(path: &str) -> String {
     path.to_lowercase()
 }
 
-/// Make sure that only the owner and administrators can open a folder, also when somebody else created it.
-pub fn private_dir(path: &Path) -> io::Result<()> {
-    std::fs::create_dir_all(path)?;
-    #[cfg(windows)]
-    {
-        // SYSTEM, administrators and the owner. Folders below ProgramData are readable for everyone otherwise.
-        let done = std::process::Command::new("icacls.exe")
-            .arg(path)
-            .args(["/inheritance:r", "/grant:r"])
-            .args(["*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F", "*S-1-3-4:(OI)(CI)F"])
-            .output()?;
-        if !done.status.success() {
-            return Err(io::Error::other(format!("cannot protect {}", path.display())));
-        }
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
-    }
-    Ok(())
-}
+pub use rdt_share::passwords::private_dir;
 
 /// Start a program in a process group of its own, so that signals to one group miss the other.
 pub fn own_group(command: &mut std::process::Command) {
@@ -193,6 +174,16 @@ pub fn own_group(command: &mut std::process::Command) {
     }
     #[cfg(not(unix))]
     let _ = command;
+}
+
+/// A word of a systemd unit: systemd splits at spaces, and expands `%` and `$`.
+pub fn unit_word(text: &str) -> String {
+    let escaped = text
+        .replace('\\', r"\\")
+        .replace('"', "\\\"")
+        .replace('%', "%%")
+        .replace('$', "$$");
+    format!("\"{escaped}\"")
 }
 
 /// Free and total bytes of the volume that holds `path`.

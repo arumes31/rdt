@@ -3,6 +3,7 @@
 pub mod content;
 pub mod index;
 pub mod install;
+pub mod programs;
 pub mod screens;
 pub mod sites;
 
@@ -14,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use rdt_share::passwords::{private_dir_outside, Store};
 use serde_json::Value;
 
 use crate::cert::Identity;
@@ -21,7 +23,7 @@ use crate::https::{serve, Body, Limits, Request, Response};
 use crate::protocol::{
     JoinReply, JoinRequest, Orders, Report, ScreensWanted, Secret, SecretsReply, SecretsRequest, StatusReport,
 };
-use crate::util::{is_hash, now, private_dir};
+use crate::util::{is_hash, now};
 use index::{Index, Object, Scan};
 use sites::{Access, Sites};
 
@@ -30,6 +32,8 @@ const RULES: &str = "Control/CustomSettings.ini";
 const QUICK_EVERY: Duration = Duration::from_secs(60);
 /// The whole share.
 const FULL_EVERY: Duration = Duration::from_secs(15 * 60);
+/// The whole share again when something asks for it: not sooner, and never without a break.
+const FULL_AGAIN: Duration = Duration::from_secs(2 * 60);
 /// How long the question for wanted screens is held.
 const HOLD: Duration = Duration::from_secs(20);
 /// A finish summary comes with up to 2 MB of log, as JSON.
@@ -44,6 +48,8 @@ pub struct Options {
     pub share: PathBuf,
     /// Holds the key, the index and the sites. Never inside the share.
     pub state: PathBuf,
+    /// Holds the passwords a share keeps out of its files.
+    pub passwords: PathBuf,
     /// A prepared PXE folder, as `rdt pxe serve --no-run` makes it.
     pub boot: Option<PathBuf>,
     /// Holds `rdt-linux-x64` and `rdt-linux-arm64` for new agents.
@@ -63,6 +69,7 @@ pub struct Master {
     pub identity: Identity,
     index: Mutex<Index>,
     pub sites: Sites,
+    known_programs: programs::Programs,
     pub screens: Arc<screens::Screens>,
     last: Mutex<ScanState>,
     /// A file no longer matches the index: look at the whole share now.
@@ -85,6 +92,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Whether to look at the whole share now. `last`: how long ago the last such look ended, and how long it took.
+fn full_look(last: Option<(Duration, Duration)>, wanted: bool) -> bool {
+    last.is_none_or(|(ago, took)| ago >= FULL_EVERY || (wanted && ago >= FULL_AGAIN.max(took * 2)))
+}
+
 /// Where the state is kept unless the operator says otherwise.
 pub fn default_state() -> PathBuf {
     if cfg!(windows) {
@@ -97,19 +109,15 @@ pub fn default_state() -> PathBuf {
 
 impl Master {
     pub fn open(options: Options, reports: Box<ReportSink>, audit: Box<Audit>) -> io::Result<Arc<Self>> {
-        private_dir(&options.state)?;
-        let share = std::fs::canonicalize(&options.share)?;
-        if std::fs::canonicalize(&options.state)?.starts_with(&share) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "the state folder of the site agents must not be inside the share: PCs could read its key",
-            ));
-        }
+        // It holds the key of this server.
+        private_dir_outside(&options.state, std::slice::from_ref(&options.share))
+            .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", options.state.display())))?;
         let index = Index::open(&options.state.join("index.db"), &options.share, options.boot.as_deref())?;
         Ok(Arc::new(Master {
             identity: Identity::load_or_create(&options.state, "rdt-master")?,
             sites: Sites::open(&options.state.join("sites.db"))?,
             index: Mutex::new(index),
+            known_programs: programs::Programs::default(),
             screens: options.screens.clone(),
             last: Mutex::default(),
             stale: AtomicBool::new(false),
@@ -164,6 +172,11 @@ impl Master {
             .into_iter()
             .filter(|machine| install::program(&self.options.programs, machine).is_some())
             .collect()
+    }
+
+    /// The same with version and signature, for updates.
+    pub fn program_states(&self) -> Vec<programs::ProgramState> {
+        self.known_programs.list(&self.options.programs)
     }
 
     pub fn image(&self) -> &str {
@@ -228,18 +241,29 @@ impl Master {
 
     /// Scan now, then keep looking. Blocks the calling thread.
     pub fn watch(&self, stop: &AtomicBool) {
-        let mut full: Option<Instant> = None;
+        let mut full: Option<(Instant, Duration)> = None;
         let mut quick = Instant::now();
+        let mut folders = Vec::new();
         while !stop.load(Ordering::Relaxed) {
-            let stale = self.stale.swap(false, Ordering::AcqRel);
-            let due = stale || full.is_none_or(|t| t.elapsed() >= FULL_EVERY);
-            if due || quick.elapsed() >= QUICK_EVERY {
+            let minute = quick.elapsed() >= QUICK_EVERY;
+            // New content comes together with the catalog that names it.
+            if minute && content::folders(&self.options.share) != folders {
+                self.stale.store(true, Ordering::Release);
+            }
+            let last = full.map(|(ended, took)| (ended.elapsed(), took));
+            let due = full_look(last, self.stale.load(Ordering::Acquire));
+            if due || minute {
+                let started = Instant::now();
+                if due {
+                    self.stale.store(false, Ordering::Release);
+                    folders = content::folders(&self.options.share);
+                }
                 if let Err(error) = self.scan(!due, stop) {
                     eprintln!("rdt: site agents: cannot index the share: {error}");
                 }
                 quick = Instant::now();
                 if due {
-                    full = Some(quick);
+                    full = Some((quick, quick - started));
                 }
             }
             std::thread::sleep(Duration::from_millis(500));
@@ -311,11 +335,25 @@ impl Master {
             ("GET", path) if path.starts_with("objects/") => self.object(&path["objects/".len()..], request),
             ("POST", "status") => {
                 let status: StatusReport = request.json()?;
-                self.sites.report(&id, &status)?;
                 let site = self
                     .sites
                     .get(&id)?
                     .ok_or_else(|| Response::error(401, "this agent is unknown or blocked"))?;
+                self.sites.report(&id, &status)?;
+                let before = &site.status.program;
+                if is_hash(before) && is_hash(&status.program) && *before != status.program {
+                    let version: String = status
+                        .version
+                        .chars()
+                        .filter(|c| c.is_ascii_graphic())
+                        .take(40)
+                        .collect();
+                    let hash = &status.program[..12];
+                    (self.audit)(&site.name, &format!("runs another program now: rdt {version} ({hash})"));
+                }
+                let offer = self
+                    .known_programs
+                    .offer(&self.options.programs, &status.machine, site.settings.update);
                 let password = self.password_mark(site.settings.keep_admin_password);
                 Ok(Response::json(
                     200,
@@ -325,8 +363,28 @@ impl Master {
                         generation: lock(&self.index).generation()?,
                         password,
                         share_roots: self.share_roots(),
+                        // Everything else goes on when its file cannot be read. The page tells why.
+                        program: offer.unwrap_or_default(),
                     },
                 ))
+            }
+            ("GET", "program") => {
+                let get = |name: &str| request.query.get(name).map_or("", String::as_str);
+                let found = self
+                    .known_programs
+                    .open(&self.options.programs, get("machine"), get("hash"))?;
+                let Some((file, size)) = found else {
+                    return Err(Response::error(409, "this version of the program is gone").into());
+                };
+                let start = request.range_start().unwrap_or(0);
+                if start >= size {
+                    return Err(Response::error(416, "behind the end of the file").into());
+                }
+                Ok(Response {
+                    status: 200,
+                    kind: "application/octet-stream",
+                    body: Body::File(file, start, size),
+                })
             }
             ("POST", "events") => {
                 let report: Report = request.json()?;
@@ -470,7 +528,7 @@ impl Master {
     fn secrets(&self) -> io::Result<Vec<Secret>> {
         // Whatever the filter takes out of a file must be handed out here, or a deployment misses it.
         let mut secrets = Vec::new();
-        for name in self.filtered()? {
+        for name in rdt_share::passwords::files(&self.options.share)? {
             let found = match std::fs::read(self.options.share.join(Path::new(&name))) {
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => Err(error),
@@ -500,6 +558,16 @@ impl Master {
                     }),
             );
         }
+        // With passwords on request the files are empty, and the values are in the store of the server.
+        if let Some(store) = Store::open(&self.options.share, &self.options.passwords)? {
+            for name in rdt_share::passwords::files(&self.options.share)? {
+                match store.secrets(|stored| name.eq_ignore_ascii_case(stored)) {
+                    Ok(found) => secrets.extend(found),
+                    Err(error) if name.eq_ignore_ascii_case(RULES) => return Err(error),
+                    Err(error) => eprintln!("rdt: site agents: no passwords for {name}: {error}"),
+                }
+            }
+        }
         Ok(secrets)
     }
 
@@ -509,41 +577,21 @@ impl Master {
             return String::new();
         }
         let rules = std::fs::read(self.options.share.join(RULES)).unwrap_or_default();
-        let found = content::filter(RULES, rules)
+        let mut found = content::filter(RULES, rules)
             .map(|(_, found)| found)
             .unwrap_or_default();
+        if let Ok(Some(store)) = Store::open(&self.options.share, &self.options.passwords) {
+            found.extend(
+                store
+                    .secrets(|stored| RULES.eq_ignore_ascii_case(stored))
+                    .unwrap_or_default(),
+            );
+        }
         let kept: Vec<Secret> = found
             .into_iter()
             .filter(|s| s.name.eq_ignore_ascii_case("AdminPassword"))
             .collect();
         crate::util::screen_token(&self.mark, &serde_json::to_string(&kept).unwrap_or_default())
-    }
-
-    /// The files agents get without their passwords.
-    fn filtered(&self) -> io::Result<Vec<String>> {
-        let mut names = Vec::new();
-        for top in ["Control", "Task Sequences"] {
-            let mut folders = vec![top.to_string()];
-            while let Some(folder) = folders.pop() {
-                let entries = match std::fs::read_dir(self.options.share.join(&folder)) {
-                    Ok(entries) => entries,
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                    Err(error) => return Err(error),
-                };
-                for entry in entries {
-                    let entry = entry?;
-                    let path = format!("{folder}/{}", entry.file_name().to_string_lossy());
-                    let kind = entry.file_type()?;
-                    if kind.is_dir() {
-                        folders.push(path);
-                    } else if kind.is_file() && content::is_filtered(&path) {
-                        names.push(path);
-                    }
-                }
-            }
-        }
-        names.sort();
-        Ok(names)
     }
 }
 
@@ -562,5 +610,20 @@ impl From<Response> for Failure {
 impl From<io::Error> for Failure {
     fn from(error: io::Error) -> Self {
         Failure::Error(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_whole_share_is_read_when_it_helps_and_not_all_the_time() {
+        let (second, minute) = (Duration::from_secs(1), Duration::from_secs(60));
+        assert!(full_look(None, false));
+        assert!(!full_look(Some((minute * 14, second)), false) && full_look(Some((minute * 15, second)), false));
+        // A file that is always open makes every agent ask every minute.
+        assert!(!full_look(Some((minute, second)), true) && full_look(Some((minute * 2, second)), true));
+        assert!(!full_look(Some((minute * 9, minute * 5)), true) && full_look(Some((minute * 10, minute * 5)), true));
     }
 }

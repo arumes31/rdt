@@ -13,7 +13,7 @@ use crate::model::{StepDto, TaskSequenceRequest};
 
 const SCRIPTROOT: &str = "%SCRIPTROOT%";
 
-fn var(name: &str, value: &str) -> Variable {
+pub(crate) fn var(name: &str, value: &str) -> Variable {
     Variable {
         name: name.to_string(),
         property: name.to_string(),
@@ -30,7 +30,7 @@ fn var_p(name: &str, property: &str, value: &str) -> Variable {
 }
 
 #[allow(clippy::too_many_arguments)] // one positional per TS.xml step attribute
-fn step(
+pub(crate) fn step(
     step_type: Option<&str>,
     name: &str,
     action: &str,
@@ -66,7 +66,7 @@ fn uefi_condition(equal: bool) -> Condition {
 }
 
 /// BIOS layout from `Client.xml`: system reserved, OS, recovery.
-fn bios_partition_step() -> Node {
+pub(crate) fn bios_partition_step() -> Node {
     let vars = vec![
         var_p("OSDDiskIndex", "DiskIndex", "0"),
         var("OSDDiskPartitions1Type", "Recovery"),
@@ -123,7 +123,7 @@ fn bios_partition_step() -> Node {
 }
 
 /// UEFI layout from `Client.xml`: EFI, MSR, OS, recovery.
-fn uefi_partition_step() -> Node {
+pub(crate) fn uefi_partition_step() -> Node {
     let vars = vec![
         var_p("OSDDiskIndex", "DiskIndex", "0"),
         var("OSDDiskPartitions1Type", "Recovery"),
@@ -191,7 +191,7 @@ fn uefi_partition_step() -> Node {
     )
 }
 
-fn gather_step() -> Node {
+pub(crate) fn gather_step() -> Node {
     step(
         Some("BDD_Gather"),
         "Gather local only",
@@ -204,7 +204,7 @@ fn gather_step() -> Node {
     )
 }
 
-fn install_step(os_guid: &str) -> Node {
+pub(crate) fn install_step(os_guid: &str) -> Node {
     let vars = vec![
         var("OSGUID", os_guid),
         var("DestinationDisk", "0"),
@@ -226,7 +226,7 @@ fn install_step(os_guid: &str) -> Node {
     )
 }
 
-fn drivers_step(profile: &str) -> Node {
+pub(crate) fn drivers_step(profile: &str) -> Node {
     step(
         Some("BDD_InjectDrivers"),
         "Inject Drivers",
@@ -242,7 +242,7 @@ fn drivers_step(profile: &str) -> Node {
     )
 }
 
-fn offline_updates_step() -> Node {
+pub(crate) fn offline_updates_step() -> Node {
     step(
         Some("BDD_InstallUpdatesOffline"),
         "Apply Patches",
@@ -255,7 +255,7 @@ fn offline_updates_step() -> Node {
     )
 }
 
-fn reboot_step() -> Node {
+pub(crate) fn reboot_step() -> Node {
     step(
         Some("SMS_TaskSequence_RebootAction"),
         "Restart computer",
@@ -268,7 +268,7 @@ fn reboot_step() -> Node {
     )
 }
 
-fn online_updates_step() -> Node {
+pub(crate) fn online_updates_step() -> Node {
     step(
         None,
         "Windows Update",
@@ -281,7 +281,7 @@ fn online_updates_step() -> Node {
     )
 }
 
-fn application_step(name: &str, guid: &str) -> Node {
+pub(crate) fn application_step(name: &str, guid: &str) -> Node {
     step(
         Some("BDD_InstallApplication"),
         &format!("Install {name}"),
@@ -298,7 +298,7 @@ fn application_step(name: &str, guid: &str) -> Node {
 /// sign-in). It runs before the image is applied, because that step copies
 /// the prepared file into the image. Without it Windows stops at its
 /// first-run questions.
-fn configure_step() -> Node {
+pub(crate) fn configure_step() -> Node {
     step(
         None,
         "Configure",
@@ -312,7 +312,7 @@ fn configure_step() -> Node {
 }
 
 /// Removes the temporary account and the staged driver folder in the installed OS.
-fn post_apply_step() -> Node {
+pub(crate) fn post_apply_step() -> Node {
     step(
         None,
         "Post-Apply Cleanup",
@@ -332,7 +332,7 @@ pub const WIZARD_APPLICATIONS: &str = "Applications chosen in the deployment wiz
 
 /// Installs what the deployment wizard and the rules chose: the customer
 /// profile, `Applications` and `MandatoryApplications`.
-fn chosen_applications_step() -> Node {
+pub(crate) fn chosen_applications_step() -> Node {
     step(
         Some("BDD_InstallApplication"),
         "Install Applications",
@@ -347,7 +347,7 @@ fn chosen_applications_step() -> Node {
 
 /// Vendor driver/BIOS/firmware update (engine handler `RDTVendorUpdate`).
 /// Disabled; enabling it also needs `VendorUpdate=YES`.
-fn vendor_update_step() -> Node {
+pub(crate) fn vendor_update_step() -> Node {
     let mut node = step(
         Some("RDTVendorUpdate"),
         "Vendor driver and firmware updates",
@@ -364,7 +364,25 @@ fn vendor_update_step() -> Node {
     node
 }
 
-fn capture_step() -> Node {
+/// Steps that only this engine knows: their action is their type.
+pub(crate) fn engine_step(step_type: &str, name: &str, continue_on_error: bool) -> Node {
+    let mut node = step(
+        Some(step_type),
+        name,
+        step_type,
+        Vec::new(),
+        None,
+        None,
+        Some(""),
+        &[0, 3010],
+    );
+    if let Node::Step(s) = &mut node {
+        s.continue_on_error = continue_on_error;
+    }
+    node
+}
+
+pub(crate) fn capture_step() -> Node {
     step(
         None,
         "Capture image",
@@ -443,6 +461,10 @@ fn build_sequence(req: &TaskSequenceRequest, apps: &[(String, String)], wizard_s
     if req.offline_updates {
         nodes.push(offline_updates_step());
     }
+    if req.remove_apps {
+        // An app that stays is no reason to stop a deployment.
+        nodes.push(engine_step("RDTRemoveApps", "Remove built-in apps", true));
+    }
 
     nodes.push(reboot_step());
     nodes.push(gather_step());
@@ -459,7 +481,14 @@ fn build_sequence(req: &TaskSequenceRequest, apps: &[(String, String)], wizard_s
     if wizard_steps {
         nodes.push(chosen_applications_step());
     }
+    if req.firmware_update {
+        // Mains power, BitLocker suspended, restart by RDT: see `RDTFirmwareUpdate` in the engine.
+        nodes.push(engine_step("RDTFirmwareUpdate", "BIOS and firmware updates", false));
+    }
     nodes.push(vendor_update_step());
+    if req.compliance {
+        nodes.push(engine_step("RDTCompliance", "Check compliance", false));
+    }
     if req.capture {
         nodes.extend(capture_tail());
     }
@@ -523,7 +552,10 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
     let mut driver_profile = None;
     let mut offline_updates = false;
     let mut online_updates = false;
+    let mut firmware_update = false;
     let mut capture = false;
+    let mut remove_apps = false;
+    let mut compliance = false;
     let mut apply_count = 0;
 
     for node in &ts.nodes {
@@ -554,6 +586,9 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
             }
             "BDD_InstallUpdatesOffline" => offline_updates = true,
             "RDTVendorUpdate" => {}
+            "RDTFirmwareUpdate" => firmware_update = true,
+            "RDTRemoveApps" => remove_apps = true,
+            "RDTCompliance" => compliance = true,
             "BDD_InstallApplication" => {
                 let guid = step_var(step, "ApplicationGUID")?;
                 if guid.trim().is_empty() {
@@ -592,7 +627,11 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
         driver_profile,
         offline_updates,
         online_updates,
+        firmware_update,
         capture,
+        remove_apps,
+        compliance,
+        revision: None,
     };
     let original = rdt_core::ts::write(ts);
     let same = |request: &TaskSequenceRequest, wizard_steps| {
@@ -701,7 +740,12 @@ fn summarize_step(step: &Step, apps: &HashMap<String, String>) -> StepDto {
             ("application", name)
         }
         "SMS_TaskSequence_RebootAction" => ("reboot", "Restart computer".into()),
+        "RDTRemoveApps" => ("built-in-apps", "Built-in Windows apps chosen for the image".into()),
+        "RDTCompliance" => ("compliance", "Compare the PC with the Compliance rules".into()),
+        "RDTSecureWipe" => ("wipe", "Erase every internal disk, with a certificate".into()),
         "BDD_Gather" => ("gather", "Collect local deployment information".into()),
+        "RDTFirmwareUpdate" => ("firmware", "BIOS and firmware with the vendor's tool".into()),
+        "RDTFirmwareSettings" => ("firmware", "Compare or change BIOS settings".into()),
         _ if action.contains("ztiwindowsupdate.wsf") => {
             ("updates-online", "Install updates from Windows Update".into())
         }
@@ -742,7 +786,11 @@ mod tests {
             driver_profile: Some("All Drivers".into()),
             offline_updates: true,
             online_updates: true,
+            firmware_update: true,
             capture: false,
+            remove_apps: true,
+            compliance: true,
+            revision: None,
         }
     }
 
@@ -763,7 +811,15 @@ mod tests {
         assert_eq!(recovered.os_guid, "{ABC}");
         assert_eq!(recovered.applications, vec!["{APP1}"]);
         assert_eq!(recovered.driver_profile.as_deref(), Some("All Drivers"));
-        assert!(recovered.offline_updates && recovered.online_updates);
+        assert!(recovered.offline_updates && recovered.online_updates && recovered.firmware_update);
+        let without = TaskSequenceRequest {
+            firmware_update: false,
+            ..request()
+        };
+        let xml = write(&build(&without, &apps));
+        assert!(!xml.contains("RDTFirmwareUpdate"), "only added when chosen");
+        assert!(!analyze(&parse(&xml).unwrap()).unwrap().firmware_update);
+        assert!(recovered.remove_apps && recovered.compliance);
         assert!(!recovered.capture);
         let vendor = ts.nodes.iter().find_map(|n| match n {
             Node::Step(s) if s.step_type.as_deref() == Some("RDTVendorUpdate") => Some(s),

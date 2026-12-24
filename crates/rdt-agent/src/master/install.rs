@@ -36,8 +36,7 @@ impl Install {
         if !self.range.is_empty() {
             parse_range(&self.range)?;
         }
-        let valid = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-');
-        if self.interface.len() > 15 || self.interface.starts_with('-') || !self.interface.bytes().all(valid) {
+        if !self.interface.is_empty() && !rdt_share::pxe::valid_interface(&self.interface) {
             return wrong("this is not the name of a network interface");
         }
         Ok(())
@@ -105,6 +104,7 @@ mod tests {
         Options {
             share: "share".into(),
             state: "state".into(),
+            passwords: "passwords".into(),
             boot: None,
             programs: "none".into(),
             image: IMAGE.into(),

@@ -1,13 +1,13 @@
 'use strict';
 
-// Operating systems, drivers, driver packs and packages.
+// Operating systems, drivers and packages.
 // Classic scripts loaded in order by index.html: they share one global scope.
 
 const stateCell = (present) => badge(present ? 'Available' : 'Missing', present ? 'ok' : 'error');
 const codeCell = (text) => text && `<span class="mono truncate" title="${escapeHtml(text)}">${escapeHtml(text)}</span>`;
 
 // The pages of the three catalogs differ in their columns and texts only.
-function catalogGrid({ id, kind, rows, cols, empty, chips = [] }) {
+function catalogGrid({ id, kind, rows, cols, empty, chips = [], actions = () => [] }) {
   setView(`<div id="${id}-list" class="fill"></div>`);
   const grid = createGrid($(`#${id}-list`), {
     id,
@@ -20,6 +20,7 @@ function catalogGrid({ id, kind, rows, cols, empty, chips = [] }) {
     menu: (row) => [
       { label: 'Copy row', run: () => copyRow(cols, row) },
       { label: 'Copy GUID', run: () => copyText(row.guid, 'GUID copied') },
+      ...actions(row),
       '-',
       { label: 'Remove', danger: true, need: 'admin', run: () => removeEntry(kind, id, row) },
     ],
@@ -40,6 +41,20 @@ function removeEntry(kind, endpoint, row) {
   });
 }
 
+// The PC compares this hash before the first step that erases its disk.
+const HASH_STATES = { recorded: ['Recorded', 'ok'], outdated: ['Outdated', 'error'], none: ['None', 'warn'] };
+
+async function recordHash(system) {
+  toast(`Reading ${system.imageFile}. A large image takes minutes, the page can be left.`);
+  try {
+    await api(`/api/operating-systems/${enc(system.guid)}/hash`, { method: 'POST' });
+    toast(`Hash of ${system.name} recorded`);
+    renderWhenIdle('operating-systems');
+  } catch (error) {
+    toast(error.message, 'error');
+  }
+}
+
 async function viewOperatingSystems() {
   const [systems, ops] = await Promise.all([api('/api/operating-systems'), optional('/api/ops/status', null)]);
   state.os = systems;
@@ -55,6 +70,7 @@ async function viewOperatingSystems() {
     id: 'operating-systems',
     kind: 'operating system',
     rows,
+    actions: (o) => (o.exists ? [{ label: 'Record file hash', need: 'admin', run: () => recordHash(o) }] : []),
     chips: [{ id: 'old', label: `Older than ${OLD_IMAGE_DAYS} days`, test: (o) => o.exists && o.file && ageInDays(o.file.modified) > OLD_IMAGE_DAYS }],
     cols: [
       { key: 'name', label: 'Name', width: 260, value: (o) => o.name, html: (o) => `<strong>${escapeHtml(o.name)}</strong>` },
@@ -63,6 +79,7 @@ async function viewOperatingSystems() {
       { key: 'index', label: 'Index', width: 60, num: true, filter: false, value: (o) => Number(o.imageIndex || 1) },
       { key: 'size', label: 'Size', width: 80, num: true, filter: false, value: (o) => o.file?.sizeBytes ?? 0, html: (o) => (o.exists && o.file ? formatBytes(o.file.sizeBytes) : '') },
       { key: 'age', label: 'Age', width: 60, num: true, filter: false, value: (o) => (o.exists && o.file ? ageInDays(o.file.modified) : ''), html: (o) => (o.exists && o.file ? `<span class="${ageInDays(o.file.modified) > OLD_IMAGE_DAYS ? 'warn' : ''}" title="${escapeHtml(formatDate(o.file.modified))}">${ageInDays(o.file.modified)} d</span>` : '') },
+      { key: 'hash', label: 'File hash', width: 90, value: (o) => (o.exists && o.file ? HASH_STATES[o.file.hashState][0] : ''), html: (o) => (o.exists && o.file ? badge(...HASH_STATES[o.file.hashState]) : '') },
       { key: 'state', label: 'State', width: 100, filter: false, value: (o) => (o.exists ? 'Available' : 'Missing'), html: (o) => stateCell(o.exists) },
     ],
     empty: {
@@ -115,86 +132,6 @@ async function viewPackages() {
       action: '<button type="button" class="btn btn-primary" data-need="admin" data-action="package-new">Register package</button>',
     },
   });
-}
-
-// ----- driver packs and the Models.txt queue ---------------------------------
-
-const packColumns = [
-  { key: 'make', label: 'Make', width: 110, value: (p) => p.make, html: (p) => `<strong>${escapeHtml(p.make)}</strong>` },
-  { key: 'key', label: 'Model key', width: 160, value: (p) => p.key, html: (p) => `<span class="mono">${escapeHtml(p.key)}</span>` },
-  { key: 'state', label: 'State', width: 130, value: (p) => p.state, html: (p) => badge(p.state, { Complete: 'ok', Incomplete: 'error' }[p.state] || 'warn') },
-  { key: 'queued', label: 'In Models.txt', width: 100, filter: false, value: (p) => (p.queued ? 'Yes' : 'No'), html: (p) => (p.queued ? 'Yes' : '<span class="muted">No</span>') },
-  { key: 'modified', label: 'Downloaded', width: 160, filter: false, value: (p) => p.modified, html: (p) => p.modified && `<span class="mono">${escapeHtml(formatDate(p.modified))}</span>` },
-  { key: 'detail', label: 'Detail', width: 260, value: (p) => p.detail },
-];
-
-const packKey = (entry) => `${entry.make} ${entry.key}`.toLowerCase();
-
-async function viewDriverPacks([part]) {
-  const ops = state.ops = await api('/api/ops/status');
-  const queued = new Set(ops.modelQueue.map(packKey));
-  const rows = [
-    ...ops.driverPacks.map((p) => ({ ...p, state: p.complete ? 'Complete' : 'Incomplete', queued: queued.has(packKey(p)) })),
-    ...ops.modelQueue.filter((m) => !m.hasPack).map((m) => ({ make: m.make, key: m.key, state: 'Pending sync', queued: true, detail: '', modified: 0 })),
-  ];
-  if (routeMoved && part === 'queue') rememberOpen('driver-packs', null, 'queue');
-  setPage('Driver packs', 'DriverPacks\\ and its Models.txt queue', `${tool('model-queue', 'plus', 'Queue model', { main: true, need: 'any' })}${tool('driver-sync', 'refresh', 'Sync packs')}${tool('grid-export', 'download', 'Export grid')}`);
-  setView('<div id="pack-list" class="fill"></div>');
-  const grid = createGrid($('#pack-list'), {
-    id: 'driver-packs',
-    label: 'Driver packs',
-    rows,
-    key: packKey,
-    cols: packColumns,
-    bar: $('#page-filters'),
-    chips: [
-      { id: 'queue', label: 'In Models.txt', test: (p) => p.queued },
-      { id: 'open', label: 'Not complete', test: (p) => p.state !== 'Complete' },
-    ],
-    menu: (p) => [
-      { label: 'Copy row', run: () => copyRow(packColumns, p) },
-      ...(p.queued ? ['-', { label: 'Remove from Models.txt', danger: true, need: 'any', run: () => changeQueue(p.make, p.key, false) }]
-        : [{ label: 'Add to Models.txt', need: 'any', run: () => changeQueue(p.make, p.key, true) }]),
-    ],
-    empty: {
-      title: 'No models queued for rdt drivers sync.',
-      text: 'Queue the models you deploy. rdt drivers sync then downloads the driver pack of each from Lenovo, Dell or HP.',
-      action: '<button type="button" class="btn btn-primary" data-need="any" data-action="model-queue">Queue model</button>',
-    },
-  });
-  exportGrid = () => grid.export('rdt-driver-packs.csv');
-}
-
-async function changeQueue(make, key, add) {
-  const send = (on) => api(`/api/ops/models${on ? '' : '/remove'}`, { method: 'POST', body: { make, key } });
-  try {
-    const { modelQueue, changed } = await send(add);
-    if (state.ops) state.ops.modelQueue = modelQueue;
-    if (changed) toast(`${make} ${key} ${add ? 'queued' : 'removed from Models.txt'}`, 'ok', () => send(!add));
-    else toast(`${make} ${key} ${add ? 'is already in' : 'is not in'} Models.txt`);
-    if (['dashboard', 'driver-packs'].includes(currentRoute().name)) render();
-    else closeModal();
-    return true;
-  } catch (error) {
-    toast(error.message, 'error');
-    return false;
-  }
-}
-
-function queueForm() {
-  openModal('Queue model for driver sync', `<form id="model-add-form">
-    <div class="form-grid">
-      <div class="field"><label for="model-make">Manufacturer</label><select id="model-make"><option>Lenovo</option><option>Dell</option><option>HP</option></select></div>
-      <div class="field"><label for="model-key">Model key</label><input type="text" id="model-key" class="mono" required placeholder="21NX"><span class="hint">Lenovo machine type, Dell system SKU or HP board ID.</span></div>
-    </div>
-    <p class="hint">The entry goes to DriverPacks\\Models.txt. The pack is downloaded by the next rdt drivers sync on the server.</p>
-    <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Cancel</button><button class="btn btn-primary" type="submit">Queue model</button></div></form>`);
-  $('#model-key').focus();
-  $('#model-add-form').onsubmit = (event) => {
-    event.preventDefault();
-    const key = $('#model-key').value.trim();
-    if (key) withBusy($('#model-add-form [type="submit"]'), () => changeQueue($('#model-make').value, key, true));
-  };
 }
 
 // ----- dialogs ---------------------------------------------------------------

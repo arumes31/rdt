@@ -1,36 +1,39 @@
+use super::payloads::{check_payloads, link_driver_payload, payload_hash};
 use super::*;
+use crate::boot::Invocation;
 use std::cell::RefCell;
 
 const SHA_DD: &str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd";
-const SHA_EE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+/// Of the bytes every download of [`Fake`] gives.
+pub(super) const SHA_EE: &str = "4862f447f2c7f272fa2f4aaf89dadb3b1ac09105bd5864f8d1a0c9452bb0a226";
 const SHA_CC: &str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
 const SHA_AA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
-const CATALOG: &str = "\u{feff}\n<ModelList version=\"1.0\">\n\
+pub(super) const CATALOG: &str = "\u{feff}\n<ModelList version=\"1.0\">\n\
  <Model name=\"ThinkCentre M715Q\" arch=\"AMD\"><Types><Type>10M4</Type></Types>\n\
   <SCCM os=\"win10\" version=\"*\" date=\"2018-04-30\" crc=\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\">https://x/m715q.exe</SCCM></Model>\n\
  <Model name=\"ThinkPad X1 Carbon 10TH Gen\" arch=\"Intel\"><Types><Type>21CB</Type><Type>21CC</Type></Types>\n\
   <BIOS version=\"1.58\" crc=\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\">https://x/bios.exe</BIOS>\n\
   <SCCM os=\"win10\" version=\"22H2\" date=\"2024-03-27\" crc=\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\">https://x/w10_22h2.exe</SCCM>\n\
   <SCCM os=\"win11\" version=\"22H2\" date=\"2023-10-03\" crc=\"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\">https://x/w11_22.exe</SCCM>\n\
-  <SCCM os=\"win11\" version=\"24H2\" date=\"2024-07-17\" crc=\"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee\">https://x/w11_24.exe</SCCM>\n\
+  <SCCM os=\"win11\" version=\"24H2\" date=\"2024-07-17\" crc=\"4862f447f2c7f272fa2f4aaf89dadb3b1ac09105bd5864f8d1a0c9452bb0a226\">https://x/w11_24.exe</SCCM>\n\
   <SCCM os=\"win11\" version=\"25H2\" date=\"2025-12-23\" crc=\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\">https://x/w11_25.exe</SCCM>\n\
   <HSA os=\"win11\" version=\"22H2\" crc=\"0000000000000000000000000000000000000000000000000000000000000000\">https://x/hsa.exe</HSA>\n\
  </Model>\n</ModelList>\n";
 
 #[test]
 fn finds_the_packs_of_a_machine_type() {
-    let packs = lenovo_packs(CATALOG, "21cc").unwrap();
+    let packs = Vendor::Lenovo.packs(CATALOG, "21cc").unwrap();
     assert_eq!(packs.len(), 4, "SCCM packs only, no BIOS/HSA: {packs:?}");
     assert!(packs.iter().all(|p| p.model == "ThinkPad X1 Carbon 10TH Gen"));
     assert_eq!(packs[2].url, "https://x/w11_24.exe");
     assert_eq!(packs[2].sha256, SHA_EE);
-    assert!(lenovo_packs(CATALOG, "9999").unwrap().is_empty());
+    assert!(Vendor::Lenovo.packs(CATALOG, "9999").unwrap().is_empty());
 }
 
 #[test]
 fn selects_the_release_or_the_closest_older_one() {
-    let packs = lenovo_packs(CATALOG, "21CB").unwrap();
+    let packs = Vendor::Lenovo.packs(CATALOG, "21CB").unwrap();
     assert_eq!(select_pack(&packs, "win11", "24H2").unwrap().release, "24H2");
     assert_eq!(select_pack(&packs, "win11", "23H2").unwrap().release, "22H2");
     assert_eq!(select_pack(&packs, "win11", "26H1").unwrap().release, "25H2");
@@ -40,7 +43,7 @@ fn selects_the_release_or_the_closest_older_one() {
         select_pack(&packs, "win10", "22H2").unwrap().url,
         "https://x/w10_22h2.exe"
     );
-    let m715q = lenovo_packs(CATALOG, "10M4").unwrap();
+    let m715q = Vendor::Lenovo.packs(CATALOG, "10M4").unwrap();
     assert!(select_pack(&m715q, "win11", "24H2").is_none(), "no win11 pack");
     assert_eq!(select_pack(&m715q, "win10", "22H2").unwrap().release, "*");
 }
@@ -53,14 +56,90 @@ fn release_keys_order_both_naming_schemes() {
     assert_eq!(release_key("*"), 0);
 }
 
-struct Recording(RefCell<Vec<Invocation>>);
-impl Runner for Recording {
-    fn run(&self, invocation: &Invocation) -> io::Result<()> {
-        if let Some(path) = invocation.args.iter().find_map(|arg| arg.strip_suffix(":/out")) {
-            fs::write(Path::new(path).join("test.inf"), "[Version]")?;
+/// Plays the computer: every download is `pack`, and a program that unpacks writes one driver.
+#[derive(Default)]
+pub(super) struct Fake {
+    pub programs: Vec<&'static str>,
+    pub docker: bool,
+    pub windows: bool,
+    pub signer: Option<String>,
+    pub calls: RefCell<Vec<Invocation>>,
+    pub downloads: RefCell<Vec<String>>,
+    pub said: RefCell<Vec<String>>,
+    /// These programs end with success but unpack nothing.
+    pub empty: Vec<&'static str>,
+    /// Path of the driver in the pack.
+    pub driver: Option<String>,
+}
+
+impl Fake {
+    pub fn with(programs: &[&'static str], docker: bool, windows: bool) -> Self {
+        Fake {
+            programs: programs.to_vec(),
+            docker,
+            windows,
+            ..Fake::default()
         }
-        self.0.borrow_mut().push(invocation.clone());
+    }
+}
+
+impl Host for Fake {
+    fn windows(&self) -> bool {
+        self.windows
+    }
+    fn cancelled(&self) -> bool {
+        false
+    }
+    fn say(&self, line: &str) {
+        self.said.borrow_mut().push(line.into());
+    }
+    fn find(&self, program: &str) -> Option<PathBuf> {
+        self.programs.contains(&program).then(|| program.into())
+    }
+    fn drive_root(&self, _: &Path) -> Option<PathBuf> {
+        None
+    }
+    fn docker(&self) -> bool {
+        self.docker
+    }
+    fn download(&self, url: &str, hosts: Option<&[&str]>, dest: &Path) -> io::Result<()> {
+        assert!(
+            hosts.is_none_or(|hosts| tools::host_allowed(url, hosts)),
+            "{url} is not the vendor's"
+        );
+        self.downloads.borrow_mut().push(url.into());
+        fs::write(dest, "pack")
+    }
+    fn signer(&self, _: &Path) -> io::Result<String> {
+        self.signer.clone().ok_or_else(|| io::Error::other("not signed"))
+    }
+    fn run(&self, invocation: &Invocation) -> io::Result<()> {
+        self.calls.borrow_mut().push(invocation.clone());
+        let program = invocation.program.to_string_lossy();
+        if self.empty.iter().any(|name| *name == program) || invocation.args[0] == "build" {
+            return Ok(());
+        }
+        let out = invocation.args.iter().find_map(|arg| {
+            arg.strip_suffix(":/out")
+                .or(arg.strip_prefix("/DIR="))
+                .or(arg.strip_prefix("/e="))
+                .or(arg.strip_prefix("-o"))
+        });
+        let out = Path::new(out.or(invocation.args.iter().map(String::as_str).nth(2)).unwrap());
+        let driver = out.join(self.driver.as_deref().unwrap_or("test.inf"));
+        fs::create_dir_all(driver.parent().unwrap())?;
+        fs::write(driver, "[Version]")?;
+        if let Some(count) = invocation.args.iter().find_map(|arg| arg.strip_suffix(":/count")) {
+            fs::write(count, "1\n")?;
+        }
         Ok(())
+    }
+}
+
+fn options(catalog: &Path) -> Options {
+    Options {
+        catalogs: vec![(Vendor::Lenovo, catalog.into())],
+        ..Options::default()
     }
 }
 
@@ -119,50 +198,153 @@ fn fetch_unpacks_into_the_model_folder_and_records_the_pack() {
     let catalog = tmp.path().join("catalog.xml");
     fs::write(&catalog, CATALOG).unwrap();
 
-    let runner = Recording(RefCell::new(Vec::new()));
-    let fetched = fetch(
-        Vendor::Lenovo,
-        &share,
-        &work,
-        "21cb",
-        "win11",
-        "24H2",
-        Some(&catalog),
-        &runner,
+    let host = Fake::with(&[], true, false);
+    let fetched = fetch(Vendor::Lenovo, &share, &work, "21cb", &options(&catalog), &host).unwrap();
+    assert_eq!(fetched.dest, share.join("DriverPacks").join("Lenovo").join("21CB"));
+    assert_eq!(fetched.unpacked, "Docker");
+    assert_eq!(
+        *host.downloads.borrow(),
+        ["https://x/w11_24.exe"],
+        "no catalog download"
+    );
+    let calls = host.calls.into_inner();
+    assert_eq!(calls.len(), 2, "build + unpack");
+    assert!(fetched.dest.join("test.inf").is_file());
+    let record = record(&fetched.dest).unwrap();
+    assert_eq!((record.release.as_str(), record.sha256.as_str()), ("24H2", SHA_EE));
+    assert_eq!((record.files, record.bytes, record.unpacked.as_str()), (1, 9, "Docker"));
+    assert_eq!(
+        fs::read_dir(&work).unwrap().count(),
+        0,
+        "the work folder is empty again"
+    );
+    assert_eq!(fs::read_dir(fetched.dest.parent().unwrap()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_file_with_a_long_path_arrives_and_is_reported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let share = tmp.path().join("share");
+    let catalog = tmp.path().join("catalog.xml");
+    fs::write(&catalog, CATALOG).unwrap();
+    fs::create_dir_all(share.join("Control")).unwrap();
+    fs::write(
+        share.join("Control/Bootstrap.ini"),
+        "[Default]\nDeployRoot=\\\\deploy.example.com\\Deploy$\n",
     )
     .unwrap();
-    assert_eq!(fetched.dest, share.join("DriverPacks").join("Lenovo").join("21CB"));
-    let calls = runner.0.into_inner();
-    assert_eq!(calls.len(), 2, "build + unpack, no catalog download");
-    let script = calls[1].args.last().unwrap();
+    let long = format!("{0}/{0}/{0}/test.inf", "network-adapter-example-".repeat(3));
+    let host = Fake {
+        driver: Some(long.clone()),
+        ..Fake::with(&["innoextract"], false, true)
+    };
+    // The real programs work below the root of a drive; here the work folder is as deep as it is.
+    let fetched = fetch(Vendor::Lenovo, &share, tmp.path(), "21CB", &options(&catalog), &host).unwrap();
+    // innoextract's own top folder is gone.
+    let (_, inside) = long.split_once('/').unwrap();
+    let file = fetched.dest.join(inside);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "[Version]");
+    let host = Fake {
+        driver: Some(format!("a/{}", long.replace("test.inf", &"b".repeat(80)) + ".inf")),
+        ..Fake::with(&[], true, false)
+    };
+    let fetched = fetch(Vendor::Lenovo, &share, tmp.path(), "21CB", &options(&catalog), &host).unwrap();
+    assert_eq!(fetched.warnings.len(), 1);
     assert!(
-        script
-            .contains("curl --proto '=https' --proto-redir '=https' -fsSL -o /work/pack.exe -- 'https://x/w11_24.exe'"),
-        "{script}"
-    );
-    assert!(
-        script.contains(&format!("printf '%s  /work/pack.exe\\n' '{SHA_EE}' | sha256sum -c -")),
-        "{script}"
-    );
-    assert!(script.contains("trap 'rm -rf /work/x /work/pack.exe' EXIT"), "{script}");
-    assert!(
-        script.contains("chown -R \"$owner\" /out; chmod -R u+rwX /out"),
-        "{script}"
-    );
-    assert!(
-        calls[1]
-            .args
-            .iter()
-            .any(|a| a.contains("DriverPacks/Lenovo/.rdt-pack-") && a.ends_with(":/out")),
+        fetched.warnings[0].contains(r"below \\deploy.example.com\Deploy$"),
         "{:?}",
-        calls[1].args
+        fetched.warnings
     );
-    let record = fs::read_to_string(fetched.dest.join("DriverPack.txt")).unwrap();
-    assert!(record.contains("Release=24H2"));
+    assert_eq!(record(&fetched.dest).unwrap().warnings, fetched.warnings);
+    // The files of the pool, the removal and the next update manage the length, too.
+    fetch(Vendor::Lenovo, &share, tmp.path(), "21CB", &options(&catalog), &host).unwrap();
+    remove(&share, Vendor::Lenovo, "21cb").unwrap();
+    assert!(!fetched.dest.exists());
+    assert_eq!(fs::read_dir(share.join("DriverPacks/Lenovo")).unwrap().count(), 0);
+    assert!(remove(&share, Vendor::Lenovo, "21CB").is_err());
+}
+
+#[test]
+fn the_next_way_is_tried_when_one_unpacks_no_driver() {
+    let tmp = tempfile::tempdir().unwrap();
+    let catalog = tmp.path().join("catalog.xml");
+    fs::write(
+        &catalog,
+        DELL.replace(
+            "ACAA37008895DB1196A8A224A95CC55D3FBA8C627F3813C7807873DC4B6227BA",
+            SHA_EE,
+        ),
+    )
+    .unwrap();
+    let options = Options {
+        catalogs: vec![(Vendor::Dell, catalog)],
+        ..Options::default()
+    };
+    let host = Fake {
+        empty: vec!["7z"],
+        signer: Some("Dell Technologies Inc.".into()),
+        ..Fake::with(&["7z"], false, true)
+    };
+    let fetched = fetch(Vendor::Dell, tmp.path(), tmp.path(), "0E5E", &options, &host).unwrap();
+    assert_eq!(fetched.unpacked, "Dell's own extraction, signature checked");
+    assert!(
+        host.said.borrow().iter().any(|line| line.contains("7-Zip failed")),
+        "{:?}",
+        host.said
+    );
+
+    // Nothing left to try: the error names each way.
+    let host = Fake { signer: None, ..host };
+    let error = fetch(Vendor::Dell, tmp.path(), tmp.path(), "0E5E", &options, &host)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("7-Zip: driver pack contains no") && error.contains("not signed"),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_download_that_does_not_match_the_catalog_is_never_unpacked() {
+    let tmp = tempfile::tempdir().unwrap();
+    let catalog = tmp.path().join("catalog.xml");
+    fs::write(&catalog, CATALOG.replace(SHA_EE, SHA_DD)).unwrap();
+    let host = Fake::with(&["innoextract"], true, true);
+    let error = fetch(
+        Vendor::Lenovo,
+        tmp.path(),
+        tmp.path(),
+        "21CB",
+        &options(&catalog),
+        &host,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("does not match the catalog"), "{error}");
+    assert!(host.calls.borrow().is_empty());
+}
+
+#[test]
+fn a_catalog_is_downloaded_once_unpacked_and_kept() {
+    let tmp = tempfile::tempdir().unwrap();
+    let keep = tmp.path().join("keep");
+    let options = Options {
+        keep_catalogs: Some(keep.clone()),
+        ..Options::default()
+    };
+    let host = Fake {
+        // expand.exe names the only file of a cab after the cab.
+        driver: Some("DriverPackCatalog.cab".into()),
+        ..Fake::with(&["expand"], false, true)
+    };
+    let done = refresh_catalogs(&[Vendor::Dell, Vendor::Lenovo], tmp.path(), &options, &host);
+    assert!(done.iter().all(|(_, result)| result.is_ok()), "{done:?}");
+    assert_eq!(*host.downloads.borrow(), [DELL_CATALOG_URL, LENOVO_CATALOG_URL]);
+    assert_eq!(fs::read_to_string(keep.join("Dell.xml")).unwrap(), "[Version]");
+    assert_eq!(fs::read_to_string(keep.join("Lenovo.xml")).unwrap(), "pack");
 }
 
 // Real entries from DriverPackCatalog.xml (descriptions trimmed).
-const DELL: &str = "<DriverPackManifest baseLocation=\"downloads.dell.com\">\n\
+pub(super) const DELL: &str = "<DriverPackManifest baseLocation=\"downloads.dell.com\">\n\
   <DriverPackage format=\"exe\" hashMD5=\"CBDE\" size=\"627277824\" dateTime=\"2026-12-07T23:43:58\" dellVersion=\"A02\" path=\"FOLDER15180980M/1/P316265-7D86W_Win11_1.0_A02.exe\" releaseID=\"7D86W\" type=\"win\">\n\
     <Name><Display lang=\"en\"><![CDATA[P316265-7D86W_Win11_1.0_A02.exe]]></Display></Name>\n\
     <SupportedOperatingSystems>\n\
@@ -204,7 +386,7 @@ const HP: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<NewDataSet>\n\
 
 #[test]
 fn finds_dell_packs_by_sku() {
-    let packs = dell_packs(DELL, "0e5e").unwrap();
+    let packs = Vendor::Dell.packs(DELL, "0e5e").unwrap();
     assert_eq!(packs.len(), 1, "{packs:?}");
     let p = &packs[0];
     assert_eq!(p.model, "Dell Pro 3 16 P316265");
@@ -221,16 +403,16 @@ fn finds_dell_packs_by_sku() {
         "not the metadata hash"
     );
     // 0E2A also has an older pack: x64 Windows 10 only (the ARM64 OS is skipped)
-    let packs = dell_packs(DELL, "0E2A").unwrap();
+    let packs = Vendor::Dell.packs(DELL, "0E2A").unwrap();
     assert_eq!(packs.len(), 2);
     assert_eq!(select_pack(&packs, "win11", "24H2").unwrap().date, "2026-12-07");
     assert_eq!(select_pack(&packs, "win10", "22H2").unwrap().sha256, "ab");
-    assert!(dell_packs(DELL, "FFFF").unwrap().is_empty());
+    assert!(Vendor::Dell.packs(DELL, "FFFF").unwrap().is_empty());
 }
 
 #[test]
 fn finds_hp_packs_by_product() {
-    let packs = hp_packs(HP, "8a8e").unwrap();
+    let packs = Vendor::Hp.packs(HP, "8a8e").unwrap();
     assert_eq!(packs.len(), 2, "IoT entries skipped: {packs:?}");
     let w11 = select_pack(&packs, "win11", "24H2").unwrap();
     assert_eq!((w11.release.as_str(), w11.date.as_str()), ("22H2", "2022-09-27"));
@@ -240,49 +422,14 @@ fn finds_hp_packs_by_product() {
         "89692d165c4a886bd4e23da26a7739b21be28a5dbdebe06eac46482b3797b31c"
     );
     assert_eq!(select_pack(&packs, "win10", "22H2").unwrap().url, "https://x/sp1.exe");
-    assert_eq!(hp_packs(HP, "8861").unwrap().len(), 1);
-    assert!(hp_packs(HP, "9999").unwrap().is_empty());
+    assert_eq!(Vendor::Hp.packs(HP, "8861").unwrap().len(), 1);
+    assert!(Vendor::Hp.packs(HP, "9999").unwrap().is_empty());
     let amp = HP
         .replace("https://x/sp1.exe", "https://x/a?b=1&amp;c=&#50;")
         .replace("HP ProBook 445 G7", "HP ProBook &amp; Elite");
-    let packs = hp_packs(&amp, "8a8e").unwrap();
+    let packs = Vendor::Hp.packs(&amp, "8a8e").unwrap();
     assert_eq!(select_pack(&packs, "win10", "22H2").unwrap().url, "https://x/a?b=1&c=2");
     assert_eq!(packs[0].model, "HP ProBook & Elite");
-}
-
-#[test]
-fn unpacks_each_vendor_format_with_its_tool() {
-    let p = |url: &str| DriverPack {
-        url: url.into(),
-        sha256: "ab".into(),
-        ..lenovo_packs(CATALOG, "21CB").unwrap()[0].clone()
-    };
-    let script = |v, url| {
-        plan_pack_fetch(v, Path::new("d"), Path::new("w"), &p(url), Path::new("o"))[1]
-            .args
-            .last()
-            .unwrap()
-            .clone()
-    };
-    assert!(script(Vendor::Lenovo, "https://x/a.exe").contains("innoextract"));
-    assert!(script(Vendor::Dell, "https://x/a.CAB").contains("cabextract -q -d /work/x"));
-    assert!(script(Vendor::Dell, "https://x/a.exe").contains("7z x"));
-    assert!(script(Vendor::Hp, "https://x/sp1.exe").contains("7z x"));
-    // A flat Lenovo pack has no subfolder: copy /work/x, never the container root.
-    let lenovo = script(Vendor::Lenovo, "https://x/a.exe");
-    let guard = lenovo.find("[ -n \"$src\" ] || src=/work/x").unwrap();
-    assert!(guard < lenovo.find("cp -a").unwrap());
-    for v in [Vendor::Lenovo, Vendor::Dell, Vendor::Hp] {
-        let s = script(v, "https://x/a.exe");
-        assert!(s.contains("-mindepth 1 -maxdepth 1 -exec cp -a -t /out/"));
-        assert!(s.find("ls -A \"$src\" | grep -q .").unwrap() < s.find("cp -a").unwrap());
-    }
-    let dl = download(Path::new("w"), HP_CATALOG_URL, "HPClientDriverPackCatalog.cab");
-    assert!(dl
-        .args
-        .last()
-        .unwrap()
-        .contains("cabextract -q -d /work /work/HPClientDriverPackCatalog.cab"));
 }
 
 #[test]
@@ -294,7 +441,7 @@ fn rejects_model_keys_that_leave_the_vendor_folder() {
         .unwrap()
         .ends_with("DriverPacks/Lenovo/21CB"));
 
-    // A hostile Models.txt line is reported and never reaches Docker.
+    // A hostile Models.txt line is reported and never reaches a program.
     let tmp = tempfile::tempdir().unwrap();
     let share = tmp.path().join("share");
     fs::create_dir_all(share.join("DriverPacks")).unwrap();
@@ -306,20 +453,45 @@ fn rejects_model_keys_that_leave_the_vendor_folder() {
     .unwrap();
     let catalog = tmp.path().join("catalog.xml");
     fs::write(&catalog, CATALOG).unwrap();
-    let runner = Recording(RefCell::new(Vec::new()));
-    let report = sync(
-        &share,
-        tmp.path(),
-        "win11",
-        "24H2",
-        &[(Vendor::Lenovo, catalog)],
-        &runner,
-    );
+    let host = Fake::with(&["innoextract"], true, true);
+    let report = sync(&share, tmp.path(), &options(&catalog), &host).unwrap();
     assert!(
         matches!(report.as_slice(), [(Vendor::Lenovo, key, SyncOutcome::Failed(_))] if key == "../.."),
         "{report:?}"
     );
-    assert!(runner.0.into_inner().is_empty());
+    assert!(host.downloads.borrow().is_empty() && host.calls.borrow().is_empty());
+}
+
+#[test]
+fn an_edit_of_the_queue_keeps_its_encoding_and_an_unreadable_one_is_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let share = tmp.path();
+    let file = share.join("DriverPacks/Models.txt");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let utf16 = |text: &str| -> Vec<u8> {
+        let units = std::iter::once(0xFEFF).chain(text.encode_utf16());
+        units.flat_map(u16::to_le_bytes).collect()
+    };
+    for (before, after) in [
+        // Windows-1252, UTF-8 with a mark, UTF-16.
+        (
+            b"# B\xFCro\nLenovo 21CB\n".to_vec(),
+            b"# B\xFCro\nLenovo 21CB\nHP 8B41\n".to_vec(),
+        ),
+        (
+            "\u{feff}Lenovo 21CB\n# Büro\n".into(),
+            "\u{feff}Lenovo 21CB\n# Büro\nHP 8B41\n".into(),
+        ),
+        (utf16("# Büro\nLenovo 21CB\n"), utf16("# Büro\nLenovo 21CB\nHP 8B41\n")),
+    ] {
+        fs::write(&file, before).unwrap();
+        assert_eq!(sync_models(share).unwrap(), [(Vendor::Lenovo, "21CB".to_string())]);
+        edit_models(share, |text| format!("{text}HP 8B41\n")).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), after);
+    }
+    fs::write(&file, [0xFF, 0xFE, 0x41]).unwrap();
+    assert!(edit_models(share, |_| "HP 8B41\n".into()).is_err());
+    assert!(sync_models(share).is_err() && fs::read(&file).unwrap().len() == 3);
 }
 
 #[test]
@@ -346,9 +518,8 @@ fn sync_updates_changed_packs_and_adds_listed_models() {
     )
     .unwrap();
 
-    let runner = Recording(RefCell::new(Vec::new()));
-    let catalogs = [(Vendor::Lenovo, catalog.clone())];
-    let report = sync(&share, &work, "win11", "24H2", &catalogs, &runner);
+    let host = Fake::with(&["innoextract"], false, true);
+    let report = sync(&share, &work, &options(&catalog), &host).unwrap();
     let outcome = |key: &str| {
         report
             .iter()
@@ -363,15 +534,11 @@ fn sync_updates_changed_packs_and_adds_listed_models() {
     assert!(matches!(outcome("21CC"), SyncOutcome::Added(_)), "{report:?}");
     assert!(matches!(outcome("10M4"), SyncOutcome::Failed(_)), "{report:?}");
     assert_eq!(report.len(), 3, "unknown makes are ignored: {report:?}");
-    assert_eq!(
-        runner.0.borrow().iter().filter(|c| c.args[0] == "build").count(),
-        1,
-        "drivertools image is built once per sync"
-    );
+    assert_eq!(host.downloads.borrow().len(), 2);
 
     // a second run finds both packs current and downloads nothing
-    let again = Recording(RefCell::new(Vec::new()));
-    let report = sync(&share, &work, "win11", "24H2", &catalogs, &again);
+    let again = Fake::default();
+    let report = sync(&share, &work, &options(&catalog), &again).unwrap();
     assert!(
         report
             .iter()
@@ -379,24 +546,35 @@ fn sync_updates_changed_packs_and_adds_listed_models() {
             .all(|(_, _, o)| *o == SyncOutcome::Unchanged),
         "{report:?}"
     );
-    assert!(again.0.into_inner().is_empty());
+    assert!(again.downloads.borrow().is_empty());
 }
 
 #[test]
 fn empty_extraction_keeps_the_previous_pack() {
-    struct Empty;
-    impl Runner for Empty {
-        fn run(&self, _: &Invocation) -> io::Result<()> {
-            Ok(())
-        }
-    }
     let tmp = tempfile::tempdir().unwrap();
     let dest = pack_dir(tmp.path(), "Lenovo", "21CB").unwrap();
     fs::create_dir_all(&dest).unwrap();
     fs::write(dest.join("prior.inf"), b"keep").unwrap();
-    let pack = lenovo_packs(CATALOG, "21CB").unwrap().remove(0);
-    let mut built = false;
-    assert!(install(Vendor::Lenovo, tmp.path(), tmp.path(), "21CB", pack, &Empty, &mut built).is_err());
+    let pack = Vendor::Lenovo.packs(CATALOG, "21CB").unwrap().remove(0);
+    let pack = DriverPack {
+        sha256: SHA_EE.into(),
+        url: "https://download.lenovo.com/pack.exe".into(),
+        ..pack
+    };
+    let host = Fake {
+        empty: vec!["innoextract"],
+        ..Fake::with(&["innoextract"], false, false)
+    };
+    assert!(install(
+        Vendor::Lenovo,
+        tmp.path(),
+        tmp.path(),
+        "21CB",
+        pack,
+        &Options::default(),
+        &host
+    )
+    .is_err());
     assert_eq!(fs::read(dest.join("prior.inf")).unwrap(), b"keep");
 }
 
@@ -420,7 +598,7 @@ fn dell_self_closing_metadata_and_empty_path_are_handled() {
         <Cryptography><Hash algorithm="SHA256">DEAD</Hash></Cryptography>
       </DriverPackage>
     </DriverPackManifest>"#;
-    let packs = dell_packs(xml, "0E2A").unwrap();
+    let packs = Vendor::Dell.packs(xml, "0E2A").unwrap();
     assert_eq!(packs.len(), 2);
     assert_eq!(packs[0].sha256, "");
     assert_eq!(packs[1].sha256, "dead");
@@ -429,13 +607,7 @@ fn dell_self_closing_metadata_and_empty_path_are_handled() {
 #[test]
 fn rejects_non_https_and_bad_sha_and_decodes_lenovo_entities() {
     let tmp = tempfile::tempdir().unwrap();
-    let mut built = false;
-    struct Fail;
-    impl Runner for Fail {
-        fn run(&self, _: &Invocation) -> io::Result<()> {
-            panic!("must not run docker")
-        }
-    }
+    let host = Fake::with(&["innoextract"], true, true);
     let bad_url = DriverPack {
         model: "X".into(),
         os: "win11".into(),
@@ -450,14 +622,14 @@ fn rejects_non_https_and_bad_sha_and_decodes_lenovo_entities() {
         tmp.path(),
         "21CB",
         bad_url,
-        &Fail,
-        &mut built
+        &Options::default(),
+        &host
     )
     .is_err());
     let bad_sha = DriverPack {
         url: "https://x/a.exe".into(),
         sha256: "short".into(),
-        ..lenovo_packs(CATALOG, "21CB").unwrap().remove(0)
+        ..Vendor::Lenovo.packs(CATALOG, "21CB").unwrap().remove(0)
     };
     assert!(install(
         Vendor::Lenovo,
@@ -465,15 +637,17 @@ fn rejects_non_https_and_bad_sha_and_decodes_lenovo_entities() {
         tmp.path(),
         "21CB",
         bad_sha,
-        &Fail,
-        &mut built
+        &Options::default(),
+        &host
     )
     .is_err());
+
+    assert!(host.downloads.borrow().is_empty());
 
     let amp = CATALOG
         .replace("https://x/w11_24.exe", "https://x/a?b=1&amp;c=&#50;")
         .replace("ThinkPad X1 Carbon 10TH Gen", "ThinkPad &amp; X1");
-    let packs = lenovo_packs(&amp, "21CB").unwrap();
+    let packs = Vendor::Lenovo.packs(&amp, "21CB").unwrap();
     assert_eq!(packs[2].url, "https://x/a?b=1&c=2");
     assert_eq!(packs[2].model, "ThinkPad & X1");
     let _ = SHA_CC;
@@ -490,13 +664,10 @@ fn sync_recovers_previous_pack_before_reading_sha() {
     let prev = share.join("DriverPacks/Lenovo/.rdt-pack-previous-21CB");
     fs::create_dir_all(&prev).unwrap();
     fs::write(prev.join("DriverPack.txt"), format!("SHA256={SHA_EE}\r\n")).unwrap();
-    struct Fail;
-    impl Runner for Fail {
-        fn run(&self, _: &Invocation) -> io::Result<()> {
-            panic!("should recover current pack and skip download")
-        }
-    }
-    let report = sync(&share, &work, "win11", "24H2", &[(Vendor::Lenovo, catalog)], &Fail);
+    // No program and no Docker: a download would fail.
+    let host = Fake::default();
+    let report = sync(&share, &work, &options(&catalog), &host).unwrap();
+    assert!(host.downloads.borrow().is_empty());
     assert_eq!(report, vec![(Vendor::Lenovo, "21CB".into(), SyncOutcome::Unchanged)]);
     assert!(share.join("DriverPacks/Lenovo/21CB/DriverPack.txt").is_file());
 }

@@ -26,17 +26,17 @@ function Get-RdtWizardDiskTargets {
     $allowUsb = (Get-RdtVariable $Variables 'OSDAllowUsbDisk') -ieq 'YES'
     $requested = Get-RdtRequestedDiskIndex $Variables
     $choices = @(foreach ($disk in $Disks | Where-Object { $null -ne $_.Index }) {
-            $preview = @(Get-RdtDiskPreview $disk)
+            $preview = @(Get-RdtDiskPreview $disk | ForEach-Object { Get-RdtText $_ })
             $reason = Test-RdtPartitionTarget -DiskIndex $disk.Index -Disks $Disks -DeployRoot $root -ResourceRoot $media -AllowUsb:$allowUsb
             [pscustomobject]@{ Value = [string]$disk.Index; Label = $preview[0]; Details = $preview; DisabledReason = $reason
                 Default = [string]$disk.Index -eq $requested; Identity = $disk.PSObject.Properties['Identity']?.Value }
         })
     if ($requested) { $choices = @($choices | Sort-Object -Stable { $_.Value -ne $requested }) }
-    if (-not $choices.Count) { $choices = @([pscustomobject]@{ Value = ''; Label = 'No target disk'; Details = @(); DisabledReason = 'No disks could be inventoried.' }) }
+    if (-not $choices.Count) { $choices = @([pscustomobject]@{ Value = ''; Label = Get-RdtText 'No target disk'; Details = @(); DisabledReason = 'No disks could be inventoried.' }) }
     $notice = @(foreach ($disk in $Disks) {
             foreach ($volume in $disk.Volumes | Where-Object Locked) {
-                $location = if ($null -ne $disk.Index) { "disk $($disk.Index)" } else { 'unknown disk' }
-                "BitLocker locked: $($volume.Name) ($location)"
+                $location = if ($null -ne $disk.Index) { Get-RdtText 'disk {0}' $disk.Index } else { Get-RdtText 'unknown disk' }
+                Get-RdtText 'BitLocker locked: {0} ({1})' $volume.Name, $location
             }
         })
     [pscustomobject]@{ Choices = $choices; Notice = $notice }
@@ -50,11 +50,11 @@ function Format-RdtRequirementChecks {
     foreach ($c in @($Checks | Where-Object { $_ })) {
         $mark = if ($c.Ok) { [char]0x2713 } else { [char]0x2717 }
         $detail = [string]$c.Detail
-        $lines.Add("$mark $($c.Name): $detail")
+        $lines.Add("$mark $(Get-RdtText $c.Name): $(Get-RdtText $detail)")
         if ($detail) { [void]$covered.Add($detail) }
     }
     foreach ($r in @($Reasons | Where-Object { $_ })) {
-        if (-not $covered.Contains([string]$r)) { $lines.Add("$([char]0x2717) $r") }
+        if (-not $covered.Contains([string]$r)) { $lines.Add("$([char]0x2717) $(Get-RdtText $r)") }
     }
     return @($lines)
 }
@@ -74,7 +74,7 @@ function Add-RdtWizardChoiceList {
             Name       = [string]$c.Label
             Text       = Get-RdtWizardChoiceText $c
             Disabled   = ($forceDisabled -or [bool]$reason)
-            Reason     = $reason
+            Reason     = Get-RdtText $reason
             Details    = $details
             Default    = [bool]$c.PSObject.Properties['Default']?.Value
             Editions   = @($c.PSObject.Properties['Editions']?.Value | Where-Object { $_ })
@@ -84,13 +84,13 @@ function Add-RdtWizardChoiceList {
     $items = @($Field.Choices | ForEach-Object { & $toItem $_ $false })
     $disabledItems = @($Field.PSObject.Properties['DisabledChoices']?.Value | Where-Object { $_ } | ForEach-Object { & $toItem $_ $true })
 
-    $filter = [Windows.Forms.TextBox]@{ Width = 640; PlaceholderText = 'Type to filter...'; Name = "filter-$($Field.Name)" }
+    $filter = [Windows.Forms.TextBox]@{ Width = 640; PlaceholderText = Get-RdtText 'Type to filter...'; Name = "filter-$($Field.Name)" }
     $Flow.Controls.Add($filter)
 
     $showDisabledBox = $null
     if ($disabledItems.Count) {
         $showDisabledBox = [Windows.Forms.CheckBox]@{
-            Text      = "Show disabled ($($disabledItems.Count))"
+            Text      = Get-RdtText 'Show disabled ({0})' $disabledItems.Count
             AutoSize  = $true
             ForeColor = Get-RdtUiColor Muted
             Margin    = '3,4,3,4'
@@ -110,7 +110,7 @@ function Add-RdtWizardChoiceList {
     $editionValues = @{ List = @(); Selected = ''; Active = $false; ByTs = @{}; LastTs = ''; Syncing = $false }
     $getVar = ${function:Get-RdtVariable}
     if ($Field.Name -eq 'TaskSequenceID') {
-        $editionLabel = [Windows.Forms.Label]@{ Name = 'edition-label'; Text = 'IMAGE EDITION'; AutoSize = $true; ForeColor = Get-RdtUiColor Muted; Margin = '0,10,0,4'; Visible = $false }
+        $editionLabel = [Windows.Forms.Label]@{ Name = 'edition-label'; Text = (Get-RdtText 'Image edition').ToUpperInvariant(); AutoSize = $true; ForeColor = Get-RdtUiColor Muted; Margin = '0,10,0,4'; Visible = $false }
         $editionBox = [Windows.Forms.ComboBox]@{ Width = 640; DropDownStyle = 'DropDownList'; Visible = $false }
         Set-RdtUiCombo -Box $editionBox
         $editionBox.Add_SelectedIndexChanged({

@@ -1,10 +1,22 @@
 'use strict';
 
+// The raw XML editor of a sequence page.
+const xmlDraft = () => ({
+  value: $('#ts-xml').value,
+  note: 'Apply updates the XML draft. Save XML to publish it. Custom conditions may require XML editing afterwards.',
+  apply: (doc) => {
+    const editor = $('#ts-xml');
+    editor.value = new XMLSerializer().serializeToString(doc);
+    editor.focus();
+    toast('Draft updated. Save XML to publish these conditions.');
+  },
+});
+
 // Work on a private XML document until the operator explicitly applies the edit.
 // Unsupported expressions stay in their original location and can be inspected as XML.
-function editConditions() {
-  const editor = $('#ts-xml');
-  const doc = new DOMParser().parseFromString(editor.value, 'application/xml');
+// `source`: the document as `value`, a `note`, and `apply(doc)` for the result.
+function editConditions(source = xmlDraft()) {
+  const doc = new DOMParser().parseFromString(source.value, 'application/xml');
   if (doc.querySelector('parsererror') || doc.documentElement.nodeName !== 'sequence') {
     toast('Fix the XML syntax before editing conditions.', 'error');
     return;
@@ -15,9 +27,9 @@ function editConditions() {
     <select id="condition-target">${targets.map((node, i) => `<option value="${i}">${i + 1}. ${node.nodeName} · ${escapeHtml(node.getAttribute('name'))}${node.querySelector(':scope > condition') ? ' •' : ''}</option>`).join('')}</select>
     <span class="hint">A dot marks existing conditions. Direct rules must all match. Add groups for nested AND / OR logic.</span></div>
     <div id="condition-tree"></div>
-    <p class="hint">Apply updates the XML draft. Save XML to publish it. Custom conditions may require XML editing afterwards.</p>
+    <p class="hint">${escapeHtml(source.note)}</p>
     <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Cancel</button>
-    <button class="btn btn-primary" type="button" id="condition-apply">Apply to XML</button></div>`, true);
+    <button class="btn btn-primary" type="button" id="condition-apply">Apply</button></div>`, true);
   const target = $('#condition-target');
   const tree = $('#condition-tree');
   const touched = new Set();
@@ -107,7 +119,10 @@ function editConditions() {
     tree.replaceChildren();
     drawGroup(node.querySelector(':scope > condition') || doc.createElement('condition'), tree, true);
   }
-  target.onchange = draw;
+  target.onchange = () => {
+    draw();
+    if (!touched.size && !edited.size) rememberModal(); // Looking at another step changes nothing.
+  };
   $('#condition-apply').onclick = () => {
     for (const rule of touched) {
       // The same child drawRule edits: a <variable> named Variable.
@@ -121,10 +136,8 @@ function editConditions() {
     // Only a condition emptied here: another empty one can come before a later condition or hold a comment.
     [...edited].filter(c => c.nodeName === 'condition' && c.isConnected &&
       ![...c.childNodes].some(n => n.nodeType !== Node.TEXT_NODE || n.textContent.trim())).forEach(c => c.remove());
-    editor.value = new XMLSerializer().serializeToString(doc);
     closeModal();
-    editor.focus();
-    toast('Draft updated. Save XML to publish these conditions.');
+    source.apply(doc);
   };
   draw();
 }

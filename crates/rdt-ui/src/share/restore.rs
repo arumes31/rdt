@@ -9,6 +9,28 @@ use super::*;
 type Files<'a> = [(&'a Path, Option<&'a [u8]>)];
 
 impl Share {
+    /// Refuse a body that names an application or image which is not in the catalog, unless it did before.
+    pub(crate) fn check_sequence(&self, id: &str, xml: &str) -> Result<()> {
+        self.check_restore(&[(&self.ts_body_path(id)?, Some(xml.as_bytes()))])
+    }
+
+    /// Put files back as an undo or a version of the history has them, unless that would leave a
+    /// sequence or machine pointing at nothing. Call it under the write lock.
+    pub(crate) fn put_back(&self, back: &Files) -> Result<()> {
+        self.check_restore(back)?;
+        self.write_control(back)?;
+        // The folder of a task sequence that is gone goes too; remove_dir leaves one that holds files.
+        let control = self.root.join("Control");
+        for (path, _) in back.iter().filter(|(_, bytes)| bytes.is_none()) {
+            for dir in path.ancestors().skip(1).take_while(|dir| *dir != control) {
+                if fs::remove_dir(dir).is_err() {
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Call it under the write lock, so nothing changes between the check and the write.
     pub(crate) fn check_restore(&self, back: &Files) -> Result<()> {
         // What dangles already is not the fault of this undo.

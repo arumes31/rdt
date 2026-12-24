@@ -29,78 +29,28 @@ impl Platform {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BootSettings {
-    pub use_boot_wim: bool,
     pub scratch_space: u32,
-    pub include_all_drivers: bool,
-    pub include_network_drivers: bool,
-    pub include_mass_storage_drivers: bool,
-    pub include_video_drivers: bool,
-    pub include_system_drivers: bool,
-    pub background_file: String,
-    pub extra_directory: String,
-    pub generate_generic_wim: bool,
-    pub generate_generic_iso: bool,
-    pub generic_wim_description: String,
-    pub generic_iso_name: String,
-    pub generate_litertouch_iso: bool,
-    pub litertouch_wim_description: String,
-    pub litertouch_iso_name: String,
-    pub selection_profile: String,
     pub support_uefi: bool,
-    pub feature_packs: Vec<String>,
 }
 
-impl BootSettings {
-    fn defaults(platform: Platform) -> Self {
-        let p = platform.as_str();
-        BootSettings {
-            use_boot_wim: true,
-            scratch_space: match platform {
-                Platform::X64 => 128,
-                Platform::X86 => 32,
-            },
-            include_all_drivers: false,
-            include_network_drivers: true,
-            include_mass_storage_drivers: true,
-            include_video_drivers: false,
-            include_system_drivers: false,
-            background_file: String::new(),
-            extra_directory: String::new(),
-            generate_generic_wim: false,
-            generate_generic_iso: false,
-            generic_wim_description: format!("Generic Windows PE ({p})"),
-            generic_iso_name: format!("Generic_{p}.iso"),
-            generate_litertouch_iso: true,
-            litertouch_wim_description: format!("Lite Touch Windows PE ({p})"),
-            litertouch_iso_name: format!("LiteTouchPE_{p}.iso"),
-            selection_profile: "All Drivers and Packages".into(),
-            support_uefi: true,
-            feature_packs: vec!["winpe-mdac".into()],
-        }
-    }
-}
-
+/// What RDT uses of the file. The Deployment Workbench writes many more keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareSettings {
-    pub skip_wim_split: bool,
-    pub support_x86: bool,
-    pub support_x64: bool,
     pub unc_path: String,
-    pub physical_path: String,
     pub boot_x86: BootSettings,
     pub boot_x64: BootSettings,
 }
 
 impl Default for ShareSettings {
     fn default() -> Self {
+        let boot = |scratch_space| BootSettings {
+            scratch_space,
+            support_uefi: true,
+        };
         ShareSettings {
-            skip_wim_split: true,
-            support_x86: true,
-            support_x64: true,
             unc_path: String::new(),
-            physical_path: String::new(),
-            boot_x86: BootSettings::defaults(Platform::X86),
-            boot_x64: BootSettings::defaults(Platform::X64),
+            boot_x86: boot(32),
+            boot_x64: boot(128),
         }
     }
 }
@@ -185,11 +135,7 @@ pub fn parse_settings(xml: &str) -> Result<ShareSettings, SettingsError> {
 impl ShareSettings {
     fn apply(&mut self, key: &str, value: &str) {
         match key {
-            "SkipWimSplit" => self.skip_wim_split = truthy(value),
-            "SupportX86" => self.support_x86 = truthy(value),
-            "SupportX64" => self.support_x64 = truthy(value),
             "UNCPath" => self.unc_path = value.to_string(),
-            "PhysicalPath" => self.physical_path = value.to_string(),
             _ => {
                 if let Some(field) = key.strip_prefix("Boot.x86.") {
                     apply_boot(&mut self.boot_x86, field, value);
@@ -203,32 +149,8 @@ impl ShareSettings {
 
 fn apply_boot(boot: &mut BootSettings, field: &str, value: &str) {
     match field {
-        "UseBootWim" => boot.use_boot_wim = truthy(value),
         "ScratchSpace" => boot.scratch_space = value.parse().unwrap_or(boot.scratch_space),
-        "IncludeAllDrivers" => boot.include_all_drivers = truthy(value),
-        "IncludeNetworkDrivers" => boot.include_network_drivers = truthy(value),
-        "IncludeMassStorageDrivers" => boot.include_mass_storage_drivers = truthy(value),
-        "IncludeVideoDrivers" => boot.include_video_drivers = truthy(value),
-        "IncludeSystemDrivers" => boot.include_system_drivers = truthy(value),
-        "BackgroundFile" => boot.background_file = value.to_string(),
-        "ExtraDirectory" => boot.extra_directory = value.to_string(),
-        "GenerateGenericWIM" => boot.generate_generic_wim = truthy(value),
-        "GenerateGenericISO" => boot.generate_generic_iso = truthy(value),
-        "GenericWIMDescription" => boot.generic_wim_description = value.to_string(),
-        "GenericISOName" => boot.generic_iso_name = value.to_string(),
-        "GenerateLiteTouchISO" => boot.generate_litertouch_iso = truthy(value),
-        "LiteTouchWIMDescription" => boot.litertouch_wim_description = value.to_string(),
-        "LiteTouchISOName" => boot.litertouch_iso_name = value.to_string(),
-        "SelectionProfile" => boot.selection_profile = value.to_string(),
         "SupportUEFI" => boot.support_uefi = truthy(value),
-        "FeaturePacks" => {
-            boot.feature_packs = value
-                .split([';', ','])
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .collect();
-        }
         _ => {}
     }
 }
@@ -278,49 +200,18 @@ pub fn decode_text(bytes: Vec<u8>) -> std::io::Result<String> {
 mod tests {
     use super::*;
 
-    const LAB: &str = include_str!("../tests/data/Settings.xml");
-
     #[test]
-    fn parses_lab_settings() {
-        let s = parse_settings(LAB).unwrap();
-        assert!(s.skip_wim_split);
-        assert!(s.support_x86 && s.support_x64);
-        assert_eq!(s.boot_x86.scratch_space, 32);
-        assert_eq!(BootSettings::defaults(Platform::X64).scratch_space, 128);
-        assert!(s.boot_x64.include_network_drivers);
-        assert!(s.boot_x64.include_mass_storage_drivers);
-        assert!(!s.boot_x64.include_video_drivers);
-        assert!(!s.boot_x64.include_all_drivers);
-        assert!(s.boot_x64.generate_litertouch_iso);
-        assert!(!s.boot_x64.generate_generic_iso);
-        assert_eq!(s.boot_x64.selection_profile, "Field units");
-        assert_eq!(s.boot_x64.litertouch_iso_name, "field.iso");
-        assert!(s.boot_x64.support_uefi);
-        assert_eq!(s.boot_x64.feature_packs, ["winpe-mdac"]);
-    }
-
-    #[test]
-    fn overrides_and_defaults_coexist() {
-        let xml = r#"<Settings>
-            <Boot.x64.ScratchSpace>128</Boot.x64.ScratchSpace>
-            <Boot.x64.IncludeAllDrivers>True</Boot.x64.IncludeAllDrivers>
-            <Boot.x64.FeaturePacks>winpe-mdac; winpe-wmi</Boot.x64.FeaturePacks>
-            <UNCPath>\\srv\share$</UNCPath>
-        </Settings>"#;
-        let s = parse_settings(xml).unwrap();
-        assert_eq!(s.boot_x64.scratch_space, 128);
-        assert!(s.boot_x64.include_all_drivers);
-        assert_eq!(s.boot_x64.feature_packs, ["winpe-mdac", "winpe-wmi"]);
-        assert_eq!(s.unc_path, "\\\\srv\\share$");
-        // Missing x86 block keeps defaults.
-        assert_eq!(s.boot_x86.litertouch_iso_name, "LiteTouchPE_x86.iso");
+    fn a_file_of_the_deployment_workbench_is_read_and_missing_keys_have_defaults() {
+        let s = parse_settings(include_str!("../tests/data/Settings.xml")).unwrap();
+        assert_eq!((s.boot_x86.scratch_space, s.boot_x64.scratch_space), (64, 128));
+        assert!(!s.boot_x86.support_uefi && s.boot_x64.support_uefi);
+        assert_eq!(s.unc_path, r"\\srv\share$");
     }
 
     #[test]
     fn decodes_entities_spaces_and_cdata_in_values() {
-        let xml = r#"<Settings><Boot.x64.BackgroundFile>a &amp; b.bmp</Boot.x64.BackgroundFile><UNCPath><![CDATA[\\srv\a&b$]]></UNCPath></Settings>"#;
+        let xml = r#"<Settings><UNCPath>\\srv\a &amp; <![CDATA[b&c$]]></UNCPath></Settings>"#;
         let s = parse_settings(xml).unwrap();
-        assert_eq!(s.boot_x64.background_file, "a & b.bmp");
-        assert_eq!(s.unc_path, r"\\srv\a&b$");
+        assert_eq!(s.unc_path, r"\\srv\a & b&c$");
     }
 }

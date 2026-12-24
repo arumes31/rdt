@@ -1,30 +1,58 @@
-//! Driver pack commands: `rdt drivers sync|lenovo|dell|hp`.
+//! Driver pack commands: `rdt drivers sync|report|lenovo|dell|hp`.
 
 use super::*;
+use rdt_share::drivers::{Machine, Options, SyncOutcome, Vendor};
 
-pub(super) fn drivers_sync(share: &str, os: &str, release: &str, work: Option<&str>) -> ExitCode {
-    use rdt_share::drivers::SyncOutcome;
-    let share = Path::new(share);
+/// This computer with Ctrl+C and the terminal.
+fn machine() -> Machine<'static> {
+    Machine::new(&progress::interrupted, &|_, _| {}, &|line| println!("{line}"))
+}
+
+pub(super) fn drivers_options(
+    os: Option<&str>,
+    release: Option<&str>,
+    unpack: Option<&str>,
+) -> Result<Options, String> {
+    let mut options = Options {
+        unpack: match unpack {
+            Some(text) => text.parse()?,
+            None => std::env::var("RDT_DRIVER_UNPACK").unwrap_or_default().parse()?,
+        },
+        ..Options::default()
+    };
+    if let Some(os) = os {
+        options.os = os.to_string();
+    }
+    if let Some(release) = release {
+        options.release = release.to_string();
+    }
+    Ok(options)
+}
+
+pub(super) fn drivers_sync(share: &str, options: Result<Options, String>, work: Option<&str>) -> ExitCode {
+    let options = match options {
+        Ok(options) => options,
+        Err(error) => return fail(&error),
+    };
     let scratch_dir = match scratch_dir(work) {
         Ok(d) => d,
         Err(code) => return code,
     };
-    let work = scratch_dir.path().to_path_buf();
-    let report = rdt_share::drivers::sync(share, &work, os, release, &[], &ProcessRunner);
+    let report = match rdt_share::drivers::sync(Path::new(share), scratch_dir.path(), &options, &machine()) {
+        Ok(report) => report,
+        Err(error) => return fail(&error.to_string()),
+    };
     if report.is_empty() {
         println!("no models: add packs with rdt drivers lenovo|dell|hp, or list them in DriverPacks\\Models.txt");
     }
     let mut failed = false;
     for (vendor, key, outcome) in &report {
-        let make = vendor.make();
-        match outcome {
-            SyncOutcome::Unchanged => println!("{make} {key}: current"),
-            SyncOutcome::Updated(p) => println!("{make} {key}: updated to {} {} ({})", p.os, p.release, p.date),
-            SyncOutcome::Added(p) => println!("{make} {key}: added {} {} {} ({})", p.model, p.os, p.release, p.date),
-            SyncOutcome::Failed(e) => {
-                failed = true;
-                eprintln!("{make} {key}: {e}");
-            }
+        let line = outcome.line(*vendor, key);
+        if matches!(outcome, SyncOutcome::Failed(_)) {
+            failed = true;
+            eprintln!("{line}");
+        } else {
+            println!("{line}");
         }
     }
     if failed {
@@ -34,16 +62,19 @@ pub(super) fn drivers_sync(share: &str, os: &str, release: &str, work: Option<&s
     }
 }
 
+fn fail(error: &str) -> ExitCode {
+    eprintln!("rdt: {error}");
+    ExitCode::FAILURE
+}
+
 pub(super) fn drivers_fetch(
     vendor: &str,
     share: &str,
     machine_type: &str,
-    os: &str,
-    release: &str,
+    options: Result<Options, String>,
     work: Option<&str>,
     catalog: Option<&str>,
 ) -> ExitCode {
-    use rdt_share::drivers::Vendor;
     let (vendor, hint) = match vendor {
         "dell" => (
             Vendor::Dell,
@@ -56,24 +87,26 @@ pub(super) fn drivers_fetch(
         ),
     };
     if !rdt_share::drivers::valid_model_key(machine_type) {
-        eprintln!("rdt: expected {hint}");
-        return ExitCode::FAILURE;
+        return fail(&format!("expected {hint}"));
     }
-    let share = Path::new(share);
+    let mut options = match options {
+        Ok(options) => options,
+        Err(error) => return fail(&error),
+    };
+    options
+        .catalogs
+        .extend(catalog.map(|path| (vendor, PathBuf::from(path))));
     let scratch_dir = match scratch_dir(work) {
         Ok(d) => d,
         Err(code) => return code,
     };
-    let work = scratch_dir.path().to_path_buf();
     match rdt_share::drivers::fetch(
         vendor,
-        share,
-        &work,
+        Path::new(share),
+        scratch_dir.path(),
         machine_type,
-        os,
-        release,
-        catalog.map(Path::new),
-        &ProcessRunner,
+        &options,
+        &machine(),
     ) {
         Ok(f) => {
             println!(
@@ -86,9 +119,34 @@ pub(super) fn drivers_fetch(
             );
             ExitCode::SUCCESS
         }
-        Err(e) => {
-            eprintln!("rdt: driver pack failed: {e}");
-            ExitCode::FAILURE
+        Err(e) => fail(&format!("driver pack failed: {e}")),
+    }
+}
+
+/// `rdt drivers report`: which models of the machine records, the history and the queue have their pack.
+pub(super) fn drivers_report(share: &str, options: Result<Options, String>, work: Option<&str>) -> ExitCode {
+    let mut options = match options {
+        Ok(options) => options,
+        Err(error) => return fail(&error),
+    };
+    let scratch_dir = match scratch_dir(work) {
+        Ok(d) => d,
+        Err(code) => return code,
+    };
+    // Standard output is the CSV and nothing else.
+    let host = Machine::new(&progress::interrupted, &|_, _| {}, &|line| eprintln!("{line}"));
+    let kept = scratch_dir.path().join("catalogs");
+    options.keep_catalogs = Some(kept.clone());
+    for (vendor, result) in rdt_share::drivers::refresh_catalogs(&Vendor::ALL, scratch_dir.path(), &options, &host) {
+        if let Err(error) = result {
+            eprintln!("rdt: warning: catalog of {}: {error}", vendor.make());
         }
+    }
+    match rdt_ui::driver_packs::report(Path::new(share), &kept, &options) {
+        Ok(rows) => {
+            print!("{}", rdt_share::drivers::report::csv(&rows));
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(&error),
     }
 }

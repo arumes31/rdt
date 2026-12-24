@@ -13,6 +13,18 @@ try {
     $ambiguous = try { Find-RdtHandoffState -Roots @($a, $b) } catch { $_.Exception.Message }
     Assert-Contains $ambiguous 'Multiple Windows handoffs' 'automatic resume refuses two Windows installations'
     Assert-True (-not (Get-Content $path -Raw).Contains('dummy-migration-value')) 'migration key is protected in the handoff'
+    # A PC that was switched off at the failure screen.
+    $asked = Join-Path $root 'asked'
+    Write-TestFile (Join-Path $asked 'Windows\System32\config\SYSTEM') 'fixture'
+    $question = (Get-RdtHandoffPaths $asked).StateFile
+    $clock = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+    $found = foreach ($until in ($clock + 600), ($clock - 1)) {
+        Write-TestFile $question (@{ Phase = 'WinPE'; NextPhase = 'WinPE'; DeployRoot = $root; TaskSequence = 't'; Completed = @(); Variables = @{ RdtFailedStep = '3'; RdtFailedUntil = "$until" } } | ConvertTo-Json)
+        Write-TestFile (Join-Path (Split-Path $question) 'rdt.key') 'key'
+        $state = & $module { param($f) Test-RdtAbandonedFailure (Read-RdtCheckpoint $f) } $question
+        if ($state) { "$(Find-RdtHandoffState -Roots @($asked) 3>$null)|$(Test-Path $question)|$(Test-Path (Join-Path (Split-Path $question) 'rdt.key'))|$(Test-Path (Join-Path (Split-Path $question) 'handoff.failed.json'))" } else { 'open' }
+    }
+    Assert-Equal 'open,|False|False|True' ($found -join ',') 'a question nobody answered in time is given up with its key, an open one stays'
     & $module { param($file) Save-RdtState $file 'test.xml' @('1', '2') @{ UserDataKey = 'dummy-migration-value' } } $path
     $saved = Read-RdtPhaseState $path
     Assert-Equal "$root|Engine|FullOS|1,2" "$($saved.DeployRoot)|$($saved.EngineRoot)|$($saved.NextPhase)|$($saved.Completed -join ',')" 'another interruption preserves handoff and completed positions'
@@ -43,6 +55,13 @@ try {
     $rules = Read-RdtIni (Join-Path $PSScriptRoot '../../../crates/rdt-core/tests/data/AuditSettings.ini')
     $resolved = Resolve-RdtSettings -Ini $rules -Variables @{ AuditEnv = 'lab' }
     Assert-Equal 'REFRESH|edit|draw|lab-%UnknownAudit% ; literal' "$($resolved['DeploymentType'])|$($resolved['Applications001'])|$($resolved['Applications2'])|$($resolved['Name'])" 'settings match the Rust preview'
+    # The same cases as in rdt-core, whose simulator must say what happens here.
+    $cases = Read-RdtIni (Join-Path $PSScriptRoot '../../../crates/rdt-core/tests/data/RuleCases.ini')
+    $given = @{}; foreach ($name in $cases.Sections['Given'].Keys) { $given[$name] = $cases.Sections['Given'][$name] }
+    $resolved = Resolve-RdtSettings -Ini $cases -Variables $given
+    foreach ($name in $cases.Sections['Expected'].Keys) {
+        Assert-Equal $cases.Sections['Expected'][$name] $(if ($resolved.ContainsKey($name)) { $resolved[$name] } else { 'not set' }) "rules resolve as in the simulator: $name"
+    }
     $answer = & $module { Set-RdtIniValue "[Join]`nDomain=`nDomain=old" Join Domain lab }
     Assert-Equal "[Join]`nDomain=lab" $answer 'replace blank and duplicate keys exactly once'
     Assert-Equal '[Join]' (& $module { Set-RdtIniValue "[Join]`nDomain=" Join Domain '' }) 'an empty key is removable'
@@ -122,9 +141,9 @@ try {
     Assert-True $true 'application preflight validates mandatory apps against step-level ImageProcessor'
 
     $stallLog = Join-Path $root 'stall.log'
-    $psi = [Diagnostics.ProcessStartInfo]::new('pwsh', '-NoProfile -Command "[Console]::Out.Write(''partial-line''); [Console]::Out.Flush(); Start-Sleep 5"')
+    $psi = [Diagnostics.ProcessStartInfo]::new('pwsh', '-NoProfile -Command "[Console]::Out.Write(''partial-line''); [Console]::Out.Flush(); Start-Sleep 30"')
     $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true
-    $procRes = & $module { param($p, $l) Invoke-RdtInstallerProcess -StartInfo $p -TimeoutSeconds 1 -LogPath $l } $psi $stallLog
+    $procRes = & $module { param($p, $l) Invoke-RdtInstallerProcess -StartInfo $p -TimeoutSeconds 8 -LogPath $l } $psi $stallLog
     Assert-True ($procRes.TimedOut -and (Get-Content -LiteralPath $stallLog -Raw) -match 'partial-line') 'installer timeout flushes pending partial output'
 
     $mbrExt = @{

@@ -5,16 +5,16 @@ function Format-RdtAppEstimate {
     <# Human-readable duration estimate for selected applications (e.g. "~12 min for 8 apps"). #>
     param([int]$Seconds, [int]$Count)
     if ($Count -le 0) { return '' }
-    $label = if ($Count -eq 1) { 'app' } else { 'apps' }
-    if ($Seconds -le 0) { return "$Count $label" }
+    $label = Get-RdtText $(if ($Count -eq 1) { '{0} app' } else { '{0} apps' }) $Count
+    if ($Seconds -le 0) { return $label }
     $dur = if ($Seconds -lt 60) { '< 1 min' } else { "~$([int][Math]::Ceiling($Seconds / 60.0)) min" }
-    "$dur for $Count $label"
+    Get-RdtText '{0} for {1}' $dur, $label
 }
 
 function Format-RdtAppDetails {
     <# Multi-line metadata summary shown in the catalog details pane for the selected app. #>
     param($Item)
-    if (-not $Item) { return 'Select an application to inspect its command line, source, dependencies, and notes.' }
+    if (-not $Item) { return Get-RdtText 'Select an application to inspect its command line, source, dependencies, and notes.' }
     $lines = [System.Collections.Generic.List[string]]::new()
     $head = [string]$Item.Label
     $est = 0
@@ -25,16 +25,16 @@ function Format-RdtAppDetails {
     }
     $lines.Add($head)
     $cmd = [string]$Item.PSObject.Properties['CommandLine']?.Value
-    if ($cmd) { $lines.Add("Command: $cmd") }
+    if ($cmd) { $lines.Add((Get-RdtText 'Command: {0}' $cmd)) }
     $wingetId = [string]$Item.PSObject.Properties['WingetId']?.Value
-    if ($wingetId) { $lines.Add("winget ID: $wingetId") }
+    if ($wingetId) { $lines.Add((Get-RdtText 'winget ID: {0}' $wingetId)) }
     $src = [string]$Item.PSObject.Properties['Source']?.Value
-    if ($src) { $lines.Add("Source: $src") }
+    if ($src) { $lines.Add((Get-RdtText 'Source: {0}' $src)) }
     $deps = @($Item.PSObject.Properties['DependencyNames']?.Value | Where-Object { $_ })
     if (-not $deps.Count) { $deps = @($Item.PSObject.Properties['Dependencies']?.Value | Where-Object { $_ }) }
-    if ($deps.Count) { $lines.Add("Dependencies: $($deps -join ', ')") }
+    if ($deps.Count) { $lines.Add((Get-RdtText 'Dependencies: {0}' ($deps -join ', '))) }
     $notes = [string]$Item.PSObject.Properties['Comments']?.Value
-    if ($notes -and $notes -notlike 'winget:*') { $lines.Add("Notes: $notes") }
+    if ($notes -and $notes -notlike 'winget:*') { $lines.Add((Get-RdtText 'Notes: {0}' $notes)) }
     return ($lines -join "`r`n")
 }
 
@@ -115,7 +115,7 @@ function Add-RdtWizardAppsPage {
 
     $catalogHead = [Windows.Forms.Label]@{ Dock = 'Fill'; ForeColor = $Colors.Muted; Font = (& $Font 10 'Bold') }
     $pcHead = [Windows.Forms.Label]@{ Dock = 'Fill'; ForeColor = $Colors.Accent; Font = (& $Font 10 'Bold') }
-    $search = [Windows.Forms.TextBox]@{ Dock = 'Fill'; PlaceholderText = 'Search applications'; Name = "search-$($Field.Name)"; Font = (& $Font 11) }
+    $search = [Windows.Forms.TextBox]@{ Dock = 'Fill'; PlaceholderText = Get-RdtText 'Search applications'; Name = "search-$($Field.Name)"; Font = (& $Font 11) }
     $hygiene = [Windows.Forms.Label]@{ Dock = 'Fill'; ForeColor = $Colors.Warn; Font = (& $Font 8.5); Text = '' }
     $catalog = [Windows.Forms.ListBox]@{ Dock = 'Fill'; IntegralHeight = $false; DisplayMember = 'Text'; SelectionMode = 'MultiExtended'; Font = (& $Font 10.5); Margin = '3,6,3,3' }
     $pc = [Windows.Forms.ListBox]@{ Dock = 'Fill'; IntegralHeight = $false; DisplayMember = 'Display'; SelectionMode = 'One'; Font = (& $Font 10.5); Margin = '3,6,3,3' }
@@ -126,10 +126,10 @@ function Add-RdtWizardAppsPage {
     }
 
     $buttons = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Fill'; FlowDirection = 'TopDown'; Padding = '10,48,0,0' }
-    $add = [Windows.Forms.Button]@{ Text = "Add  $([char]0x203A)"; Width = 108; Height = 36; Font = (& $Font 10 'Bold'); Margin = '0,0,0,8' }
-    $remove = [Windows.Forms.Button]@{ Text = "$([char]0x2039)  Remove"; Width = 108; Height = 36; Font = (& $Font 10); Margin = '0,0,0,18' }
-    $moveUp = [Windows.Forms.Button]@{ Text = "$([char]0x25B2)  Move up"; Width = 108; Height = 34; Font = (& $Font 9.5); Margin = '0,0,0,8' }
-    $moveDown = [Windows.Forms.Button]@{ Text = "$([char]0x25BC)  Move down"; Width = 108; Height = 34; Font = (& $Font 9.5) }
+    $add = [Windows.Forms.Button]@{ Text = "$(Get-RdtText 'Add')  $([char]0x203A)"; Width = 108; Height = 36; Font = (& $Font 10 'Bold'); Margin = '0,0,0,8' }
+    $remove = [Windows.Forms.Button]@{ Text = "$([char]0x2039)  $(Get-RdtText 'Remove')"; Width = 108; Height = 36; Font = (& $Font 10); Margin = '0,0,0,18' }
+    $moveUp = [Windows.Forms.Button]@{ Text = "$([char]0x25B2)  $(Get-RdtText 'Move up')"; Width = 108; Height = 34; Font = (& $Font 9.5); Margin = '0,0,0,8' }
+    $moveDown = [Windows.Forms.Button]@{ Text = "$([char]0x25BC)  $(Get-RdtText 'Move down')"; Width = 108; Height = 34; Font = (& $Font 9.5) }
     Set-RdtUiButton -Button $add -Kind Primary
     Set-RdtUiButton -Button $remove
     Set-RdtUiButton -Button $moveUp
@@ -139,11 +139,11 @@ function Add-RdtWizardAppsPage {
 
     $brings = $State.Profile
     $bringsIds = $State.ProfileIds
-    $summary = @{ Count = 0; Seconds = 0; Names = @() }
     $fmtDetails = ${function:Format-RdtAppDetails}
     $fmtEstimate = ${function:Format-RdtAppEstimate}
     $syncOrder = ${function:Sync-RdtWizardAppOrder}
     $moveItem = ${function:Move-RdtOrderedListItem}
+    $say = ${function:Get-RdtText}
 
     $showItemDetails = {
         param($obj)
@@ -162,7 +162,7 @@ function Add-RdtWizardAppsPage {
         $profileNames = @(& $brings | Where-Object { $_ })
         $dropped = @(& $syncOrder -Order $order -ProfileIds $profileIds)
         if ($dropped.Count) {
-            $hygiene.Text = "Dropped $($dropped.Count) app(s) already included in the selected customer profile."
+            $hygiene.Text = & $say 'Dropped {0} app(s) already included in the selected customer profile.' $dropped.Count
         }
 
         $checkedSet = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -173,11 +173,10 @@ function Add-RdtWizardAppsPage {
             [void]$catalog.Items.Add($i)
         }
         $catalog.EndUpdate()
-        $catalogHead.Text = "Catalog  $([char]0x00B7)  $($catalog.Items.Count.ToString('N0', [cultureinfo]::InvariantCulture)) applications"
+        $catalogHead.Text = "$(& $say 'Catalog')  $([char]0x00B7)  $(& $say '{0} applications' $catalog.Items.Count.ToString('N0', [cultureinfo]::InvariantCulture))"
 
         $pc.BeginUpdate(); $pc.Items.Clear()
         $totalSec = 0
-        $allNames = [System.Collections.Generic.List[string]]::new()
         $seenDisplay = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $reselect = -1
         for ($idx = 0; $idx -lt $order.Count; $idx++) {
@@ -186,7 +185,6 @@ function Add-RdtWizardAppsPage {
             [void]$seenDisplay.Add($id)
             $meta = $byId[$id]
             $totalSec += $meta.EstimatedSeconds
-            $allNames.Add($meta.Label)
             $estTag = if ($meta.EstimatedSeconds -gt 0) {
                 if ($meta.EstimatedSeconds -lt 60) { ' (< 1m)' } else { " (~$([int][Math]::Ceiling($meta.EstimatedSeconds / 60.0))m)" }
             } else { '' }
@@ -207,24 +205,19 @@ function Add-RdtWizardAppsPage {
             $pName = if ($p -lt $profileNames.Count) { [string]$profileNames[$p] } elseif ($byId.ContainsKey($pidStr)) { $byId[$pidStr].Label } else { $pidStr }
             $meta = if ($byId.ContainsKey($pidStr)) { $byId[$pidStr] } else { $null }
             if ($meta) { $totalSec += $meta.EstimatedSeconds }
-            $allNames.Add($pName)
             $tag = if ($meta -and $meta.Mandatory) { 'required' } else { 'in profile' }
-            [void]$pc.Items.Add([pscustomobject]@{ Value = $pidStr; Display = $pName; Text = $pName; Meta = $meta; Tag = $tag; Disabled = $true; Editable = $false })
+            [void]$pc.Items.Add([pscustomobject]@{ Value = $pidStr; Display = $pName; Text = $pName; Meta = $meta; Tag = & $say $tag; Disabled = $true; Editable = $false })
         }
         foreach ($m in @($items | Where-Object Mandatory)) {
             if (-not $seenDisplay.Add($m.Value)) { continue }
             $totalSec += $m.EstimatedSeconds
-            $allNames.Add($m.Label)
-            [void]$pc.Items.Add([pscustomobject]@{ Value = $m.Value; Display = $m.Text; Text = $m.Text; Meta = $m; Tag = 'required'; Disabled = $true; Editable = $false })
+            [void]$pc.Items.Add([pscustomobject]@{ Value = $m.Value; Display = $m.Text; Text = $m.Text; Meta = $m; Tag = & $say 'required'; Disabled = $true; Editable = $false })
         }
         if ($reselect -ge 0) { $pc.SelectedIndex = $reselect }
         $pc.EndUpdate()
 
-        $summary.Count = $pc.Items.Count
-        $summary.Seconds = $totalSec
-        $summary.Names = @($allNames)
         $estText = & $fmtEstimate -Seconds $totalSec -Count $pc.Items.Count
-        $pcHead.Text = if ($estText) { "This PC  $([char]0x00B7)  $estText" } else { "This PC  $([char]0x00B7)  0 apps" }
+        $pcHead.Text = if ($estText) { "$(& $say 'This PC')  $([char]0x00B7)  $estText" } else { "$(& $say 'This PC')  $([char]0x00B7)  $(& $say '{0} apps' 0)" }
         $hasSel = ($pc.SelectedItem -and $pc.SelectedItem.Editable)
         $moveUp.Enabled = $hasSel -and $pc.SelectedIndex -gt 0
         $moveDown.Enabled = $hasSel -and $pc.SelectedIndex -lt ($order.Count - 1)
@@ -285,14 +278,11 @@ function Add-RdtWizardAppsPage {
     $grid.SetRowSpan($buttons, 3)
     $grid.Controls.Add($pc, 2, 2)
     $grid.SetRowSpan($pc, 3)
-    $grid.Controls.Add(([Windows.Forms.Label]@{ Text = 'DETAILS'; Dock = 'Fill'; ForeColor = $Colors.Muted; Font = (& $Font 8.5 'Bold'); Padding = '2,4,0,0' }), 0, 3)
+    $grid.Controls.Add(([Windows.Forms.Label]@{ Text = (Get-RdtText 'Details').ToUpperInvariant(); Dock = 'Fill'; ForeColor = $Colors.Muted; Font = (& $Font 8.5 'Bold'); Padding = '2,4,0,0' }), 0, 3)
     $grid.Controls.Add($detailsBox, 0, 4)
 
     $Flow.Controls.Add($grid)
     $Wide.Add($grid)
-    $State.AppSummary = {
-        [pscustomobject]@{ Count = $summary.Count; Seconds = $summary.Seconds; Names = @($summary.Names) }
-    }.GetNewClosure()
     $State.AppById = $byId
 
     return [pscustomobject]@{

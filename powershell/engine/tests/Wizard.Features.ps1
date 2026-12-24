@@ -119,7 +119,7 @@ try {
     Assert-Contains $reqLines "$([char]0x2717) RAM:" 'insufficient RAM renders with cross'
     Assert-Contains $reqLines "$([char]0x2713) Architecture:" 'compatible architecture renders with checkmark'
 
-    # Disabled/hidden sequences, [capture] badge, and "Show disabled" toggle.
+    # Disabled/hidden sequences, and "Show disabled" toggle.
     $extShare = Join-Path $wizardTemp 'extshare'
     Write-TestFile (Join-Path $extShare 'Control\CAP\ts.xml') '<sequence><globalVarList><variable name="OSGUID">{os-1}</variable></globalVarList><step name="Capture" type="BDD_CaptureImage" /></sequence>'
     Write-TestFile (Join-Path $extShare 'Control\DIS\ts.xml') '<sequence><globalVarList><variable name="OSGUID">{os-1}</variable></globalVarList></sequence>'
@@ -130,7 +130,7 @@ try {
     $extChoices = & $wizardModule { param($r) Get-RdtWizardChoices -DeployRoot $r } $extShare
     Assert-Equal 'CAP' (@($extChoices.TaskSequences.Value) -join ',') 'enabled sequence stays in primary list'
     Assert-Equal 'DIS,HID' (@($extChoices.DisabledTaskSequences.Value) -join ',') 'disabled and hidden sequences are returned separately'
-    Assert-Contains (& $wizardModule { param($c) Get-RdtWizardChoiceText $c } $extChoices.TaskSequences[0]) 'capture' 'capture sequence shows capture badge'
+    Assert-True ($extChoices.TaskSequences[0].Capture -and (& $wizardModule { param($c) Get-RdtWizardChoiceText $c } $extChoices.TaskSequences[0]) -cnotmatch 'capture') 'a step that can capture does not mark the sequence: most deploy with it'
     $extPanes = @(Get-RdtWizardPanes -Variables @{ DeploymentType = 'NEWCOMPUTER'; DEPLOYROOT = $extShare } -TaskSequences $extChoices.TaskSequences -DisabledTaskSequences $extChoices.DisabledTaskSequences -Applications $extChoices.Applications -Profiles $extChoices.Profiles)
     $toggleOut = & $wizardModule { param($v, $p, $all)
         $form = Show-RdtWizardForm -Variables $v -Panes $p -PassThru
@@ -212,6 +212,27 @@ try {
     Assert-Equal 'Danger' (($reviewLines | Where-Object Label -EQ 'Disk target').Kind) 'Review page highlights disk erase as Danger'
     Assert-Equal '********' (($reviewLines | Where-Object Label -EQ 'Admin password').Value) 'Review page masks secrets'
     Assert-Contains (($reviewLines | Where-Object Label -EQ 'Applications').Value) '~1 min for 1 app' 'Review page shows app estimate'
+    $reviewSizes = & $wizardModule {
+        $colors = @{ Paper = 'White'; Accent = 'Blue'; Danger = 'Red'; Warn = 'Orange'; Muted = 'Gray'; Ink = 'Black' }
+        $page = Add-RdtWizardReviewPage -Font { param($size, $style = 'Regular') [Drawing.Font]::new('Segoe UI', $size, [Drawing.FontStyle]$style) } -Colors $colors
+        $form = [Windows.Forms.Form]@{ ClientSize = '900,600' }
+        try {
+            # As in the wizard: filled while hidden, shown afterwards.
+            & $page.Render @([pscustomobject]@{ Label = 'A'; Value = 'short'; Kind = 'Normal' }, [pscustomobject]@{ Label = 'B'; Value = 'a long value ' * 30; Kind = 'Danger' })
+            $form.Controls.Add($page.Panel); $page.Panel.Visible = $true; $form.PerformLayout()
+            $page.Panel.Size = '900,600'
+            $page.Panel.Controls | ForEach-Object { $_.Width; $_.Height }
+        } finally { $form.Dispose() }
+    }
+    Assert-True ($reviewSizes[0] -gt 800 -and $reviewSizes[0] -eq $reviewSizes[2]) 'Review rows are as wide as the page'
+    Assert-True ($reviewSizes[1] -eq 44 -and $reviewSizes[3] -gt 60) 'a long value wraps in a higher row'
+
+    $requiredLine = & $wizardModule {
+        $app = { param($label, $required) [pscustomobject]@{ Label = $label; EstimatedSeconds = 60; Mandatory = $required } }
+        $page = [pscustomobject]@{ Fields = @([pscustomobject]@{ Name = 'Applications'; Prompt = 'Apps'; Kind = 'CheckList'; Choices = @() }) }
+        foreach ($chosen in @(), @('{t}', '{r}')) { (Get-RdtWizardReviewLines -Pages $page -Answers @{ Applications = $chosen } -Variables @{} -AppById @{ '{r}' = & $app 'Agent' $true; '{t}' = & $app 'Tool' $false }).Value }
+    }
+    Assert-Equal "~1 min for 1 app $([char]0x2014) Agent (required)|~2 min for 2 apps $([char]0x2014) Agent (required), Tool" ($requiredLine -join '|') 'Review page names the required applications, once'
 
     # Cancel confirmation + keyboard Esc clearing filter before cancelling.
     $cancelKb = & $wizardModule { param($v, $p, $click, $all)

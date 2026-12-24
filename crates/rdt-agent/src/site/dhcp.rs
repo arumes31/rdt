@@ -12,6 +12,8 @@ use serde_json::{json, Value};
 
 use super::config::{DhcpMode, Settings};
 use super::network::Network;
+use rdt_share::boot::SecureBootCa;
+use rdt_share::pxe_loader::{file_name, Choice};
 
 pub const ASK_EVERY: Duration = Duration::from_secs(5 * 60);
 const WAIT: Duration = Duration::from_secs(4);
@@ -144,7 +146,42 @@ pub fn decide(settings: &Settings, network: &Network, ask: impl FnOnce() -> io::
     }
 }
 
-pub fn kea_config(settings: &Settings, network: &Network, dns: &[Ipv4Addr]) -> Value {
+/// The classes that hand out the boot managers. One is enough unless some PCs get another one.
+fn boot_classes(address: &str, choice: &Choice) -> Value {
+    let uefi = "substring(option[60].hex,0,20) == 'PXEClient:Arch:00007' or substring(option[60].hex,0,20) == 'PXEClient:Arch:00009'";
+    let class = |name: &str, test: String, ca: SecureBootCa| {
+        json!({
+            "name": name,
+            "test": test,
+            "next-server": address,
+            "boot-file-name": file_name(ca),
+            "option-data": [
+                { "name": "tftp-server-name", "data": address },
+                { "name": "boot-file-name", "data": file_name(ca) }
+            ]
+        })
+    };
+    let others: Vec<String> = choice
+        .macs
+        .iter()
+        .filter(|(_, ca)| **ca != choice.default)
+        .map(|(mac, _)| format!("pkt4.mac == 0x{}", mac.replace(':', "")))
+        .collect();
+    if others.is_empty() {
+        return json!([class("rdt-uefi-x64", uefi.into(), choice.default)]);
+    }
+    let other = match choice.default {
+        SecureBootCa::Pca2011 => SecureBootCa::Uefi2023,
+        SecureBootCa::Uefi2023 => SecureBootCa::Pca2011,
+    };
+    let listed = others.join(" or ");
+    json!([
+        class("rdt-uefi-x64", format!("({uefi}) and not ({listed})"), choice.default),
+        class("rdt-uefi-x64-other-ca", format!("({uefi}) and ({listed})"), other)
+    ])
+}
+
+pub fn kea_config(settings: &Settings, network: &Network, dns: &[Ipv4Addr], choice: &Choice) -> Value {
     let (from, to) = settings.range.expect("the decision checked the range");
     let mut options = Vec::new();
     if let Some(router) = settings.router.or(network.gateway) {
@@ -159,16 +196,7 @@ pub fn kea_config(settings: &Settings, network: &Network, dns: &[Ipv4Addr]) -> V
         "interfaces-config": { "interfaces": [network.interface] },
         "lease-database": { "type": "memfile", "persist": true, "name": KEA_LEASES },
         "valid-lifetime": 3600,
-        "client-classes": [{
-            "name": "rdt-uefi-x64",
-            "test": "substring(option[60].hex,0,20) == 'PXEClient:Arch:00007' or substring(option[60].hex,0,20) == 'PXEClient:Arch:00009'",
-            "next-server": address,
-            "boot-file-name": "bootmgfw.efi",
-            "option-data": [
-                { "name": "tftp-server-name", "data": address },
-                { "name": "boot-file-name", "data": "bootmgfw.efi" }
-            ]
-        }],
+        "client-classes": boot_classes(&address, choice),
         "subnet4": [{
             "id": 1,
             "subnet": network.subnet(),
@@ -348,12 +376,30 @@ mod tests {
     #[test]
     fn kea_gets_the_network_of_the_site() {
         let dns = [Ipv4Addr::new(10, 20, 0, 1), Ipv4Addr::new(9, 9, 9, 9)];
-        let config = kea_config(&settings("on", "10.20.0.100-10.20.0.199"), &network(), &dns);
+        let config = kea_config(
+            &settings("on", "10.20.0.100-10.20.0.199"),
+            &network(),
+            &dns,
+            &Choice::default(),
+        );
         let subnet = &config["Dhcp4"]["subnet4"][0];
         assert_eq!(subnet["subnet"], "10.20.0.0/24");
         assert_eq!(subnet["pools"][0]["pool"], "10.20.0.100 - 10.20.0.199");
         assert_eq!(subnet["option-data"][0]["data"], "10.20.0.1");
         assert_eq!(subnet["option-data"][1]["data"], "10.20.0.1, 9.9.9.9");
         assert_eq!(config["Dhcp4"]["client-classes"][0]["next-server"], "10.20.0.2");
+        assert_eq!(config["Dhcp4"]["client-classes"][0]["boot-file-name"], "bootmgfw.efi");
+        assert_eq!(config["Dhcp4"]["client-classes"].as_array().unwrap().len(), 1);
+
+        let choice = Choice::parse("default=2023\n52:54:00:12:34:56=2011\n52:54:00:12:34:57=2023").unwrap();
+        let classes = boot_classes("10.20.0.2", &choice);
+        assert_eq!(classes[0]["boot-file-name"], "bootmgfw-2023.efi");
+        assert_eq!(classes[1]["boot-file-name"], "bootmgfw.efi");
+        let test = classes[1]["test"].as_str().unwrap();
+        assert!(test.ends_with("and (pkt4.mac == 0x525400123456)"), "{test}");
+        assert!(classes[0]["test"]
+            .as_str()
+            .unwrap()
+            .ends_with("and not (pkt4.mac == 0x525400123456)"));
     }
 }

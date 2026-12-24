@@ -40,7 +40,7 @@ async function withMachines(open) {
     await loadMachines();
     open();
   } catch (error) {
-    toast(error.message, 'error');
+    showError(error);
   }
 }
 
@@ -82,6 +82,7 @@ async function viewMachines([guid]) {
       { label: 'Open record', run: () => machineForm(m) },
       { label: 'Simulate rules', need: 'read', run: () => openSimulator({ SerialNumber: m.serialNumber, MacAddress001: m.macAddresses[0], AssetTag: m.assetTag, UUID: m.uuid }) },
       { label: 'Copy row', run: () => copyRow(machineColumns, m) },
+      { label: 'Prepare offline domain join', need: 'admin', run: () => { location.hash = `#/domain-join/${enc(machineVar(m, 'OSDComputerName'))}`; } },
       '-',
       { label: 'Remove', danger: true, need: 'any', run: () => removeMachine(m) },
     ],
@@ -98,7 +99,7 @@ async function viewMachines([guid]) {
 const autopilotColumns = [
   { key: 'name', label: 'File', width: 260, value: (f) => f.name, html: (f) => `<strong class="mono">${escapeHtml(f.name)}</strong>` },
   { key: 'size', label: 'Size', width: 90, num: true, filter: false, value: (f) => f.sizeBytes, html: (f) => formatBytes(f.sizeBytes) },
-  { key: 'modified', label: 'Captured', width: 170, filter: false, value: (f) => f.modified, html: (f) => `<span class="mono">${escapeHtml(formatDate(f.modified))}</span>` },
+  { key: 'modified', label: 'Captured', width: 170, filter: false, time: true, value: (f) => f.modified },
 ];
 
 async function viewAutopilot() {
@@ -142,24 +143,30 @@ function machineImportModal() {
   $('#machine-import-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const csv = $('#imp-csv').value;
+    const updateExisting = $('#imp-update').checked;
     if (!csv.trim()) return toast('Provide CSV content to import.', 'error');
     await withBusy(event.currentTarget.querySelector('button[type="submit"]'), async () => {
       try {
         const res = await api('/api/machines/import', {
           method: 'POST',
-          body: { csv, updateExisting: $('#imp-update').checked },
+          body: { csv, updateExisting },
         });
         const errs = (res.errors || []).length
           ? `<ul class="checks mt">${res.errors.map((e) => `<li>${badge('Error', 'error')}<span>${escapeHtml(e)}</span></li>`).join('')}</ul>`
           : '';
-        $('#imp-result').innerHTML = banner(
+        const result = banner(
           errs ? 'warn' : 'info',
           `Created ${res.created}, updated ${res.updated}, skipped ${res.skipped}.`,
         ) + errs;
         if (res.created || res.updated) {
           toast(`Imported ${res.created} created, ${res.updated} updated`);
-          if (!errs) render();
+          await render(); // The list shows what came in, also when other lines have to be corrected.
+          if (!errs) return;
+          machineImportModal();
+          $('#imp-csv').value = csv;
+          $('#imp-update').checked = updateExisting;
         }
+        $('#imp-result').innerHTML = result;
       } catch (error) {
         toast(error.message, 'error');
       }
@@ -167,10 +174,10 @@ function machineImportModal() {
   });
 }
 
-function machineVarRow(name = '', value = '') {
+function machineVarRow(name = '', value = '', stored = false) {
   return `<div class="var-row">
     <input type="text" name="varName" aria-label="Variable name" value="${escapeHtml(name)}" placeholder="Name">
-    <input type="text" name="varValue" aria-label="Variable value" value="${escapeHtml(value)}" placeholder="Value">
+    <input type="text" name="varValue" aria-label="Variable value" value="${escapeHtml(value)}" placeholder="${stored ? 'Kept on the server, not shown' : 'Value'}">
     <button class="btn btn-icon" type="button" data-action="machine-var-remove" title="Remove variable" aria-label="Remove variable">${icon('x', 12)}</button>
   </div>`;
 }
@@ -212,11 +219,11 @@ function machineForm(machine) {
         </div>
       </fieldset>
       <fieldset><legend>Applications</legend>
-        <input type="text" id="m-app-filter" aria-label="Filter applications" placeholder="Filter applications">
+        <input type="text" id="m-app-filter" data-free aria-label="Filter applications" placeholder="Filter applications">
         <div class="app-order-list" id="m-apps">${appChecks}</div>
       </fieldset>
       <fieldset><legend>Other variables</legend>
-        <div id="m-vars">${extra.map((v) => machineVarRow(v.name, v.value)).join('')}</div>
+        <div id="m-vars">${extra.map((v) => machineVarRow(v.name, v.value, (value.stored || []).includes(v.name))).join('')}</div>
         <button class="btn" type="button" data-action="machine-var-add">Add variable</button>
       </fieldset>
       <div class="modal-foot">
@@ -257,6 +264,7 @@ function machineForm(machine) {
       macAddresses: form.macAddresses.value.split(/[\s,;]+/).filter(Boolean),
       variables,
       applications: $$('input[name="applications"]:checked', form).map((input) => input.value),
+      revision: value.revision,
     };
     if (!payload.serialNumber && !payload.uuid && !payload.macAddresses.length) return toast('Provide a serial number, UUID or MAC address.', 'error');
     if (payload.macAddresses.some(mac => /^(0{12}|f{12})$/i.test(mac.replace(/[.:-]/g, '')))) return toast('Provide a usable MAC address.', 'error');

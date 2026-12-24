@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
@@ -72,6 +72,11 @@ impl Import {
         }
         let file = image_in(dest)?;
         let images = wim_images(&file)?;
+        let stop = || self.cancelled.load(Ordering::Acquire);
+        // The image was there before: without a record it is as good as it was.
+        if let Err(error) = crate::filehash::ensure(&file, &stop, || Ok(())) {
+            eprintln!("WARN no hash recorded: {error}");
+        }
         self.commit(|| Ok(()))?;
         Ok((file, images))
     }
@@ -96,6 +101,11 @@ impl Import {
         extracted?;
         let file = image_in(stage.path())?;
         let images = wim_images(&file)?;
+        let stop = || self.cancelled.load(Ordering::Acquire);
+        crate::filehash::ensure(&file, &stop, || Ok(())).map_err(|e| match stop() {
+            true => "Import cancelled".to_string(),
+            false => e,
+        })?;
         let published = dest.join(file.file_name().ok_or("invalid image name")?);
         self.commit(|| {
             check_plain(dest)?;
@@ -147,8 +157,9 @@ impl Drop for Import {
 use serde::Serialize;
 
 pub const OS_FOLDER: &str = "Operating Systems";
+/// The folder beside an image in which its next version is staged.
+pub(crate) const STAGED_IMAGE: &str = ".rdt-wim-";
 /// The image XML of a real ISO is a few hundred kilobytes.
-const MAX_XML: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -235,6 +246,30 @@ pub fn list_isos(dir: &Path) -> Vec<Iso> {
 /// Older RDT versions extracted in place and marked the folder with this file until the
 /// copy finished; a killed import left it beside a partial image, so it still means "not complete".
 pub const IMPORTING: &str = ".rdt-importing";
+
+/// Remove what an import or an image update left in the share when it was cut off.
+pub(crate) fn clear_leftovers(share: &crate::share::Share) {
+    clear_older(share, std::time::SystemTime::now() - rdt_share::leftovers::IDLE);
+}
+
+fn clear_older(share: &crate::share::Share, before: std::time::SystemTime) {
+    use rdt_share::leftovers::{is_temporary, sweep};
+    let mut gone = Vec::new();
+    if let Ok(systems) = share.resolve(OS_FOLDER) {
+        let ours = |name: &str| is_temporary(name, rdt_share::media::IMPORT_PREFIX);
+        gone.extend(sweep(&systems, ours, before));
+    }
+    // An update stages the new image beside the old one.
+    let images = share.operating_systems().unwrap_or_default();
+    let images = images.iter().filter_map(|os| share.resolve(&os.image_file).ok());
+    let folders: HashSet<PathBuf> = images.filter_map(|image| Some(image.parent()?.to_path_buf())).collect();
+    for folder in folders {
+        gone.extend(sweep(&folder, |name| is_temporary(name, STAGED_IMAGE), before));
+    }
+    for path in gone {
+        println!("removed {}, left by work that was cut off", path.display());
+    }
+}
 
 fn image_in(dir: &Path) -> Result<PathBuf, String> {
     let found = |wanted: &str| {
@@ -338,25 +373,8 @@ fn wait_for_copy(mut child: std::process::Child, cancelled: &AtomicBool) -> Resu
 /// The editions of a WIM or ESD file, from the XML its header points to.
 pub fn wim_images(path: &Path) -> Result<Vec<WimImage>, String> {
     let bad = |what: &str| format!("{}: {what}", path.display());
-    let mut file = fs::File::open(path).map_err(|e| bad(&e.to_string()))?;
-    let mut header = [0u8; 96];
-    file.read_exact(&mut header).map_err(|_| bad("not a WIM file"))?;
-    if &header[..8] != b"MSWIM\0\0\0" {
-        return Err(bad("not a WIM file"));
-    }
-    // XML resource header at 72: 7 bytes size + 1 byte flags, then the 8-byte offset.
-    let u64_at = |at: usize| u64::from_le_bytes(header[at..at + 8].try_into().unwrap());
-    let (size, offset) = (u64_at(72) & 0x00FF_FFFF_FFFF_FFFF, u64_at(80));
-    if !(2..=MAX_XML).contains(&size) {
-        return Err(bad("unexpected image description size"));
-    }
-    let mut raw = vec![0u8; size as usize];
-    file.seek(SeekFrom::Start(offset))
-        .and_then(|_| file.read_exact(&mut raw))
-        .map_err(|_| bad("the image description is cut off"))?;
-    let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
-    let text = String::from_utf16_lossy(&units);
-    let doc = crate::xml::parse(text.trim_start_matches('\u{feff}')).map_err(|e| bad(&e))?;
+    let text = rdt_share::wim::description(path).map_err(|e| bad(&e.to_string()))?;
+    let doc = crate::xml::parse(&text).map_err(|e| bad(&e))?;
     let mut images = Vec::new();
     for image in doc.children_named("IMAGE") {
         let index: u32 = image.attr("INDEX").and_then(|i| i.parse().ok()).unwrap_or(0);
@@ -510,6 +528,47 @@ mod tests {
         )
         .unwrap();
         assert!(wim_images(&path).unwrap_err().contains("not a WIM file"));
+    }
+
+    #[test]
+    fn what_was_cut_off_goes_and_a_kept_rollback_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let systems = dir.path().join(OS_FOLDER);
+        fs::create_dir_all(dir.path().join("Control")).unwrap();
+        fs::write(
+            dir.path().join("Control/OperatingSystems.xml"),
+            r#"<oss><os guid="{1}"><Name>W</Name><ImageFile>.\Operating Systems\W\sources\install.wim</ImageFile></os></oss>"#,
+        )
+        .unwrap();
+        let folders = [
+            ".rdt-import-a1B2c3",
+            "W/sources/.rdt-wim-a1B2c3",
+            "W/sources/.rdt-rollback-a1B2c3",
+        ];
+        for folder in folders {
+            fs::create_dir_all(systems.join(folder)).unwrap();
+            fs::write(systems.join(folder).join("install.wim"), "half").unwrap();
+        }
+        let share = crate::share::Share::new(dir.path()).unwrap();
+        let there = || folders.map(|folder| systems.join(folder).exists());
+        clear_leftovers(&share);
+        assert_eq!(there(), [true; 3], "somebody may still be at it");
+        clear_older(
+            &share,
+            std::time::SystemTime::now() + std::time::Duration::from_secs(60),
+        );
+        assert_eq!(there(), [false, false, true]);
+    }
+
+    #[test]
+    fn a_reopened_image_gets_its_hash() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("install.wim");
+        let xml = "<WIM><IMAGE INDEX=\"1\"><NAME>Windows 11 Pro</NAME></IMAGE></WIM>";
+        fs::write(&path, wim_with(xml)).unwrap();
+        let job = Imports::default().start(Uuid::new_v4()).unwrap();
+        job.reopen(dir.path()).unwrap();
+        assert_eq!(crate::filehash::state(&path), "recorded");
     }
 
     #[test]

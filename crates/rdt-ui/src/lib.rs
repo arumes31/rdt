@@ -5,28 +5,57 @@
 //! keep working. Run it with `rdt serve <share>`.
 
 mod api;
+mod apps;
 mod audit;
+mod bootimage;
+mod branding;
+mod builtinapps;
+mod compliance;
 pub mod config;
+mod diagnostics;
+mod diff;
+pub mod driver_packs;
+mod errors;
+pub mod filehash;
 mod finish;
 mod finish_page;
+mod history;
+mod image_updates;
 pub mod inf;
+mod install_times;
+pub mod installers;
+mod jobs;
+mod labels;
+mod live;
 pub mod mcp;
 pub mod model;
 pub mod monitor;
+mod odj;
 mod ops;
 pub mod osimport;
 pub mod osupdate;
+mod passwords;
+mod readable;
+mod run;
 mod screens;
 mod server;
 pub mod share;
 mod shares;
 mod sites;
+mod statistics;
 mod status;
+mod steps;
+mod steptypes;
+mod tools;
 pub mod ts;
 mod undo;
 pub mod update_catalog;
+pub mod update_products;
+mod uploads;
+mod versions;
 mod webhook;
 pub mod winget;
+mod wipes;
 mod xml;
 
 use std::path::Path as FsPath;
@@ -41,6 +70,7 @@ use axum::Json;
 
 pub use api::SettingsDoc;
 pub use axum::Router;
+use rdt_agent::util::same_secret;
 use serde_json::json;
 
 use crate::api::*;
@@ -51,23 +81,47 @@ const INDEX_HTML: &str = include_str!("../assets/index.html");
 /// The UI scripts, in the order index.html loads them.
 const SCRIPTS: &[(&str, &str)] = &[
     ("core.js", include_str!("../assets/js/core.js")),
+    ("language.js", include_str!("../assets/js/language.js")),
     ("shell.js", include_str!("../assets/js/shell.js")),
     ("grid.js", include_str!("../assets/js/grid.js")),
+    ("live.js", include_str!("../assets/js/live.js")),
     ("monitoring.js", include_str!("../assets/js/monitoring.js")),
+    ("runs.js", include_str!("../assets/js/runs.js")),
     ("dashboard.js", include_str!("../assets/js/dashboard.js")),
+    ("statistics.js", include_str!("../assets/js/statistics.js")),
     ("sequences.js", include_str!("../assets/js/sequences.js")),
     ("conditions.js", include_str!("../assets/js/conditions.js")),
+    ("stepeditor.js", include_str!("../assets/js/stepeditor.js")),
     ("applications.js", include_str!("../assets/js/applications.js")),
+    ("uploads.js", include_str!("../assets/js/uploads.js")),
+    ("apptools.js", include_str!("../assets/js/apptools.js")),
     ("winget.js", include_str!("../assets/js/winget.js")),
     ("machines.js", include_str!("../assets/js/machines.js")),
     ("catalog.js", include_str!("../assets/js/catalog.js")),
+    ("driverpacks.js", include_str!("../assets/js/driverpacks.js")),
     ("osimport.js", include_str!("../assets/js/osimport.js")),
+    ("imageupdate.js", include_str!("../assets/js/imageupdate.js")),
+    ("jobs.js", include_str!("../assets/js/jobs.js")),
+    ("bootimages.js", include_str!("../assets/js/bootimages.js")),
+    ("labels.js", include_str!("../assets/js/labels.js")),
     ("screen.js", include_str!("../assets/js/screen.js")),
     ("sites.js", include_str!("../assets/js/sites.js")),
+    ("sharetools.js", include_str!("../assets/js/sharetools.js")),
+    ("mdtimport.js", include_str!("../assets/js/mdtimport.js")),
+    ("builtinapps.js", include_str!("../assets/js/builtinapps.js")),
+    ("compliance.js", include_str!("../assets/js/compliance.js")),
+    ("domainjoin.js", include_str!("../assets/js/domainjoin.js")),
+    ("wipes.js", include_str!("../assets/js/wipes.js")),
+    ("passwords.js", include_str!("../assets/js/passwords.js")),
     ("settings.js", include_str!("../assets/js/settings.js")),
+    ("alerts.js", include_str!("../assets/js/alerts.js")),
     ("access.js", include_str!("../assets/js/access.js")),
+    ("branding.js", include_str!("../assets/js/branding.js")),
+    ("versions.js", include_str!("../assets/js/versions.js")),
     ("main.js", include_str!("../assets/js/main.js")),
 ];
+/// Translations of the UI. English is in the scripts.
+const LANGUAGES: &[(&str, &str)] = &[("de.json", include_str!("../assets/lang/de.json"))];
 const APP_CSS: &str = include_str!("../assets/app.css");
 /// IBM Plex (SIL Open Font License, assets/fonts/OFL.txt), Latin subset.
 const FONTS: &[(&str, &[u8])] = &[
@@ -106,7 +160,12 @@ pub struct AppState {
     event_token: Option<String>,
     legacy_events: bool,
     finish_days: u64,
+    /// The monitoring list and the statistics on disk, or why there are none.
+    history: Result<Arc<history::History>, Arc<str>>,
+    statistics_days: u64,
+    streams: Arc<tokio::sync::Semaphore>,
     imports: osimport::Imports,
+    jobs: Arc<jobs::Jobs>,
     read_only: bool,
     /// Serializes every load-edit-save of the share's control files.
     write_lock: Arc<tokio::sync::Mutex<()>>,
@@ -118,6 +177,9 @@ pub struct AppState {
     // At most one large MSIX download per share, independent of control file edits.
     refresh_lock: Arc<tokio::sync::Mutex<()>>,
     undo: Arc<undo::Undo>,
+    uploads: Arc<uploads::Uploads>,
+    /// The version history, or why there is none.
+    versions: Result<Arc<versions::Versions>, String>,
     webhook: Option<String>,
     /// The settings `from_env` read; `None` for a state built by hand (tests, `rdt mcp`).
     started: Option<Arc<config::Started>>,
@@ -127,6 +189,9 @@ pub struct AppState {
     /// The master for agents at other sites, on the first share only.
     sites: Option<Arc<sites::Sites>>,
     screens: Arc<rdt_agent::master::screens::Screens>,
+    diagnostics: Arc<diagnostics::Diagnostics>,
+    /// Checks, backups and other long jobs of this share.
+    tools: Arc<tools::Jobs>,
 }
 
 impl AppState {
@@ -140,7 +205,11 @@ impl AppState {
             event_token: None,
             legacy_events: true,
             finish_days: finish::MAX_RETENTION_DAYS,
+            history: Err("only a running server keeps statistics (rdt serve)".into()),
+            statistics_days: history::statistics_days(None),
+            streams: Arc::new(tokio::sync::Semaphore::new(live::MAX_STREAMS)),
             imports: osimport::Imports::default(),
+            jobs: Arc::default(),
             read_only,
             write_lock: Arc::default(),
             finish_lock: Arc::default(),
@@ -148,12 +217,16 @@ impl AppState {
             finish_cache: Arc::default(),
             refresh_lock: Arc::default(),
             undo: Arc::default(),
+            uploads: Arc::default(),
+            versions: Err("The version history is not set up on this server.".into()),
             webhook: None,
             started: None,
             links: Arc::default(),
             link: String::new(),
             sites: None,
             screens: Arc::default(),
+            diagnostics: Arc::default(),
+            tools: Arc::default(),
         }
     }
 
@@ -172,6 +245,7 @@ impl AppState {
         state.legacy_events = config::var("RDT_LEGACY_EVENTS")
             .is_none_or(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"));
         state.finish_days = finish::retention_days(config::var("RDT_FINISH_RETENTION_DAYS").as_deref());
+        state.statistics_days = history::statistics_days(config::var(history::DAYS).as_deref());
         state.webhook = config::var("RDT_WEBHOOK_URL")
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty());
@@ -273,6 +347,17 @@ pub fn router(state: AppState) -> Router<()> {
                 .delete(delete_task_sequence),
         )
         .route("/task-sequences/{id}/xml", put(save_task_sequence_xml))
+        .route("/task-sequences/{id}/lint", get(tools::lint).put(tools::ignore_lint))
+        .route(
+            "/task-sequences/{id}/duplicate",
+            axum::routing::post(duplicate_task_sequence),
+        )
+        .route(
+            "/task-sequences/{id}/steps",
+            get(steps::get)
+                .put(steps::put)
+                .layer(axum::extract::DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
         .route("/applications", get(list_applications).post(create_application))
         .route(
             "/applications/{guid}",
@@ -288,6 +373,10 @@ pub fn router(state: AppState) -> Router<()> {
         .route(
             "/operating-systems/{guid}",
             axum::routing::delete(delete_operating_system),
+        )
+        .route(
+            "/operating-systems/{guid}/hash",
+            axum::routing::post(hash_operating_system),
         )
         .route("/os-import", get(os_import_sources).post(os_import))
         .route("/os-import/{id}", axum::routing::delete(cancel_import))
@@ -316,17 +405,54 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/ops/models/remove", axum::routing::post(ops::remove_model))
         .route("/settings/simulate", axum::routing::post(ops::simulate_settings))
         .route("/settings/{file}", get(get_settings).put(put_settings))
-        .route("/monitoring", get(list_monitoring))
+        .route("/monitoring", get(live::list))
+        .route("/monitoring/stream", get(live::stream))
         .route("/monitoring/{id}", axum::routing::delete(delete_monitoring))
         .route("/monitoring/{id}/screen", get(screens::look))
         .route("/monitoring/{id}/control", axum::routing::post(screens::control))
         .route("/monitoring/{id}/input", axum::routing::post(screens::input))
         .route("/finish", get(finish::list))
         .route("/finish/{id}", get(finish::admin_view))
+        .route("/statistics", get(statistics::get))
+        .route("/statistics/repeated", get(statistics::repeated))
+        .route("/statistics/{file}", get(statistics::export))
+        .merge(diagnostics::routes())
+        .route("/finish/{id}/data", get(finish::data))
         .route("/audit", get(audit::list))
+        .merge(apps::routes())
+        .nest("/driver-packs", driver_packs::routes())
+        .nest("/jobs", jobs::routes())
+        .nest("/boot", bootimage::routes())
+        .nest("/os-update", image_updates::routes())
+        .nest("/labels", labels::routes())
         .nest("/sites", sites::routes())
+        .nest("/tools", tools::routes())
+        .nest("/built-in-apps", builtinapps::routes())
+        .nest("/domain-join", odj::routes())
+        .nest("/wipes", wipes::routes())
+        .route("/compliance", get(compliance::list))
+        .route("/compliance.csv", get(compliance::csv))
+        .route(
+            "/passwords",
+            get(passwords::get).post(passwords::switch).put(passwords::replace),
+        )
         .route("/status", get(status::status))
         .route("/undo/{id}", axum::routing::post(undo::undo))
+        .route("/applications/{guid}/installers", get(uploads::suggestions))
+        .route(
+            "/uploads",
+            get(uploads::list)
+                .post(uploads::start)
+                .layer(axum::extract::DefaultBodyLimit::max(8 * 1024 * 1024)),
+        )
+        .route("/uploads/{id}", get(uploads::show).delete(uploads::cancel))
+        .route("/uploads/{id}/files/{number}", put(uploads::piece))
+        .route("/uploads/{id}/publish", axum::routing::post(uploads::publish))
+        .route("/branding", get(branding::get).put(branding::put))
+        .route("/branding/logo", put(branding::put_logo).delete(branding::delete_logo))
+        .route("/versions", get(versions::list))
+        .route("/versions/{id}", get(versions::show))
+        .route("/versions/{id}/restore", axum::routing::post(versions::restore))
         .route("/server", get(config::get).put(config::put))
         .route("/server/webhook-test", axum::routing::post(webhook::test))
         .fallback(api_fallback)
@@ -338,14 +464,21 @@ pub fn router(state: AppState) -> Router<()> {
     Router::new()
         .route("/", get(index))
         .route("/js/{file}", get(script))
+        .route("/lang/{file}", get(language))
         .route("/app.css", get(stylesheet))
         .route("/fonts/{file}", get(font))
         .route("/favicon.ico", get(|| image("image/x-icon", FAVICON_ICO)))
-        .route("/logo.png", get(|| image("image/png", LOGO_PNG)))
+        .route("/logo.png", get(branding::logo))
+        .route("/branding.css", get(branding::css))
+        .route("/branding.json", get(branding::public))
         .nest("/api", api)
         // Event-only credentials never grant editor access.
         .route("/events", axum::routing::post(verified_monitor_event))
+        .route("/events/token", axum::routing::post(diagnostics::tokens::exchange))
         .route("/events/screen", get(screens::pc).post(screens::pc))
+        .route("/events/passwords", axum::routing::post(passwords::pc))
+        .route("/events/offline-join", axum::routing::post(odj::pc))
+        .route("/events/wipe", axum::routing::post(wipes::pc))
         // Reads its body only once the event token checks out, up to finish::UPLOAD_LIMIT.
         .route("/events/summary", axum::routing::post(finish::upload))
         // The key in the URL opens one deployment's finish page, nothing else.
@@ -362,11 +495,7 @@ fn event_authorized(state: &AppState, headers: &axum::http::HeaderMap) -> Result
     let Some(token) = state.event_token.as_deref() else {
         return Err(StatusCode::NOT_FOUND);
     };
-    let provided = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "));
-    if !provided.is_some_and(|p| finish::same(p, token)) {
+    if !diagnostics::tokens::bearer(headers).is_some_and(|given| same_secret(given, token)) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     Ok(())
@@ -384,16 +513,21 @@ async fn verified_monitor_event(
     headers: axum::http::HeaderMap,
     body: axum::body::Body,
 ) -> StatusCode {
-    if let Err(status) = event_authorized(&state, &headers) {
-        return status;
-    }
+    let reporter = match diagnostics::tokens::authorize(&state, &headers) {
+        Ok(reporter) => reporter,
+        Err(status) => return status,
+    };
     let Ok(bytes) = axum::body::to_bytes(body, 16 * 1024).await else {
         return StatusCode::PAYLOAD_TOO_LARGE;
     };
     let Ok(event) = serde_json::from_slice::<monitor::PostEvent>(&bytes) else {
         return StatusCode::BAD_REQUEST;
     };
+    if let Err(status) = reporter.may_report(&state, event.id()) {
+        return status;
+    }
     screens::heard(&state, "", &event);
+    diagnostics::tokens::heard(&state, &event);
     if state.monitor.record(&event, true) {
         StatusCode::NO_CONTENT
     } else {
@@ -410,10 +544,6 @@ async fn post_monitor_event(State(state): State<AppState>, Query(event): Query<m
     } else {
         (StatusCode::BAD_REQUEST, "uniqueID or computerName required").into_response()
     }
-}
-
-async fn list_monitoring(State(state): State<AppState>) -> Json<Vec<monitor::Deployment>> {
-    Json(state.monitor.list())
 }
 
 async fn delete_monitoring(State(state): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
@@ -438,20 +568,12 @@ fn is_loopback_host(host: &str) -> bool {
 
 async fn require_token(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
     let mut role = if state.token.is_some() || state.tech_token.is_some() {
-        let provided = request
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .map(str::trim);
-        if let Some(p) = provided {
-            if state.token.as_deref().is_some_and(|exp| finish::same(p, exp)) {
-                audit::Role::Admin
-            } else if state.tech_token.as_deref().is_some_and(|exp| finish::same(p, exp)) {
-                audit::Role::Technician
-            } else {
-                return ApiError::new(StatusCode::UNAUTHORIZED, "authentication required").into_response();
-            }
+        let given = diagnostics::tokens::bearer(request.headers()).unwrap_or_default();
+        let is = |token: &Option<String>| token.as_deref().is_some_and(|token| same_secret(given, token));
+        if is(&state.token) {
+            audit::Role::Admin
+        } else if is(&state.tech_token) {
+            audit::Role::Technician
         } else {
             return ApiError::new(StatusCode::UNAUTHORIZED, "authentication required").into_response();
         }
@@ -594,6 +716,20 @@ async fn script(Path(file): Path<String>) -> Response {
     }
 }
 
+async fn language(Path(file): Path<String>) -> Response {
+    match LANGUAGES.iter().find(|(name, _)| *name == file) {
+        Some((_, body)) => (
+            [
+                (header::CONTENT_TYPE, "application/json"),
+                (header::CACHE_CONTROL, "no-cache"),
+            ],
+            *body,
+        )
+            .into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
 async fn stylesheet() -> impl IntoResponse {
     (
         [
@@ -656,16 +792,24 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
             "refusing to listen on {local} without RDT_TOKEN: set a token, or bind 127.0.0.1"
         ));
     }
+    // Only for a server that may start: it creates its folder.
+    versions::start(&mut state)?;
     if !state.read_only {
         state.writable().await.map_err(|error| error.message.clone())?;
         finish::spawn_retention(state.clone());
     }
+    let mut state = history::attach(state).await?;
     // Before the first request, and outside the runtime: opening the index can take a moment.
     let mut state = tokio::task::spawn_blocking(move || sites::start(&mut state).map(|()| state))
         .await
         .map_err(|e| e.to_string())??;
     state.links = links.clone();
-    webhook::spawn(state.clone());
+    state.diagnostics = Arc::new(diagnostics::Diagnostics::start(&state));
+    install_times::spawn(state.clone());
+    let mut open = vec![state.clone()];
+    diagnostics::alerts::spawn(state.clone());
+    jobs::spawn(state.clone());
+    bootimage::recover(&state);
     if state.webhook.as_deref().is_some_and(|url| !webhook::valid_url(url)) {
         eprintln!("WARN RDT_WEBHOOK_URL is not an https address (http only works on this computer): no failure messages are sent");
     }
@@ -682,6 +826,7 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
     for (link, share) in links.iter().skip(1).zip(others) {
         let mut state = AppState::from_env(share);
         state.links = links.clone();
+        versions::start(&mut state)?;
         state.link = link.id.clone();
         if !state.read_only {
             // Offline media can be write-protected: it is still worth looking at.
@@ -698,14 +843,26 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
                 }
             }
         }
-        webhook::spawn(state.clone());
+        state.diagnostics = Arc::new(diagnostics::Diagnostics::start(&state));
+        let state = history::attach(state).await?;
+        install_times::spawn(state.clone());
+        open.push(state.clone());
+        diagnostics::alerts::spawn(state.clone());
+        jobs::spawn(state.clone());
+        bootimage::recover(&state);
         println!("share:  {} at /s/{}/", link.path, link.id);
         app = app.nest_service(&format!("/s/{}", link.id), router(state));
     }
-    axum::serve(listener, app)
-        .with_graceful_shutdown(server::shutdown_signal())
-        .await
-        .map_err(|e| e.to_string())
+    let open = Arc::new(open);
+    let closing = open.clone();
+    let served = axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            server::shutdown_signal().await;
+            closing.iter().for_each(|state| state.monitor.close());
+        })
+        .await;
+    let _ = tokio::task::spawn_blocking(move || open.iter().for_each(history::stop)).await;
+    served.map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

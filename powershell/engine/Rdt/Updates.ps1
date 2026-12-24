@@ -80,33 +80,13 @@ function Invoke-RdtInstallUpdatesOffline {
 
 function Invoke-RdtUpdateDownload {
     param($Downloader, $Updates, [scriptblock]$Progress, [timespan]$Timeout = [timespan]::FromHours(2))
-
-    # WUA accepts automation callbacks with DISPID 0. Poll the job on this
-    # PowerShell thread instead of entering its runspace from COM callbacks.
-    if (-not ('RdtDownloadCallback' -as [type])) {
-        Add-Type -TypeDefinition @'
-using System.Runtime.InteropServices;
-
-[ComVisible(true), InterfaceType(ComInterfaceType.InterfaceIsIDispatch)]
-public interface IRdtDownloadCallback {
-    [DispId(0)] void Invoke(object job, object args);
-}
-
-[ComVisible(true), ClassInterface(ClassInterfaceType.None)]
-[ComDefaultInterface(typeof(IRdtDownloadCallback))]
-public sealed class RdtDownloadCallback : IRdtDownloadCallback {
-    public void Invoke(object job, object args) {}
-}
-'@
-    }
-    $callback = [RdtDownloadCallback]::new()
-    $job = $Downloader.BeginDownload($callback, $callback, 0)
-    $timer = [Diagnostics.Stopwatch]::StartNew()
     $percentages = @{}
-    try {
-        while (-not $job.IsCompleted) {
-            if ($timer.Elapsed -ge $Timeout) { throw "Windows Update download timed out after $($Timeout.TotalHours) hours" }
-            $current = $job.GetProgress()
+    Invoke-RdtWuaJob -Label 'download' -Timeout $Timeout `
+        -Start { param($cb) $Downloader.BeginDownload($cb, $cb, 0) } `
+        -Finish { param($j) $Downloader.EndDownload($j) } `
+        -OnWait {
+            param($j)
+            $current = $j.GetProgress()
             $index = [int]$current.CurrentUpdateIndex
             $percent = [int]$current.CurrentUpdatePercentComplete
             if ($index -ge 0 -and $index -lt $Updates.Count -and $percent -gt 0 -and
@@ -114,13 +94,7 @@ public sealed class RdtDownloadCallback : IRdtDownloadCallback {
                 $percentages[$index] = $percent
                 & $Progress $Updates.Item($index) ([Math]::Min(99, $percent))
             }
-            Start-Sleep -Seconds 2
         }
-        return $Downloader.EndDownload($job)
-    } finally {
-        # CleanUp waits for the job to finish, so an unfinished job is only aborted and left to WUA.
-        if ($job.IsCompleted) { $job.CleanUp() } else { $job.RequestAbort() }
-    }
 }
 
 function Get-RdtUpdateResult {
@@ -138,6 +112,8 @@ function Get-RdtUpdateResult {
 function Invoke-RdtWuaJob {
     <# Runs one Windows Update Agent job. OnWait gets the job at every poll: its errors never end the job. #>
     param([Parameter(Mandatory)][scriptblock]$Start, [Parameter(Mandatory)][scriptblock]$Finish, [Parameter(Mandatory)][timespan]$Timeout, [string]$Label, [scriptblock]$OnWait)
+    # WUA accepts automation callbacks with DISPID 0. Poll the job on this
+    # PowerShell thread instead of entering its runspace from COM callbacks.
     if (-not ('RdtDownloadCallback' -as [type])) {
         Add-Type -TypeDefinition @'
 using System.Runtime.InteropServices;
@@ -159,12 +135,14 @@ public sealed class RdtDownloadCallback : IRdtDownloadCallback {
     $timer = [Diagnostics.Stopwatch]::StartNew()
     try {
         while (-not $job.IsCompleted) {
+            Assert-RdtStepTime
             if ($timer.Elapsed -ge $Timeout) { throw "Windows Update $Label timed out after $($Timeout.TotalMinutes) minutes" }
             if ($OnWait) { try { & $OnWait $job } catch { Write-Verbose "Windows Update progress unavailable: $($_.Exception.Message)" } }
             Start-Sleep -Seconds 2
         }
         return & $Finish $job
     } finally {
+        # CleanUp waits for the job to finish, so an unfinished job is only aborted and left to WUA.
         if ($job.IsCompleted) { $job.CleanUp() } else { $job.RequestAbort() }
     }
 }
@@ -328,27 +306,19 @@ function Invoke-RdtWindowsUpdate {
             $timer.Restart()
             $r = & $Api.Install $eligible $progress
             & $log "download and installation took $([Math]::Round($timer.Elapsed.TotalMinutes, 1)) min"
-            if ($r.ContainsKey('Updates')) {
-                foreach ($result in $r.Updates) {
-                    if ($result.ResultCode -eq 2) { [void]$failures.Remove($result.Id); continue }
-                    $count = [int]$failures[$result.Id] + 1
-                    $failures[$result.Id] = $count
-                    & $log "$($result.Stage) failed for update $($result.Id) ($($result.Title)), attempt $count, HRESULT $($result.HResult)" 'WARN'
-                }
-                $v['WindowsUpdateFailures'] = ConvertTo-Json -InputObject $failures -Compress
-            } elseif ($r.Stage -eq 'install' -and $r.ResultCode -in 4, 5) {
-                if ($r.RebootRequired) { $v['SMSTSRebootRequested'] = 'true' }
-                return & $giveUp "$($eligible.Count) update(s) could not be installed (result code $($r.ResultCode)), going on without them"
-            } elseif ($r.ResultCode -notin 2, 3) {
-                & $log "$($r.Stage) failed with result code $($r.ResultCode)" 'ERROR'
-                $v['WindowsUpdateRound'] = ''; return 1
-            } elseif ($r.ResultCode -eq 3) {
-                & $log 'some updates failed; they are tried again in the next round' 'WARN'
+            foreach ($result in $r.Updates) {
+                if ($result.ResultCode -eq 2) { [void]$failures.Remove($result.Id); continue }
+                $count = [int]$failures[$result.Id] + 1
+                $failures[$result.Id] = $count
+                & $log "$($result.Stage) failed for update $($result.Id) ($($result.Title)), attempt $count, HRESULT $($result.HResult)" 'WARN'
+                Set-RdtStepError -Context $Context -Source windowsupdate -Code $result.HResult
             }
+            $v['WindowsUpdateFailures'] = ConvertTo-Json -InputObject $failures -Compress
             if ($r.RebootRequired) { return & $restart 'the updates need a restart' }
         }
     } catch {
         & $log "$_" 'ERROR'
+        Set-RdtStepError -Context $Context -Source windowsupdate -Code $_.Exception.GetBaseException().HResult
         # A failed step ends its rounds too: a later update step (continueOnError) starts at one.
         $v['WindowsUpdateRound'] = ''
         return 1

@@ -45,12 +45,11 @@ impl Ini {
                 continue;
             }
 
-            if line.starts_with('[') {
-                if let Some(end) = line.find(']') {
-                    let key = line[1..end].trim().to_lowercase();
-                    ini.sections.entry(key.clone()).or_default();
-                    current = key;
-                }
+            // As on the PC, `[Default] ; comment` starts no section.
+            let name = line.strip_prefix('[').and_then(|l| l.strip_suffix(']'));
+            if let Some(name) = name.filter(|name| !name.is_empty()) {
+                current = name.trim().to_lowercase();
+                ini.sections.entry(current.clone()).or_default();
                 continue;
             }
 

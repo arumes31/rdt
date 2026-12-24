@@ -611,7 +611,7 @@ function Invoke-RdtBitLocker {
         }
         if ($plan.Mode -ne 'TPM') {
             $fve = 'HKLM:\Software\Policies\Microsoft\FVE'
-            New-Item -Path $fve -Force | Out-Null
+            Add-RdtRegistryKey $fve
             Set-ItemProperty $fve -Name UseAdvancedStartup -Value 1 -Type DWord
             Set-ItemProperty $fve -Name UseTPM -Value 2 -Type DWord
             Set-ItemProperty $fve -Name UseTPMPIN -Value 2 -Type DWord
@@ -626,26 +626,26 @@ function Invoke-RdtBitLocker {
                 Initialize-Tpm -AllowClear:$false -AllowPhysicalPresence:$false -ErrorAction Stop | Out-Null
             }
         }
-        $common = @{ MountPoint = $plan.Drive; UsedSpaceOnly = $true; SkipHardwareTest = $true; ErrorAction = 'Stop' }
-        switch ($plan.Mode) {
-            'TPM' { Enable-BitLocker @common -TpmProtector | Out-Null }
-            'TPMPIN' { Enable-BitLocker @common -TpmAndPinProtector -Pin (ConvertTo-SecureString $plan.Pin -AsPlainText -Force) | Out-Null }
-            { $_ -in 'TPMKEY', 'TPMANDKEY' } { Enable-BitLocker @common -TpmAndStartupKeyProtector -StartupKeyPath $plan.KeyDrive | Out-Null }
-            'KEY' { Enable-BitLocker @common -StartupKeyProtector -StartupKeyPath $plan.KeyDrive | Out-Null }
-        }
-        if ($plan.Recovery -eq 'AD') {
-            $kp = @{ MountPoint = $plan.Drive; RecoveryPasswordProtector = $true; ErrorAction = 'Stop' }
-            if ($plan.RecoveryPassword) { $kp['RecoveryPassword'] = $plan.RecoveryPassword }
-            $volume = Add-BitLockerKeyProtector @kp
-            $protector = @($volume.KeyProtector | Where-Object KeyProtectorType -eq 'RecoveryPassword')[-1]
-            Backup-BitLockerKeyProtector -MountPoint $plan.Drive -KeyProtectorId $protector.KeyProtectorId -ErrorAction Stop | Out-Null
-            if ($plan.KeyDrive -and $plan.KeyDrive.TrimEnd('\') -ine $plan.Drive.TrimEnd('\')) {
-                $file = Join-Path $plan.KeyDrive "$(Get-RdtVariable $vars 'OSDComputerName' $env:COMPUTERNAME)-$($protector.KeyProtectorId).txt"
-                Set-Content -LiteralPath $file -Value $protector.RecoveryPassword -ErrorAction Stop
+        # Windows refuses to add a protector twice. After a first try that failed later (the backup of the key, the time limit) the drive has it.
+        $wanted = switch ($plan.Mode) { 'TPM' { 'Tpm' } 'TPMPIN' { 'TpmPin' } 'KEY' { 'ExternalKey' } default { 'TpmStartupKey' } }
+        $volume = Get-BitLockerVolume -MountPoint $plan.Drive -ErrorAction Stop
+        $there = @($volume.KeyProtector | Where-Object { $_ -and "$($_.KeyProtectorType)" -eq $wanted })
+        if ($there.Count -and "$($volume.VolumeStatus)" -ne 'FullyDecrypted') {
+            Write-RdtLog -Message "bitlocker: $($plan.Drive) is already protected ($wanted)" -Path $Context.LogPath
+            if ("$($volume.ProtectionStatus)" -ne 'On') { Resume-BitLocker -MountPoint $plan.Drive -ErrorAction Stop | Out-Null }
+        } else {
+            foreach ($left in $there) { Remove-BitLockerKeyProtector -MountPoint $plan.Drive -KeyProtectorId $left.KeyProtectorId -ErrorAction Stop | Out-Null }
+            $common = @{ MountPoint = $plan.Drive; UsedSpaceOnly = $true; SkipHardwareTest = $true; ErrorAction = 'Stop' }
+            switch ($plan.Mode) {
+                'TPM' { Enable-BitLocker @common -TpmProtector | Out-Null }
+                'TPMPIN' { Enable-BitLocker @common -TpmAndPinProtector -Pin (ConvertTo-SecureString $plan.Pin -AsPlainText -Force) | Out-Null }
+                { $_ -in 'TPMKEY', 'TPMANDKEY' } { Enable-BitLocker @common -TpmAndStartupKeyProtector -StartupKeyPath $plan.KeyDrive | Out-Null }
+                'KEY' { Enable-BitLocker @common -StartupKeyProtector -StartupKeyPath $plan.KeyDrive | Out-Null }
             }
         }
+        if (-not (Backup-RdtRecoveryKey -Context $Context -Plan $plan)) { return 6720 }
         if ($plan.Wait) {
-            while ((Get-BitLockerVolume -MountPoint $plan.Drive).VolumeStatus -eq 'EncryptionInProgress') { Start-Sleep -Seconds 5 }
+            while ((Get-BitLockerVolume -MountPoint $plan.Drive).VolumeStatus -eq 'EncryptionInProgress') { Assert-RdtStepTime; Start-Sleep -Seconds 5 }
         }
     } catch {
         Write-RdtLog -Message "bitlocker: $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
@@ -766,7 +766,11 @@ function Clear-RdtTargetDrive {
     $drive = $drive.Substring(0, 2)
     if (-not (Test-Path -LiteralPath "$drive\")) { return }
     $folders = @(Get-ChildItem -LiteralPath "$drive\" -Directory -Force | ForEach-Object FullName)
-    foreach ($folder in (Get-RdtCleanDrivePlan -Folders $folders -StateStorePath (Get-RdtVariable $Context.Variables 'OSDStateStorePath'))) {
+    $store = Get-RdtVariable $Context.Variables 'OSDStateStorePath'
+    # The old Windows saved the path with its own drive letter; WinPE can give the volume another one.
+    $oldDrive = Get-RdtVariable $Context.Variables 'RdtOldSystemDrive'
+    if ($oldDrive -and $store.StartsWith($oldDrive, [StringComparison]::OrdinalIgnoreCase)) { $store = $drive + $store.Substring(2) }
+    foreach ($folder in (Get-RdtCleanDrivePlan -Folders $folders -StateStorePath $store)) {
         Write-RdtLog -Message "clean drive: deleting $folder" -Path $Context.LogPath
         Remove-Item -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue
         if (Test-Path -LiteralPath $folder) {

@@ -126,7 +126,8 @@ function Get-RdtAnswerSecrets {
     param([Parameter(Mandatory)][string]$Source, [Parameter(Mandatory)]$Variables, [string]$LogPath)
     $root = ([string](Get-RdtVariable $Variables 'DEPLOYROOT')).TrimEnd('\', '/')
     $site = Get-RdtSiteAgent $root
-    if (-not $site -or -not $Source.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase)) { return }
+    if (-not $site) { return Get-RdtStoredAnswerPasswords -Source $Source -Variables $Variables -LogPath $LogPath }
+    if (-not $Source.StartsWith("$root\", [StringComparison]::OrdinalIgnoreCase)) { return }
     $answer = if ($null -ne $script:RdtAnswerSecrets) { [pscustomobject]@{ Secrets = $script:RdtAnswerSecrets; Offline = $false } }
         else { Get-RdtSiteSecrets -Site $site -Deployment (Get-RdtVariable $Variables 'LTIGUID') -LogPath $LogPath }
     $section = "answer:$($Source.Substring($root.Length + 1).Replace('\', '/'))"
@@ -263,6 +264,9 @@ function Get-RdtSiteStepPaths {
             $image = try { (Find-RdtOsImage -Variables $Variables).ImageFile } catch { Write-Verbose "image not known yet: $($_.Exception.Message)"; '' }
             if (-not $image -or $image -match '%[^%]+%') { break }
             & $add $required $image
+            # Its recorded hash, and the hashes for peer caching.
+            & $add $optional "$image.hash.json"
+            & $add $optional "$image.pieces.json"
             $folder = Split-Path -Parent $image
             & $add $optional (Join-Path $folder '$OEM$')
             # Split images, and the packages that Windows features come from.
@@ -279,10 +283,18 @@ function Get-RdtSiteStepPaths {
             if (-not $Catalog) { break }
             $nodes = @{}
             foreach ($node in $Catalog.SelectNodes('//application')) { $nodes[$node.GetAttribute('guid')] = $node }
-            foreach ($guid in (Get-RdtApplicationQueue -Variables $Variables -Catalog $Catalog).Queue) {
+            $queue = (Get-RdtApplicationQueue -Variables $Variables -Catalog $Catalog).Queue
+            foreach ($guid in $queue) {
                 foreach ($part in $nodes[$guid].SelectNodes('Source | WorkingDirectory | ContentPath')) { & $add $optional $part.InnerText.Trim() }
                 $source = ([string]$nodes[$guid].SelectSingleNode('Source')?.InnerText).Trim() -replace '^\.\\'
                 & $addNamed ([string]$nodes[$guid].SelectSingleNode('CommandLine')?.InnerText) $source
+            }
+            # The uninstall command of a replaced version can start a file of its own folder.
+            foreach ($old in Get-RdtReplacedNodes -Catalog $Catalog -Guids $queue -Architecture (Get-RdtApplicationArchitecture $Variables)) {
+                $command = ([string]$old.SelectSingleNode('UninstallCommand')?.InnerText).Trim()
+                $source = ([string]$old.SelectSingleNode('Source')?.InnerText).Trim() -replace '^\.\\'
+                if ($source -and (Expand-RdtSourceCommand -Command $command -Folder $source) -ne $command) { & $add $optional $source }
+                & $addNamed $command $source
             }
         }
         'patches' {

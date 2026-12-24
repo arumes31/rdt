@@ -82,6 +82,11 @@ function Get-RdtNativeHandler {
     if ($Action -match 'ZTIVHDCreate\.wsf') { return 'vhdcreate' }
     if ($Type -eq 'RDTAutopilotHash' -or $Action -match 'RDTAutopilotHash') { return 'autopilot-hash' }
     if ($Type -eq 'RDTVendorUpdate') { return 'vendorupdate' }
+    if ($Type -eq 'RDTFirmwareUpdate') { return 'firmware' }
+    if ($Type -eq 'RDTFirmwareSettings') { return 'firmwaresettings' }
+    if ($Type -eq 'RDTRemoveApps') { return 'removeapps' }
+    if ($Type -eq 'RDTCompliance') { return 'compliance' }
+    if ($Type -eq 'RDTSecureWipe') { return 'securewipe' }
     return ''
 }
 
@@ -89,6 +94,7 @@ function Invoke-RdtCommandPlan {
     param($Commands, [hashtable]$Context, [string]$StepName, [scriptblock]$OnOutput)
 
     foreach ($command in $Commands) {
+        Assert-RdtStepTime
         $display = "$($command.Program) $($command.Arguments -join ' ')"
         Write-RdtLog -Message "${StepName}: $display" -Path $Context.LogPath
         if ($Context.Simulate) { continue }
@@ -110,6 +116,7 @@ function Invoke-RdtCommandPlan {
         if ($exitCode -ne 0) {
             Write-RdtLog -Message "${StepName}: $($command.Description) failed with $exitCode" `
                 -Level ERROR -Path $Context.LogPath
+            if ($exitCode -ne 3010) { Set-RdtStepError -Context $Context -Source (Get-RdtErrorSource $command.Program) -Code $exitCode }
             return $exitCode
         }
     }
@@ -173,13 +180,11 @@ function Invoke-RdtPowerShellStep {
     if ($Context.Simulate) { return 0 }
     try {
         $arguments = @($plan.ArgumentList)
-        $output = & $plan.Program @arguments 2>&1
+        & $plan.Program @arguments 2>&1 | ForEach-Object { if ("$_") { Write-RdtLog -Message "[powershell] $_" -Path $Context.LogPath } }
         $exit = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
-        foreach ($line in @($output)) {
-            if ("$line") { Write-RdtLog -Message "[powershell] $line" -Path $Context.LogPath }
-        }
         if ($exit -ne 0) {
             Write-RdtLog -Message "powershell: script exited $exit" -Level WARN -Path $Context.LogPath
+            if ($exit -ne 3010) { Set-RdtStepError -Context $Context -Code $exit }
         }
         return $exit
     }
@@ -199,6 +204,7 @@ function Invoke-RdtLegacyNoOp {
     <#
         ZTIWinRE.wsf only acts for Windows 7 / 2008 R2 images (ImageBuild 6.1)
         and ZTIAppXmlGen.wsf only for USMT 3; both are no-ops on supported OSes.
+        LTICopyScripts.wsf copied the scripts to the PC: the handoff does that for the engine.
     #>
     param([Parameter(Mandatory)][hashtable]$Context, [string]$Step)
 
@@ -225,6 +231,17 @@ function Get-RdtNextPhase {
     }
 }
 
+# DISM's percent for the progress screen, a line in steps of two. The caller sets DismPercent of the context to -2.
+$script:RdtDismProgress = { param($line)
+    if ($line -match '\[\s*=*\s*(\d+(?:\.\d+)?)\s*%\s*\]' -or $line -match '(?<!\d)(\d+(?:\.\d+)?)%') {
+        $pct = [int][Math]::Floor([double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture))
+        if ($pct -ge $Context.DismPercent + 2 -or $pct -eq 100) {
+            $Context.DismPercent = $pct
+            Write-RdtProgress -Context $Context -StepPercent $pct
+        }
+    }
+}
+
 function Invoke-RdtNativeStep {
     param([string]$Handler, [hashtable]$Context, [Xml.XmlElement]$Step)
 
@@ -235,7 +252,7 @@ function Invoke-RdtNativeStep {
         'bootpe-bcd' { return Invoke-RdtBootPE -Context $Context -BcdOnly }
         'postapply' { return Invoke-RdtPostApplyCleanup -Context $Context }
         'sysprep' { return Invoke-RdtSysprep -Context $Context }
-        'copyscripts' { return Invoke-RdtCopyScripts -Context $Context }
+        'copyscripts' { return Invoke-RdtLegacyNoOp -Context $Context -Step 'CopyScripts' }
         'oem' { return Invoke-RdtOemCopy -Context $Context }
         'setuprollback' { return Invoke-RdtSetupRollback -Context $Context }
         'tattoo' { $null = Invoke-RdtAutopilotHash -Context $Context; return Invoke-RdtTattoo -Context $Context }
@@ -299,17 +316,17 @@ function Invoke-RdtNativeStep {
                     throw
                 }
             }
-            $lastPct = @{ Value = -2 }
-            $onDism = { param($line)
-                if ($line -match '\[\s*=*\s*(\d+(?:\.\d+)?)\s*%\s*\]' -or $line -match '(?<!\d)(\d+(?:\.\d+)?)%') {
-                    $pct = [int][Math]::Floor([double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture))
-                    if ($pct -ge $lastPct.Value + 2 -or $pct -eq 100) {
-                        $lastPct.Value = $pct
-                        Write-RdtProgress -Context $Context -StepPercent $pct
-                    }
-                }
+            if ($verifyTarget) {
+                $copy = Get-RdtPeerImage -Context $Context -ImageFile $plan.ImageFile -Drive $plan.Destination
+                if ($copy) { $plan.Commands[0].Arguments = @($plan.Commands[0].Arguments | ForEach-Object { $_ -replace '^/ImageFile:.*', "/ImageFile:$($copy.Replace('$', '$$'))" }) }
             }
-            $exit = Invoke-RdtCommandPlan -Commands $plan.Commands -Context $Context -StepName 'Apply image' -OnOutput $onDism
+            $Context.DismPercent = -2
+            $exit = Invoke-RdtCommandPlan -Commands $plan.Commands -Context $Context -StepName 'Apply image' -OnOutput $script:RdtDismProgress
+            $offlineJoin = ''
+            if ($exit -eq 0 -and $winPEPlan) {
+                $offlineJoin = Invoke-RdtOfflineJoin -Context $Context -Target $plan.Destination
+                if ($offlineJoin -and -not $plan.AnswerFile) { throw 'An offline domain join needs an answer file (Unattend.xml) for the sequence.' }
+            }
             if ($exit -eq 0 -and $plan.AnswerFile) {
                 Write-RdtLog -Message "apply image: $($plan.AnswerFile) -> $($plan.Unattend)" -Path $Context.LogPath
                 if (-not $Context.Simulate) {
@@ -319,6 +336,7 @@ function Invoke-RdtNativeStep {
                         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $copy))
                         Copy-RdtPrivateAnswerFile $plan.AnswerFile $copy
                         Restore-RdtAnswerFile -Source $plan.AnswerFile -Path $copy -Variables $Context.Variables -LogPath $Context.LogPath
+                        if ($offlineJoin) { Complete-RdtOfflineJoin -Context $Context -Path $copy -Mode $offlineJoin }
                         Copy-Item -LiteralPath $copy -Destination $plan.Unattend -Force -ErrorAction Stop
                         $Context.Variables['RdtAnswerHash'] = (Get-FileHash -LiteralPath $copy).Hash
                     } catch {
@@ -351,6 +369,7 @@ function Invoke-RdtNativeStep {
             if ($exit -eq 0 -and $winPEPlan) {
                 Set-RdtOfflineFirstLogonOptimization -TargetRoot $plan.Destination -Variables $Context.Variables -LogPath $Context.LogPath -Simulate:$Context.Simulate
             }
+            if ($exit -eq 0 -and $offlineJoin) { Close-RdtOfflineJoin -Context $Context }
             if (-not $Context.Simulate) { [void](Invoke-RdtHook -Name Apply -Phase After -Variables $Context.Variables -ScriptRoot $hookRoot) }
             return $exit
         }
@@ -359,22 +378,25 @@ function Invoke-RdtNativeStep {
                 $plan = Get-RdtCaptureImagePlan -Variables $Context.Variables
                 # DISM does not create the destination folder (a new BackupDir on the share).
                 $imageDir = Split-Path -Parent $plan.ImageFile
-                if (-not $Context.Simulate -and -not (Test-Path -LiteralPath $imageDir)) { New-Item -ItemType Directory -Path $imageDir -Force | Out-Null }
+                if (-not $Context.Simulate) {
+                    if (-not (Test-Path -LiteralPath $imageDir)) { New-Item -ItemType Directory -Path $imageDir -Force | Out-Null }
+                    # Half written by a try before this one.
+                    [IO.File]::Delete($plan.NewFile)
+                }
             } catch {
                 Write-RdtLog -Message "capture image: $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
                 return 1
             }
-            $lastPct = @{ Value = -2 }
-            $onDism = { param($line)
-                if ($line -match '\[\s*=*\s*(\d+(?:\.\d+)?)\s*%\s*\]' -or $line -match '(?<!\d)(\d+(?:\.\d+)?)%') {
-                    $pct = [int][Math]::Floor([double]::Parse($Matches[1], [Globalization.CultureInfo]::InvariantCulture))
-                    if ($pct -ge $lastPct.Value + 2 -or $pct -eq 100) {
-                        $lastPct.Value = $pct
-                        Write-RdtProgress -Context $Context -StepPercent $pct
-                    }
+            $Context.DismPercent = -2
+            $exit = Invoke-RdtCommandPlan -Commands $plan.Commands -Context $Context -StepName 'Capture image' -OnOutput $script:RdtDismProgress
+            if ($exit -eq 0 -and -not $Context.Simulate) {
+                try { [IO.File]::Move($plan.NewFile, $plan.ImageFile, $true) }
+                catch {
+                    Write-RdtLog -Message "capture image: the new image is complete in $($plan.NewFile), but it cannot replace $($plan.ImageFile): $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
+                    return 1
                 }
             }
-            return Invoke-RdtCommandPlan -Commands $plan.Commands -Context $Context -StepName 'Capture image' -OnOutput $onDism
+            return $exit
         }
         'application' {
             return Invoke-RdtInstallApplication -Context $Context
@@ -389,6 +411,11 @@ function Invoke-RdtNativeStep {
             return Invoke-RdtWindowsUpdate -Context $Context
         }
         'vendorupdate' { return Invoke-RdtVendorUpdate -Context $Context }
+        'firmware' { return Invoke-RdtFirmwareUpdate -Context $Context }
+        'firmwaresettings' { return Invoke-RdtFirmwareSettings -Context $Context }
+        'removeapps' { return Invoke-RdtRemoveApps -Context $Context }
+        'compliance' { return Invoke-RdtCompliance -Context $Context }
+        'securewipe' { return Invoke-RdtSecureWipe -Context $Context }
         'userstate-capture' {
             return Invoke-RdtUserState -Context $Context -Mode 'Capture'
         }

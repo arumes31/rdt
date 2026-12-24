@@ -3,8 +3,6 @@
 //! Maps 1:1 onto the `sequence` / `group` / `step` / `condition` elements of
 //! legacy task-sequence files (see `Templates\Client.xml` in the legacy tree).
 
-use std::collections::HashMap;
-
 /// A `<variable name="X" property="Y">value</variable>` entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Variable {
@@ -76,14 +74,16 @@ pub enum CondItem {
     Or(Vec<CondItem>),
     And(Vec<CondItem>),
     Expr(VarExpr),
-    Registry(RegistryExpr),
+    Other(OtherItem),
 }
 
-/// `SMS_TaskSequence_RegistryConditionExpression`: preserves raw variables/attributes for roundtrip.
+/// Any other item, such as a registry or WMI expression or the operator `not`: kept as it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RegistryExpr {
+pub struct OtherItem {
+    pub name: String,
     pub attrs: Vec<(String, String)>,
-    pub vars: Vec<Variable>,
+    pub children: Vec<OtherItem>,
+    pub text: String,
 }
 
 /// `SMS_TaskSequence_VariableConditionExpression`: variable <op> value.
@@ -92,126 +92,4 @@ pub struct VarExpr {
     pub variable: String,
     pub operator: String,
     pub value: String,
-}
-
-impl Condition {
-    /// Evaluate against a task-sequence environment (e.g. the gathered
-    /// `ZTIGather` variables). An empty condition list is true.
-    pub fn evaluate(&self, env: &HashMap<String, String>) -> bool {
-        self.items.iter().all(|item| item.evaluate(env))
-    }
-}
-
-impl CondItem {
-    fn evaluate(&self, env: &HashMap<String, String>) -> bool {
-        match self {
-            CondItem::Or(children) => children.iter().any(|c| c.evaluate(env)),
-            CondItem::And(children) => children.iter().all(|c| c.evaluate(env)),
-            CondItem::Expr(e) => e.evaluate(env),
-            CondItem::Registry(_) => false,
-        }
-    }
-}
-
-impl VarExpr {
-    fn evaluate(&self, env: &HashMap<String, String>) -> bool {
-        // Task-sequence variables are case-insensitive, as in the engine's VariableStore.
-        let actual = env
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case(&self.variable))
-            .map_or("", |(_, value)| value.as_str());
-        match self.operator.to_ascii_lowercase().as_str() {
-            "equals" => actual.eq_ignore_ascii_case(&self.value),
-            "notequals" => !actual.eq_ignore_ascii_case(&self.value),
-            "greaterthan" => compare(actual, &self.value) == Some(std::cmp::Ordering::Greater),
-            "lessthan" => compare(actual, &self.value) == Some(std::cmp::Ordering::Less),
-            "greaterthanorequals" => {
-                matches!(
-                    compare(actual, &self.value),
-                    Some(std::cmp::Ordering::Greater) | Some(std::cmp::Ordering::Equal)
-                )
-            }
-            "lessthanorequals" => {
-                matches!(
-                    compare(actual, &self.value),
-                    Some(std::cmp::Ordering::Less) | Some(std::cmp::Ordering::Equal)
-                )
-            }
-            _ => false,
-        }
-    }
-}
-
-/// Numeric comparison when both sides parse as numbers, otherwise ordinal
-/// string comparison. `None` signals an incomparable pair (treated as false).
-fn compare(a: &str, b: &str) -> Option<std::cmp::Ordering> {
-    match (a.parse::<f64>(), b.parse::<f64>()) {
-        (Ok(x), Ok(y)) => Some(x.partial_cmp(&y)?),
-        _ => Some(a.cmp(b)),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-        pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
-    }
-
-    #[test]
-    fn equals_case_insensitive() {
-        let e = VarExpr {
-            variable: "PHASE".into(),
-            operator: "equals".into(),
-            value: "VALIDATION".into(),
-        };
-        assert!(e.evaluate(&env(&[("PHASE", "validation")])));
-        assert!(!e.evaluate(&env(&[("PHASE", "INSTALL")])));
-        assert!(
-            e.evaluate(&env(&[("Phase", "validation")])),
-            "variable names ignore case"
-        );
-        assert!(!e.evaluate(&env(&[]))); // missing variable != value
-    }
-
-    #[test]
-    fn numeric_ordering() {
-        let e = VarExpr {
-            variable: "OSVERSION".into(),
-            operator: "greaterThan".into(),
-            value: "6.1".into(),
-        };
-        assert!(e.evaluate(&env(&[("OSVERSION", "10.0")])));
-        assert!(!e.evaluate(&env(&[("OSVERSION", "6.0")])));
-    }
-
-    #[test]
-    fn or_and_combinators() {
-        let cond = Condition {
-            items: vec![
-                CondItem::Or(vec![
-                    CondItem::Expr(VarExpr {
-                        variable: "A".into(),
-                        operator: "equals".into(),
-                        value: "1".into(),
-                    }),
-                    CondItem::Expr(VarExpr {
-                        variable: "B".into(),
-                        operator: "equals".into(),
-                        value: "2".into(),
-                    }),
-                ]),
-                CondItem::Expr(VarExpr {
-                    variable: "C".into(),
-                    operator: "notequals".into(),
-                    value: "3".into(),
-                }),
-            ],
-        };
-        assert!(cond.evaluate(&env(&[("A", "1"), ("C", "9")])));
-        assert!(cond.evaluate(&env(&[("B", "2"), ("C", "9")])));
-        assert!(!cond.evaluate(&env(&[("A", "1"), ("C", "3")])));
-        assert!(!cond.evaluate(&env(&[])));
-    }
 }

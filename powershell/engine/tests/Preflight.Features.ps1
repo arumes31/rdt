@@ -210,6 +210,21 @@ try {
     Assert-Equal '{reboot}' $retry.InstalledApplications002 'a successful retry requesting a restart records the installed app'
     Assert-Equal 'YES' $retry.RdtApplicationRebootPending 'an application retry preserves its restart request'
 
+    Write-TestFile (Join-Path $preflightTemp 'Control\Applications.xml') '<applications><application guid="{a}"><Name>Tool</Name></application><application guid="{b}"><Name>Other</Name></application></applications>'
+    $begun = & $preflightModule {
+        param($root, $log)
+        function Install-RdtApplication { param($Guid, $Context) if ($Guid -eq '{a}') { 1641 } else { 0 } }
+        $vars = @{ DeployRoot = $root; RetryOptionalApplications = 'YES'; RdtOptionalApplicationFailures001 = '{a}'; RdtOptionalApplicationFailures002 = '{b}'
+            RdtApplicationResults = '[{"Name":"Tool","Status":"failed"},{"Name":"Other","Status":"failed"}]' }
+        $context = @{ Variables = $vars; LogPath = $log; Simulate = $false; StepNumber = 1; TotalSteps = 1 }
+        $state = { "$($vars.InstalledApplications001)|$($vars.RdtOptionalApplicationFailures001)|$($vars.RdtApplicationRebootPending)|$($vars.RdtOptionalApplicationsOffered)|$(@(ConvertFrom-RdtApplicationResults $vars.RdtApplicationResults | ForEach-Object { "$($_.Name)=$($_.Status)" }) -join ',')" }
+        Complete-RdtOptionalApplications -Context $context; & $state
+        $vars.RdtApplicationRebootPending = ''
+        Complete-RdtOptionalApplications -Context $context; & $state
+    } $preflightTemp $preflightLog
+    Assert-Equal '{a}|{b}|YES||Tool=done,Other=failed' $begun[0] 'an installer that restarts the PC in the retry worked, and the next one waits for the restart'
+    Assert-Equal '{a}|||YES|Tool=done,Other=done' $begun[1] 'after the restart the rest is retried, and the summary has the last result'
+
     $plan = Get-RdtValidatePlan -Variables @{
         DeploymentType = 'REFRESH'; DriveSizeMB = '6,000'; ImageSize = 'invalid'; ImageSizeMultiplier = 'NaN'
         Memory = '1,000'; ProcessorSpeed = '1,000'; ImageMemory = 'unknown'; ImageProcessorSpeed = 'unknown'

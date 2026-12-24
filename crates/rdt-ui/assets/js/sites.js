@@ -17,6 +17,32 @@ const siteBoot = (site) => {
   if (!site.status.bootImage) return ['None yet', 'warn'];
   return site.status.bootImage === siteData.bootImage ? ['Current', 'ok'] : ['Updating', 'warn'];
 };
+/** Does the agent run the program this server has for its kind of machine? */
+const siteProgram = (site) => siteData.programs.find((program) => program.machine === site.status.machine);
+const siteUpdate = (site) => {
+  if (!site.status.version) return ['', ''];
+  if (!site.status.program) return ['Updated by hand', ''];
+  const program = siteProgram(site);
+  if (!program?.hash) return ['No program here', ''];
+  if (program.hash === site.status.program) return ['Current', 'ok'];
+  if (site.settings.update === 'off') return ['Differs from this server', 'info'];
+  if (site.settings.update === 'signed' && !program.signed) return ['Not signed', 'warn'];
+  return [site.status.update ? 'Updating' : 'Update waits', 'info'];
+};
+
+function siteUpdateField(site) {
+  const program = siteProgram(site);
+  const option = (value, label, off = false) => `<option value="${value}" ${site.settings.update === value ? 'selected' : ''} ${off ? 'disabled' : ''}>${label}</option>`;
+  const has = program?.hash
+    ? `This server has ${program.version ? `rdt ${program.version}` : 'a program'} for this kind of machine, ${program.signed ? 'signed with the release key.' : `not signed: ${program.problem}.`}`
+    : 'This server has no program for this kind of machine. Put one into its programs folder.';
+  return `<div class="field"><label for="site-update">Updates of the agent</label><select id="site-update">
+      ${option('off', 'Off')}
+      ${option('signed', `Signed releases of RDT only${siteData.signedUpdates ? '' : ' (this version of rdt has no release key)'}`, !siteData.signedUpdates)}
+      ${option('any', 'Any program in the programs folder of this server')}</select>
+      <span class="hint">${escapeHtml(has)} The agent updates while no PC is connected, and goes back by itself when the new program does not report.${site.status.update ? ` Now: ${escapeHtml(site.status.update)}.` : ''}</span></div>`;
+}
+
 const siteLines = (id) => $(id).value.split('\n').map((line) => line.trim()).filter(Boolean);
 
 const siteColumns = [
@@ -24,16 +50,17 @@ const siteColumns = [
   { key: 'state', label: 'State', width: 150, value: (s) => siteState(s)[0], html: (s) => badge(...siteState(s)) },
   { key: 'running', label: 'Deploying', width: 130, value: (s) => s.status.running.join(', ') },
   { key: 'boot', label: 'Boot image', width: 100, value: (s) => siteBoot(s)[0], html: (s) => badge(...siteBoot(s)) },
+  { key: 'version', label: 'Version', width: 170, value: (s) => `${s.status.version} ${siteUpdate(s)[0]}`.trim(), html: (s) => (s.status.version ? `<span class="mono">${escapeHtml(s.status.version)}</span> ${badge(...siteUpdate(s))}` : '') },
   { key: 'cached', label: 'Cached', width: 80, num: true, filter: false, value: (s) => s.status.cachedBytes, html: (s) => formatBytes(s.status.cachedBytes) },
   { key: 'free', label: 'Free', width: 80, num: true, filter: false, value: (s) => s.status.freeBytes, html: (s) => formatBytes(s.status.freeBytes) },
   { key: 'dhcp', label: 'DHCP', width: 180, value: (s) => s.status.dhcp, html: (s) => `<span class="truncate" title="${escapeHtml(s.status.dhcp)}">${escapeHtml(s.status.dhcp)}</span>` },
   { key: 'address', label: 'Address', width: 110, value: (s) => s.status.address, html: (s) => `<span class="mono">${escapeHtml(s.status.address)}</span>` },
-  { key: 'seen', label: 'Last seen', width: 160, filter: false, value: (s) => s.lastSeen, html: (s) => `<span class="mono">${escapeHtml(formatDate(s.lastSeen))}</span>` },
+  { key: 'seen', label: 'Last seen', width: 160, filter: false, time: true, value: (s) => s.lastSeen },
 ];
 
 const cacheUntil = (item) => {
   if (item.inUse) return badge('In use', 'info');
-  return item.pinned ? badge('Pinned', 'ok') : escapeHtml(new Date(item.expires * 1000).toLocaleDateString());
+  return item.pinned ? badge('Pinned', 'ok') : escapeHtml(formatDay(item.expires));
 };
 
 const siteFacts = (site) => facts([
@@ -57,8 +84,10 @@ function siteRecord(site) {
       <div class="field"><label for="site-limit">Bandwidth limit (KB/s, 0 for none)</label><input type="number" id="site-limit" min="0" value="${settings.limitKbps}"></div>
       <div class="field"><label for="site-from">Limit from hour</label>${hour('site-from', settings.limitFrom)}</div>
       <div class="field"><label for="site-to">Limit until hour</label>${hour('site-to', settings.limitTo)}<span class="hint">Equal hours: always</span></div>
+      <div class="field"><label for="site-ca">Secure Boot CA of the boot manager</label><select id="site-ca">${[['', 'As on this server'], ['2011', 'Windows Production PCA 2011'], ['2023', 'Windows UEFI CA 2023']].map(([value, label]) => `<option value="${value}" ${value === settings.secureBootCa ? 'selected' : ''}>${label}</option>`).join('')}</select><span class="hint">Single PCs can have another one, see Boot images</span></div>
       </div>
       <label class="check"><input type="checkbox" id="site-keep" ${settings.keepAdminPassword ? 'checked' : ''}><span>Keep the default administrator password at the site<small>Encrypted, for deployments while this server cannot be reached</small></span></label>
+      ${siteUpdateField(site)}
       <div class="field"><label for="site-preload">Preload: fetch now, before a PC asks for it</label><textarea id="site-preload" class="code" rows="3" placeholder="Operating Systems\\Windows 11">${escapeHtml(settings.preload.join('\n'))}</textarea></div>
       <div class="field"><label for="site-pins">Pinned: always present and never removed</label><textarea id="site-pins" class="code" rows="3" placeholder="DriverPacks\\Lenovo\\21AB">${escapeHtml(settings.pins.join('\n'))}</textarea><span class="hint">One folder or file of the share per line.</span></div>
       <button type="submit" class="btn btn-primary" data-need="admin">Save</button>
@@ -76,30 +105,27 @@ async function approveSite(site) {
   }
 }
 
-const siteFormText = (form) => $$('input, textarea', form).map((field) => (field.type === 'checkbox' ? field.checked : field.value)).join('\u0000');
-const siteChanged = () => {
-  const form = $('#site-form');
-  return Boolean(form) && allowed({ need: 'admin' }) && siteFormText(form) !== form.dataset.saved;
-};
-
 function wireSite(root, site) {
   if (!site.approved) return;
-  const saved = $('#site-form', root);
-  saved.dataset.saved = siteFormText(saved);
+  const form = $('#site-form', root);
+  guardInput(form);
   lockForms();
-  $('#site-form', root).onsubmit = (event) => {
+  form.onsubmit = (event) => {
     event.preventDefault();
-    withBusy($('[type="submit"]', event.currentTarget), async () => {
+    const sent = inputState(form);
+    withBusy($('[type="submit"]', form), async () => {
       try {
         await api(`/api/sites/${enc(site.id)}`, { method: 'PUT', body: {
           limitKbps: Number($('#site-limit').value) || 0,
           limitFrom: Number($('#site-from').value) || 0,
           limitTo: Number($('#site-to').value) || 0,
           keepAdminPassword: $('#site-keep').checked,
+          update: $('#site-update').value,
+          secureBootCa: $('#site-ca').value,
           preload: siteLines('#site-preload'),
           pins: siteLines('#site-pins'),
         } });
-        saved.dataset.saved = siteFormText(saved);
+        guardInput(form, sent);
         toast(`${site.name} saved. The agent takes it over within a minute.`);
         render();
       } catch (error) {
@@ -240,7 +266,7 @@ async function viewSites([id]) {
     index.problems.length && `Agents do not get these files: ${index.problems.join('; ')}`,
     index.unsettled.length && `Still changing, agents keep the version they have: ${index.unsettled.join('; ')}`,
   ].filter(Boolean);
-  if (id && id !== 'new') rememberOpen('sites', id);
+  if (routeMoved && id && id !== 'new') rememberOpen('sites', id);
   setView(`${notes.map((text) => banner('warn', text)).join('')}<div id="site-list" class="fill"></div>`);
   const grid = createGrid($('#site-list'), {
     id: 'sites',
@@ -250,7 +276,7 @@ async function viewSites([id]) {
     cols: siteColumns,
     bar: $('#page-filters'),
     chips: [{ id: 'trouble', label: 'Needs attention', test: (s) => siteState(s)[1] !== 'ok' }],
-    record: { title: (s) => s.name, note: (s) => (s.status.version ? `rdt ${s.status.version}` : ''), html: siteRecord, wire: wireSite, dirty: siteChanged },
+    record: { title: (s) => s.name, note: (s) => (s.status.version ? `rdt ${s.status.version}` : ''), html: siteRecord, wire: wireSite, dirty: recordChanged },
     menu: (s) => [
       ...(s.approved ? [] : [{ label: 'Approve', need: 'admin', run: () => approveSite(s).then(render) }]),
       { label: 'Copy row', run: () => copyRow(siteColumns, s) },
@@ -273,11 +299,5 @@ async function viewSites([id]) {
     $('#page-sub').textContent = siteIndexText(siteData);
   };
   // The state of agents and boot images changes without anybody here doing something.
-  const list = $('#site-list');
-  const again = async () => {
-    if (!list.isConnected) return;
-    await refreshSites().catch(() => {});
-    setTimeout(again, 10000);
-  };
-  setTimeout(again, 10000);
+  keepLoading(refreshSites, false);
 }

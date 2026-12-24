@@ -5,10 +5,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use rdt_agent::site::config::{default_state, join, parse_range, Settings};
-use rdt_agent::site::{service, Agent, Tools};
+use rdt_agent::site::{service, update, Agent, Tools};
+use rdt_agent::util::unit_word;
 
 const ENV_FILE: &str = "/etc/rdt/anywhere.env";
-const AGENT_UNIT: &str = "rdt-anywhere";
+const AGENT_UNIT: &str = update::SERVICE;
 const SERVER_UNIT: &str = "rdt-server";
 const PACKAGE_UNITS: [&str; 4] = ["smbd", "nmbd", "samba-ad-dc", "kea-dhcp4-server"];
 
@@ -27,12 +28,78 @@ fn env_file(dhcp: &str, range: Option<&str>, interface: Option<&str>) -> String 
         "# Settings of the rdt-anywhere agent. Restart it after a change: systemctl restart {AGENT_UNIT}\n\
          # on: assign addresses, unless another DHCP server answers. proxy: only add the boot information. off: neither.\n\
          RDT_AGENT_DHCP={dhcp}\n{}{}{}{}\
-         # no: never keep the administrator password here, whatever the page \"Sites\" says.\n#RDT_AGENT_KEEP_ADMIN_PASSWORD=yes\n",
+         # no: never keep the administrator password here, whatever the page \"Sites\" says.\n#RDT_AGENT_KEEP_ADMIN_PASSWORD=yes\n\
+         # signed: take only updates that the RDT project signed. off: never update by itself.\n#RDT_AGENT_UPDATE=any\n",
         line("RDT_AGENT_DHCP_RANGE", range, "10.20.0.100-10.20.0.199"),
         line("RDT_AGENT_DHCP_ROUTER", None, "10.20.0.1"),
         line("RDT_AGENT_DHCP_DNS", None, "10.20.0.1"),
         line("RDT_AGENT_INTERFACE", interface, "eth0"),
     )
+}
+
+/// The settings file with the values given now. What the site decided for itself stays, and is returned.
+fn keep_env(old: &str, chosen: &[(&str, &str)]) -> (String, Vec<String>) {
+    let mut left = chosen.to_vec();
+    let (mut text, mut kept) = (String::new(), Vec::new());
+    for line in old.lines() {
+        let name = line.split_once('=').map_or("", |(name, _)| name.trim());
+        if chosen.iter().any(|(new, _)| *new == name) {
+            if let Some(at) = left.iter().position(|(new, _)| *new == name) {
+                text.push_str(&format!("{name}={}\n", left.remove(at).1));
+            }
+            continue;
+        }
+        if name.starts_with("RDT_AGENT_") {
+            kept.push(line.trim().to_string());
+        }
+        text.push_str(&format!("{line}\n"));
+    }
+    for (name, value) in left {
+        text.push_str(&format!("{name}={value}\n"));
+    }
+    (text, kept)
+}
+
+/// Write the settings of an agent that joined. An agent that joins again keeps the others it has.
+fn write_env(dhcp: Option<&str>, range: Option<&str>, interface: Option<&str>) -> std::io::Result<()> {
+    let file = Path::new(ENV_FILE);
+    let text = match std::fs::read_to_string(file) {
+        Ok(old) => {
+            let chosen: Vec<(&str, &str)> = [
+                ("RDT_AGENT_DHCP", dhcp),
+                ("RDT_AGENT_DHCP_RANGE", range),
+                ("RDT_AGENT_INTERFACE", interface),
+            ]
+            .into_iter()
+            .filter_map(|(name, value)| Some((name, value?)))
+            .collect();
+            let (text, kept) = keep_env(&old, &chosen);
+            if !kept.is_empty() {
+                println!("kept from the settings of this device: {}", kept.join(", "));
+            }
+            text
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => env_file(dhcp.unwrap_or("on"), range, interface),
+        Err(error) => return Err(error),
+    };
+    std::fs::create_dir_all("/etc/rdt")?;
+    rdt_share::mutation::write_atomic(file, text.as_bytes())
+}
+
+/// Where the agent keeps its files: as given, or as the service finds it in the settings file.
+fn state_folder(state: Option<&str>) -> PathBuf {
+    let set = |text: &str| {
+        let value = text
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("RDT_AGENT_STATE="))
+            .next_back()?;
+        Some(PathBuf::from(value.trim().trim_matches(['"', '\''])))
+    };
+    state
+        .map(PathBuf::from)
+        .or_else(|| set(&std::fs::read_to_string(ENV_FILE).ok()?))
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or_else(default_state)
 }
 
 pub(super) fn agent_join(
@@ -50,11 +117,10 @@ pub(super) fn agent_join(
     if let Some(Err(error)) = range.map(parse_range) {
         return fail(error);
     }
-    let dhcp = dhcp.unwrap_or("on");
-    if !["on", "proxy", "off"].contains(&dhcp) {
+    if dhcp.is_some_and(|dhcp| !["on", "proxy", "off"].contains(&dhcp)) {
         return fail("--dhcp is on, proxy or off");
     }
-    let state = state.map(PathBuf::from).unwrap_or_else(default_state);
+    let state = state_folder(state);
     let membership = match join(&state, master, code, force) {
         Ok(membership) => membership,
         Err(error) => return fail(format!("cannot join {master}: {error}")),
@@ -62,16 +128,9 @@ pub(super) fn agent_join(
     println!("joined {} as site '{}'", membership.master, membership.name);
     println!("an administrator must approve this agent there, on the page Sites");
     if cfg!(target_os = "linux") {
-        let file = Path::new(ENV_FILE);
-        if file.exists() && range.is_none() && interface.is_none() && !force {
-            println!("{ENV_FILE} exists and stays as it is");
-        } else {
-            let written = std::fs::create_dir_all("/etc/rdt")
-                .and_then(|()| rdt_share::mutation::write_atomic(file, env_file(dhcp, range, interface).as_bytes()));
-            match written {
-                Ok(()) => println!("settings: {ENV_FILE}"),
-                Err(error) => return fail(format!("{ENV_FILE}: {error}")),
-            }
+        match write_env(dhcp, range, interface) {
+            Ok(()) => println!("settings: {ENV_FILE}"),
+            Err(error) => return fail(format!("{ENV_FILE}: {error}")),
         }
         println!("next: sudo rdt service install agent");
     } else {
@@ -106,13 +165,23 @@ pub(super) fn agent_run(state: Option<&str>) -> ExitCode {
     } else {
         println!("rdt-anywhere: TFTP, DHCP and the share need Linux. Only the files are kept here.");
     }
-    while !progress::interrupted() {
+    // After an update, the service starts the new program.
+    while !progress::interrupted() && !agent.update.restarting() {
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
     stop.store(true, Ordering::Relaxed);
     // Let Kea and Samba end first.
     std::thread::sleep(std::time::Duration::from_secs(3));
     ExitCode::SUCCESS
+}
+
+/// The old program checks whether the new one reports. Run by a timer while an update is on trial.
+pub(super) fn agent_guard(state: Option<&str>) -> ExitCode {
+    let state = state_folder(state);
+    match update::guard(&state, &update::Systemd) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => fail(error),
+    }
 }
 
 fn unit(description: &str, command: &str, env_file: Option<&str>) -> String {
@@ -124,16 +193,6 @@ fn unit(description: &str, command: &str, env_file: Option<&str>) -> String {
          [Service]\n{environment}ExecStart={command}\nRestart=always\nRestartSec=5\n\n\
          [Install]\nWantedBy=multi-user.target\n"
     )
-}
-
-/// systemd splits at spaces, and expands `%` and `$`.
-fn unit_word(text: &str) -> String {
-    let escaped = text
-        .replace('\\', r"\\")
-        .replace('"', "\\\"")
-        .replace('%', "%%")
-        .replace('$', "$$");
-    format!("\"{escaped}\"")
 }
 
 fn xml(text: &str) -> String {
@@ -269,6 +328,10 @@ pub(super) fn service_server(share: &str, bind: Option<&str>, env_file: Option<&
             .flat_map(u16::to_le_bytes)
             .collect();
         std::fs::write(&file, wide).map_err(|e| e.to_string())?;
+        // A server that runs already would go on with its old settings: the task never starts twice.
+        if run("schtasks.exe", &["/End", "/TN", SERVER_UNIT]).is_ok() {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
         run(
             "schtasks.exe",
             &["/Create", "/TN", SERVER_UNIT, "/XML", &file.display().to_string(), "/F"],
@@ -301,6 +364,22 @@ mod tests {
         .unwrap();
         assert!(settings.range.is_some() && settings.interface.is_none());
         assert!(!settings.never_keep_password);
+    }
+
+    #[test]
+    fn an_agent_that_joins_again_keeps_what_the_site_decided() {
+        let old = "# mine\nRDT_AGENT_DHCP=on\n#RDT_AGENT_DHCP_RANGE=x\nRDT_AGENT_KEEP_ADMIN_PASSWORD=no\nRDT_AGENT_DHCP_ROUTER=10.20.0.9\nRDT_AGENT_DHCP=off\n";
+        let chosen = [("RDT_AGENT_DHCP", "proxy"), ("RDT_AGENT_INTERFACE", "eth1")];
+        let (text, kept) = keep_env(old, &chosen);
+        assert_eq!(
+            text,
+            "# mine\nRDT_AGENT_DHCP=proxy\n#RDT_AGENT_DHCP_RANGE=x\nRDT_AGENT_KEEP_ADMIN_PASSWORD=no\nRDT_AGENT_DHCP_ROUTER=10.20.0.9\nRDT_AGENT_INTERFACE=eth1\n"
+        );
+        assert_eq!(
+            kept,
+            ["RDT_AGENT_KEEP_ADMIN_PASSWORD=no", "RDT_AGENT_DHCP_ROUTER=10.20.0.9"]
+        );
+        assert_eq!(keep_env(old, &[]).1.len(), 4);
     }
 
     #[test]

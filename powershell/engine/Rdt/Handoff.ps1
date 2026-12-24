@@ -31,15 +31,99 @@ function Find-RdtHandoffState {
     $candidate = ''
     foreach ($root in $Roots) {
         $file = (Get-RdtHandoffPaths -TargetRoot $root).StateFile
-        if (-not (Test-Path -LiteralPath $file -PathType Leaf -ErrorAction Ignore)) { continue }
-        if (-not (Test-Path -LiteralPath (Join-Path $root 'Windows\System32\config\SYSTEM') -PathType Leaf)) { continue }
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf -ErrorAction Ignore)) {
+            Assert-RdtNoStoppedRefresh -File "$(Split-Path -Parent $file)\handoff.stopped.json" -Phase $phase
+            continue
+        }
         $state = Read-RdtCheckpoint $file
+        # A refresh deletes the old Windows before it applies the new one. Interrupted there, the disk holds no Windows, but perhaps the user's files.
+        $refresh = $state.PSObject.Properties['Phase']?.Value -eq 'FullOS' -and $state.PSObject.Properties['NextPhase']?.Value -eq 'WinPE'
+        if (-not $refresh -and -not (Test-Path -LiteralPath (Join-Path $root 'Windows\System32\config\SYSTEM') -PathType Leaf)) { continue }
+        if (Test-RdtAbandonedFailure $state) {
+            # The PC was switched off at the failure screen. Nobody answered in time, so this start is a new one.
+            Remove-Item -LiteralPath "$(Split-Path -Parent $file)\rdt.key" -Force -ErrorAction SilentlyContinue
+            Move-Item -LiteralPath $file -Destination (Join-Path (Split-Path -Parent $file) 'handoff.failed.json') -Force
+            Write-Warning "The failed deployment in $file was given up: its time to answer is over."
+            continue
+        }
         if ($state.NextPhase -notin 'WinPE', 'FullOS' -or -not $state.DeployRoot) { throw "Invalid handoff at $file" }
         if ($phase -eq 'FullOS' -and $state.NextPhase -ne 'FullOS') { throw "Handoff at $file requires WinPE." }
         if ($candidate) { throw "Multiple Windows handoffs ($candidate, $file). Choose one with -StatePath." }
         $candidate = $file
     }
     return $candidate
+}
+
+function Assert-RdtNoStoppedRefresh {
+    <# A refresh stopped with the user's files on this disk (Stop-RdtHandoff): a new deployment could erase or overwrite the only copy, so a person decides. #>
+    param([string]$File, [string]$Phase)
+    if (-not (Test-Path -LiteralPath $File -PathType Leaf -ErrorAction Ignore)) { return }
+    $saved = (Read-RdtCheckpoint $File).Variables
+    # The old Windows still runs: its user's files are where they always were.
+    if ($Phase -eq 'FullOS' -and -not $saved.PSObject.Properties['RdtAnswerHash']?.Value) { return }
+    throw "The refresh of this PC stopped, and the user's files may only be on its disk ($($saved.PSObject.Properties['OSDStateStorePath']?.Value)). Copy them first. Then delete $File and start again."
+}
+
+function Stop-RdtHandoff {
+    <#
+        No later start may resume a stopped deployment: without its secrets it cannot go on. The state is kept for
+        troubleshooting as handoff.failed.json, or as handoff.stopped.json when a refresh left the user's files on this
+        disk. Then the next start stops too (Assert-RdtNoStoppedRefresh). Returns the new name, or ''.
+    #>
+    param([string]$StateFile)
+    if (-not (Test-Path -LiteralPath $StateFile -PathType Leaf)) { return '' }
+    $saved = try { (Read-RdtCheckpoint $StateFile).Variables } catch { [pscustomobject]@{} }
+    $name = if ($saved.PSObject.Properties['DeploymentType']?.Value -eq 'REFRESH' -and [string]$saved.PSObject.Properties['OSDStateStorePath']?.Value -match '^[A-Za-z]:') { 'handoff.stopped.json' } else { 'handoff.failed.json' }
+    Move-Item -LiteralPath $StateFile -Destination "$(Split-Path -Parent $StateFile)\$name" -Force -ErrorAction SilentlyContinue
+    $name
+}
+
+function Add-RdtWindowsReturn {
+    <# How often WinPE sent this PC back to its installed Windows with the same state. A state that changed since means that Windows ran, and counts anew. #>
+    param([Parameter(Mandatory)][string]$StateFile)
+    $file = "$(Split-Path -Parent $StateFile)\winpe-returns.txt"
+    $hash = (Get-FileHash -LiteralPath $StateFile).Hash
+    $count = 1
+    if ([string](Get-Content -LiteralPath $file -Raw -ErrorAction Ignore) -match "\A$hash (\d{1,4})\s*\z") { $count = 1 + [int]$Matches[1] }
+    Set-Content -LiteralPath $file -Value "$hash $count" -Encoding ascii
+    $count
+}
+
+function Protect-RdtFolder {
+    <#
+        Rights for a folder of the deployment on the target. What runs from it runs as SYSTEM, but a new folder of a drive
+        inherits that every signed-in user may change it. -UsersRead: the progress screen runs in the user's session.
+        By SID, because Windows translates the names.
+    #>
+    param([Parameter(Mandatory)][string]$Path, [switch]$UsersRead, [string]$LogPath)
+    [void][IO.Directory]::CreateDirectory($Path)
+    if (-not $IsWindows) { return }
+    $grants = @('*S-1-5-18:(OI)(CI)F', '*S-1-5-32-544:(OI)(CI)F'; if ($UsersRead) { '*S-1-5-32-545:(OI)(CI)RX' })
+    # Without administrator rights (tests) this account would lock itself out.
+    $me = [Security.Principal.WindowsIdentity]::GetCurrent()
+    if (-not [Security.Principal.WindowsPrincipal]::new($me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { $grants += "*$($me.User.Value):(OI)(CI)F" }
+    if ((Get-RdtCurrentPhase) -eq 'WinPE') {
+        # A refresh keeps the folder: a user of the old Windows may have made it and own what is in it.
+        & icacls.exe $Path /setowner '*S-1-5-32-544' /T /C /Q *> $null
+        & icacls.exe $Path /reset /T /C /Q *> $null
+    }
+    & icacls.exe $Path /inheritance:r /grant:r @grants /Q *> $null
+    if ($LASTEXITCODE) { Write-RdtLog -Level WARN -Path $LogPath -Message "cannot restrict the rights of $Path (icacls exit $LASTEXITCODE)" }
+}
+
+function Test-RdtSignedIn {
+    <# Whether somebody has signed in to the new Windows, so that the first-logon command of the answer file has run. #>
+    param($Variables)
+    (Test-RdtYes $Variables 'RdtSignedIn') -or [bool](Get-Process -Name explorer -ErrorAction SilentlyContinue)
+}
+
+function Test-RdtAbandonedFailure {
+    <# A question of the failure screen that Windows PE saved on the disk, and that nobody answered in time. #>
+    param($State)
+    $until = 0L
+    $State.Phase -eq 'WinPE' -and $State.NextPhase -eq 'WinPE' -and $State.Variables.PSObject.Properties['RdtFailedStep']?.Value -and
+        [long]::TryParse([string]$State.Variables.PSObject.Properties['RdtFailedUntil']?.Value, [ref]$until) -and
+        $until -le [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
 }
 
 function Read-RdtCheckpoint {
@@ -204,7 +288,7 @@ if not defined RDT_PWSH set "RDT_PWSH=pwsh"
 rem With an enabled autologon in the answer file, run after logon (LTIBootstrap.vbs passes "logon"),
 rem: as SYSTEM before logon the progress screen cannot be seen. A disabled or missing
 rem autologon runs here, or the deployment would wait for a sign-in that never comes.
-if /i "%~1"=="logon" goto run
+if /i "%~1"=="logon" (set "RDT_SIGNED_IN=1" & goto run)
 "%RDT_PWSH%" -NoLogo -NoProfile -Command "try { `$u = [xml](Get-Content -Raw `$env:WINDIR\Panther\Unattend.xml -ErrorAction Stop); if (@(`$u.GetElementsByTagName('AutoLogon') | Where-Object { `$_.Enabled -eq 'true' }).Count -and @(`$u.GetElementsByTagName('FirstLogonCommands') | Where-Object { `$_.InnerText -match 'LTIBootstrap\.vbs' }).Count) { exit 0 } } catch { }; exit 1"
 if not errorlevel 1 exit /b 0
 :run
@@ -297,116 +381,6 @@ function Register-RdtResumeTask {
     }
 }
 
-function Add-RdtUnattendResume {
-    <#
-        .SYNOPSIS
-            Injects a FirstLogonCommands resume hook into an unattend.xml so the
-            RDT engine re-enters in the FullOS phase on first logon.
-        .DESCRIPTION
-            Adds a SynchronousCommand to the oobeSystem pass's
-            Microsoft-Windows-Shell-Setup component, creating the component and
-            FirstLogonCommands nodes when the unattend does not already have
-            them. The command runs Start-Rdt.ps1 with the handoff state.
-    #>
-    [CmdletBinding()]
-    param(
-        [Parameter(Mandatory)][string]$UnattendPath,
-        [Parameter(Mandatory)][string]$EngineRoot,
-        [Parameter(Mandatory)][string]$ShareRoot,
-        [Parameter(Mandatory)][string]$StateFile,
-        [Parameter(Mandatory)][string]$Phase,
-        [string]$Launcher = ''
-    )
-
-    if (-not (Test-Path -LiteralPath $UnattendPath)) {
-        throw "unattend file not found: $UnattendPath"
-    }
-    if (-not $Launcher) { $Launcher = 'pwsh' }
-
-    [xml]$doc = Get-Content -LiteralPath $UnattendPath -Raw
-    $ns = [string]$doc.DocumentElement.NamespaceURI
-    $wcm = 'http://schemas.microsoft.com/WMIConfig/2002/State'
-
-    $settings = $null
-    foreach ($node in @($doc.DocumentElement.ChildNodes)) {
-        if ($node.LocalName -eq 'settings' -and $node.GetAttribute('pass') -eq 'oobeSystem') {
-            $settings = $node
-            break
-        }
-    }
-    if (-not $settings) {
-        $settings = $doc.CreateElement('settings', $ns)
-        $settings.SetAttribute('pass', 'oobeSystem')
-        [void]$doc.DocumentElement.AppendChild($settings)
-    }
-
-    $component = $null
-    foreach ($node in @($settings.ChildNodes)) {
-        if ($node.LocalName -eq 'component' -and $node.GetAttribute('name') -eq 'Microsoft-Windows-Shell-Setup') {
-            $component = $node
-            break
-        }
-    }
-    if (-not $component) {
-        $component = $doc.CreateElement('component', $ns)
-        $component.SetAttribute('name', 'Microsoft-Windows-Shell-Setup')
-        $component.SetAttribute('processorArchitecture', 'amd64')
-        $component.SetAttribute('publicKeyToken', '31bf3856ad364e35')
-        $component.SetAttribute('language', 'neutral')
-        $component.SetAttribute('versionScope', 'nonSxS')
-        [void]$settings.AppendChild($component)
-    }
-    if (-not $component.GetAttribute('xmlns:wcm')) {
-        $component.SetAttribute('xmlns:wcm', $wcm)
-    }
-
-    $commands = $null
-    foreach ($node in @($component.ChildNodes)) {
-        if ($node.LocalName -eq 'FirstLogonCommands') {
-            $commands = $node
-            break
-        }
-    }
-    if (-not $commands) {
-        $commands = $doc.CreateElement('FirstLogonCommands', $ns)
-        [void]$component.AppendChild($commands)
-    }
-
-    # Order the new command after any existing FirstLogonCommands.
-    $nextOrder = 1
-    foreach ($node in @($commands.ChildNodes)) {
-        foreach ($child in @($node.ChildNodes)) {
-            if ($child.LocalName -eq 'Order' -and $child.InnerText -match '^\d+$') {
-                $value = [int]$child.InnerText + 1
-                if ($value -gt $nextOrder) { $nextOrder = $value }
-            }
-        }
-    }
-
-    $command = $doc.CreateElement('SynchronousCommand', $ns)
-    $action = $doc.CreateAttribute('wcm', 'action', $wcm)
-    $action.Value = 'add'
-    [void]$command.Attributes.Append($action)
-
-    $order = $doc.CreateElement('Order', $ns)
-    $order.InnerText = [string]$nextOrder
-    [void]$command.AppendChild($order)
-
-    $description = $doc.CreateElement('Description', $ns)
-    $description.InnerText = 'Resume RDT deployment in the FullOS phase'
-    [void]$command.AppendChild($description)
-
-    $engine = Join-Path $EngineRoot 'Start-Rdt.ps1'
-    $line = $doc.CreateElement('CommandLine', $ns)
-    $line.InnerText = ('{0} -NoLogo -NoProfile -ExecutionPolicy Bypass -File "{1}" -Share "{2}" -StatePath "{3}" -Phase {4}' -f `
-            $Launcher, (Format-RdtQuotedPath $engine), (Format-RdtQuotedPath $ShareRoot), (Format-RdtQuotedPath $StateFile), $Phase)
-    [void]$command.AppendChild($line)
-
-    [void]$commands.AppendChild($command)
-
-    $doc.Save($UnattendPath)
-}
-
 function ConvertTo-RdtBootPath {
     <# A path on the target volume as the booted target OS sees it: %SystemDrive%-relative when the target is not the running system drive. #>
     param([string]$Path, [string]$TargetDrive, [string]$SystemDrive = $env:SystemDrive)
@@ -438,8 +412,6 @@ function Start-RdtPhaseHandoff {
         [string]$NextPhase,
         $Variables = @{},
         $Completed = @(),
-        [string]$UnattendPath,
-        [string]$Launcher = '',
         [switch]$Simulate
     )
 
@@ -464,7 +436,6 @@ function Start-RdtPhaseHandoff {
         ResumeTaskFile    = $paths.ResumeTaskFile
         BootstrapFile     = $paths.BootstrapFile
         EngineRoot        = $engine
-        UnattendPatched   = $false
         Simulated         = [bool]$Simulate
         Written           = $written
     }
@@ -473,6 +444,12 @@ function Start-RdtPhaseHandoff {
     # A fresh image has no engine or pwsh and no share connection when
     # SetupComplete.cmd runs as SYSTEM: carry both onto the target volume.
     $rdtDir = Join-Path $paths.TargetRoot 'RDT'
+    $logDir = Get-RdtVariable $Variables 'LOGPATH'
+    $log = if ($logDir) { Join-Path $logDir 'RDT.log' } else { '' }
+    Protect-RdtFolder $rdtDir -UsersRead -LogPath $log
+    Protect-RdtFolder $paths.StateDir -LogPath $log
+    # Applications copied ahead run from here too.
+    Protect-RdtFolder "$($paths.TargetRoot)\MININT" -UsersRead -LogPath $log
     $engine = Join-Path $rdtDir 'Engine'
     if ($script:RdtEngineRoot -ne $engine) {
         New-Item -ItemType Directory -Path $engine -Force | Out-Null
@@ -492,12 +469,8 @@ function Start-RdtPhaseHandoff {
                 Copy-Item -Destination $localPwsh -Recurse -Force -ErrorAction Stop
         }
     }
-    if (-not $Launcher -and (Test-Path -LiteralPath (Join-Path $localPwsh 'pwsh.exe'))) {
-        $Launcher = Join-Path $localPwsh 'pwsh.exe'
-    }
-    if (-not $Launcher) {
-        $Launcher = (Get-Process -Id $PID).Path
-    }
+    $launcher = Join-Path $localPwsh 'pwsh.exe'
+    if (-not (Test-Path -LiteralPath $launcher)) { $launcher = (Get-Process -Id $PID).Path }
     $plan.EngineRoot = $engine
 
     # WinPE sees the new OS volume as E: or F:, but it boots as the system
@@ -505,12 +478,11 @@ function Start-RdtPhaseHandoff {
     $targetDrive = [System.IO.Path]::GetPathRoot($paths.TargetRoot).TrimEnd('\')
     $hookEngine = ConvertTo-RdtBootPath -Path $engine -TargetDrive $targetDrive
     $hookState = ConvertTo-RdtBootPath -Path $paths.StateFile -TargetDrive $targetDrive
-    $hookLauncher = ConvertTo-RdtBootPath -Path $Launcher -TargetDrive $targetDrive
+    $hookLauncher = ConvertTo-RdtBootPath -Path $launcher -TargetDrive $targetDrive
 
     # The next phase resumes from this copy (Resume-RdtDeployment), never from the share an admin may edit meanwhile.
     $sequenceCopy = "$($paths.StateDir)\TS.xml"
     if ([IO.Path]::GetFullPath($TaskSequence) -ne [IO.Path]::GetFullPath($sequenceCopy)) {
-        New-Item -ItemType Directory -Path $paths.StateDir -Force | Out-Null
         Copy-Item -LiteralPath $TaskSequence -Destination $sequenceCopy -Force -ErrorAction Stop
     }
     $TaskSequence = $sequenceCopy
@@ -520,6 +492,7 @@ function Start-RdtPhaseHandoff {
         -TaskSequence $TaskSequence -DeployRoot $DeployRoot -EngineRoot $engine `
         -Completed $Completed -Variables $Variables
     $written += $paths.StateFile
+    Remove-Item -LiteralPath "$($paths.StateDir)\handoff.stopped.json" -Force -ErrorAction SilentlyContinue
 
     $setup = New-RdtSetupCompleteContent -EngineRoot $hookEngine -ShareRoot $DeployRoot `
         -StateFile $hookState -Phase $nextPhase -Launcher $hookLauncher
@@ -534,19 +507,10 @@ CreateObject("WScript.Shell").Run "cmd.exe /c ""%SystemDrive%\Windows\Setup\Scri
 '@
     $written += $paths.BootstrapFile
 
-    New-Item -ItemType Directory -Path $paths.StateDir -Force | Out-Null
     $task = New-RdtResumeTaskXml -EngineRoot $hookEngine -ShareRoot $DeployRoot `
         -StateFile $hookState -Phase $nextPhase -Launcher $hookLauncher
     Set-Content -LiteralPath $paths.ResumeTaskFile -Value $task -Encoding unicode
     $written += $paths.ResumeTaskFile
-
-    if ($UnattendPath -and (Test-Path -LiteralPath $UnattendPath)) {
-        Add-RdtUnattendResume -UnattendPath $UnattendPath -EngineRoot $hookEngine `
-            -ShareRoot $DeployRoot -StateFile $hookState -Phase $nextPhase `
-            -Launcher $hookLauncher
-        $plan.UnattendPatched = $true
-        $written += $UnattendPath
-    }
 
     $plan.Written = $written
     return [pscustomobject]$plan

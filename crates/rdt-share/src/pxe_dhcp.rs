@@ -16,6 +16,8 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use crate::pxe_loader::{file_name, Loaders};
+
 /// Standard DHCP server port (proxyDHCP answers `DHCPDISCOVER` here).
 pub const DHCP_SERVER_PORT: u16 = 67;
 /// PXE proxyDHCP unicast port (proxyDHCP answers `DHCPREQUEST` / `DHCPDISCOVER` here).
@@ -57,10 +59,12 @@ const PXE_DISCOVERY_CONTROL: u8 = 6;
 const PXE_USE_BOOTFILE: u8 = 0x08;
 
 /// Runtime configuration for the proxyDHCP responder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxyDhcpConfig {
     pub server_ip: Ipv4Addr,
     pub ipxe: bool,
+    /// Which signed boot manager a PC gets.
+    pub loaders: Loaders,
 }
 
 /// Parsed subset of a UEFI `PXEClient` DHCP request.
@@ -197,7 +201,7 @@ fn contains_ipxe_user_class(data: &[u8]) -> bool {
 /// Choose the boot filename for a parsed request.
 pub fn boot_filename(req: &DhcpRequest, cfg: &ProxyDhcpConfig) -> String {
     if !cfg.ipxe {
-        "bootmgfw.efi".to_string()
+        file_name(cfg.loaders.choice().for_mac(&format_mac(req))).to_string()
     } else if req.is_ipxe {
         format!("http://{}/boot.ipxe", cfg.server_ip)
     } else {
@@ -270,6 +274,13 @@ pub fn build_reply(req: &DhcpRequest, cfg: &ProxyDhcpConfig, is_proxy_port: bool
     Some(pkt)
 }
 
+/// The boot filename in a reply.
+fn sent_filename(reply: &[u8]) -> String {
+    let field = &reply[BOOTP_FILE_OFFSET..BOOTP_FILE_OFFSET + BOOTP_FILE_LEN];
+    let end = field.iter().position(|byte| *byte == 0).unwrap_or(field.len());
+    String::from_utf8_lossy(&field[..end]).into_owned()
+}
+
 /// Select the destination socket address for a proxyDHCP reply.
 pub fn reply_dest(req: &DhcpRequest, peer: SocketAddr, is_proxy_port: bool) -> SocketAddr {
     if is_proxy_port {
@@ -334,21 +345,6 @@ pub fn bind_to_interface(sock: &UdpSocket, interface: &str) -> io::Result<()> {
     }
 }
 
-fn is_oversized_datagram(err: &io::Error) -> bool {
-    #[cfg(windows)]
-    {
-        err.raw_os_error() == Some(10040) // WSAEMSGSIZE
-    }
-    #[cfg(target_os = "linux")]
-    {
-        err.raw_os_error() == Some(90) // EMSGSIZE
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        err.raw_os_error() == Some(40) // EMSGSIZE (BSD/macOS)
-    }
-}
-
 fn serve_loop(cfg: ProxyDhcpConfig, sock: UdpSocket, is_proxy_port: bool, stop: Arc<AtomicBool>) -> io::Result<()> {
     sock.set_broadcast(true)?;
     sock.set_read_timeout(Some(Duration::from_millis(200)))?;
@@ -362,9 +358,7 @@ fn serve_loop(cfg: ProxyDhcpConfig, sock: UdpSocket, is_proxy_port: bool, stop: 
     while !stop.load(Ordering::Relaxed) {
         let (len, peer) = match sock.recv_from(&mut buf) {
             Ok(res) => res,
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
-            // Windows WSAEMSGSIZE (10040) / POSIX EMSGSIZE: drop oversized datagram and keep serving.
-            Err(e) if is_oversized_datagram(&e) => continue,
+            Err(e) if crate::pxe::passing(&e) => continue,
             Err(e) => return Err(e),
         };
         let Some(req) = parse_request(&buf[..len]) else {
@@ -382,7 +376,7 @@ fn serve_loop(cfg: ProxyDhcpConfig, sock: UdpSocket, is_proxy_port: bool, stop: 
             "rdt: pxe {label} (port {port_num}) to {dest} mac={} arch={} file={}",
             format_mac(&req),
             req.client_arch,
-            boot_filename(&req, &cfg)
+            sent_filename(&reply)
         );
     }
     Ok(())
@@ -397,9 +391,10 @@ pub fn serve_sockets(
     stop: Arc<AtomicBool>,
 ) -> io::Result<()> {
     let proxy_stop = Arc::clone(&stop);
+    let proxy_cfg = cfg.clone();
     let proxy_handle = thread::spawn(move || {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            serve_loop(cfg, proxy_sock, true, Arc::clone(&proxy_stop))
+            serve_loop(proxy_cfg, proxy_sock, true, Arc::clone(&proxy_stop))
         }));
         // Always wake the port-67 loop when the port-4011 worker stops.
         proxy_stop.store(true, Ordering::Relaxed);
@@ -496,6 +491,7 @@ mod tests {
         let cfg = ProxyDhcpConfig {
             server_ip: Ipv4Addr::new(10, 77, 0, 10),
             ipxe: false,
+            loaders: Loaders::default(),
         };
         let uuid = [0u8; 17];
         for arch in [ARCH_EFI_BC, ARCH_EFI_X86_64] {
@@ -548,14 +544,29 @@ mod tests {
         odd.pop();
         odd.extend_from_slice(&[OPT_CLIENT_ARCH, 3, 0, 9, 1, OPT_END]);
         assert!(parse_request(&odd).is_none());
-        let msgsize = if cfg!(windows) {
-            10040
-        } else if cfg!(target_os = "linux") {
-            90
-        } else {
-            40
+    }
+
+    #[test]
+    fn a_pc_gets_the_boot_manager_chosen_for_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = ProxyDhcpConfig {
+            server_ip: Ipv4Addr::new(10, 77, 0, 10),
+            ipxe: false,
+            loaders: Loaders {
+                root: Some(dir.path().to_path_buf()),
+                default: None,
+            },
         };
-        assert!(is_oversized_datagram(&io::Error::from_raw_os_error(msgsize)));
+        let packet = make_packet(MSG_DISCOVER, b"PXEClient", Some(ARCH_EFI_X86_64), None, &[]);
+        let request = parse_request(&packet).unwrap();
+        let file = |cfg: &ProxyDhcpConfig| sent_filename(&build_reply(&request, cfg, false).unwrap());
+        assert_eq!(file(&cfg), "bootmgfw.efi");
+        std::fs::write(dir.path().join("loader.conf"), "52:54:00:12:34:56=2023").unwrap();
+        assert_eq!(file(&cfg), "bootmgfw.efi", "not staged yet");
+        std::fs::write(dir.path().join("bootmgfw-2023.efi"), "x").unwrap();
+        assert_eq!(file(&cfg), "bootmgfw-2023.efi");
+        std::fs::write(dir.path().join("loader.conf"), "default=2023\n52:54:00:12:34:56=2011").unwrap();
+        assert_eq!(file(&cfg), "bootmgfw.efi");
     }
 
     #[test]
@@ -572,6 +583,7 @@ mod tests {
         let cfg = ProxyDhcpConfig {
             server_ip: Ipv4Addr::new(10, 0, 0, 5),
             ipxe: true,
+            loaders: Loaders::default(),
         };
         let stage1 = parse_request(&make_packet(MSG_DISCOVER, b"PXEClient", Some(ARCH_EFI_BC), None, &[])).unwrap();
         assert_eq!(read_file(&build_reply(&stage1, &cfg, false).unwrap()), "snponly.efi");
@@ -608,6 +620,7 @@ mod tests {
         let cfg = ProxyDhcpConfig {
             server_ip: Ipv4Addr::new(127, 0, 0, 1),
             ipxe: false,
+            loaders: Loaders::default(),
         };
         let dhcp_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
         let proxy_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -620,6 +633,14 @@ mod tests {
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
         client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let client_addr = client.local_addr().unwrap();
+
+        // A PC that asks and is gone, and a packet larger than any DHCP message: the server goes on.
+        let gone = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let ask = make_packet(MSG_REQUEST, b"PXEClient", Some(ARCH_EFI_BC), None, &[]);
+        gone.send_to(&ask, proxy_addr).unwrap();
+        drop(gone);
+        client.send_to(&[0; 6000], proxy_addr).unwrap();
+        thread::sleep(Duration::from_millis(300));
 
         // Port 4011 unicast reply directly back to client_addr.
         let req_pkt = make_packet(MSG_REQUEST, b"PXEClient", Some(ARCH_EFI_BC), None, &[]);

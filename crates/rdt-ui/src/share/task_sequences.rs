@@ -22,8 +22,8 @@ impl Share {
         Ok(None)
     }
 
-    pub(super) fn ensure_unreferenced(&self, guid: &str, application: bool) -> Result<()> {
-        let key = guid_key(guid);
+    pub(super) fn ensure_unreferenced(&self, guids: &[String], application: bool) -> Result<()> {
+        let keys = guids.iter().map(|guid| guid_key(guid)).collect();
         let mut users = Vec::new();
         for entry in self.load_doc(TS_INDEX, "taskSequences")?.children_named("ts") {
             let id = entry.child_text("ID");
@@ -32,35 +32,29 @@ impl Share {
                 Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => continue,
                 Err(e) => return Err(e),
             };
-            let doc = roxmltree::Document::parse_with_options(
-                &xml,
-                roxmltree::ParsingOptions {
-                    allow_dtd: true,
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| Error::Xml(format!("{id}: {e}")))?;
-            if doc.descendants().filter(|n| n.is_element()).any(|n| {
-                n.text()
-                    .is_some_and(|s| s.split([',', ';']).any(|s| guid_key(s.trim()) == key))
-            }) {
+            if detach::mentions(&xml, &keys).map_err(|e| Error::Xml(format!("{id}: {e}")))? {
                 users.push(format!("task sequence {id}"));
             }
         }
         if application {
             for machine in self.machines()? {
-                if machine.applications.iter().any(|id| guid_key(id) == key)
-                    || machine
-                        .variables
-                        .iter()
-                        .any(|v| v.value.split([',', ';']).any(|id| guid_key(id.trim()) == key))
+                let variables = machine.variables.iter().map(|v| &v.value);
+                if machine
+                    .applications
+                    .iter()
+                    .chain(variables)
+                    .any(|v| detach::names_any(v, &keys))
                 {
                     users.push(format!("machine {}", machine.guid));
                 }
             }
         }
         if !users.is_empty() {
-            return Err(Error::Conflict(format!("{guid} is used by {}", users.join(", "))));
+            let what = match guids {
+                [guid] => guid.as_str(),
+                _ => "one of the selected applications",
+            };
+            return Err(Error::Conflict(format!("{what} is used by {}", users.join(", "))));
         }
         Ok(())
     }
@@ -70,12 +64,12 @@ impl Share {
         Ok(self.root.join("Control").join(id).join(TS_BODY))
     }
 
-    fn find_ts<'a>(doc: &'a Element, id: &str) -> Option<&'a Element> {
+    pub(super) fn find_ts<'a>(doc: &'a Element, id: &str) -> Option<&'a Element> {
         doc.children_named("ts")
             .find(|e| e.child_text("ID").eq_ignore_ascii_case(id))
     }
 
-    fn find_ts_mut<'a>(doc: &'a mut Element, id: &str) -> Option<&'a mut Element> {
+    pub(super) fn find_ts_mut<'a>(doc: &'a mut Element, id: &str) -> Option<&'a mut Element> {
         doc.children.iter_mut().find_map(|node| match node {
             Node::Element(e) if e.name == "ts" && e.child_text("ID").eq_ignore_ascii_case(id) => Some(e),
             _ => None,
@@ -209,9 +203,11 @@ impl Share {
         let doc = self.load_doc(TS_INDEX, "taskSequences")?;
         let entry = Self::find_ts(&doc, id).ok_or_else(|| Error::NotFound(format!("task sequence {id} not found")))?;
         let (summary, xml, request) = self.ts_read(entry, &self.app_names(), &self.os_names());
+        let xml = xml?;
         Ok(TaskSequenceDetail {
             summary,
-            xml: xml?,
+            revision: rdt_agent::util::sha256(xml.as_bytes()),
+            xml,
             request,
         })
     }
@@ -255,6 +251,13 @@ impl Share {
         self.task_sequence(&id)
     }
 
+    /// The body of a guided sequence with this request.
+    pub(super) fn sequence_xml(&self, id: &str, request: &TaskSequenceRequest) -> Result<String> {
+        let (mut normalized, apps) = self.prepare_request(request)?;
+        normalized.id = id.to_string();
+        Ok(rdt_core::ts::write(&ts::build(&normalized, &apps)))
+    }
+
     /// Append applications to guided sequences. Read and written under the lock of the caller, so an
     /// edit made elsewhere meanwhile stays. All files change in one transaction.
     pub(crate) fn add_to_sequences(&self, ids: &[String], guids: &[String]) -> Result<()> {
@@ -295,6 +298,9 @@ impl Share {
                 "Control/{}/{TS_BODY} is missing",
                 existing.summary.id
             )));
+        }
+        if request.revision.as_ref().is_some_and(|r| *r != existing.revision) {
+            return Err(changed_since("sequence"));
         }
         if existing.request.is_none() {
             return Err(Error::Conflict(
@@ -346,7 +352,8 @@ impl Share {
         self.task_sequence(&normalized.id)
     }
 
-    pub fn save_task_sequence_xml(&self, id: &str, xml: &str) -> Result<TaskSequenceDetail> {
+    /// `revision`: of the text the edits started from. Without it the body is replaced as it is.
+    pub fn save_task_sequence_xml(&self, id: &str, xml: &str, revision: Option<&str>) -> Result<TaskSequenceDetail> {
         if xml.len() > 2 * 1024 * 1024 {
             return Err(Error::Invalid("task sequence XML is too large".into()));
         }
@@ -356,6 +363,12 @@ impl Share {
         let entry =
             Self::find_ts_mut(&mut doc, id).ok_or_else(|| Error::NotFound(format!("task sequence {id} not found")))?;
         let canonical = entry.child_text("ID");
+        let body = self.ts_body_path(&canonical)?;
+        // Missing or damaged: this is how it gets repaired.
+        let old = read_text(&body).unwrap_or_default();
+        if revision.is_some_and(|r| r != rdt_agent::util::sha256(old.as_bytes())) {
+            return Err(changed_since("sequence"));
+        }
         let parsed = crate::xml::parse(&xml).map_err(|e| Error::Invalid(format!("XML: {e}")))?;
         if parsed.name != "sequence" {
             return Err(Error::Invalid(
@@ -363,14 +376,25 @@ impl Share {
             ));
         }
         // The list and the guided builder read TS.xml with this parser: refuse what it cannot read.
-        rdt_core::ts::parse(&xml).map_err(|e| Error::Invalid(format!("task sequence XML: {e}")))?;
+        let sequence = rdt_core::ts::parse(&xml).map_err(|e| Error::Invalid(format!("task sequence XML: {e}")))?;
+        wipes::check_alone(&sequence)?;
 
-        if let Some(name) = parsed.attr("name").filter(|v| !v.trim().is_empty()) {
-            entry.set_child_text("Name", name.trim());
+        // The Workbench gives a sequence its name in the catalog and leaves that of the template in the
+        // body: only an edit of the body's own name or description reaches the catalog.
+        let old = crate::xml::parse(&old).ok();
+        let edited = |attribute: &str| {
+            let new = parsed.attr(attribute).unwrap_or_default().trim();
+            let same = |old: &Element| old.attr(attribute).unwrap_or_default().trim() == new;
+            (!old.as_ref().is_some_and(same)).then_some(new)
+        };
+        if let Some(name) = edited("name").filter(|name| !name.is_empty()) {
+            entry.set_child_text("Name", name);
         }
-        entry.set_child_text("Comments", parsed.attr("description").unwrap_or("").trim());
+        if let Some(description) = edited("description") {
+            entry.set_child_text("Comments", description);
+        }
         self.write_control(&[
-            (&self.ts_body_path(&canonical)?, Some(xml.as_bytes())),
+            (&body, Some(xml.as_bytes())),
             (&self.control_path(TS_INDEX), Some(doc.write().as_bytes())),
         ])?;
         self.task_sequence(&canonical)
@@ -456,7 +480,7 @@ impl Share {
         Ok((normalized, apps))
     }
 
-    fn auto_ts_id(&self, doc: &Element, name: &str) -> String {
+    pub(super) fn auto_ts_id(&self, doc: &Element, name: &str) -> String {
         let base: String = name
             .chars()
             .map(|c| {

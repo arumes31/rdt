@@ -24,6 +24,12 @@ pub(crate) fn short_name(path: &str) -> String {
         .to_string()
 }
 
+/// Every share of this server. A folder with secrets must be in none of them.
+pub(crate) fn folders(state: &crate::AppState) -> Vec<PathBuf> {
+    let links = state.links.iter().map(|link| PathBuf::from(&link.path));
+    links.chain([state.share.root().to_path_buf()]).collect()
+}
+
 /// `(id, name, path)` of every entry.
 fn parse(setting: &str) -> Result<Vec<(String, String, PathBuf)>, String> {
     let mut list: Vec<(String, String, PathBuf)> = Vec::new();

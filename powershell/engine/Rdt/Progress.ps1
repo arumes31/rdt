@@ -136,6 +136,7 @@ function Write-RdtProgress {
             ApplicationSeconds = Get-RdtVariable $v 'RdtEstimatedApplicationSeconds'
             ActiveSeconds = $active
             Started      = Get-RdtVariable $v 'RdtStarted'
+            StartedClock = Get-RdtVariable $v 'RdtStartedClock'
             Warnings     = [int]$counts.Warnings
             Errors       = [int]$counts.Errors
             State        = $State
@@ -148,6 +149,12 @@ function Write-RdtProgress {
         # At a site, an administrator can look at this screen from the server.
         if (-not $Context.ContainsKey('ScreenAccess')) { $Context.ScreenAccess = Get-RdtScreenAccess -Variables $v }
         if ($Context.ScreenAccess) { $data.Screen = $Context.ScreenAccess }
+        if ($State -eq 'failed') {
+            if ($Context['Failure']) { $data.Failure = $Context.Failure }
+            if ($Context['FailureChoice']) { $data.Choice = $Context.FailureChoice }
+        }
+        $data.RecordUrl = Get-RdtRecordUrl -Variables $v
+        if ($script:RdtLook) { $data.Look = $script:RdtLook }
         if ($State -eq 'rebooting' -and $null -ne $RebootSeconds) { $data.RebootSeconds = [int]$RebootSeconds }
         # The share done only grows, also across a restart: a finished application step no longer carries its
         # applications then and would weigh less.

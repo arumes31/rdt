@@ -10,6 +10,8 @@ use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use rdt_share::csv::{cell, quoted, value};
+use rdt_share::passwords::is_secret_name;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -22,20 +24,20 @@ const MAX_IMPORT_CSV: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct DriverPackInfo {
-    make: String,
-    key: String,
-    complete: bool,
+pub(crate) struct DriverPackInfo {
+    pub make: String,
+    pub key: String,
+    pub complete: bool,
     detail: String,
-    modified: u64,
+    pub modified: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-struct ModelQueueEntry {
-    make: String,
-    key: String,
-    has_pack: bool,
+pub(crate) struct ModelQueueEntry {
+    pub make: String,
+    pub key: String,
+    pub has_pack: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -47,6 +49,8 @@ struct OsServicingInfo {
     exists: bool,
     size_bytes: u64,
     modified: u64,
+    /// `recorded`, `outdated` or `none`: whether PCs can check the file before they erase their disk.
+    hash_state: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -59,8 +63,8 @@ pub(crate) struct FileEntry {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct ModelQueueInput {
-    make: String,
-    key: String,
+    pub make: String,
+    pub key: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -117,7 +121,7 @@ fn pack_folders(dir: &FsPath) -> Vec<(String, PathBuf, Metadata)> {
         .collect()
 }
 
-fn scan_driver_packs(share: &FsPath) -> Vec<DriverPackInfo> {
+pub(crate) fn scan_driver_packs(share: &FsPath) -> Vec<DriverPackInfo> {
     let base = share.join("DriverPacks");
     let mut packs = Vec::new();
     for (make, make_path, _) in pack_folders(&base) {
@@ -170,17 +174,14 @@ fn scan_driver_packs(share: &FsPath) -> Vec<DriverPackInfo> {
     packs
 }
 
-fn read_model_queue(share: &FsPath, packs: &[DriverPackInfo]) -> Vec<ModelQueueEntry> {
+pub(crate) fn read_model_queue(share: &FsPath, packs: &[DriverPackInfo]) -> crate::share::Result<Vec<ModelQueueEntry>> {
     let complete: BTreeSet<(String, String)> = packs
         .iter()
         .filter(|p| p.complete)
         .map(|p| (p.make.to_ascii_lowercase(), p.key.to_ascii_lowercase()))
         .collect();
-    let Ok(text) = fs::read_to_string(share.join("DriverPacks").join("Models.txt")) else {
-        return Vec::new();
-    };
     let mut entries = Vec::new();
-    for line in text.lines() {
+    for line in rdt_share::drivers::read_models(share)?.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') || trimmed.starts_with(';') {
             continue;
@@ -196,7 +197,7 @@ fn read_model_queue(share: &FsPath, packs: &[DriverPackInfo]) -> Vec<ModelQueueE
             has_pack,
         });
     }
-    entries
+    Ok(entries)
 }
 
 fn scan_files(dir: &FsPath, prefix: &str, exts: &[&str]) -> Vec<FileEntry> {
@@ -236,7 +237,7 @@ pub(crate) async fn status(State(state): State<AppState>) -> Result<Json<Value>,
         blocking(move || {
             let root = share.root();
             let driver_packs = scan_driver_packs(root);
-            let model_queue = read_model_queue(root, &driver_packs);
+            let model_queue = read_model_queue(root, &driver_packs)?;
             let os_servicing: Vec<OsServicingInfo> = share
                 .operating_systems()?
                 .into_iter()
@@ -254,6 +255,7 @@ pub(crate) async fn status(State(state): State<AppState>) -> Result<Json<Value>,
                         exists,
                         size_bytes,
                         modified,
+                        hash_state: if exists { crate::filehash::state(&path) } else { "none" },
                     }
                 })
                 .collect();
@@ -274,7 +276,7 @@ pub(crate) async fn status(State(state): State<AppState>) -> Result<Json<Value>,
     ))
 }
 
-async fn update_models(state: AppState, input: ModelQueueInput, add: bool) -> Result<Json<Value>, ApiError> {
+pub(crate) async fn update_models(state: AppState, input: ModelQueueInput, add: bool) -> Result<Json<Value>, ApiError> {
     let make = validate_model_token("make", &input.make)?;
     let key = validate_model_token("key", &input.key)?;
     let lock = state.writable().await?;
@@ -285,40 +287,31 @@ async fn update_models(state: AppState, input: ModelQueueInput, add: bool) -> Re
             let root = share.root();
             let rel = FsPath::new("DriverPacks/Models.txt");
             rdt_share::mutation::ensure_plain(root, rel).map_err(crate::share::Error::from)?;
-            let path = root.join("DriverPacks").join("Models.txt");
-            let existing = fs::read_to_string(&path).unwrap_or_default();
-            let target = (make.to_ascii_lowercase(), key.to_ascii_lowercase());
-            let mut lines = Vec::new();
-            let mut found = false;
-            for line in existing.lines() {
-                let trimmed = line.trim();
-                if !trimmed.is_empty() && !trimmed.starts_with('#') && !trimmed.starts_with(';') {
-                    let mut parts = trimmed.split_whitespace();
-                    if let (Some(m), Some(k)) = (parts.next(), parts.next()) {
-                        if (m.to_ascii_lowercase(), k.to_ascii_lowercase()) == target {
-                            found = true;
-                            if add {
-                                lines.push(line.to_string());
-                            }
-                            continue;
-                        }
-                    }
-                }
-                lines.push(line.to_string());
-            }
-            if add && !found {
-                lines.push(format!("{make} {key}"));
-            }
-            let mut out = lines.join("\n");
-            if !out.is_empty() {
-                out.push('\n');
-            }
-            let changed = add != found;
+            let names_it = |line: &str| {
+                let mut words = line.split_whitespace();
+                [&make, &key]
+                    .into_iter()
+                    .all(|wanted| words.next().is_some_and(|word| word.eq_ignore_ascii_case(wanted)))
+            };
+            let queue = rdt_share::drivers::read_models(root).map_err(crate::share::Error::from)?;
+            let changed = add != queue.lines().any(names_it);
             if changed {
-                rdt_share::mutation::write_atomic(&path, out.as_bytes()).map_err(crate::share::Error::from)?;
+                rdt_share::drivers::edit_models(root, |text| {
+                    let end = if text.contains("\r\n") { "\r\n" } else { "\n" };
+                    let kept = text.split_inclusive('\n').filter(|line| add || !names_it(line));
+                    let mut out: String = kept.collect();
+                    if add {
+                        if !out.is_empty() && !out.ends_with('\n') {
+                            out.push_str(end);
+                        }
+                        out.push_str(&format!("{make} {key}{end}"));
+                    }
+                    out
+                })
+                .map_err(crate::share::Error::from)?;
             }
             let packs = scan_driver_packs(root);
-            Ok(json!({ "modelQueue": read_model_queue(root, &packs), "changed": changed }))
+            Ok(json!({ "modelQueue": read_model_queue(root, &packs)?, "changed": changed }))
         })
         .await?,
     ))
@@ -339,25 +332,6 @@ pub(crate) async fn remove_model(
 }
 
 // ----- rule simulator ---------------------------------------------------
-
-fn is_secret_key(key: &str) -> bool {
-    let k = key.to_ascii_lowercase();
-    if k.starts_with("skip") || k == "osdbitlockercreaterecoverypassword" {
-        return false;
-    }
-    [
-        "password",
-        "secret",
-        "token",
-        "productkey",
-        "userdatakey",
-        "api_key",
-        "private_key",
-    ]
-    .iter()
-    .any(|part| k.contains(part))
-        || k.ends_with("pin")
-}
 
 fn is_redactable_value(value: &str) -> bool {
     value.len() >= 4
@@ -391,7 +365,7 @@ pub(crate) async fn simulate_settings(Json(input): Json<SimulateInput>) -> Resul
     let mut secrets: Vec<String> = result
         .env
         .iter()
-        .filter(|(k, _)| is_secret_key(k))
+        .filter(|(k, _)| is_secret_name(k))
         .flat_map(|(_, v)| [v.clone(), engine.substitute(v, &mut Vec::new())])
         .filter(|v| is_redactable_value(v))
         .collect();
@@ -402,7 +376,7 @@ pub(crate) async fn simulate_settings(Json(input): Json<SimulateInput>) -> Resul
         .trace
         .iter()
         .map(|ev| match ev {
-            rdt_core::settings::engine::TraceEvent::KeySet { section, key, .. } if is_secret_key(key) => {
+            rdt_core::settings::engine::TraceEvent::KeySet { section, key, .. } if is_secret_name(key) => {
                 format!("SET: [{section}] {key} = [redacted]")
             }
             _ => redact(ev.to_string()),
@@ -413,7 +387,7 @@ pub(crate) async fn simulate_settings(Json(input): Json<SimulateInput>) -> Resul
     let variables: Vec<Value> = vars
         .into_iter()
         .map(|(k, v)| {
-            let shown = if is_secret_key(k) {
+            let shown = if is_secret_name(k) {
                 "[redacted]".to_string()
             } else {
                 redact(v.clone())
@@ -426,16 +400,15 @@ pub(crate) async fn simulate_settings(Json(input): Json<SimulateInput>) -> Resul
 
 // ----- machine CSV import / export --------------------------------------
 
-fn csv_escape(field: &str) -> String {
-    if field.contains([',', '"', '\r', '\n']) {
-        format!("\"{}\"", field.replace('"', "\"\""))
-    } else {
-        field.to_string()
-    }
-}
-
+/// RFC 4180. Excel separates by semicolons in countries with a decimal comma: the header line tells.
 fn parse_csv(input: &str) -> Vec<Vec<String>> {
     let text = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let header = text.lines().next().unwrap_or_default();
+    let separator = if header.contains(';') && !header.contains(',') {
+        ';'
+    } else {
+        ','
+    };
     let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut field = String::new();
@@ -456,7 +429,7 @@ fn parse_csv(input: &str) -> Vec<Vec<String>> {
         } else {
             match c {
                 '"' if field.is_empty() => in_quotes = true,
-                ',' => {
+                c if c == separator => {
                     row.push(std::mem::take(&mut field));
                 }
                 '\r' => {
@@ -516,7 +489,7 @@ pub(crate) async fn export_machines_csv(State(state): State<AppState>) -> Result
                 machine_var(&m, "TimeZoneName").to_string(),
                 m.applications.join(";"),
             ];
-            out.push_str(&fields.iter().map(|s| csv_escape(s)).collect::<Vec<_>>().join(","));
+            out.push_str(&fields.iter().map(|s| cell(s)).collect::<Vec<_>>().join(","));
             out.push_str("\r\n");
         }
         Ok(out)
@@ -564,9 +537,18 @@ pub(crate) async fn import_machines_csv(
                 return Err(ApiError::new(StatusCode::BAD_REQUEST, "CSV is empty"));
             };
             let header_names: Vec<String> = headers.iter().map(|h| h.trim().to_string()).collect();
+            let named = |variable: &str| {
+                let name = |column: &str| match column.to_ascii_lowercase().as_str() {
+                    "computername" => "OSDComputerName".to_string(),
+                    "macaddress" => "MacAddresses".to_string(),
+                    _ => column.to_string(),
+                };
+                header_names.iter().any(|c| name(c).eq_ignore_ascii_case(variable))
+            };
             let (mut created, mut updated, mut skipped) = (0u64, 0u64, 0u64);
             let mut errors = Vec::new();
-            let mut existing = share.machines()?;
+            // All rows in memory and one save: a list is imported as a whole or not at all.
+            let mut machines = share.edit_machines()?;
 
             for (idx, row) in body.iter().enumerate() {
                 if row.iter().all(|c| c.trim().is_empty()) {
@@ -576,7 +558,7 @@ pub(crate) async fn import_machines_csv(
                 let mut dto = MachineDto::default();
                 let mut vars = Vec::new();
                 for (col, raw_val) in header_names.iter().zip(row.iter()) {
-                    let val = raw_val.trim();
+                    let val = value(raw_val.trim());
                     if col.is_empty() || val.is_empty() {
                         continue;
                     }
@@ -632,28 +614,39 @@ pub(crate) async fn import_machines_csv(
                     }
                 }
                 dto.variables = vars;
-                let matched = find_matching_machine(&existing, &dto).map(|m| m.guid.clone());
-                match (matched, input.update_existing) {
-                    (Some(guid), true) => match share.update_machine(&guid, &dto) {
-                        Ok(saved) => {
-                            updated += 1;
-                            if let Some(slot) = existing.iter_mut().find(|m| m.guid == guid) {
-                                *slot = saved;
-                            }
-                        }
-                        Err(e) => errors.push(format!("line {line_no}: {e}")),
-                    },
-                    (Some(_), false) => {
+                let known = find_matching_machine(machines.known(), &dto).cloned();
+                if let Some(known) = &known {
+                    if !input.update_existing {
                         skipped += 1;
+                        continue;
                     }
-                    (None, _) => match share.add_machine(&dto) {
-                        Ok(saved) => {
-                            created += 1;
-                            existing.push(saved);
+                    // A column that is missing says nothing. The export has none for a password, for example.
+                    let kept = known.variables.iter().filter(|v| !named(&v.name));
+                    dto.variables.extend(kept.cloned());
+                    let keep = |column: &str, field: &mut String, old: &String| {
+                        if !named(column) {
+                            field.clone_from(old);
                         }
-                        Err(e) => errors.push(format!("line {line_no}: {e}")),
-                    },
+                    };
+                    keep("Description", &mut dto.description, &known.description);
+                    keep("SerialNumber", &mut dto.serial_number, &known.serial_number);
+                    keep("UUID", &mut dto.uuid, &known.uuid);
+                    keep("AssetTag", &mut dto.asset_tag, &known.asset_tag);
+                    if !named("MacAddresses") {
+                        dto.mac_addresses.clone_from(&known.mac_addresses);
+                    }
+                    if !named("Applications") {
+                        dto.applications.clone_from(&known.applications);
+                    }
                 }
+                match machines.put(known.as_ref().map(|m| m.guid.as_str()), &dto) {
+                    Ok(_) if known.is_some() => updated += 1,
+                    Ok(_) => created += 1,
+                    Err(e) => errors.push(format!("line {line_no}: {e}")),
+                }
+            }
+            if created + updated > 0 {
+                share.save_machines(&machines)?;
             }
             Ok(json!({
                 "created": created,
@@ -675,6 +668,36 @@ pub(crate) async fn list_autopilot(State(state): State<AppState>) -> Result<Json
     ))
 }
 
+/// One file with every column that any of them has: the group tag is only in those of PCs that have one.
+fn merge_csv(texts: &[String]) -> String {
+    let files: Vec<_> = texts.iter().map(|text| parse_csv(text)).collect();
+    let mut columns: Vec<&str> = Vec::new();
+    for name in files.iter().filter_map(|rows| rows.first()).flatten() {
+        if !columns.iter().any(|known| known.eq_ignore_ascii_case(name.trim())) {
+            columns.push(name.trim());
+        }
+    }
+    let line = |fields: Vec<String>| fields.join(",") + "\r\n";
+    let mut out = line(columns.iter().map(|name| quoted(name)).collect());
+    for rows in &files {
+        let Some((header, body)) = rows.split_first() else {
+            continue;
+        };
+        for row in body
+            .iter()
+            .filter(|row| row.iter().any(|field| !field.trim().is_empty()))
+        {
+            let field = |column: &&str| {
+                let at = header.iter().position(|name| name.trim().eq_ignore_ascii_case(column));
+                at.and_then(|at| row.get(at))
+                    .map_or(String::new(), |field| quoted(field))
+            };
+            out.push_str(&line(columns.iter().map(field).collect()));
+        }
+    }
+    out
+}
+
 pub(crate) async fn download_autopilot_all(State(state): State<AppState>) -> Result<Response, ApiError> {
     let share = state.share.clone();
     let merged = blocking(move || {
@@ -683,32 +706,10 @@ pub(crate) async fn download_autopilot_all(State(state): State<AppState>) -> Res
         if files.is_empty() {
             return Err(ApiError::new(StatusCode::NOT_FOUND, "no Autopilot CSV files found"));
         }
-        let mut header_line: Option<String> = None;
-        let mut lines = Vec::new();
-        for f in files {
-            let path = dir.join(&f.name);
-            let Ok(text) = fs::read_to_string(&path) else {
-                continue;
-            };
-            let cleaned = text.strip_prefix('\u{feff}').unwrap_or(&text);
-            let mut file_lines = cleaned.lines().filter(|l| !l.trim().is_empty());
-            if let Some(first) = file_lines.next() {
-                if header_line.is_none() {
-                    header_line = Some(first.to_string());
-                    lines.push(first.to_string());
-                } else if header_line.as_deref() != Some(first) {
-                    lines.push(first.to_string());
-                }
-            }
-            for line in file_lines {
-                lines.push(line.to_string());
-            }
-        }
-        let mut out = lines.join("\r\n");
-        if !out.is_empty() {
-            out.push_str("\r\n");
-        }
-        Ok(out)
+        let texts = files
+            .iter()
+            .filter_map(|file| fs::read_to_string(dir.join(&file.name)).ok());
+        Ok(merge_csv(&texts.collect::<Vec<_>>()))
     })
     .await?;
     Ok((
@@ -894,7 +895,7 @@ mod tests {
         .unwrap();
         fs::write(
             dir.path().join("Autopilot/B.csv"),
-            "Device Serial Number,Hardware Hash\r\nSN2,HASH2\r\n",
+            "Device Serial Number,Hardware Hash,Group Tag\r\nSN2,HASH2,Lab\r\n",
         )
         .unwrap();
 
@@ -913,7 +914,7 @@ mod tests {
             .header("Authorization", "Bearer tech-tok")
             .header("Content-Type", "application/json")
             .body(Body::from(
-                json!({"csv": "ComputerName,SerialNumber\r\nPC-1-NEW,SN1\r\n", "updateExisting": true}).to_string(),
+                json!({"csv": "ComputerName,SerialNumber,Description\r\nPC-1-NEW,SN1,'-spare\r\n", "updateExisting": true}).to_string(),
             ))
             .unwrap();
         let upd_res: Value =
@@ -925,14 +926,18 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         let exp_text = read_body(app.clone().oneshot(exp).await.unwrap()).await;
-        assert!(exp_text.contains("PC-1-NEW") && exp_text.contains("SN1"));
+        // What a spreadsheet would take for a formula is marked as text, and the mark goes with the import.
+        assert!(exp_text.contains("PC-1-NEW,'-spare,SN1,"), "{exp_text}");
 
         let all_ap = Request::get("/api/autopilot/all.csv")
             .header("Authorization", "Bearer tech-tok")
             .body(Body::empty())
             .unwrap();
         let ap_text = read_body(app.clone().oneshot(all_ap).await.unwrap()).await;
-        assert_eq!(ap_text.lines().count(), 3);
+        assert_eq!(
+            ap_text,
+            "Device Serial Number,Hardware Hash,Group Tag\r\nSN1,HASH1,\r\nSN2,HASH2,Lab\r\n"
+        );
         let bad_ap = Request::get("/api/autopilot/..%2FControl%2FSettings.xml")
             .header("Authorization", "Bearer admin-tok")
             .body(Body::empty())

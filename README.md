@@ -117,9 +117,12 @@ services:
       RDT_TOKEN: ${RDT_TOKEN:?Set RDT_TOKEN in .env}
     volumes:
       - rdt_data:/data # Persist share files
+      - rdt_state:/var/lib/rdt # Settings, history and passwords, outside the share
 volumes:
   rdt_data:
     name: rdt_data
+  rdt_state:
+    name: rdt_state
 ```
 
 ```sh
@@ -130,7 +133,7 @@ For a standalone container, use the same token file and volume.
 
 ```sh
 docker run -d --name rdt -p 127.0.0.1:8080:8080 \
-  -v rdt_data:/data --env-file .env --restart unless-stopped \
+  -v rdt_data:/data -v rdt_state:/var/lib/rdt --env-file .env --restart unless-stopped \
   ghcr.io/arumes31/rdt:latest
 ```
 
@@ -144,7 +147,7 @@ docker run -d --name rdt -p 127.0.0.1:8080:8080 \
 | `edge` | Current main build |
 | `sha-<short>` | Specific build by commit |
 
-**Update** — Back up `rdt_data` first. Then run `docker compose pull && docker compose up -d`.
+**Update** — Back up `rdt_data` and `rdt_state` first. Then run `docker compose pull && docker compose up -d`.
 Web and MCP edits use a [shared file lock and recovery journal](docs/share.md). Keep backups before changing profiles.
 
 <details>
@@ -199,15 +202,13 @@ cargo run --release --locked --bin rdt -- serve ./share
 | `RDT_ISO_DIR` | `<share>/ISO` | No | Windows ISO files for **Import from ISO** (`RDT_7Z`: path of 7-Zip). |
 
 Set a separate `RDT_EVENT_TOKEN` and `RDT_LEGACY_EVENTS=0` for [authenticated progress reports](docs/04-WEB-UI.md#monitoring-and-catalog-refresh) and the [finish screen](docs/guide.md#finish-screen).
-`RDT_TECH_TOKEN`, `RDT_ENV_FILE`, `RDT_SHARES` and `RDT_WEBHOOK_URL` are optional, see [server settings](docs/04-WEB-UI.md#server-settings).
-Read the [security policy](SECURITY.md) before sharing access.
-Before rebuilding an ISO, rerun `rdt boot stage` to record the boot image and configuration together. See [share and media recovery](docs/share.md).
+More settings, such as folders outside the share, alerts and a token per PC, are in [server settings](docs/04-WEB-UI.md#server-settings).
+Read the [security policy](SECURITY.md) before sharing access. Before rebuilding an ISO, rerun `rdt boot stage`. See [share and media recovery](docs/share.md).
 ## Documentation
 
 - [Prepare shares, boot media and driver packs](docs/guide.md), or [deploy at other sites](docs/sites.md)
-- [Use the browser and HTTP API](docs/04-WEB-UI.md)
-- [Connect a local MCP client](docs/guide.md#mcp-server)
-- [Recreate the demo and artwork](.github/assets/README.md)
+- [Use the browser and HTTP API](docs/04-WEB-UI.md), or [connect a local MCP client](docs/guide.md#mcp-server)
+- [All guides](docs/README.md): jobs, recovery, statistics, alerts, passwords, share tools, editing, releases, PowerShell
 
 ## Contributing
 
@@ -218,8 +219,7 @@ Use a synthetic share for tests. Never attach credentials or proprietary deploym
 
 ## Community & Support
 
-Ask a question in [Discussions][discussions] or [file a reproducible issue][issues].
-Report suspected vulnerabilities [privately](SECURITY.md).
+Ask a question in [Discussions][discussions] or [file a reproducible issue][issues]. Report suspected vulnerabilities [privately](SECURITY.md).
 
 ## Star History
 

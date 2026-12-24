@@ -6,16 +6,11 @@ FROM rust:1.100.1-bookworm@sha256:e8e9a26557403bec5a37ba8b0c3f57ec0992f984ade7de
 
 WORKDIR /build
 
-# Copy manifests first for better layer caching
-COPY Cargo.toml Cargo.lock ./
-COPY crates/rdt-core/Cargo.toml crates/rdt-core/
-COPY crates/rdt-agent/Cargo.toml crates/rdt-agent/
-COPY crates/rdt-cli/Cargo.toml crates/rdt-cli/
-COPY crates/rdt-share/Cargo.toml crates/rdt-share/
-COPY crates/rdt-ui/Cargo.toml crates/rdt-ui/
-
 # Copy source code
+COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
+# The server embeds the error explanations of the engine.
+COPY powershell/engine/Rdt/ErrorCodes.json powershell/engine/Rdt/
 
 # Build release binary
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
@@ -37,7 +32,7 @@ RUN apt-get update \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' login.defs)" ge '1:4.17.5-0+deb13u1' \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge '1.5.7+dfsg-1+deb13u1' \
     && apt-get install -y --no-install-recommends \
-    ca-certificates 7zip \
+    ca-certificates 7zip innoextract tzdata wimtools \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy binary from build stage
@@ -49,8 +44,8 @@ COPY powershell/ /opt/rdt/powershell/
 
 # Create non-root user
 RUN groupadd -g 1001 rdt && useradd -u 1001 -g rdt -m -d /home/rdt rdt && \
-    mkdir -p /data && \
-    chown -R rdt:rdt /data
+    mkdir -p /data /var/lib/rdt && \
+    chown -R rdt:rdt /data /var/lib/rdt
 
 USER rdt
 

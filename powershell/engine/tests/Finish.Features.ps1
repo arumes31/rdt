@@ -77,6 +77,27 @@ try {
         $posted = (& $finishModule $send $context $reply)[0].Body | ConvertFrom-Json
         Assert-True ($posted.summary.Warnings -eq 1 -and $posted.log.Length -eq 2MB -and -not $posted.log.Contains('early')) 'warnings are counted on the whole log, only its tail is sent'
         $context.LogPath = $log
+        # A server that restarts just then: the same summary again. What the server refuses is not sent again.
+        & $finishModule { $script:finishCalls.Clear(); $script:finishTries = 0; $script:finishKeep = ${function:Invoke-RestMethod}
+            function script:Start-Sleep { }
+            function script:Invoke-RestMethod { param($Method, $Uri, $Headers, $ContentType, $Body, $MaximumRedirection, $TimeoutSec, $ErrorAction)
+                $script:finishTries++
+                if ($script:finishRefuse) { throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('refused', [Net.Http.HttpResponseMessage]::new($script:finishRefuse)) }
+                $script:finishCalls.Add(@{ Uri = $Uri; Body = [Text.Encoding]::UTF8.GetString($Body) })
+                if ($script:finishTries -eq 1) { throw [Net.Http.HttpRequestException]::new('no connection') }
+                if ($script:finishTries -eq 2) { throw [Microsoft.PowerShell.Commands.HttpResponseException]::new('restarting', [Net.Http.HttpResponseMessage]::new(503)) }
+                [pscustomobject]@{ url = $script:finishReply; days = 14 } } }
+        try {
+            & $finishModule { $script:finishRefuse = 0 }
+            $calls = @(& $finishModule $send $context $reply)
+            Assert-True ($calls.Count -eq 4 -and $calls[3].Opened) 'a summary that did not get through is sent up to three times'
+            Assert-True ($calls[0].Body -ceq $calls[2].Body -and ($calls[0].Body | ConvertFrom-Json).summary.SubmissionId -cmatch '^[0-9a-f]{32}$') 'each try is the same summary with the same ID'
+            foreach ($case in @(400, 1), @(500, 3)) {
+                & $finishModule { param($status) $script:finishRefuse = $status; $script:finishTries = 0 } $case[0]
+                $null = & $finishModule $send $context $reply
+                Assert-Equal $case[1] (& $finishModule { $script:finishTries }) "HTTP $($case[0]) ends after $($case[1])"
+            }
+        } finally { & $finishModule { Remove-Item -LiteralPath function:Start-Sleep; Set-Item function:script:Invoke-RestMethod $script:finishKeep } }
         & $finishModule { $script:finishCalls.Clear() }
         $calls = & $finishModule $send $context 'https://evil.example/x'
         Assert-Equal 1 @($calls).Count 'a reply that is no finish page address opens nothing'
@@ -101,7 +122,16 @@ try {
         $context.Simulate = $false; $context.Variables.Remove('EventToken')
         Assert-Equal 0 @(& $finishModule $send $context '/finish/x').Count 'legacy reporting without EventToken sends no summary'
     } finally {
-        & $finishModule { param($o) Remove-Item function:script:Invoke-RestMethod; Set-Item function:script:Open-RdtFinishPage $o } $opener
+        & $finishModule { param($o) Remove-Item function:Invoke-RestMethod; Set-Item function:script:Open-RdtFinishPage $o } $opener
+    }
+
+    # The defaults of a task are not to start on battery, and to end when a laptop is unplugged.
+    $engineDir = Split-Path -Parent $PSScriptRoot
+    foreach ($file in @(Get-ChildItem $engineDir -Filter *.ps1 -File) + @(Get-ChildItem (Join-Path $engineDir 'Rdt') -Filter *.ps1)) {
+        $ast = [Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$null, [ref]$null)
+        foreach ($call in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Register-ScheduledTask' }, $true)) {
+            Assert-Contains $call.Extent.Text '-Settings ' "$($file.Name): the task runs on battery too"
+        }
     }
 
     $sequence = Join-Path $finishDir 'ts.xml'

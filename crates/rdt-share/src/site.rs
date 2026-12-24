@@ -175,6 +175,7 @@ fn render_compose() -> &'static str {
       RDT_LEGACY_EVENTS: ${RDT_LEGACY_EVENTS:-0}
     volumes:
       - ${RDT_SHARE_DIR:-./share}:/data
+      - rdt_state:/var/lib/rdt
 
   caddy:
     image: caddy:2-alpine
@@ -211,6 +212,7 @@ fn render_compose() -> &'static str {
       - ${RDT_SHARE_DIR:-./share}:/storage:ro
 
 volumes:
+  rdt_state:
   caddy_data:
   caddy_config:
 "#
@@ -248,7 +250,6 @@ fn write_if_needed(
     path: &Path,
     data: &[u8],
     force: bool,
-    secret: bool,
     created: &mut Vec<PathBuf>,
     skipped: &mut Vec<PathBuf>,
 ) -> io::Result<()> {
@@ -256,11 +257,7 @@ fn write_if_needed(
         skipped.push(path.to_path_buf());
         return Ok(());
     }
-    if secret {
-        write_secret_file(path, data)?;
-    } else {
-        write_atomic(path, data)?;
-    }
+    write_atomic(path, data)?;
     created.push(path.to_path_buf());
     Ok(())
 }
@@ -328,7 +325,6 @@ pub fn init_site(opts: &SiteInitOptions<'_>) -> io::Result<SiteInitResult> {
         &opts.site_dir.join("docker-compose.site.yml"),
         render_compose().as_bytes(),
         opts.force,
-        false,
         &mut created,
         &mut skipped,
     )?;
@@ -336,7 +332,6 @@ pub fn init_site(opts: &SiteInitOptions<'_>) -> io::Result<SiteInitResult> {
         &opts.site_dir.join("Caddyfile"),
         render_caddyfile(opts.server, opts.domain).as_bytes(),
         opts.force,
-        false,
         &mut created,
         &mut skipped,
     )?;
@@ -348,7 +343,6 @@ pub fn init_site(opts: &SiteInitOptions<'_>) -> io::Result<SiteInitResult> {
         &opts.site_dir.join("smb.conf"),
         render_smb_conf(opts.share_name, opts.smb_user, &smb_share_path).as_bytes(),
         opts.force,
-        false,
         &mut created,
         &mut skipped,
     )?;
@@ -449,6 +443,8 @@ mod tests {
         let compose = fs::read_to_string(site.join("docker-compose.site.yml")).unwrap();
         assert!(!compose.contains("8080:8080"));
         assert!(compose.contains("443:443"));
+        // Beside the share, which Samba shows to every PC.
+        assert!(compose.contains("- rdt_state:/var/lib/rdt\n") && compose.contains("\n  rdt_state:\n"));
         assert!(compose.contains("RW: \"false\""));
     }
 

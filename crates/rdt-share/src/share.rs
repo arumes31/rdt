@@ -172,6 +172,9 @@ fn engine_copy(src: &Path, dest: &Path, checkpoint: bool) -> io::Result<CopyStat
     Ok(stats)
 }
 
+/// Begins the name of a copy until it is complete.
+pub(crate) const COPY_PREFIX: &str = ".rdt-copy-";
+
 /// Copy a file through a temporary replacement on the same volume.
 pub fn copy_file(src: impl AsRef<Path>, dest: impl AsRef<Path>) -> io::Result<u64> {
     let dest = dest.as_ref();
@@ -179,7 +182,7 @@ pub fn copy_file(src: impl AsRef<Path>, dest: impl AsRef<Path>) -> io::Result<u6
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let mut temp = tempfile::Builder::new().prefix(".rdt-copy-").tempfile_in(dir)?;
+    let mut temp = tempfile::Builder::new().prefix(COPY_PREFIX).tempfile_in(dir)?;
     let bytes = copy_into(src.as_ref(), temp.as_file_mut(), None)?;
     make_writable(dest)?;
     temp.persist(dest)?;

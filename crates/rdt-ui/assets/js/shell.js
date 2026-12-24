@@ -115,8 +115,9 @@ function menuKey(event, pop, parent) {
     ArrowRight: () => (rows[at]?.getAttribute('aria-haspopup') ? rows[at].click() : bar && next(1)),
     ArrowLeft: () => {
       if (!parent) return bar && next(-1);
+      const opener = $('[aria-expanded="true"]', parent);
       closeBelow(parent);
-      $$('[aria-haspopup]', parent)[0]?.focus();
+      opener?.focus();
     },
     Escape: () => closeMenus(true),
     Tab: () => closeMenus(true),
@@ -137,8 +138,8 @@ const commands = {
   update: () => showCommand('Update scripts', `rdt share update ${quoted(share())} --templates <template directory>`, 'Copies the engine and the scripts of this RDT version into the share.'),
   compare: () => showCommand('Compare with another share', `rdt share sync ${quoted(share())} <dest-share> --dry-run`, 'Lists what differs. Without --dry-run the other share is brought up to date.'),
   media: () => showCommand('Update offline media', `rdt media update ${quoted(share())} <media-dir>`, 'Copies the share, or one selection profile of it, to a USB or offline medium.'),
-  drivers: () => showCommand('Sync driver packs', `rdt drivers sync ${quoted(share())}`, 'Refreshes every driver pack and downloads the models queued in DriverPacks\\Models.txt.'),
-  images: () => showCommand('Update Windows images', `rdt os update ${quoted(share())}`, 'Installs the newest cumulative update into every Windows image. Needs an elevated terminal.'),
+  drivers: () => allowed({ need: 'admin' }) ? updateAllPacks() : showCommand('Sync driver packs', `rdt drivers sync ${quoted(share())}`, 'Refreshes every driver pack and downloads the models queued in DriverPacks\\Models.txt.'),
+  images: () => allowed({ need: 'admin' }) ? imageUpdateForm() : showCommand('Update Windows images', `rdt os update ${quoted(share())}`, 'Installs the newest cumulative update into every Windows image. Needs an elevated terminal.'),
 };
 
 const menus = {
@@ -150,7 +151,9 @@ const menus = {
     { label: 'Update scripts', hint: 'rdt share update', run: commands.update },
     { label: 'Compare with another share', hint: 'dry run', run: commands.compare },
     { label: 'Update offline media', hint: 'rdt media update', run: commands.media },
+    { label: 'Boot images', hint: 'WinPE for network boot', href: '#/boot-images', need: 'read' },
     { label: 'Install new rdt-anywhere agent', hint: 'another site', run: () => actions['site-new'](), need: 'admin' },
+    { label: 'Import from MDT', hint: 'an existing share', href: '#/mdt-import', need: 'admin' },
     ...(state.token ? ['-', { label: 'Lock this browser', run: lockBrowser }] : []),
   ],
   Deploy: () => [
@@ -169,6 +172,7 @@ const menus = {
     '-',
     { label: 'Add application', need: 'admin', sub: [
       { label: 'Installer from the share', run: () => appForm() },
+      { label: 'Upload an installer', run: () => uploadForm() },
       { label: 'From the winget catalog', href: '#/winget' },
       { label: 'Customer profile', hint: 'bundle', run: () => withApps(() => profileForm()) },
     ] },
@@ -176,12 +180,14 @@ const menus = {
     { label: 'Queue model for driver sync', run: () => queueForm(), need: 'any' },
     '-',
     { label: 'Refresh winget catalog', run: () => actions['winget-refresh'](), need: 'admin' },
-    { label: 'Sync driver packs', hint: 'rdt drivers sync', run: commands.drivers },
+    { label: 'Update driver packs', hint: 'rdt drivers sync', run: commands.drivers },
     { label: 'Update Windows images', hint: 'rdt os update', run: commands.images },
   ],
   Monitoring: () => [
     { label: 'Live deployments', hint: state.live.length, href: '#/monitoring' },
     { label: 'Deployment history', href: '#/history' },
+    { label: 'Statistics', href: '#/statistics' },
+    { label: 'Hardware of deployed PCs', href: '#/hardware' },
     { label: 'Audit trail', href: '#/audit', need: 'read' },
     '-',
     { label: 'Contact timeout', sub: contactMinutes.map((n) => ({
@@ -216,6 +222,7 @@ function shareMenu() {
     ...(roles ? ['-', { heading: 'View as' },
       { label: 'Admin', hint: 'RDT_TOKEN', checked: !state.view, run: () => viewAs('') },
       { label: 'Technician', hint: 'RDT_TECH_TOKEN', checked: state.view === 'technician', run: () => viewAs('technician') }] : []),
+    ...languageItems(),
     ...(state.token ? ['-', { label: 'Lock this browser', icon: 'lock', run: lockBrowser }] : []),
   ];
 }
@@ -227,7 +234,7 @@ async function viewAs(role) {
   else sessionStorage.removeItem('rdt-view');
   await refreshShell();
   // A page the technician has no access to would only show an error.
-  if (role && ['settings', 'audit', 'new-task-sequence'].includes(currentRoute().name)) location.hash = '#/dashboard';
+  if (role && ['settings', 'passwords', 'audit', 'jobs', 'boot-images', 'versions', 'new-task-sequence', ...Object.keys(shareToolRoutes)].includes(currentRoute().name)) location.hash = '#/dashboard';
   else render();
 }
 
@@ -245,25 +252,40 @@ const treeItems = [
   { group: 'Deploy' },
   { label: 'Task sequences', icon: 'list', page: 'task-sequences', count: () => state.ui?.counts.taskSequences },
   { label: 'Machines', icon: 'laptop', page: 'machines' },
+  { label: 'Offline domain join', page: 'domain-join', child: true },
   { label: 'Monitoring', icon: 'pulse', page: 'monitoring', count: () => state.live.length,
     dot: () => { const kinds = state.live.map((d) => deploymentStatus(d)[1]); return kinds.includes('error') ? 'error' : kinds.includes('warn') ? 'warn' : ''; } },
   { label: 'History', icon: 'clock', page: 'history' },
+  { label: 'Statistics', icon: 'chart', page: 'statistics' },
+  { label: 'Hardware', icon: 'chip', page: 'hardware' },
+  { label: 'Compliance', page: 'compliance', child: true },
+  { label: 'Wipe certificates', page: 'wipes', child: true },
   { group: 'Catalog' },
   { label: 'Applications', icon: 'box', page: 'applications', count: () => state.ui?.counts.applications },
   { label: 'Installers', page: 'applications/installers', child: true },
   { label: 'Customer profiles', page: 'applications/profiles', child: true },
   { label: 'winget catalog', page: 'winget', child: true },
   { label: 'Operating systems', icon: 'disc', page: 'operating-systems', count: () => state.ui?.counts.operatingSystems },
+  { label: 'Built-in apps', page: 'built-in-apps', child: true },
   { label: 'Drivers', icon: 'chip', page: 'drivers', count: () => state.ui?.counts.drivers },
   { label: 'Driver packs', page: 'driver-packs', child: true, count: () => packs().length && `${packs().filter((p) => p.complete).length}/${packs().length}`,
     dot: () => (packs().some((p) => !p.complete) ? 'warn' : '') },
   { label: 'Models.txt queue', page: 'driver-packs/queue', child: true, count: () => state.ops?.modelQueue.length },
+  { label: 'Coverage', page: 'driver-packs/coverage', child: true },
   { label: 'Updates & packages', icon: 'layers', page: 'packages', count: () => state.ui?.counts.packages },
   { group: 'Share' },
   { label: 'Sites', icon: 'server', page: 'sites' },
+  { label: 'Boot images', icon: 'disc', page: 'boot-images', need: 'read' },
+  { label: 'Jobs', icon: 'clock', page: 'jobs', need: 'read' },
+  { label: 'Share check', icon: 'check', page: 'check', need: 'read' },
+  { label: 'Storage & cleanup', icon: 'box', page: 'storage', need: 'read' },
+  { label: 'Backups', icon: 'download', page: 'backups', need: 'read' },
+  { label: 'Labels', icon: 'copy', page: 'labels' },
   { label: 'Settings', icon: 'sliders', page: 'settings', need: 'read', dot: () => (settingsDirty() ? 'info' : attention('settings')) },
+  { label: 'Passwords', page: 'passwords', child: true, need: 'read' },
   { label: 'Autopilot hashes', icon: 'key', page: 'autopilot', count: () => state.ops?.autopilotCount },
   { label: 'Audit trail', icon: 'eye', page: 'audit', need: 'read' },
+  { label: 'Version history', icon: 'clock', page: 'versions', need: 'read' },
 ];
 const closedGroups = new Set(JSON.parse(localStorage.getItem('rdt-tree') || '[]'));
 const dotTitles = { error: 'Needs attention', warn: 'Needs attention', info: 'Unsaved draft' };
@@ -315,6 +337,9 @@ function updateShell(data) {
 }
 
 let writing = false; // A read during a write is outdated at once: look again soon.
+let statusMark = ''; // Tells whether something ended, failed or was changed, also by somebody else.
+let polls = 0;
+const FRAME_EVERY = 20; // Files that PCs add, and a technician's console, get no word of a change.
 
 function updateStatus(status) {
   writing = status.locked || status.journalPending;
@@ -322,6 +347,7 @@ function updateStatus(status) {
   $('#sb-lock').textContent = status.locked ? 'write.lock held' : 'write.lock free';
   $('#sb-journal').innerHTML = status.journalPending ? badge('Journal pending', 'warn') : 'Journal clean';
   const last = status.lastChange;
+  statusMark = [status.running, status.failed, last?.time, last?.path].join();
   $('#sb-change').textContent = last ? `Last change ${ageInDays(last.time) ? formatDate(last.time) : formatTime(last.time)}, ${last.role}` : '';
   $('#sb-change').title = last ? `${last.method} ${last.path}` : '';
   $('#sb-running').textContent = `${status.running} running`;
@@ -352,12 +378,15 @@ function pollLater() {
 
 async function pollStatus() {
   if (!document.hidden) {
+    const before = statusMark;
     try {
       updateStatus(await (await request('/api/status', { signal: AbortSignal.timeout(10000) })).json());
     } catch (error) {
       if (error.status === 401) return;
       $('#sb-write').innerHTML = badge('No answer from the server', 'error');
+      return pollLater();
     }
+    if (!state.ui || statusMark !== before || ++polls % FRAME_EVERY === 0) return refreshShell();
   }
   pollLater();
 }
@@ -377,14 +406,16 @@ const paletteCommands = () => [
   { label: 'New task sequence', hint: 'Guided builder', icon: 'plus', href: '#/new-task-sequence', need: 'admin' },
   { label: 'New machine', hint: 'Machines.xml', icon: 'laptop', run: () => withMachines(() => machineForm(null)), need: 'any' },
   { label: 'New application', hint: 'Installer from the share', icon: 'box', run: () => appForm(), need: 'admin' },
+  { label: 'Upload an installer', hint: 'New application', icon: 'upload', run: () => uploadForm(), need: 'admin' },
   { label: 'New customer profile', hint: 'Bundle', icon: 'layers', run: () => withApps(() => profileForm()), need: 'admin' },
   { label: 'Import machines from CSV', hint: 'Machines.xml', icon: 'laptop', run: () => machineImportModal(), need: 'any' },
   { label: 'Import operating system from ISO', hint: 'RDT_ISO_DIR', icon: 'disc', run: () => osImportForm(), need: 'admin' },
   { label: 'Queue a model for driver sync', hint: 'Models.txt', icon: 'chip', run: () => queueForm(), need: 'any' },
   { label: 'Simulate rules', hint: 'CustomSettings.ini', icon: 'play', run: () => openSimulator({}), need: 'read' },
   { label: 'Install new rdt-anywhere agent', hint: 'Sites', icon: 'server', run: () => actions['site-new'](), need: 'admin' },
+  { label: 'Import from MDT', hint: 'An existing deployment share', icon: 'download', href: '#/mdt-import', need: 'admin' },
   { label: 'Refresh winget catalog', hint: 'Control\\Winget', icon: 'refresh', run: () => actions['winget-refresh'](), need: 'admin' },
-  { label: 'Sync driver packs', hint: 'rdt drivers sync', icon: 'copy', run: commands.drivers },
+  { label: 'Update driver packs', hint: 'rdt drivers sync', icon: 'refresh', run: commands.drivers },
   { label: 'Update Windows images', hint: 'rdt os update', icon: 'copy', run: commands.images },
 ].filter(allowed).map((item) => ({ group: 'Do', ...item }));
 
@@ -405,7 +436,8 @@ async function openPalette() {
     const words = input.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const groups = new Map();
     for (const item of items) {
-      const text = `${item.group} ${item.label} ${item.hint}`.toLowerCase();
+      const parts = [item.group, item.label, String(item.hint)];
+      const text = [...parts, ...parts.map(t)].join(' ').toLowerCase();
       if (!words.every((word) => text.includes(word)) || (!words.length && !['Go to', 'Do'].includes(item.group))) continue;
       const group = groups.get(item.group) || groups.set(item.group, []).get(item.group);
       if (group.length < (words.length ? 8 : 24)) group.push(item);

@@ -11,7 +11,9 @@ function Set-RdtHighPerformancePowerPlan {
     param($Variables, [string]$LogPath, [switch]$Simulate)
     if ($Simulate -or -not $IsWindows -or (Get-RdtVariable $Variables 'HighPerformancePowerPlan') -ieq 'NO') { return }
     try {
-        if (-not (Get-RdtVariable $Variables 'RdtPreviousPowerScheme')) {
+        # The plan of Windows PE, or of the Windows it replaces, is not the one of the new Windows.
+        if ((Get-RdtCurrentPhase) -eq 'WinPE') { $Variables['RdtPreviousPowerScheme'] = '' }
+        elseif (-not (Get-RdtVariable $Variables 'RdtPreviousPowerScheme')) {
             $active = (& powercfg.exe /getactivescheme 2>&1) -join ' '
             if ($LASTEXITCODE -eq 0 -and $active -match $script:RdtGuidPattern) {
                 $Variables['RdtPreviousPowerScheme'] = $Matches[1]
@@ -114,7 +116,8 @@ function Remove-RdtDefenderStagingExclusions {
 }
 
 function Set-RdtOfflineFirstLogonOptimization {
-    <# Disable the first-logon animation in the applied OS SOFTWARE hive to speed up initial autologon transition. #>
+    <# Disable the first-logon animation in the applied OS SOFTWARE hive to speed up initial autologon transition.
+       RdtFirstLogonAnimation notes what was there for Restore-RdtFirstLogonAnimation: a number, or 'none'. #>
     param([Parameter(Mandatory)][string]$TargetRoot, $Variables, [string]$LogPath, [switch]$Simulate)
     if ($Simulate -or -not $IsWindows -or (Get-RdtVariable $Variables 'SkipFirstLogonAnimation') -ieq 'NO') { return }
     $hive = Join-Path ($TargetRoot.TrimEnd('\')) 'Windows\System32\config\SOFTWARE'
@@ -125,8 +128,12 @@ function Set-RdtOfflineFirstLogonOptimization {
         return
     }
     try {
-        & reg.exe add 'HKLM\RDT_OFFLINE_SW\Microsoft\Windows\CurrentVersion\Policies\System' /v EnableFirstLogonAnimation /t REG_DWORD /d 0 /f *> $null
+        $key = 'HKLM\RDT_OFFLINE_SW\Microsoft\Windows\CurrentVersion\Policies\System'
+        $before = Get-RdtFirstLogonAnimation $key
+        if ($before -eq '0') { return }
+        & reg.exe add $key /v EnableFirstLogonAnimation /t REG_DWORD /d 0 /f *> $null
         if ($LASTEXITCODE -eq 0) {
+            $Variables['RdtFirstLogonAnimation'] = $before
             Write-RdtLog -Message 'first-logon: disabled first-logon animation offline' -Path $LogPath
         } else {
             Write-RdtLog -Message "first-logon: reg add exited $LASTEXITCODE" -Level WARN -Path $LogPath
@@ -138,6 +145,28 @@ function Set-RdtOfflineFirstLogonOptimization {
         [GC]::WaitForPendingFinalizers()
         & reg.exe unload HKLM\RDT_OFFLINE_SW *> $null
     }
+}
+
+function Get-RdtFirstLogonAnimation {
+    <# The policy value in a key of reg.exe as a decimal number, or 'none'. #>
+    param([Parameter(Mandatory)][string]$Key)
+    $text = (& reg.exe query $Key /v EnableFirstLogonAnimation 2>&1) -join ' '
+    if ($LASTEXITCODE -eq 0 -and $text -match 'REG_DWORD\s+0x([0-9a-fA-F]{1,8})') { [string][Convert]::ToUInt32($Matches[1], 16) } else { 'none' }
+}
+
+function Restore-RdtFirstLogonAnimation {
+    <# At the end of the deployment: the policy as the image had it. Only when RDT changed it, and nobody else since. #>
+    param($Variables, [string]$LogPath)
+    $before = Get-RdtVariable $Variables 'RdtFirstLogonAnimation'
+    if (-not $before -or -not $IsWindows) { return }
+    $key = 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
+    if ((Get-RdtFirstLogonAnimation $key) -eq '0') {
+        if ($before -eq 'none') { & reg.exe delete $key /v EnableFirstLogonAnimation /f *> $null }
+        else { & reg.exe add $key /v EnableFirstLogonAnimation /t REG_DWORD /d $before /f *> $null }
+        if ($LASTEXITCODE) { Write-RdtLog -Message "first-logon: could not restore the animation (exit $LASTEXITCODE)" -Level WARN -Path $LogPath; return }
+        Write-RdtLog -Message 'first-logon: restored the first-logon animation setting' -Path $LogPath
+    }
+    $Variables['RdtFirstLogonAnimation'] = ''
 }
 
 function Format-RdtTimingBreakdown {
@@ -156,6 +185,10 @@ function Format-RdtTimingBreakdown {
         'Pre-flight'     = 0
         'Other'          = 0
     }
+    $kinds = @{ partition = 'Partition'; wipedisk = 'Partition'; securewipe = 'Partition'; apply = 'Image Apply'; capture = 'Image Apply'
+        drivers = 'Drivers'; vendorupdate = 'Drivers'; windowsupdate = 'Updates'; patches = 'Updates'; application = 'Post-OS / Apps'
+        configure = 'Post-OS / Apps'; nicconfig = 'Post-OS / Apps'; domainjoin = 'Post-OS / Apps'; bitlocker = 'Post-OS / Apps'; tattoo = 'Post-OS / Apps'
+        langpacks = 'Post-OS / Apps'; cleanup = 'Post-OS / Apps'; gather = 'Pre-flight'; validate = 'Pre-flight'; bioscheck = 'Pre-flight' }
     $total = 0
     $timed = 0
     foreach ($s in $Steps) {
@@ -164,7 +197,9 @@ function Format-RdtTimingBreakdown {
         $sec = [int]$map[$key]
         $name = [string]$s['Name']
         $group = [string]$s['Group']
-        $bucket = if ($name -match 'partition|format|diskpart|wipe') { 'Partition' }
+        # The kind of the step says it for renamed and translated steps too; the name only helps where there is none.
+        $bucket = if ($kinds[[string]$s['Kind']]) { $kinds[[string]$s['Kind']] }
+            elseif ($name -match 'partition|format|diskpart|wipe') { 'Partition' }
             elseif ($name -match 'driver') { 'Drivers' }
             elseif ($name -match 'update|patch') { 'Updates' }
             elseif ($name -match 'install operating system|apply|capture') { 'Image Apply' }

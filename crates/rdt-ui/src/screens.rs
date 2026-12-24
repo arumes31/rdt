@@ -7,15 +7,16 @@ use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
-use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
 use rdt_agent::master::screens::MAX_PICTURE;
 use rdt_agent::protocol::{Input, ScreenWanted};
-use rdt_agent::util::{base64, same_secret, screen_token};
+use rdt_agent::util::base64;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::diagnostics::tokens;
 use crate::{audit, blocking, monitor, sites, ApiError, AppState};
 
 /// How long the question of a PC is held.
@@ -71,7 +72,7 @@ pub(crate) async fn look(
             .ok_or_else(over)?;
         if look.started {
             let action = format!("an administrator looks at the screen of {}", deployment.computer_name);
-            sites::note(&state, &deployment.site, &action);
+            sites::admin_note(&state, &deployment.site, &action);
         }
         Ok(Json(json!({
             "number": look.number,
@@ -108,7 +109,7 @@ pub(crate) async fn control(
     if input.on {
         let action = format!("an administrator controls {}", deployment.computer_name);
         blocking(move || {
-            sites::note(&state, &deployment.site, &action);
+            sites::admin_note(&state, &deployment.site, &action);
             Ok(())
         })
         .await?;
@@ -149,15 +150,11 @@ pub(crate) async fn pc(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    let Some(key) = state.event_token.as_deref() else {
+    if state.event_token.is_none() {
         return StatusCode::NOT_FOUND.into_response();
-    };
-    let given = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or_default();
-    if query.deployment.is_empty() || !same_secret(given, &screen_token(key, &query.deployment)) {
+    }
+    let given = tokens::bearer(&headers).unwrap_or_default();
+    if query.deployment.is_empty() || !tokens::opens_screen(&state, &query.deployment, given) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     if method == Method::POST {
@@ -176,7 +173,7 @@ pub(crate) async fn pc(
             finished: state.screens.is_closed("", &query.deployment),
             inputs: Vec::new(),
         };
-        if answer.wanted || answer.finished || started.elapsed() > HOLD {
+        if answer.wanted || answer.finished || started.elapsed() > HOLD || state.monitor.is_closing() {
             return Json(answer).into_response();
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -187,5 +184,29 @@ pub(crate) async fn pc(
 pub(crate) fn heard(state: &AppState, site: &str, event: &monitor::PostEvent) {
     if event.message_id.trim() == "41015" {
         state.screens.close(site, event.unique_id.trim());
+        if let Ok(history) = &state.history {
+            history.closed(site, event.unique_id.trim());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_server_that_stops_does_not_wait_for_the_question_of_a_pc() {
+        let (_dir, state) = crate::diagnostics::tests::state();
+        state.monitor.close();
+        let mut headers = HeaderMap::new();
+        let token = rdt_agent::util::screen_token("shared-event-token", "{1}");
+        headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
+        let query = Pc {
+            deployment: "{1}".into(),
+            ..Pc::default()
+        };
+        let asked = pc(State(state), Method::GET, Query(query), headers, Body::empty());
+        let answer = tokio::time::timeout(HOLD / 4, asked).await.expect("answered at once");
+        assert_eq!(answer.status(), StatusCode::OK);
     }
 }

@@ -4,21 +4,23 @@
 //! deletions in one atomic journaled transaction via [`write_control`], so a
 //! branch site never exposes catalog XML referencing half-copied payloads.
 //! Site-local files (`Bootstrap.ini`, `CustomSettings.ini`, `Settings.xml`)
-//! are preserved once present at the destination, and runtime directories
-//! (`.rdt-state`, `Logs`, `Captures`) are never replicated or pruned.
+//! are preserved once present at the destination, and what belongs to one
+//! server ([`NEVER_SYNC_TOP`]) is never replicated or pruned.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use crate::mutation::{ensure_plain, is_link, write_control, ShareLock};
+use crate::mutation::{ensure_plain, is_link, is_own, write_control, ShareLock};
+use crate::passwords::{folder_from_env, Store, MARKER};
 use crate::progress;
-use crate::share::{copy_file, make_writable};
+use crate::share::{copy_file, make_writable, COPY_PREFIX};
 
 /// Top-level directories never copied from source or deleted from destination.
-pub const NEVER_SYNC_TOP: [&str; 3] = [".rdt-state", "logs", "captures"];
+/// PCs write their hardware hashes into `Autopilot` of the share they deploy from, and `ISO` holds uploads for imports.
+pub const NEVER_SYNC_TOP: [&str; 5] = [".rdt-state", "logs", "captures", "autopilot", "iso"];
 
 /// Control files preserved at the destination once present (seeded if missing).
 pub const DEFAULT_PRESERVE: [&str; 3] = [
@@ -27,8 +29,8 @@ pub const DEFAULT_PRESERVE: [&str; 3] = [
     "control/settings.xml",
 ];
 
-/// The driver payload pool only holds links to files that are copied with their packs anyway.
-const STAGING_PREFIXES: [&str; 4] = [".rdt-atomic-", ".rdt-copy-", ".rdt-media-", crate::drivers::PAYLOADS];
+/// No copy takes that long: what is older was cut off.
+const CUT_OFF: Duration = Duration::from_secs(2 * 24 * 60 * 60);
 const MTIME_TOLERANCE: Duration = Duration::from_secs(2);
 
 /// Options controlling [`sync_share`].
@@ -40,20 +42,16 @@ pub struct SyncOptions {
 }
 
 /// Summary of work performed (or planned, when `dry_run` is true).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SyncStats {
     pub copied_files: u64,
     pub copied_bytes: u64,
     pub skipped_files: u64,
     pub preserved_files: u64,
-    pub deleted_files: u64,
+    /// Files that go, relative to the share.
+    pub deleted: Vec<PathBuf>,
     pub control_updated: u64,
     pub dry_run: bool,
-}
-
-fn is_staging_name(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    STAGING_PREFIXES.iter().any(|p| lower.starts_with(p))
 }
 
 fn normalize_rel(rel: &Path) -> String {
@@ -139,7 +137,7 @@ fn canonicalize_or_ancestor(path: &Path) -> io::Result<PathBuf> {
 fn collect_files(
     root: &Path,
     rel: &Path,
-    out: &mut BTreeMap<String, (PathBuf, u64)>,
+    out: &mut BTreeMap<String, (PathBuf, fs::Metadata)>,
     dirs: Option<&mut BTreeSet<PathBuf>>,
 ) -> io::Result<()> {
     let mut dirs = dirs;
@@ -148,7 +146,7 @@ fn collect_files(
         progress::check()?;
         let entry = entry?;
         let name = entry.file_name();
-        if is_staging_name(&name.to_string_lossy()) {
+        if is_own(&name.to_string_lossy()) {
             continue;
         }
         let child_rel = if rel.as_os_str().is_empty() {
@@ -182,13 +180,59 @@ fn collect_files(
                     ));
                 }
             }
-            out.insert(key, (child_rel, meta.len()));
+            out.insert(key, (child_rel, meta));
         }
     }
     Ok(())
 }
 
-fn mtime_close(a: std::time::SystemTime, b: std::time::SystemTime) -> bool {
+/// Remove copies that a power failure or a lost connection cut off before `before`: nothing else ever finds
+/// them. Uploads are folders with such a name, and stay.
+fn remove_cut_off(dest: &Path, rel: &Path, before: SystemTime) {
+    for entry in fs::read_dir(dest.join(rel)).into_iter().flatten().flatten() {
+        let (name, path) = (entry.file_name(), entry.path());
+        let child = rel.join(&name);
+        let Ok(meta) = entry.metadata() else { continue };
+        if progress::interrupted() || is_link(&meta) || is_never_sync(&child) {
+            continue;
+        }
+        let name = name.to_string_lossy();
+        if meta.is_dir() {
+            if !is_own(&name) {
+                remove_cut_off(dest, &child, before);
+            }
+        // A complete copy already has the time of its source.
+        } else if name.starts_with(COPY_PREFIX)
+            && meta
+                .created()
+                .or_else(|_| meta.modified())
+                .is_ok_and(|time| time < before)
+        {
+            match make_writable(&path).and_then(|()| fs::remove_file(&path)) {
+                Ok(()) => eprintln!("rdt: removed {}, which an earlier copy left unfinished", path.display()),
+                Err(error) => eprintln!("rdt: warning: {} is left over: {error}", path.display()),
+            }
+        }
+    }
+}
+
+/// The source is not locked while it is copied: it must still be what the control files were read with.
+fn check_unchanged(path: &Path, planned: &fs::Metadata) -> io::Result<()> {
+    let same = match fs::metadata(path) {
+        Ok(now) => now.len() == planned.len() && now.modified()? == planned.modified()?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error),
+    };
+    if same {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "{} changed while the share was copied. Run the sync again: it goes on where it stopped",
+        path.display()
+    )))
+}
+
+fn mtime_close(a: SystemTime, b: SystemTime) -> bool {
     let diff = a.duration_since(b).or_else(|_| b.duration_since(a));
     diff.is_ok_and(|d| d <= MTIME_TOLERANCE)
 }
@@ -196,6 +240,11 @@ fn mtime_close(a: std::time::SystemTime, b: std::time::SystemTime) -> bool {
 /// Replicate a deployment share from `source` to `dest`, preserving site-local
 /// configuration files and never touching runtime logs, captures, or lock state.
 pub fn sync_share(source: &Path, dest: &Path, opts: &SyncOptions) -> io::Result<SyncStats> {
+    sync_watched(source, dest, opts, &|_| {})
+}
+
+/// `copying` hears of each content file before it is copied.
+fn sync_watched(source: &Path, dest: &Path, opts: &SyncOptions, copying: &dyn Fn(&Path)) -> io::Result<SyncStats> {
     if !source.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
@@ -222,7 +271,7 @@ pub fn sync_share(source: &Path, dest: &Path, opts: &SyncOptions) -> io::Result<
         ));
     }
 
-    let _src_lock = if opts.dry_run {
+    let source_lock = if opts.dry_run {
         ShareLock::acquire_source_for_preview(source)?
     } else {
         ShareLock::acquire_source(source)?
@@ -232,18 +281,27 @@ pub fn sync_share(source: &Path, dest: &Path, opts: &SyncOptions) -> io::Result<
     } else {
         Some(ShareLock::acquire(dest)?)
     };
+    if !opts.dry_run {
+        if let Some(before) = SystemTime::now().checked_sub(CUT_OFF) {
+            remove_cut_off(dest, Path::new(""), before);
+        }
+    }
 
     let mut source_files = BTreeMap::new();
     collect_files(source, Path::new(""), &mut source_files, None)?;
+    // The copy has another server, which does not know the passwords of this one: it gets them in its files.
+    let store = Store::open(source, &folder_from_env())?;
+    let marker = MARKER.to_ascii_lowercase();
+    source_files.remove(&marker);
 
     let mut stats = SyncStats {
         dry_run: opts.dry_run,
         ..SyncStats::default()
     };
-    let mut content_copies: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut content_copies: Vec<(PathBuf, PathBuf, &fs::Metadata)> = Vec::new();
     let mut control_changes: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
 
-    for (key, (rel, len)) in &source_files {
+    for (key, (rel, meta)) in &source_files {
         progress::check()?;
         let src_path = source.join(rel);
         let dst_path = dest.join(rel);
@@ -270,7 +328,10 @@ pub fn sync_share(source: &Path, dest: &Path, opts: &SyncOptions) -> io::Result<
         }
 
         if is_control_rel(key) {
-            let src_bytes = fs::read(&src_path)?;
+            let mut src_bytes = fs::read(&src_path)?;
+            if let Some(store) = &store {
+                src_bytes = store.fill(&rel.to_string_lossy().replace('\\', "/"), src_bytes)?;
+            }
             if dst_meta.is_some() && fs::read(&dst_path)? == src_bytes {
                 stats.skipped_files += 1;
             } else {
@@ -280,20 +341,21 @@ pub fn sync_share(source: &Path, dest: &Path, opts: &SyncOptions) -> io::Result<
                 control_changes.push((dst_path, Some(src_bytes)));
             }
         } else if let Some(dm) = dst_meta {
-            let sm = fs::metadata(&src_path)?;
-            if dm.len() == *len && mtime_close(dm.modified()?, sm.modified()?) {
+            if dm.len() == meta.len() && mtime_close(dm.modified()?, meta.modified()?) {
                 stats.skipped_files += 1;
             } else {
                 stats.copied_files += 1;
-                stats.copied_bytes += *len;
-                content_copies.push((src_path, dst_path));
+                stats.copied_bytes += meta.len();
+                content_copies.push((src_path, dst_path, meta));
             }
         } else {
             stats.copied_files += 1;
-            stats.copied_bytes += *len;
-            content_copies.push((src_path, dst_path));
+            stats.copied_bytes += meta.len();
+            content_copies.push((src_path, dst_path, meta));
         }
     }
+    // The control files are in memory. Copying can take hours, in which people at the source go on working.
+    drop(source_lock);
 
     let mut content_deletes: Vec<PathBuf> = Vec::new();
     let mut candidate_dirs: BTreeSet<PathBuf> = BTreeSet::new();
@@ -301,12 +363,12 @@ pub fn sync_share(source: &Path, dest: &Path, opts: &SyncOptions) -> io::Result<
         let mut dest_files = BTreeMap::new();
         collect_files(dest, Path::new(""), &mut dest_files, Some(&mut candidate_dirs))?;
         for (key, (rel, _)) in dest_files {
-            if source_files.contains_key(&key) || is_preserved(&key, &custom_preserve) {
+            if source_files.contains_key(&key) || key == marker || is_preserved(&key, &custom_preserve) {
                 continue;
             }
             let dst_path = dest.join(&rel);
             ensure_plain(dest, &rel)?;
-            stats.deleted_files += 1;
+            stats.deleted.push(rel);
             if is_control_rel(&key) {
                 stats.control_updated += 1;
                 control_changes.push((dst_path, None));
@@ -317,8 +379,10 @@ pub fn sync_share(source: &Path, dest: &Path, opts: &SyncOptions) -> io::Result<
     }
 
     if !opts.dry_run {
-        for (src_path, dst_path) in &content_copies {
+        for (src_path, dst_path, planned) in &content_copies {
             progress::check()?;
+            copying(src_path);
+            check_unchanged(src_path, planned)?;
             let rel = dst_path.strip_prefix(dest).map_err(io::Error::other)?;
             ensure_plain(dest, rel)?;
             if let Some(parent) = dst_path.parent() {
@@ -479,7 +543,8 @@ mod tests {
         };
         let dry = sync_share(&src, &dst, &opts).unwrap();
         assert!(dry.dry_run);
-        assert_eq!(dry.deleted_files, 2);
+        let names: Vec<String> = dry.deleted.iter().map(|rel| normalize_rel(rel)).collect();
+        assert_eq!(names, ["applications/oldapp/old.exe", "control/old.xml"]);
         assert!(dst.join("Applications/OldApp/old.exe").is_file());
         assert!(dst.join("Control/Old.xml").is_file());
 
@@ -493,11 +558,84 @@ mod tests {
             },
         )
         .unwrap();
-        assert_eq!(live.deleted_files, 2);
+        assert_eq!(live.deleted, dry.deleted);
         assert!(!dst.join("Applications/OldApp").exists());
         assert!(!dst.join("Control/Old.xml").exists());
         assert!(dst.join("LocalOverrides/sub/note.txt").is_file());
         assert!(dst.join("Logs/keep.log").is_file());
+    }
+
+    #[test]
+    fn what_belongs_to_one_server_is_neither_copied_nor_deleted() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("hq"), tmp.path().join("branch"));
+        seed_source(&src);
+        let write = |root: &Path, name: &str| {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"x").unwrap();
+        };
+        let hq = [
+            "Autopilot/HQ-1.csv",
+            "ISO/W11.iso",
+            "Operating Systems/.rdt-import-abc123/install.wim",
+            "DriverPacks/Lenovo/.rdt-pack-abc123/a.inf",
+            "DriverPacks/Lenovo/.rdt-pack-previous-21CB/a.inf",
+            "Boot/.rdt-wim-abc123/export.wim",
+        ];
+        let branch = [
+            "Autopilot/BR-1.csv",
+            "iso/own.iso",
+            "Operating Systems/.rdt-import-def456/install.wim",
+            "Applications/.rdt-copy-upload-1/0",
+            "Applications/.rdt-copy-abc123",
+        ];
+        hq.iter().for_each(|name| write(&src, name));
+        branch.iter().for_each(|name| write(&dst, name));
+        let opts = SyncOptions {
+            delete: true,
+            ..SyncOptions::default()
+        };
+        let done = sync_share(&src, &dst, &opts).unwrap();
+        assert_eq!(done.deleted, Vec::<PathBuf>::new());
+        assert!(hq.iter().all(|name| !dst.join(name).exists()));
+        assert!(branch.iter().all(|name| dst.join(name).exists()));
+
+        // Only a copy that is old enough goes, and only the file.
+        remove_cut_off(&dst, Path::new(""), SystemTime::now() + Duration::from_secs(60));
+        assert!(!dst.join("Applications/.rdt-copy-abc123").exists());
+        assert!(branch[..4].iter().all(|name| dst.join(name).exists()));
+    }
+
+    #[test]
+    fn the_source_is_free_while_it_is_copied_and_a_change_stops_the_sync() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (src, dst) = (tmp.path().join("hq"), tmp.path().join("branch"));
+        seed_source(&src);
+        let copied = std::cell::Cell::new(0);
+        sync_watched(&src, &dst, &SyncOptions::default(), &|_| {
+            copied.set(copied.get() + 1);
+            drop(ShareLock::acquire_within(&src, Duration::ZERO).unwrap());
+            assert!(ShareLock::acquire_within(&dst, Duration::ZERO).is_err());
+        })
+        .unwrap();
+        assert_eq!(copied.get(), 1);
+
+        fs::write(src.join("Applications/AppA/install.msi"), b"msi-payload-22").unwrap();
+        fs::write(src.join("Control/Applications.xml"), b"<Applications v='2'/>").unwrap();
+        let error = sync_watched(&src, &dst, &SyncOptions::default(), &|path| {
+            fs::write(path, b"replaced meanwhile").unwrap();
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("changed while"), "{error}");
+        let catalog = dst.join("Control/Applications.xml");
+        assert_eq!(fs::read(&catalog).unwrap(), b"<Applications v='1'/>");
+        sync_share(&src, &dst, &SyncOptions::default()).unwrap();
+        assert_eq!(fs::read(&catalog).unwrap(), b"<Applications v='2'/>");
+        assert_eq!(
+            fs::read(dst.join("Applications/AppA/install.msi")).unwrap(),
+            b"replaced meanwhile"
+        );
     }
 
     // Include empty directories and all file bytes, including internal state.

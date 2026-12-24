@@ -34,8 +34,11 @@ async function viewSequences() {
     ],
     menu: (ts) => [
       { label: 'Open', href: `#/task-sequences/${enc(ts.id)}` },
+      ...(ts.parseable ? [{ label: 'Edit steps', need: 'admin', href: `#/task-sequences/${enc(ts.id)}/steps` }] : []),
       { label: 'Copy row', run: () => copyRow(sequenceColumns, ts) },
       { label: 'Show its deployments', run: () => filterPage('monitoring', 'monitoring', 'sequence', ts.id) },
+      { label: 'Duplicate', need: 'admin', run: () => duplicateSequence(ts.id, ts.name) },
+      { label: 'Versions', need: 'read', href: versionLink(`Control/${ts.id}`) },
       '-',
       { label: 'Delete', danger: true, need: 'admin', run: () => deleteSequence(ts.id) },
     ],
@@ -61,11 +64,33 @@ async function deleteSequence(id) {
       ${active ? `<p>${plural(active, 'PC')} ${active === 1 ? 'is' : 'are'} deploying it right now.</p>` : ''}`,
     run: async () => {
       await api(`/api/task-sequences/${enc(id)}`, { method: 'DELETE' });
+      changedInputs().forEach((root) => guardInput(root)); // Nothing is left to save them to.
       toast(`Task sequence ${id} deleted`);
       if (location.hash === '#/task-sequences') render();
       else location.hash = '#/task-sequences';
     },
   });
+}
+
+function duplicateSequence(id, name = $('#page-title').textContent) {
+  openModal('Duplicate task sequence', `<form id="duplicate-form"><p>The copy gets the steps, the answer file and the settings of <b>${escapeHtml(id)}</b>. Machine records and rules keep using the original.</p>
+    <div class="form-grid"><div class="field"><label for="copy-name">Name</label><input id="copy-name" type="text" required maxlength="120" value="${escapeHtml(`${name} (copy)`)}"></div>
+      <div class="field"><label for="copy-id">Task sequence ID</label><input id="copy-id" type="text" maxlength="80" placeholder="Generated from the name"><span class="hint">Folder name under Control\\.</span></div></div>
+    <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Cancel</button><button class="btn btn-primary" type="submit">Duplicate</button></div></form>`);
+  $('#copy-name').select();
+  $('#duplicate-form').onsubmit = (event) => {
+    event.preventDefault();
+    withBusy($('[type="submit"]', event.currentTarget), async () => {
+      try {
+        const copy = await api(`/api/task-sequences/${enc(id)}/duplicate`, { method: 'POST', body: { id: $('#copy-id').value.trim(), name: $('#copy-name').value.trim() } });
+        toast('Task sequence duplicated');
+        closeModal();
+        location.hash = `#/task-sequences/${enc(copy.id)}`;
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
+  };
 }
 
 function stepsList(steps) {
@@ -100,8 +125,8 @@ function applicationChoices(apps, saved, inputName = 'applications') {
     <label class="check"><input type="checkbox" name="${escapeHtml(inputName)}" value="${escapeHtml(id)}" ${checked ? 'checked' : ''}>
       <span>${escapeHtml(label)}${detail ? `<small>${escapeHtml(detail)}</small>` : ''}</span></label>
     <span class="app-order-actions">
-      <button class="btn btn-sm btn-icon" type="button" data-action="app-move" data-dir="-1" title="Move up" aria-label="Move up">${icon('up', 12)}</button>
-      <button class="btn btn-sm btn-icon" type="button" data-action="app-move" data-dir="1" title="Move down" aria-label="Move down">${icon('down', 12)}</button>
+      <button class="btn btn-icon" type="button" data-action="app-move" data-dir="-1" title="Move up" aria-label="Move up">${icon('up', 12)}</button>
+      <button class="btn btn-icon" type="button" data-action="app-move" data-dir="1" title="Move down" aria-label="Move down">${icon('down', 12)}</button>
     </span>
   </div>`;
   const choices = saved.map((id) => {
@@ -207,7 +232,10 @@ async function viewSequenceForm(id) {
     driverProfile: data.selectionProfiles.includes('All Drivers') ? 'All Drivers' : (data.selectionProfiles[0] || null),
     offlineUpdates: data.counts.packages > 0,
     onlineUpdates: true,
+    firmwareUpdate: false,
     capture: false,
+    removeApps: false,
+    compliance: false,
   };
   const profiles = data.selectionProfiles || [];
 
@@ -215,7 +243,7 @@ async function viewSequenceForm(id) {
     isNew ? 'New task sequence' : detail.name || detail.id,
     isNew ? 'Guided builder · standard task sequence' : `Control/${detail.id}/TS.xml`,
     `<button class="btn btn-primary" type="submit" form="sequence-form" data-need="admin" ${systems.length ? '' : 'disabled'}>${icon('check', 13)}${isNew ? 'Create task sequence' : 'Save changes'}</button>
-     ${isNew ? '' : tool('delete-ts', 'trash', 'Delete sequence', { need: 'admin' })}
+     ${isNew ? '' : sequenceTools(detail)}
      ${tool('', 'list', 'Back to list', { href: '#/task-sequences' })}`,
   );
 
@@ -278,6 +306,7 @@ async function viewSequenceForm(id) {
           <fieldset><legend>Updates</legend>
             ${checkbox('offlineUpdates', '1', request.offlineUpdates, 'Apply offline update packages', 'Installs packages registered under Packages')}
             ${checkbox('onlineUpdates', '1', request.onlineUpdates, 'Install updates from Windows Update', 'Runs after the first reboot in the installed OS')}
+            ${checkbox('firmwareUpdate', '1', request.firmwareUpdate, 'Update BIOS and firmware', 'With the tool of Lenovo, Dell or HP, on mains power only. BitLocker is suspended and the PC restarts')}
           </fieldset>
 
           <fieldset><legend>Applications</legend>
@@ -285,6 +314,8 @@ async function viewSequenceForm(id) {
           </fieldset>
 
           <fieldset><legend>After deployment</legend>
+            ${checkbox('removeApps', '1', request.removeApps, 'Remove built-in apps', 'The apps chosen for this image on the page Built-in apps')}
+            ${checkbox('compliance', '1', request.compliance, 'Check compliance', 'Last step: compares the PC with the Compliance rules and reports the result')}
             ${checkbox('capture', '1', request.capture, 'Sysprep and capture an image', 'Adds sysprep, WinPE staging, reboot and capture steps')}
           </fieldset>
         </form>
@@ -292,13 +323,16 @@ async function viewSequenceForm(id) {
     </section>
     ${isNew ? '' : stepsPane(detail) + xmlEditor(detail)}</div>`);
   lockForms();
+  showLint();
 
   syncAppOrder($('#ts-apps'));
+  $$('#sequence-form, .xml', view).forEach((root) => guardInput(root));
 
   $('#sequence-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    if (unresolvedSelection(form, applications)) return;
+    if (unresolvedSelection(form, applications) || !leaveOtherInputs(form)) return;
+    const sent = inputState(form);
     const payload = {
       name: form.name.value.trim(),
       id: form.id ? form.id.value.trim() : '',
@@ -309,13 +343,18 @@ async function viewSequenceForm(id) {
       minimumTpmVersion: form.minimumTpmVersion.value || null,
       offlineUpdates: form.offlineUpdates ? form.offlineUpdates.checked : false,
       onlineUpdates: form.onlineUpdates ? form.onlineUpdates.checked : false,
+      firmwareUpdate: form.firmwareUpdate ? form.firmwareUpdate.checked : false,
       capture: form.capture ? form.capture.checked : false,
+      removeApps: form.removeApps.checked,
+      compliance: form.compliance.checked,
+      revision: detail?.revision,
     };
     await withBusy($('[form="sequence-form"]'), async () => {
       try {
         const saved = isNew
           ? await api('/api/task-sequences', { method: 'POST', body: payload })
           : await api(`/api/task-sequences/${enc(detail.id)}`, { method: 'PUT', body: payload });
+        guardInput(form, sent);
         toast(isNew ? 'Task sequence created' : 'Task sequence saved');
         if (isNew) location.hash = `#/task-sequences/${enc(saved.id)}`;
         else await render();
@@ -326,14 +365,19 @@ async function viewSequenceForm(id) {
   });
 }
 
-const stepsPane = (detail) => pane('Steps', badge(plural(detail.steps.filter((step) => step.kind !== 'group').length, 'step')), stepsList(detail.steps));
+const sequenceTools = (detail) => `${detail.parseable ? tool('', 'sliders', 'Edit steps', { need: 'read', href: `#/task-sequences/${enc(detail.id)}/steps` }) : ''}
+  ${tool('duplicate-ts', 'copy', 'Duplicate', { need: 'admin' })}
+  ${tool('', 'clock', 'Versions', { need: 'read', href: versionLink(`Control/${detail.id}`) })}
+  ${tool('delete-ts', 'trash', 'Delete sequence', { need: 'admin' })}`;
+
+const stepsPane = (detail) => pane('Steps', badge(plural(detail.steps.filter((step) => step.kind !== 'group').length, 'step')), lintHost(detail.id) + stepsList(detail.steps));
 
 function xmlEditor(detail) {
   return pane('Raw XML', `${badge(detail.parseable ? 'Standard TS XML' : 'Custom expressions', detail.parseable ? 'ok' : 'warn')}
     <button class="btn" type="button" data-need="admin" data-action="conditions">Edit conditions</button>
     <button class="btn" type="button" data-need="admin" data-action="save-xml" data-id="${escapeHtml(detail.id)}">Save XML</button>`, `<div class="xml pad" data-edit="admin">
       <p class="hint">Every sequence can be edited as XML. The guided builder is only offered for sequences it can fully represent; imported XML is never rewritten.</p>
-      <textarea id="ts-xml" class="code" spellcheck="false" aria-label="Task sequence XML">${escapeHtml(detail.xml)}</textarea></div>`);
+      <textarea id="ts-xml" data-revision="${escapeHtml(detail.revision)}" class="code" spellcheck="false" aria-label="Task sequence XML">${escapeHtml(detail.xml)}</textarea></div>`);
 }
 
 async function viewRawSequence(detail) {
@@ -341,7 +385,7 @@ async function viewRawSequence(detail) {
     detail.name || detail.id,
     `Control/${detail.id}/TS.xml`,
     `<button class="btn btn-primary" type="button" data-need="admin" data-action="save-xml" data-id="${escapeHtml(detail.id)}">${icon('check', 13)}Save XML</button>
-     ${tool('delete-ts', 'trash', 'Delete sequence', { need: 'admin' })}
+     ${sequenceTools(detail)}
      ${tool('', 'list', 'Back to list', { href: '#/task-sequences' })}`,
   );
   setView(`<div class="editor">
@@ -350,7 +394,9 @@ async function viewRawSequence(detail) {
       ${facts([['ID', `<span class="mono">${escapeHtml(detail.id)}</span>`], ['Operating system', escapeHtml(detail.osName)], ['Template', escapeHtml(detail.template)], ['Description', escapeHtml(detail.description)]])}</div>`)}
     ${stepsPane(detail)}${xmlEditor(detail)}</div>`);
   lockForms();
+  showLint();
 
   const editor = $('#ts-xml');
-  if (editor && !detail.xml) editor.placeholder = 'The TS.xml body is missing. Paste a sequence document and save to recreate it.';
+  guardInput(editor.parentElement);
+  if (!detail.xml) editor.placeholder = 'The TS.xml body is missing. Paste a sequence document and save to recreate it.';
 }

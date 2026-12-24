@@ -17,6 +17,7 @@ use rdt_agent::site::config::{join, Settings};
 use rdt_agent::site::network::Network;
 use rdt_agent::site::secrets::Seal;
 use rdt_agent::site::{Agent, Tools};
+use rdt_share::passwords::Store;
 
 /// Stands for the VPN: passes bytes on, counts them, and can be cut.
 struct Line {
@@ -100,6 +101,10 @@ struct Site {
     agent: Arc<Agent>,
     stop: Arc<AtomicBool>,
     reports: Arc<Mutex<Vec<(String, Report)>>>,
+    /// The kind of report the master refuses, and its answer.
+    refuse: Arc<Mutex<(String, u16)>>,
+    /// How often the boot image was made.
+    patched: Arc<AtomicU64>,
     audit: Arc<Mutex<Vec<String>>>,
 }
 
@@ -171,10 +176,13 @@ impl Site {
 
         let (reports, audit) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
         let (sink, log) = (reports.clone(), audit.clone());
+        let refuse: Arc<Mutex<(String, u16)>> = Arc::default();
+        let refusing = refuse.clone();
         let master = Master::open(
             Options {
                 share,
                 state: dir.path().join("master"),
+                passwords: dir.path().join("passwords"),
                 boot: Some(boot),
                 programs: dir.path().join("programs"),
                 image: "registry.example/rdt:latest".into(),
@@ -183,6 +191,10 @@ impl Site {
                 aliases: vec![r"\\alias\Deploy$".into()],
             },
             Box::new(move |site, report| {
+                let (kind, status) = refusing.lock().unwrap().clone();
+                if kind == report.kind {
+                    return Err((status, "not now".into()));
+                }
                 sink.lock().unwrap().push((site.to_string(), report));
                 Ok(serde_json::json!({ "id": "1" }))
             }),
@@ -198,11 +210,17 @@ impl Site {
         let state = dir.path().join("agent");
         join(&state, &line.address.to_string(), &code, false).unwrap();
         assert!(join(&state, &line.address.to_string(), &code, false).is_err());
+        let patched = Arc::new(AtomicU64::new(0));
+        let patching = patched.clone();
         let tools = Tools {
             seal: Box::new(Mirror),
-            patch: Box::new(|image, settings| {
+            patch: Box::new(move |image, settings| {
+                patching.fetch_add(1, Ordering::SeqCst);
                 // Like the real tool, it leaves nothing of the replaced file in the image.
                 let text = String::from_utf8(std::fs::read(image)?).unwrap();
+                if text.starts_with("broken") {
+                    return Err(io::Error::other("wimlib cannot read it"));
+                }
                 let mut bytes = text.replace("Example-5", "").into_bytes();
                 bytes.extend(std::fs::read(settings)?);
                 std::fs::write(image, bytes)
@@ -216,6 +234,7 @@ impl Site {
                     leased: true,
                 })
             }),
+            ..Tools::default()
         };
         let id = master.sites.list().unwrap()[0].id.clone();
         master.sites.approve(&id).unwrap();
@@ -229,6 +248,8 @@ impl Site {
             agent,
             stop,
             reports,
+            refuse,
+            patched,
             audit,
         };
         until("the first synchronization", || {
@@ -378,6 +399,64 @@ fn a_site_fetches_what_a_deployment_needs_and_nothing_twice() {
 }
 
 #[test]
+fn what_the_master_cannot_do_now_is_done_later() {
+    let site = Site::new(SiteSettings::default());
+    let share = site.dir.path().join("share");
+
+    // A file was replaced since the last look at the share. The PC waits until the master looked again.
+    write(&share, "Applications/A/setup.exe", &content(500_000, 9));
+    site.prepare("{1}", &["Applications/A"]);
+    until("the wait", || site.state("{1}").state == "waiting");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(site.state("{1}").state, "waiting");
+    site.master.scan(false, &AtomicBool::new(false)).unwrap();
+    assert_eq!(site.finished("{1}").state, "ready");
+    assert!(site.same("Applications/A/setup.exe"));
+
+    // The master waits for something, then it is read-only: nothing is lost, and nothing holds up the rest.
+    let send = |kind: &str| {
+        let report = Report {
+            kind: kind.into(),
+            body: serde_json::json!({ "uniqueID": "{1}" }),
+        };
+        call::<_, serde_json::Value>(&site.local(), "POST", "/reports", Some(&report))
+    };
+    let arrived = || -> Vec<String> {
+        site.reports
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, r)| r.kind.clone())
+            .collect()
+    };
+    let waiting = || site.agent.store.waiting_reports().unwrap().len();
+    *site.refuse.lock().unwrap() = ("wipe".into(), 403);
+    assert_eq!(send("wipe").unwrap()["queued"], true);
+    send("event").unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(arrived().is_empty() && waiting() == 2);
+    *site.refuse.lock().unwrap() = ("wipe".into(), 503);
+    until("the event", || arrived() == ["event"]);
+    assert_eq!(waiting(), 1);
+    // What the master refuses for good, the PC hears at once.
+    *site.refuse.lock().unwrap() = ("wipe".into(), 409);
+    assert_eq!(refused(&send("wipe").unwrap_err()), Some(502));
+    assert_eq!(waiting(), 1);
+
+    // A boot image that cannot be made is not copied again with every look.
+    write(&site.dir.path().join("pxe"), "sources/boot.wim", b"broken image");
+    site.master.scan(false, &AtomicBool::new(false)).unwrap();
+    let before = site.patched.load(Ordering::SeqCst);
+    site.agent.round();
+    until("the first try", || site.patched.load(Ordering::SeqCst) > before);
+    site.agent.round();
+    site.agent.round();
+    assert_eq!(site.patched.load(Ordering::SeqCst), before + 1);
+    let boot = std::fs::read(site.agent.boot_folder().join("sources/boot.wim")).unwrap();
+    assert!(boot.starts_with(b"image 1"), "the last good one stays");
+}
+
+#[test]
 fn passwords_come_from_the_master_and_only_one_is_kept() {
     let site = Site::new(SiteSettings {
         keep_admin_password: true,
@@ -398,11 +477,13 @@ fn passwords_come_from_the_master_and_only_one_is_kept() {
         .iter()
         .any(|l| l.contains("for deployment {1}")));
 
-    let mut disk = Vec::new();
-    all_bytes(&site.dir.path().join("agent"), &mut disk);
-    // Every example value of this test starts like this.
-    let found = disk.windows(8).filter(|w| w == b"Example-").count();
-    assert_eq!(found, 0, "passwords in plain text on the agent");
+    // Every example value of this test starts like this. The original boot image, with the account of
+    // the main share, goes a moment after its copy came into use.
+    until("an agent without passwords in plain text", || {
+        let mut disk = Vec::new();
+        all_bytes(&site.dir.path().join("agent"), &mut disk);
+        !disk.windows(8).any(|w| w == b"Example-")
+    });
 
     site.line.cut.store(true, Ordering::SeqCst);
     let offline = site.secrets().unwrap();
@@ -410,6 +491,24 @@ fn passwords_come_from_the_master_and_only_one_is_kept() {
     assert_eq!(offline.secrets.len(), 1);
     assert_eq!(offline.secrets[0].value, "Example-1");
     site.line.cut.store(false, Ordering::SeqCst);
+
+    // Passwords on request: the main share loses them too, and the PC at the site gets the same ones.
+    let main = site.dir.path().join("share");
+    let mut store = Store::create(&main, &site.dir.path().join("passwords")).unwrap();
+    let changes = store.collect().unwrap();
+    let writes: Vec<_> = changes.iter().map(|(p, d)| (p.as_path(), d.as_deref())).collect();
+    store
+        .publish(|| rdt_share::mutation::write_control(&main, &writes))
+        .unwrap();
+    assert!(!std::fs::read_to_string(main.join("Control/CustomSettings.ini"))
+        .unwrap()
+        .contains("Example"));
+    let mut stored = site.secrets().unwrap().secrets;
+    let mut before = reply.secrets.clone();
+    for list in [&mut stored, &mut before] {
+        list.sort_by(|a, b| (&a.section, &a.name).cmp(&(&b.section, &b.name)));
+    }
+    assert_eq!(stored, before);
 
     // The key in the file on the share is needed for everything.
     let mut stranger = site.local();

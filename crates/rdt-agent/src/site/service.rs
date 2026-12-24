@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use super::dhcp::{self, Decision};
 use super::network::Network;
 use super::{smb, Agent};
+use rdt_share::pxe_loader::Loaders;
 
 const RESTART: Duration = Duration::from_secs(15);
 const LOOK: Duration = Duration::from_secs(1);
@@ -140,6 +141,14 @@ fn share(agent: &Arc<Agent>) -> io::Result<()> {
     })
 }
 
+/// Who gets which boot manager at this site: the choice in the boot files, and the site's own default.
+fn loaders(agent: &Agent) -> Loaders {
+    Loaders {
+        root: Some(agent.boot_folder()),
+        default: agent.site_settings().secure_boot_ca.parse().ok(),
+    }
+}
+
 fn assign(agent: &Arc<Agent>) -> io::Result<()> {
     let Some(network) = ready(agent, true) else {
         return Ok(());
@@ -151,11 +160,14 @@ fn assign(agent: &Arc<Agent>) -> io::Result<()> {
         } else {
             agent.settings.dns.clone()
         };
-        let config = dhcp::kea_config(&agent.settings, &network, &dns);
+        let (choice, problem) = loaders(agent).read();
+        agent.problem("boot manager", problem);
+        let config = dhcp::kea_config(&agent.settings, &network, &dns, &choice);
         let mut kea = Running(dhcp::start_kea(&config)?);
         let started = Instant::now();
         let mut asked = Instant::now();
         let mut rival = None;
+        let mut again = false;
         while_same(agent, &network, || {
             if let Some(status) = kea.ended() {
                 agent.set_dhcp("assigns no addresses: Kea does not run".into());
@@ -172,7 +184,9 @@ fn assign(agent: &Arc<Agent>) -> io::Result<()> {
                 // Kea answers too. Only another server counts.
                 rival = dhcp::other_server(&network)?;
             }
-            Ok(rival.is_none())
+            // Kea reads its settings at the start only.
+            again = loaders(agent).read().0 != choice;
+            Ok(rival.is_none() && !again)
         })?;
         let Some(server) = rival else { return Ok(()) };
         drop(kea);
@@ -182,9 +196,12 @@ fn assign(agent: &Arc<Agent>) -> io::Result<()> {
         Decision::Proxy(why, again) => {
             let (discovery, service) = dhcp::proxy_sockets(&network)?;
             let stop = Arc::new(AtomicBool::new(false));
+            let chosen = loaders(agent);
+            agent.problem("boot manager", chosen.read().1);
             let config = rdt_share::pxe_dhcp::ProxyDhcpConfig {
                 server_ip: network.address,
                 ipxe: false,
+                loaders: chosen.clone(),
             };
             let stopping = stop.clone();
             let server =
@@ -204,7 +221,7 @@ fn assign(agent: &Arc<Agent>) -> io::Result<()> {
                         return Ok(false);
                     }
                 }
-                Ok(!server.is_finished())
+                Ok(!server.is_finished() && loaders(agent) == chosen)
             })?;
             stop.store(true, Ordering::Relaxed);
             server

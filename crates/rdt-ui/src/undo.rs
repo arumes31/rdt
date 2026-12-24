@@ -8,6 +8,7 @@
 use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -17,7 +18,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use axum::Extension;
 
-use crate::audit::Role;
+use crate::audit::{Actor, Role};
 use crate::{blocking, share, ApiError, AppState};
 
 pub(crate) const HEADER: &str = "x-rdt-undo";
@@ -25,14 +26,35 @@ const MAX_ENTRIES: usize = 20;
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const KEEP: Duration = Duration::from_secs(600);
 
+#[derive(Clone)]
 pub(crate) struct Change {
-    path: PathBuf,
-    before: Option<Vec<u8>>,
-    after: Option<Vec<u8>>,
+    pub(crate) path: PathBuf,
+    pub(crate) before: Option<Vec<u8>>,
+    pub(crate) after: Option<Vec<u8>>,
 }
 
-/// `None` once a file could not be read back: a partial undo would be worse than none.
-pub(crate) type Recorder = Arc<Mutex<Option<Vec<Change>>>>;
+pub(crate) struct Recording {
+    /// `None` once a file could not be read back: a partial undo would be worse than none.
+    changes: Mutex<Option<Vec<Change>>>,
+    skipped: AtomicBool,
+}
+
+impl Default for Recording {
+    fn default() -> Self {
+        Recording {
+            changes: Mutex::new(Some(Vec::new())),
+            skipped: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Recording {
+    fn take(&self) -> Option<Vec<Change>> {
+        self.changes.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
+pub(crate) type Recorder = Arc<Recording>;
 
 tokio::task_local! {
     static RECORDER: Recorder;
@@ -50,7 +72,16 @@ pub(crate) fn within<T>(recorder: Option<Recorder>, work: impl FnOnce() -> T) ->
     }
 }
 
-fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+/// Work outside of a request: the control files it writes get versions too. For one write at a time, as
+/// what others change in between would count as its own.
+pub(crate) fn recording<T>(state: &AppState, action: &str, work: impl FnOnce() -> T) -> T {
+    let recorder = Recorder::default();
+    let result = within(Some(recorder.clone()), work);
+    crate::versions::keep(state, "job", action, &recorder.take().unwrap_or_default());
+    result
+}
+
+pub(crate) fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match std::fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -65,7 +96,7 @@ pub(crate) fn recorded(changes: &[(&Path, Option<&[u8]>)], write: impl FnOnce() 
     };
     let before: io::Result<Vec<_>> = changes.iter().map(|(path, _)| read(path)).collect();
     write()?;
-    let mut slot = recorder.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = recorder.changes.lock().unwrap_or_else(|e| e.into_inner());
     let Ok(before) = before else {
         *slot = None;
         return Ok(());
@@ -84,6 +115,14 @@ pub(crate) fn recorded(changes: &[(&Path, Option<&[u8]>)], write: impl FnOnce() 
         }
     }
     Ok(())
+}
+
+/// The current request changed more than files can show: it cannot be undone. The version history
+/// still shows what it did to the files.
+pub(crate) fn skip() {
+    if let Some(recorder) = current() {
+        recorder.skipped.store(true, Ordering::Relaxed);
+    }
 }
 
 struct Entry {
@@ -142,10 +181,17 @@ pub(crate) async fn middleware(State(state): State<AppState>, request: Request, 
         return next.run(request).await;
     }
     let role = request.extensions().get::<Role>().copied().unwrap_or(Role::Technician);
-    let recorder: Recorder = Arc::new(Mutex::new(Some(Vec::new())));
+    let actor = request.extensions().get::<Actor>().map_or(role, |actor| actor.0);
+    let action = format!("{} /api{}", request.method(), request.uri().path());
+    let recorder = Recorder::default();
     let mut response = RECORDER.scope(recorder.clone(), next.run(request)).await;
-    let changes = recorder.lock().unwrap_or_else(|e| e.into_inner()).take();
-    if let Some(changes) = changes.filter(|c| !c.is_empty() && response.status().is_success()) {
+    let changes = recorder.take();
+    // Also what a request wrote before it failed: the files changed all the same.
+    if let Some(changes) = changes.as_deref().filter(|c| !c.is_empty()) {
+        crate::versions::remember(&state, actor, action, changes).await;
+    }
+    let undoable = response.status().is_success() && !recorder.skipped.load(Ordering::Relaxed);
+    if let Some(changes) = changes.filter(|c| !c.is_empty() && undoable) {
         let id = state.undo.push(role, changes);
         if let Some(id) = id.and_then(|id| HeaderValue::from_str(&id).ok()) {
             response.headers_mut().insert(HEADER, id);
@@ -181,17 +227,9 @@ pub(crate) async fn undo(
             .rev()
             .map(|c| (c.path.as_path(), c.before.as_deref()))
             .collect();
-        share.check_restore(&back)?;
-        share.write_control(&back)?;
+        share.put_back(&back)?;
         // Only now, still under the lock: after a passing error the same undo can be tried again.
         state.undo.forget(&id);
-        // The folder of an undone task sequence goes too; remove_dir leaves one that holds files.
-        let control = share.root().join("Control");
-        for (path, _) in back.iter().filter(|(_, before)| before.is_none()) {
-            if let Some(dir) = path.parent().filter(|dir| **dir != control) {
-                let _ = std::fs::remove_dir(dir);
-            }
-        }
         Ok(StatusCode::NO_CONTENT)
     })
     .await

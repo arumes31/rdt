@@ -69,7 +69,31 @@ pub(crate) async fn save_task_sequence_xml(
     Ok(Json(
         blocking(move || {
             let _lock = lock;
-            Ok(share.save_task_sequence_xml(&id, &input.xml)?)
+            Ok(share.save_task_sequence_xml(&id, &input.xml, input.revision.as_deref())?)
+        })
+        .await?,
+    ))
+}
+
+#[derive(Deserialize)]
+pub(crate) struct DuplicateInput {
+    /// Generated from the name when it is empty.
+    #[serde(default)]
+    id: String,
+    name: String,
+}
+
+pub(crate) async fn duplicate_task_sequence(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(input): Json<DuplicateInput>,
+) -> Result<Json<TaskSequenceDetail>, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    Ok(Json(
+        blocking(move || {
+            let _lock = lock;
+            Ok(share.duplicate_task_sequence(&id, &input.id, &input.name)?)
         })
         .await?,
     ))
@@ -367,6 +391,9 @@ pub(crate) async fn winget_add(
             platforms: model::default_platforms(),
             dependencies: None,
             content_paths: None,
+            uninstall_command: None,
+            run_from_share: None,
+            revision: None,
         })
         .collect();
     let lock = state.writable().await?;
@@ -429,7 +456,7 @@ pub(crate) async fn winget_update(
     let share = state.share.clone();
     Ok(Json(
         blocking(move || {
-            let _lock = lock;
+            let lock = lock;
             let wanted: Vec<String> = input.guids.iter().map(|g| share::guid_key(g)).collect();
             let versions: Vec<(String, String)> = catalog_versions(&share)?
                 .into_iter()
@@ -442,7 +469,10 @@ pub(crate) async fn winget_update(
                     "none of these applications comes from the winget catalog",
                 ));
             }
-            Ok(share.set_application_versions(&versions)?)
+            let updated = share.set_application_versions(&versions)?;
+            drop(lock);
+            crate::apps::winget_cache::follow(&state, &updated);
+            Ok(updated)
         })
         .await?,
     ))
@@ -581,6 +611,38 @@ pub(crate) async fn delete_operating_system(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Reads the image file and records its SHA-256, which a PC compares before it erases its disk.
+pub(crate) async fn hash_operating_system(
+    State(state): State<AppState>,
+    Path(guid): Path<String>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    state.check_writable()?;
+    let share = state.share.clone();
+    let (record, read) = blocking(move || {
+        let key = share::guid_key(&guid);
+        let system = share
+            .operating_systems()?
+            .into_iter()
+            .find(|os| share::guid_key(&os.guid) == key)
+            .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("operating system {guid} not found")))?;
+        let file = share.resolve(&system.image_file)?;
+        if !file.is_file() {
+            return Err(ApiError::new(
+                StatusCode::NOT_FOUND,
+                format!("image '{}' does not exist in the share", system.image_file),
+            ));
+        }
+        // The write lock only for the record: reading a large image takes minutes.
+        crate::filehash::ensure(&file, &|| false, || {
+            rdt_share::mutation::ShareLock::acquire_within(share.root(), rdt_share::mutation::BUSY_TIMEOUT)
+                .map_err(|e| e.to_string())
+        })
+        .map_err(|e| ApiError::new(StatusCode::CONFLICT, e))
+    })
+    .await?;
+    Ok(Json(json!({ "sha256": record.sha256, "read": read })))
+}
+
 pub(crate) async fn list_drivers(State(state): State<AppState>) -> Result<Json<Vec<DriverDto>>, ApiError> {
     let share = state.share.clone();
     Ok(Json(blocking(move || Ok(share.drivers()?)).await?))
@@ -669,6 +731,12 @@ pub struct SettingsDoc {
     /// On a save: the text the edits started from. Without it the file is replaced as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// On a read: `section\nname` of the values that are in the store of the server and empty here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stored: Vec<String>,
+    /// On a save: lines with a stored value may go, and the value with them.
+    #[serde(default, skip_serializing)]
+    pub forget: bool,
 }
 
 pub(crate) async fn get_settings(
@@ -678,10 +746,17 @@ pub(crate) async fn get_settings(
     let file =
         SettingFile::parse(&file).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "unknown settings file"))?;
     let share = state.share.clone();
-    Ok(Json(SettingsDoc {
-        content: blocking(move || Ok(share.settings(file)?)).await?,
-        base: None,
-    }))
+    Ok(Json(
+        blocking(move || {
+            Ok(SettingsDoc {
+                content: share.settings(file)?,
+                base: None,
+                stored: share.stored_settings(file)?,
+                forget: false,
+            })
+        })
+        .await?,
+    ))
 }
 
 pub(crate) async fn put_settings(
@@ -701,6 +776,15 @@ pub(crate) async fn put_settings(
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
                     "somebody else changed this file since you opened it",
+                ));
+            }
+        }
+        if !doc.forget {
+            let lost = share.lost_settings(file, &doc.content)?;
+            if !lost.is_empty() {
+                return Err(ApiError::new(
+                    StatusCode::PRECONDITION_FAILED,
+                    format!("this save also deletes the stored password of {}", lost.join(", ")),
                 ));
             }
         }

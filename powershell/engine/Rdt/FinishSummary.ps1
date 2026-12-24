@@ -18,14 +18,28 @@ function Update-RdtFinishRecord {
     <#
         What the summary needs and the progress screen forgets at a restart, kept in variables the saved
         state carries: each step's run time (RdtStepSeconds) and each application's result
-        (RdtApplicationResults, JSON, latest status per name).
+        (RdtApplicationResults, JSON, latest status and install time per name).
     #>
     param([Parameter(Mandatory)][hashtable]$Context, [string]$Key, [string]$Status, [object[]]$Items)
     if ($null -ne $Items) {
+        if (-not $Context.ContainsKey('ApplicationStarted')) { $Context.ApplicationStarted = @{} }
+        $started = $Context.ApplicationStarted
         $results = [ordered]@{}
-        foreach ($r in @(ConvertFrom-RdtApplicationResults (Get-RdtVariable $Context.Variables 'RdtApplicationResults'))) { $results[$r.Name] = $r.Status }
-        foreach ($item in $Items) { $results[[string]$item['Name']] = [string]$item['Status'] }
-        $Context.Variables['RdtApplicationResults'] = ConvertTo-Json -Compress -InputObject @($results.Keys | ForEach-Object { [ordered]@{ Name = $_; Status = $results[$_] } })
+        foreach ($r in @(ConvertFrom-RdtApplicationResults (Get-RdtVariable $Context.Variables 'RdtApplicationResults'))) { $results[$r.Name] = $r }
+        foreach ($item in $Items) {
+            $name = [string]$item['Name']
+            $result = [ordered]@{ Name = $name; Status = [string]$item['Status'] }
+            if ($result.Status -eq 'running') {
+                if (-not $started.ContainsKey($name)) { $started[$name] = [Environment]::TickCount64 }
+            } elseif ($started.ContainsKey($name)) {
+                $result.Seconds = [int](([Environment]::TickCount64 - $started[$name]) / 1000)
+                $started.Remove($name)
+            } elseif ($results.Contains($name) -and $results[$name].Contains('Seconds')) {
+                $result.Seconds = $results[$name].Seconds
+            }
+            $results[$name] = $result
+        }
+        $Context.Variables['RdtApplicationResults'] = ConvertTo-Json -Compress -InputObject @($results.Values)
     }
     if (-not $Key) { return }
     if (-not $Context.ContainsKey('StepStarted')) { $Context.StepStarted = @{} }
@@ -42,8 +56,14 @@ function Update-RdtFinishRecord {
 function ConvertFrom-RdtApplicationResults {
     param([string]$Text)
     if (-not $Text) { return @() }
-    try { @($Text | ConvertFrom-Json -ErrorAction Stop | ForEach-Object { [ordered]@{ Name = [string]$_.Name; Status = [string]$_.Status } }) }
-    catch { @() }
+    try {
+        @(foreach ($entry in @($Text | ConvertFrom-Json -ErrorAction Stop)) {
+                $result = [ordered]@{ Name = [string]$entry.Name; Status = [string]$entry.Status }
+                $seconds = $entry.PSObject.Properties['Seconds']?.Value
+                if ($null -ne $seconds) { $result.Seconds = [int]$seconds }
+                $result
+            })
+    } catch { @() }
 }
 
 function New-RdtFinishSummary {
@@ -60,8 +80,14 @@ function New-RdtFinishSummary {
     [ordered]@{
         UniqueId        = Get-RdtVariable $v 'LTIGUID'
         ComputerName    = Get-RdtVariable $v 'OSDComputerName' (Get-RdtVariable $v 'HostName' $env:COMPUTERNAME)
+        SerialNumber    = Get-RdtVariable $v 'SerialNumber'
+        AssetTag        = Get-RdtVariable $v 'AssetTag'
         TaskSequence    = Get-RdtVariable $v 'TaskSequenceName' (Get-RdtVariable $v 'TaskSequenceID')
+        TaskSequenceId  = Get-RdtVariable $v 'TaskSequenceID'
+        Model           = Get-RdtVariable $v 'Model'
+        EngineVersion   = $script:RdtVersion
         OperatingSystem = $OperatingSystem
+        DriverModel     = Get-RdtDriverModel $v
         Profile         = $ProfileName
         Result          = if ($Succeeded) { 'Success' } else { 'Failed' }
         ExitCode        = if ($ExitCode) { $ExitCode } else { $null }
@@ -76,6 +102,7 @@ function New-RdtFinishSummary {
                 [ordered]@{ Name = $s['Name']; Group = $s['Group']; Status = $s['Status']
                     Seconds = if ($seconds.Contains([string]$s['Key'])) { $seconds[[string]$s['Key']] } else { $null } } })
         Applications    = @(ConvertFrom-RdtApplicationResults (Get-RdtVariable $v 'RdtApplicationResults'))
+        Compliance      = @(ConvertFrom-RdtComplianceResults (Get-RdtVariable $v 'RdtComplianceResults'))
         Network         = @($Network | ForEach-Object { [ordered]@{ Name = $_.Name; Address = $_.Address; Prefix = $_.Prefix
                     Dhcp = $_.Dhcp; Speed = $_.Speed; Gateway = $_.Gateway } })
     }
@@ -135,7 +162,8 @@ function Open-RdtFinishPage {
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand $encoded"
     $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited
     $before = (Get-Date).AddSeconds(-2)
-    Register-ScheduledTask -TaskName $script:RdtFinishTask -Action $action -Principal $principal -Force -ErrorAction Stop | Out-Null
+    Register-ScheduledTask -TaskName $script:RdtFinishTask -Action $action -Principal $principal -Force -ErrorAction Stop `
+        -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries) | Out-Null
     try {
         Start-ScheduledTask -TaskName $script:RdtFinishTask -ErrorAction Stop
         # The launcher only starts the browser and ends; remove the task once it has run (at most 15 seconds).
@@ -160,7 +188,7 @@ function Send-RdtFinishSummary {
     param([Parameter(Mandatory)][hashtable]$Context, [switch]$Succeeded, [string]$Message, [string]$LogText)
     if ($Context.Simulate) { return }
     $v = $Context.Variables
-    $token = Get-RdtVariable $v 'EventToken'
+    $token = Get-RdtReportToken $v
     $site = Get-RdtSiteAgent (Get-RdtVariable $v 'DEPLOYROOT')
     if (-not $token -and -not $site) { return }
     try {
@@ -176,6 +204,15 @@ function Send-RdtFinishSummary {
         $steps = if ($Context.ContainsKey('ProgressSteps')) { @($Context.ProgressSteps) } else { @() }
         $summary = New-RdtFinishSummary -Variables $v -Steps $steps -Succeeded:$Succeeded -ExitCode $Context.ExitCode -Message $Message `
             -LogText $log -OperatingSystem $os -ProfileName $bundle -Network @(Get-RdtNetworkStatus)
+        # The server knows a second try of the same summary by it.
+        $summary.SubmissionId = [guid]::NewGuid().ToString('N')
+        if ($Context['Failure']) {
+            foreach ($field in 'Source', 'Code', 'Cause', 'Action') { $summary["Error$field"] = [string]$Context.Failure[$field] }
+        }
+        $skippedAfterError = @((Get-RdtVariable $v 'RdtSkippedAfterError') -split "`n" | Where-Object { $_ })
+        if ($skippedAfterError) { $summary.SkippedAfterError = $skippedAfterError }
+        $hardware = Get-RdtHardwareInventory -Variables $v -LogPath $Context.LogPath
+        if ($hardware) { $summary.Hardware = $hardware }
         if ($summary.TimingBreakdown) {
             Write-RdtLog -Message "timing breakdown: $($summary.TimingBreakdown)" -Path $Context.LogPath
         }
@@ -191,8 +228,19 @@ function Send-RdtFinishSummary {
             if (-not $service) { Write-RdtLog -Message 'finish summary sent by way of the rdt-anywhere agent' -Path $Context.LogPath; return }
         } else {
         $body = [Text.Encoding]::UTF8.GetBytes((@{ summary = $summary; log = $log } | ConvertTo-Json -Depth 6 -Compress))
-        $reply = Invoke-RestMethod -Method Post -Uri "$service/events/summary" -Headers @{ Authorization = "Bearer $token" } `
-            -ContentType 'application/json; charset=utf-8' -Body $body -MaximumRedirection 0 -TimeoutSec 30 -ErrorAction Stop
+        # The logs of a successful deployment are gone from the PC by now: a server that restarts just then must not cost them.
+        for ($try = 1; ; $try++) {
+            try {
+                $reply = Invoke-RestMethod -Method Post -Uri "$service/events/summary" -Headers @{ Authorization = "Bearer $token" } `
+                    -ContentType 'application/json; charset=utf-8' -Body $body -MaximumRedirection 0 -TimeoutSec 30 -ErrorAction Stop
+                break
+            } catch {
+                $status = [int]($_.Exception.PSObject.Properties['Response']?.Value?.StatusCode ?? 0)
+                if ($try -ge 3 -or ($status -and $status -lt 500)) { throw }
+                Write-RdtLog -Message "finish summary: $($_.Exception.Message), trying again in 10 s" -Level WARN -Path $Context.LogPath
+                Start-Sleep -Seconds 10
+            }
+        }
         }
         if ([string]$reply.url -notmatch '^/finish/[0-9a-f]{32}\?k=[0-9a-f]{64}$') { throw 'the server sent no finish page address' }
         Write-RdtLog -Message "finish summary sent, kept on the server for $($reply.days) days" -Path $Context.LogPath

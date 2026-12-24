@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use super::fetch::Priority;
-use super::store::Needed;
+use super::fetch::{Downloads, Priority};
+use super::store::{Needed, Store};
 use super::Agent;
 use crate::protocol::{PrepareRequest, PrepareStatus};
 
@@ -14,6 +14,8 @@ use crate::protocol::{PrepareRequest, PrepareStatus};
 pub const RESERVE: u64 = 2 * 1024 * 1024 * 1024;
 /// How long a download waits for a master that does not answer.
 const PATIENCE: Duration = Duration::from_secs(30 * 60);
+/// How long a deployment waits for the master to read a file again that it replaced.
+const REREAD: Duration = Duration::from_secs(5 * 60);
 const TICK: Duration = Duration::from_millis(500);
 /// The share can change while it is read. More than that is another problem.
 const ROUNDS: usize = 3;
@@ -73,7 +75,10 @@ impl Speed {
 
 enum Outcome {
     Ready,
+    /// The master replaced a file and reads its share again.
     Changed(String),
+    /// The master does not list what was asked for.
+    Unknown(String),
     Failed(String),
     Cancelled,
 }
@@ -143,20 +148,27 @@ impl Preparations {
 }
 
 fn run(agent: &Arc<Agent>, job: &Job, request: &PrepareRequest) {
+    let began = Instant::now();
     let mut outcome = Outcome::Failed(String::new());
     for _ in 0..ROUNDS {
+        let list = agent.store.generation().unwrap_or(0);
         outcome = round(agent, job, request).unwrap_or_else(|error| {
             eprintln!("rdt-anywhere: deployment {}: {error}", request.deployment);
             Outcome::Failed(format!("The rdt-anywhere agent has a problem: {error}"))
         });
-        let Outcome::Changed(_) = &outcome else { break };
-        // Ask for the new list now instead of within the next minute.
-        let _ = agent.sync();
+        match &outcome {
+            Outcome::Changed(why) if wait_for_list(agent, job, list, why, began) => {}
+            Outcome::Unknown(_) => {
+                // Ask for the new list now instead of within the next minute.
+                let _ = agent.sync();
+            }
+            _ => break,
+        }
     }
     let (state, message) = match outcome {
         Outcome::Ready => ("ready", String::new()),
         Outcome::Cancelled => ("cancelled", String::new()),
-        Outcome::Changed(why) | Outcome::Failed(why) => ("failed", why),
+        Outcome::Changed(why) | Outcome::Unknown(why) | Outcome::Failed(why) => ("failed", why),
     };
     let mut status = lock(&job.status);
     status.state = state.into();
@@ -164,6 +176,24 @@ fn run(agent: &Arc<Agent>, job: &Job, request: &PrepareRequest) {
     status.bytes_per_second = 0;
     status.seconds_left = 0;
     status.age_seconds = agent.age();
+}
+
+/// Wait until the master has another list than `known`. The agent's question for the old file made it look again.
+fn wait_for_list(agent: &Agent, job: &Job, known: u64, why: &str, began: Instant) -> bool {
+    {
+        let mut status = lock(&job.status);
+        status.state = "waiting".into();
+        status.message = format!("The master reads its share again. {why}");
+    }
+    while began.elapsed() < REREAD && !agent.stopping() {
+        let _ = agent.sync();
+        // The next round sees a cancelled job.
+        if job.cancelled.load(Ordering::Relaxed) || agent.store.generation().is_ok_and(|now| now != known) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    false
 }
 
 /// The files behind the requested paths, or the paths the master does not have.
@@ -196,7 +226,7 @@ fn round(agent: &Arc<Agent>, job: &Job, request: &PrepareRequest) -> std::io::Re
     let files = match resolve(agent, request)? {
         Ok(files) => files,
         Err(unknown) => {
-            return Ok(Outcome::Changed(format!(
+            return Ok(Outcome::Unknown(format!(
                 "The master does not have: {}",
                 names(&unknown)
             )))
@@ -220,7 +250,8 @@ fn round(agent: &Arc<Agent>, job: &Job, request: &PrepareRequest) -> std::io::Re
         status.age_seconds = agent.age();
     }
     if !missing.is_empty() {
-        if let Some(short) = make_room(agent, &missing, &files)? {
+        let (free, pins) = (agent.free_space()?.0, agent.site_settings().pins);
+        if let Some(short) = make_room(store, &agent.downloads, free, &pins, agent.time(), &missing, &files)? {
             return Ok(Outcome::Failed(format!(
                 "The disk of the rdt-anywhere agent is too small: {} more are needed.",
                 size_text(short)
@@ -306,27 +337,37 @@ fn round(agent: &Arc<Agent>, job: &Job, request: &PrepareRequest) -> std::io::Re
 }
 
 /// Remove idle content when the download does not fit. Returns how much is still missing.
-fn make_room(agent: &Agent, missing: &[(String, u64)], files: &[Needed]) -> std::io::Result<Option<u64>> {
-    let store = &agent.store;
+fn make_room(
+    store: &Store,
+    downloads: &Downloads,
+    free: u64,
+    pins: &[String],
+    now: u64,
+    missing: &[(String, u64)],
+    files: &[Needed],
+) -> std::io::Result<Option<u64>> {
     let begun = store.begun(missing.iter().map(|(hash, _)| hash.as_str()));
     let own: u64 = missing.iter().map(|(_, size)| size).sum();
-    let mine = missing.iter().map(|(hash, _)| hash.as_str()).collect();
-    let others = agent.downloads.reserved(&mine);
-    let needed = own.saturating_sub(begun) + others + RESERVE;
-    let free = agent.free_space()?.0;
+    let mine: HashSet<&str> = missing.iter().map(|(hash, _)| hash.as_str()).collect();
+    let needed = || own.saturating_sub(begun) + downloads.reserved(&mine) + RESERVE;
+    if free >= needed() {
+        return Ok(None);
+    }
+    // A preload gives way. The agent adds it again within a minute when it still fits.
+    downloads.drop_waiting(Priority::Preload, |_| false);
+    let needed = needed();
     if free >= needed {
         return Ok(None);
     }
     // Rests of downloads nobody waits for go first.
-    let own: HashSet<&str> = missing.iter().map(|(hash, _)| hash.as_str()).collect();
-    let rests = store.drop_partials(|hash| own.contains(hash) || agent.downloads.progress(hash).is_some())?;
+    let rests = store.drop_partials(|hash| mine.contains(hash) || downloads.progress(hash).is_some())?;
     if free + rests >= needed {
         return Ok(None);
     }
     let free = free + rests;
     let keep: HashSet<String> = files.iter().map(|f| f.hash.clone()).collect();
     let short = needed - free;
-    let freed = store.make_room(short, &agent.site_settings().pins, &keep, agent.time())?;
+    let freed = store.make_room(short, pins, &keep, now)?;
     Ok((freed < short).then_some(short - freed))
 }
 
@@ -341,5 +382,31 @@ mod tests {
         let paths: Vec<String> = (1..=5).map(|i| format!("p{i}")).collect();
         assert_eq!(names(&paths), "p1, p2, p3 and 2 more");
         assert_eq!(names(&paths[..2]), "p1, p2");
+    }
+
+    #[test]
+    fn a_preload_gives_way_to_a_deployment() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path()).unwrap());
+        let endpoint = crate::https::Endpoint {
+            address: "127.0.0.1:1".into(),
+            config: crate::cert::client_config("00").unwrap(),
+            headers: Vec::new(),
+        };
+        // Nothing starts these downloads: they wait.
+        let downloads = Downloads::new(store.clone(), endpoint, Box::new(|| 0));
+        let gb = 1u64 << 30;
+        let room = |free: u64| {
+            let missing = [("a".to_string(), 20 * gb)];
+            make_room(&store, &downloads, free * gb, &[], 0, &missing, &[]).unwrap()
+        };
+        downloads.want(&[("p".into(), 100 * gb)], Priority::Preload);
+        assert_eq!(room(200), None);
+        assert!(downloads.progress("p").is_some(), "there is room for both");
+        assert_eq!(room(120), None);
+        assert!(downloads.progress("p").is_none());
+        // What another PC waits for counts.
+        downloads.want(&[("d".into(), 100 * gb)], Priority::Deployment);
+        assert_eq!(room(120), Some(2 * gb));
     }
 }

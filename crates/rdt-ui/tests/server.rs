@@ -33,6 +33,10 @@ fn an_env_file_supplies_the_tokens_and_further_shares_have_their_own_address() {
     std::env::set_var("RDT_ENV_FILE", &env);
     std::env::set_var("RDT_TOKEN", "from-the-environment");
     std::env::set_var("RDT_SHARES", format!("Lab={}", lab.path().display()));
+    let kept = tempfile::tempdir().unwrap();
+    std::env::set_var("RDT_STATE_DIR", kept.path());
+    let versions = tempfile::tempdir().unwrap();
+    std::env::set_var("RDT_VERSIONS_DIR", versions.path());
 
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -71,6 +75,10 @@ fn an_env_file_supplies_the_tokens_and_further_shares_have_their_own_address() {
         "{state}"
     );
     assert!(call(&address, "GET", "/s/other/", "", "").starts_with("HTTP/1.1 404"));
+    // Each share has its own history, and the page about it says that it is on.
+    assert_eq!(std::fs::read_dir(kept.path()).unwrap().count(), 2);
+    let statistics = call(&address, "GET", "/s/lab/api/statistics", token, "");
+    assert!(statistics.contains("\"enabled\":true"), "{statistics}");
 
     // A new technician token reaches the file, not the answer, and waits for a restart.
     let change = r#"{"RDT_TECH_TOKEN":"technician-token-01"}"#;

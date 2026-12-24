@@ -22,9 +22,13 @@ use crate::xml::{Element, Node};
 mod applications;
 mod catalog;
 mod detach;
+mod duplicate;
+mod lint;
 mod machines;
+mod replace;
 mod restore;
 mod task_sequences;
+mod wipes;
 
 const APPLICATIONS: &str = "Applications";
 const MACHINES: &str = "Machines.xml";
@@ -63,6 +67,8 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug, Clone)]
 pub struct Share {
     root: PathBuf,
+    /// Holds the passwords the share keeps out of its files, when that is turned on.
+    passwords: PathBuf,
 }
 
 /// Canonical paths on Windows carry a `\\?\` verbatim prefix; strip it for
@@ -80,7 +86,21 @@ impl Share {
         if !root.is_dir() {
             return Err(Error::Invalid(format!("{} is not a directory", root.display())));
         }
-        Ok(Share { root })
+        let passwords = crate::config::path("RDT_PASSWORDS_DIR").unwrap_or_else(rdt_share::passwords::default_folder);
+        Ok(Share { root, passwords })
+    }
+
+    pub fn with_password_folder(mut self, folder: PathBuf) -> Self {
+        self.passwords = folder;
+        self
+    }
+
+    pub(crate) fn password_folder(&self) -> &Path {
+        &self.passwords
+    }
+
+    pub(crate) fn store(&self) -> Result<Option<rdt_share::passwords::Store>> {
+        Ok(rdt_share::passwords::Store::open(&self.root, &self.passwords)?)
     }
 
     pub fn root(&self) -> &Path {
@@ -166,8 +186,7 @@ impl Share {
     }
 
     pub(crate) fn write_control(&self, changes: &[(&Path, Option<&[u8]>)]) -> Result<()> {
-        crate::undo::recorded(changes, || rdt_share::mutation::write_control(&self.root, changes))?;
-        Ok(())
+        crate::passwords::write(self, changes)
     }
 
     // ----- selection profiles and settings ------------------------------
@@ -186,6 +205,27 @@ impl Share {
         match read_text(&path) {
             Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
             result => result,
+        }
+    }
+
+    /// `section\nname` of the values in the store. Without the store the page still opens: a save says why it fails.
+    pub(crate) fn stored_settings(&self, file: SettingFile) -> Result<Vec<String>> {
+        let Ok(Some(store)) = self.store() else {
+            return Ok(Vec::new());
+        };
+        let names = store.names(&format!("Control/{}", file.name()))?;
+        let plain = |section: &str| section.trim_start_matches(rdt_share::passwords::BOOTSTRAP).to_string();
+        Ok(names
+            .iter()
+            .map(|(section, name)| format!("{}\n{name}", plain(section)).to_lowercase())
+            .collect())
+    }
+
+    /// Stored passwords whose line is missing in `content`.
+    pub(crate) fn lost_settings(&self, file: SettingFile, content: &str) -> Result<Vec<String>> {
+        match self.store()? {
+            Some(store) => Ok(store.lost(&format!("Control/{}", file.name()), content)?),
+            None => Ok(Vec::new()),
         }
     }
 
@@ -339,6 +379,17 @@ fn new_guid() -> String {
     format!("{{{}}}", Uuid::new_v4().to_string().to_uppercase())
 }
 
+/// Tells two versions of a catalog entry apart.
+fn revision(element: &Element) -> String {
+    rdt_agent::util::sha256(element.write().as_bytes())[..16].to_string()
+}
+
+pub(crate) fn changed_since(what: &str) -> Error {
+    Error::Conflict(format!(
+        "somebody else changed this {what} since you opened it; copy what you need and open it again"
+    ))
+}
+
 pub(crate) fn guid_key(value: &str) -> String {
     value.trim().trim_matches(['{', '}']).to_ascii_uppercase()
 }
@@ -410,6 +461,7 @@ fn push_platforms(parent: &mut Element, platforms: &[String]) -> Result<()> {
 
 pub use detach::Removed;
 pub use rdt_share::mutation::write_atomic;
+pub use replace::Replaced;
 
 #[cfg(test)]
 mod tests {

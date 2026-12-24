@@ -23,15 +23,16 @@ Set these variables for `rdt serve` and restart it:
 | Variable | Meaning |
 | --- | --- |
 | `RDT_SITES_BIND` | Address and port for agents, for example `0.0.0.0:8443`. Without it, agents are off. |
-| `RDT_SITES_BOOT` | Folder with the boot files, as `rdt pxe serve <media-dir> <folder> --boot-wim <wim> --server <ip> --no-run` makes it |
+| `RDT_SITES_BOOT` | Folder with the boot files, as the page [Boot images](boot-images.md) publishes them, or as `rdt pxe serve <media-dir> <folder> --boot-wim <wim> --server <ip> --no-run` makes it |
 | `RDT_SITES_ADDRESS` | Name or address the agents use, when it is not the name of this computer |
 | `RDT_SITES_PROGRAMS` | Folder with the program for new agents, as `rdt-linux-x64` and `rdt-linux-arm64`. Default: `programs` in the folder below. |
-| `RDT_SITES_IMAGE` | Container image new agents take the program from when that folder has none. Default: `ghcr.io/arumes31/rdt:edge` |
+| `RDT_SITES_IMAGE` | Container image new agents take the program from when that folder has none. Default: `ghcr.io/arumes31/rdt:edge`. Or the address of a [release](releases.md): `https://github.com/arumes31/rdt/releases/latest/download` |
 | `RDT_SITES_ALIASES` | Further names of the share that scripts use, separated by commas: `\\alias\Deploy$` |
 | `RDT_SITES_STATE` | Folder for the key, the index and the list of sites. Default: `%ProgramData%\RDT\site-agents`, or `/var/lib/rdt/site-agents`. It must be outside the share. |
 
 The master then reads the whole share once, which can take hours. Agents wait until that is done.
-Later it looks for changes every minute (rules, scripts, boot files) and every 15 minutes (everything).
+Later it looks for changes every minute (rules, scripts, boot files) and every 15 minutes (everything). New folders of
+applications, images and driver packs make it look at everything within a few minutes.
 
 `rdt service install server <share-dir> --bind <addr> --env-file <file>` keeps the server running: a systemd service on
 Linux, a scheduled task that starts with Windows and restarts after a failure on Windows.
@@ -52,10 +53,10 @@ Linux, a scheduled task that starts with Windows and restarts after a failure on
 
 The command installs Samba, Kea and wimtools, gets the `rdt` program, joins this server with a key of its own and starts
 the agent as the service `rdt-anywhere`. `curl` accepts only the certificate of this server. The program comes from the folder
-`RDT_SITES_PROGRAMS` of the server, or else from the project's container image. A Linux server also offers its own
+`RDT_SITES_PROGRAMS` of the server, or else from the project's container image or a release, see `RDT_SITES_IMAGE`. A Linux server also offers its own
 program to devices of the same kind.
 
-To put the program on the server yourself:
+To put the program on the server yourself, take it from a [release](releases.md) or from the image:
 
 ```sh
 docker create --platform linux/amd64 --name rdt-program ghcr.io/arumes31/rdt:edge
@@ -72,6 +73,20 @@ sudo rdt service install agent
 
 The second command turns off the `smbd`, `nmbd` and `kea-dhcp4-server` services of the packages. The agent runs these
 programs itself, with its own settings.
+
+## Update an agent
+
+Put a newer program in its place, or let the agent update itself:
+
+```sh
+sudo install -m 0755 rdt-linux-x64 /usr/local/bin/rdt
+sudo systemctl restart rdt-anywhere
+```
+
+For the second way, choose it under **Updates of the agent** in the
+record of the site. The agent takes the program from the server while no PC is connected, and goes back by itself when the new one
+does not report. See [updates of agents](releases.md#updates-of-rdt-anywhere-agents).
+
 ## DHCP
 
 Settings are in `/etc/rdt/anywhere.env`. Restart the agent after a change.
@@ -84,6 +99,13 @@ Settings are in `/etc/rdt/anywhere.env`. Restart the agent after a change.
 | `RDT_AGENT_DHCP_DNS` | The agent's DNS servers | DNS servers for the PCs |
 | `RDT_AGENT_KEEP_ADMIN_PASSWORD` | `yes` | `no` keeps the administrator password off this agent, whatever the page **Sites** says |
 | `RDT_AGENT_INTERFACE` | The one with the default route | Network the agent serves |
+| `RDT_AGENT_ADDRESS` | The first one of that network | Address of the agent for the PCs, when its network card has more than one |
+| `RDT_AGENT_PORT` | `8444` | TCP port on which the agent answers the PCs |
+| `RDT_AGENT_STATE` | `/var/lib/rdt-anywhere` | Folder for the files, the keys and the database of the agent. Set it before the agent joins. |
+| `RDT_AGENT_SAMBA` | `on` | `off`: the agent does not start Samba. You then have to share its folder `share` yourself. |
+
+An agent that is installed again keeps the settings in this file, except those you choose anew. The command prints what
+it kept.
 
 Before it assigns addresses, the agent asks the network for another DHCP server, and again every five minutes. When one
 answers, or when the agent's own address comes from DHCP, it changes to `proxy`. The page **Sites** shows why.
@@ -120,9 +142,17 @@ deployment, a sync, a preload or somebody reading the share does not count.
 - **Pinned** content is always there and never goes. **Preload** fetches content once, before a PC asks for it.
 - A bandwidth limit can apply all day or between two hours.
 
+## The boot manager of the site
+
+PCs get the same boot files as at the main share, with the same exceptions by MAC address. **Secure Boot CA of the boot
+manager** on the page **Sites** sets another default for one site, for example 2023 where all PCs are new.
+See [the CA of the boot manager](boot-images.md#the-ca-of-the-boot-manager).
+
 ## Without the master
 
-PCs deploy when everything they need is at the site. Reports and finish summaries wait on the agent. Without the master
+PCs deploy when everything they need is at the site. Reports, finish summaries and wipe certificates wait on the agent,
+also while the server is read-only. Of the progress reports it keeps the last 5000. When 512 MB of reports wait, it takes
+no more, and a secure wipe does not start, because nobody would get its certificate. Without the master
 the rules have no passwords, except the default administrator password if the site keeps it. Otherwise the wizard asks for
 one. A domain join by RDT has to wait for the master.
 
@@ -139,11 +169,14 @@ mouse and keyboard, go through the agent.
 - Every deployment gets all passwords it needs. They are only not stored on the agent: its copies of
   `CustomSettings.ini`, `Bootstrap.ini`, `Machines.xml` and the answer files have empty values. When a deployment starts,
   the PC asks the master for them through the agent and puts them back into its own copy. The audit trail notes that.
+- With [passwords on request](identity.md#passwords-on-request) the master takes them from its store. Nothing changes for the agent.
 - Passwords inside task sequences, scripts, `Unattend.txt` and `Sysprep.inf` are not recognized. They reach the PC, but are also stored on the agent.
 - An agent can ask for every file and every password of the rules, as a PC on the main share can. Block a stolen one.
 - The share of the agent is read-only, encrypted and has its own account. As with any network boot, somebody who can
   start a PC from the agent can read that account out of the boot image.
 - The kept administrator password is encrypted with `systemd-creds`: with the TPM chip if there is one, or else with a
   key on the same disk. After a theft, block the agent and change the default password.
+- Updates of the agent are off by default. The setting **Any program** lets the server run programs as root on the agent;
+  signed releases do not. `RDT_AGENT_UPDATE` in `/etc/rdt/anywhere.env` limits what the server may choose.
 - The boot image comes with the account of the main share. The agent puts its own there and deletes the original. To never
   send it, build a boot image without `UserID` and `UserPassword` for `RDT_SITES_BOOT`.

@@ -12,7 +12,8 @@ use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use rdt_agent::master::install::{Install, IMAGE};
 use rdt_agent::master::{default_state, Master, Options};
-use rdt_agent::protocol::{Report, SiteSettings};
+use rdt_agent::protocol::{Report, SiteSettings, Updates};
+use rdt_agent::release;
 use rdt_agent::site::config::{host_name, with_port, MASTER_PORT};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -68,6 +69,7 @@ pub(crate) fn start(state: &mut AppState) -> Result<(), String> {
         address: address.clone(),
         screens: state.screens.clone(),
         state: folder,
+        passwords: state.share.password_folder().to_path_buf(),
         boot,
         aliases: aliases.split(',').map(|a| a.trim().to_string()).collect(),
     };
@@ -101,19 +103,30 @@ fn take(state: &AppState, site: &str, report: Report) -> Result<Value, (u16, Str
             }
         }
         "summary" => finish::take(state, site, report.body),
+        "offline-join" => crate::odj::take(state, site, report.body),
+        "wipe" => crate::wipes::take(state, site, report.body),
         _ => Err((400, "unknown kind of report".into())),
     }
 }
 
-/// A line for the log and the audit trail that is no API call. An empty site is this server.
+/// What a PC or an agent did, for the log and the audit trail. An empty site is this server.
 pub(crate) fn note(state: &AppState, site: &str, action: &str) {
+    write_note(state, None, site, action);
+}
+
+/// The same for what an admin did.
+pub(crate) fn admin_note(state: &AppState, site: &str, action: &str) {
+    write_note(state, Some(audit::Role::Admin), site, action);
+}
+
+fn write_note(state: &AppState, role: Option<audit::Role>, site: &str, action: &str) {
     let site = if site.is_empty() { "server" } else { site };
     println!("site {site}: {action}");
     if state.read_only {
         return;
     }
     let _lock = state.audit_lock.blocking_lock();
-    let entry = audit::AuditEntry::agent(site, action);
+    let entry = audit::AuditEntry::note(role, site, action);
     if let Err(error) = audit::append(state.share.root(), &entry) {
         eprintln!("WARN audit trail: {error}");
     }
@@ -126,6 +139,13 @@ pub(crate) fn online(state: &AppState, site: &str) -> Result<bool, ApiError> {
     }
     let known = sites(state)?.master.sites.list().map_err(failed)?;
     Ok(known.iter().any(|s| s.name == site && s.online))
+}
+
+/// Every site an admin approved, and whether its agent answers.
+pub(crate) fn agents(state: &AppState) -> Vec<(String, bool)> {
+    let known = state.sites.as_ref().and_then(|s| s.master.sites.list().ok());
+    let approved = known.into_iter().flatten().filter(|s| s.approved && !s.blocked);
+    approved.map(|s| (s.name, s.online)).collect()
 }
 
 fn sites(state: &AppState) -> Result<Arc<Sites>, ApiError> {
@@ -169,10 +189,23 @@ async fn list(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
             },
             "bootConfigured": master.has_boot_files(),
             "bootImage": master.boot_image().map_err(failed)?,
+            "programs": master.program_states(),
+            "signedUpdates": !release::keys().is_empty(),
             "sites": master.sites.list().map_err(failed)?,
         })))
     })
     .await
+}
+
+/// A site that waits for signed programs would never get one from a build without a release key.
+fn check_updates(settings: &SiteSettings) -> Result<(), ApiError> {
+    if settings.update == Updates::Signed && release::keys().is_empty() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "this version of rdt has no release key, so agents cannot check signatures: choose another kind of update",
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -186,6 +219,7 @@ struct NewSite {
 
 async fn add(State(state): State<AppState>, Json(input): Json<NewSite>) -> Result<(StatusCode, Json<Value>), ApiError> {
     state.check_writable()?;
+    check_updates(&input.settings)?;
     let sites = sites(&state)?;
     blocking(move || {
         let options = input.install.options().map_err(failed)?;
@@ -214,6 +248,7 @@ async fn change(
     Json(settings): Json<SiteSettings>,
 ) -> Result<StatusCode, ApiError> {
     state.check_writable()?;
+    check_updates(&settings)?;
     let sites = sites(&state)?;
     blocking(move || {
         sites.master.sites.set_settings(&id, settings).map_err(failed)?;
@@ -298,6 +333,7 @@ mod tests {
         let options = Options {
             share: share.clone(),
             state: dir.path().join("state"),
+            passwords: dir.path().join("passwords"),
             boot: None,
             programs: dir.path().join("programs"),
             image: IMAGE.into(),
@@ -343,7 +379,7 @@ mod tests {
             (&json!("Branch"), &json!(true))
         );
         // Neither the key nor its hash leaves the server.
-        assert!(!list.to_string().contains(&membership.key) && !list.to_string().contains("hash"));
+        assert!(!list.to_string().contains(&membership.key) && !site.to_string().contains("hash"));
         let id = site["id"].as_str().unwrap().to_string();
         assert_eq!(site["approved"], json!(false));
 
@@ -433,6 +469,20 @@ mod tests {
         assert_eq!(send(&app, "PUT", &path, "admin", wrong).await.0, 400);
         let settings = json!({ "limitKbps": 500, "pins": ["Applications\\A"] });
         assert_eq!(send(&app, "PUT", &path, "admin", settings).await.0, 204);
+        // Updates are off until somebody chooses, and signed ones need a release key.
+        let (_, list) = send(&app, "GET", "/api/sites", "admin", Value::Null).await;
+        assert_eq!(list["sites"][0]["settings"]["update"], json!("off"));
+        assert_eq!(list["signedUpdates"], json!(!release::keys().is_empty()));
+        let signed = send(&app, "PUT", &path, "admin", json!({ "update": "signed" })).await.0;
+        assert_eq!(signed, if release::keys().is_empty() { 409 } else { 204 });
+        assert_eq!(
+            send(&app, "PUT", &path, "admin", json!({ "update": "yes" })).await.0,
+            422
+        );
+        assert_eq!(
+            send(&app, "PUT", &path, "admin", json!({ "update": "any" })).await.0,
+            204
+        );
         let blocked = json!({ "blocked": true });
         assert_eq!(
             send(&app, "POST", &format!("{path}/blocked"), "admin", blocked).await.0,
@@ -443,7 +493,8 @@ mod tests {
         assert_eq!(send(&app, "DELETE", &path, "admin", Value::Null).await.0, 204);
         assert_eq!(send(&app, "DELETE", &path, "admin", Value::Null).await.0, 404);
 
-        let audit = std::fs::read_to_string(share.join("Logs/audit.jsonl")).unwrap();
+        let read = |file: &str| std::fs::read_to_string(share.join("Logs").join(file)).unwrap();
+        let audit = read("audit.jsonl") + &read("audit-pcs.jsonl");
         assert!(audit.contains("controls PC-1"));
         // Only the refused try of the technician. What an admin types is not in there.
         assert_eq!(audit.matches("/input").count(), 1);

@@ -18,6 +18,29 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use crate::boot::SecureBootCa;
+use crate::pxe_loader::{self, file_name, Choice};
+
+/// Errors of a receive that say nothing about the socket: nothing came in time, a packet larger than the buffer, or
+/// on Windows an earlier answer whose PC no longer listens. Any PC can cause them, so a server must go on.
+pub(crate) fn passing(error: &io::Error) -> bool {
+    let too_large = match std::env::consts::OS {
+        "windows" => 10040,
+        "linux" => 90,
+        _ => 40,
+    };
+    // WSAENETRESET has no kind of its own.
+    let reset = cfg!(windows) && error.raw_os_error() == Some(10052);
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock
+            | io::ErrorKind::TimedOut
+            | io::ErrorKind::Interrupted
+            | io::ErrorKind::ConnectionReset
+    ) || reset
+        || error.raw_os_error() == Some(too_large)
+}
+
 /// Docker image tag `rdt pxe serve` builds and runs.
 pub const IMAGE: &str = "rdt-pxe";
 
@@ -37,7 +60,7 @@ CMD ["/bin/sh", "-c", "cp /usr/lib/ipxe/snponly.efi /usr/lib/ipxe/ipxe.efi /usr/
 /// the mixed-case, backslashed names bootmgr asks for.
 pub fn stage_root(content: &Path, boot_wim: &Path, root: &Path) -> io::Result<u64> {
     let files: [(&Path, String); 4] = [
-        (&content.join("EFI/Boot/bootx64.efi"), "bootmgfw.efi".into()),
+        (&pxe_loader::media_loader(content), pxe_loader::LOADER.into()),
         // UEFI bootmgfw.efi reads \Boot\BCD over TFTP and requires winload.efi;
         // Boot/BCD targets BIOS winload.exe and fails with 0xc0000225 under UEFI.
         (&content.join("EFI/Microsoft/Boot/BCD"), "boot/bcd".into()),
@@ -70,6 +93,7 @@ pub fn stage_root(content: &Path, boot_wim: &Path, root: &Path) -> io::Result<u6
         crate::share::copy_file(src, &dest)?;
         count += 1;
     }
+    count += pxe_loader::stage_root(content, root)?;
     // Patch the staged UEFI BCD (never the source media tree) so bootmgfw.efi
     // negotiates larger blocks and RFC 7440 windowing against pxe_tftp.
     let staged_bcd = root.join("boot/bcd");
@@ -143,6 +167,12 @@ fn copy_lowercase(src: &Path, dest: &Path) -> io::Result<u64> {
     Ok(count)
 }
 
+/// Whether this can be the name of a network interface: it ends up in configuration files and scripts.
+pub fn valid_interface(name: &str) -> bool {
+    let valid = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-');
+    (1..=15).contains(&name.len()) && !name.starts_with('-') && name.bytes().all(valid)
+}
+
 /// Reject values that could inject dnsmasq directives or malformed URLs into PXE config.
 pub fn validate_target(server: &str, interface: Option<&str>) -> io::Result<()> {
     if server.parse::<std::net::Ipv4Addr>().is_err() {
@@ -152,12 +182,7 @@ pub fn validate_target(server: &str, interface: Option<&str>) -> io::Result<()> 
         ));
     }
     if let Some(iface) = interface {
-        if iface.is_empty()
-            || iface.len() > 15
-            || !iface
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
-        {
+        if !valid_interface(iface) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("invalid PXE interface name '{iface}'"),
@@ -169,8 +194,8 @@ pub fn validate_target(server: &str, interface: Option<&str>) -> io::Result<()> 
 
 /// dnsmasq configuration: proxyDHCP for `server`'s subnet and the boot file per
 /// path (TFTP is served separately by [`crate::pxe_tftp`]). `interface` limits
-/// it to one NIC.
-pub fn dnsmasq_conf(server: &str, interface: Option<&str>, ipxe: bool) -> String {
+/// it to one NIC, and `choice` tells who gets which signed boot manager.
+pub fn dnsmasq_conf(server: &str, interface: Option<&str>, ipxe: bool, choice: &Choice) -> String {
     // dhcp-no-override keeps dnsmasq from overloading the BOOTP `file`/`sname`
     // header fields for DHCP options; Microsoft's bootmgfw.efi reads the boot
     // filename from the BOOTP header and fails with 0xc0000225 if it is empty.
@@ -192,8 +217,22 @@ pub fn dnsmasq_conf(server: &str, interface: Option<&str>, ipxe: bool) -> String
             ));
         }
     } else {
+        let usual = file_name(choice.default);
+        let others: Vec<(&String, &SecureBootCa)> =
+            choice.macs.iter().filter(|(_, ca)| **ca != choice.default).collect();
+        for (mac, _) in &others {
+            c.push_str(&format!("dhcp-mac=set:other-ca,{mac}\n"));
+        }
         for kind in ["BC_EFI", "x86-64_EFI"] {
-            c.push_str(&format!("pxe-service={kind},\"RDT\",bootmgfw.efi\n"));
+            if let Some((_, ca)) = others.first() {
+                c.push_str(&format!(
+                    "pxe-service=tag:other-ca,{kind},\"RDT\",{}\n",
+                    file_name(**ca)
+                ));
+                c.push_str(&format!("pxe-service=tag:!other-ca,{kind},\"RDT\",{usual}\n"));
+            } else {
+                c.push_str(&format!("pxe-service={kind},\"RDT\",{usual}\n"));
+            }
         }
     }
     c
@@ -214,9 +253,13 @@ pub fn ipxe_script(server: &str) -> String {
 /// Write `dnsmasq.conf` (and `boot.ipxe`, or remove a stale one) into a staged root.
 pub fn write_config(root: &Path, server: &str, interface: Option<&str>, ipxe: bool) -> io::Result<()> {
     validate_target(server, interface)?;
+    let loaders = pxe_loader::Loaders {
+        root: Some(root.to_path_buf()),
+        default: None,
+    };
     crate::mutation::write_atomic(
         &root.join("dnsmasq.conf"),
-        dnsmasq_conf(server, interface, ipxe).as_bytes(),
+        dnsmasq_conf(server, interface, ipxe, &loaders.choice()).as_bytes(),
     )?;
     let boot_ipxe = root.join("boot.ipxe");
     if ipxe {
@@ -258,7 +301,7 @@ mod tests {
 
     #[test]
     fn signed_path_serves_bootmgfw_by_proxy_dhcp() {
-        let c = dnsmasq_conf("10.0.0.5", Some("eth0"), false);
+        let c = dnsmasq_conf("10.0.0.5", Some("eth0"), false, &Choice::default());
         assert!(c.contains("dhcp-range=10.0.0.5,proxy"));
         assert!(c.contains("pxe-service=BC_EFI,\"RDT\",bootmgfw.efi"));
         assert!(c.contains("pxe-service=x86-64_EFI,\"RDT\",bootmgfw.efi"));
@@ -266,11 +309,18 @@ mod tests {
         assert!(!c.contains("enable-tftp"));
         assert!(c.contains("dhcp-no-override"));
         assert!(!c.contains("ipxe"));
+        assert!(!c.contains("2023") && !c.contains("dhcp-mac"));
+
+        let choice = Choice::parse("default=2023\n52:54:00:12:34:56=2011\n52:54:00:12:34:57=2023").unwrap();
+        let c = dnsmasq_conf("10.0.0.5", None, false, &choice);
+        assert!(c.contains("dhcp-mac=set:other-ca,52:54:00:12:34:56\n") && !c.contains("34:57"));
+        assert!(c.contains("pxe-service=tag:other-ca,BC_EFI,\"RDT\",bootmgfw.efi\n"));
+        assert!(c.contains("pxe-service=tag:!other-ca,BC_EFI,\"RDT\",bootmgfw-2023.efi\n"));
     }
 
     #[test]
     fn ipxe_path_breaks_the_loop_by_user_class() {
-        let c = dnsmasq_conf("10.0.0.5", None, true);
+        let c = dnsmasq_conf("10.0.0.5", None, true, &Choice::default());
         assert!(c.contains("pxe-service=tag:ipxe,BC_EFI,\"RDT\",http://10.0.0.5/boot.ipxe"));
         assert!(c.contains("pxe-service=tag:ipxe,x86-64_EFI,\"RDT\",http://10.0.0.5/boot.ipxe"));
         assert!(c.contains("tag:!ipxe,BC_EFI"));

@@ -107,6 +107,7 @@ impl Store {
                 .map_err(sql)?;
         }
         transaction.commit().map_err(sql)?;
+        self.set_changed();
         Ok(true)
     }
 

@@ -9,8 +9,11 @@ $ErrorActionPreference = 'Stop'
 
 Import-Module (Join-Path (Split-Path -Parent $PSScriptRoot) 'Rdt.psm1') -Force
 
-# Sequences run for real here. The power plan of the PC that runs the tests is not theirs to change.
+# Sequences run for real here. The power plan and the Defender of the PC that runs the tests are not theirs to change.
 & (Get-Module Rdt) {
+    function script:Get-MpPreference { [pscustomobject]@{ ExclusionPath = @() } }
+    function script:Add-MpPreference { }
+    function script:Remove-MpPreference { }
     function script:powercfg.exe {
         $global:LASTEXITCODE = 0
         'Power Scheme GUID: 381b4222-f694-41f0-9685-ff5bb260df2e  (Balanced)'
@@ -435,9 +438,9 @@ GoodKey=1
     Assert-True (@(Get-RdtNetworkStatus).Count -ge 0) 'network status reads the adapters without failing'
     $liveLog = Join-Path ([IO.Path]::GetTempPath()) "rdt-live-$PID.log"
     Set-Content -LiteralPath $liveLog -Value @(('x' * 5000), '2026-12-18 10:00:00 [INFO] Applying image 1 of install.wim', '2026-12-18 10:00:01 [DEBUG] noise', '') -Encoding utf8
-    Assert-Equal 'Applying image 1 of install.wim' (Get-RdtProgressLogTail -Path $liveLog) 'live box: newest INFO line of the log tail, without time, level or debug lines'
+    Assert-Equal 'Applying image 1 of install.wim' (Get-RdtProgressLogTail -Path $liveLog).Text 'live box: newest INFO line of the log tail, without time, level or debug lines'
     Remove-Item -LiteralPath $liveLog
-    Assert-Equal '' (Get-RdtProgressLogTail -Path $liveLog) 'live box: no log yet shows nothing'
+    Assert-Equal 0 @(Get-RdtProgressLogTail -Path $liveLog).Count 'live box: no log yet shows nothing'
     $display = @(Get-RdtProgressDisplayRows -Rows @([pscustomobject]@{ Name = 'Install applications'; Status = 'running'; Group = ''; Items = $apps }))
     Assert-Equal '5 of 10 done' $display[0].Note 'progress rows: the applications step counts its applications'
     Assert-Equal '5. App 5|6. App 6|7. App 7|8. App 8|9. App 9|10. App 10' (@($display | Where-Object Sub | ForEach-Object Name) -join '|') 'progress rows: six numbered applications from the one before the running one'
@@ -751,6 +754,7 @@ GoodKey=1
     $capture = Get-RdtCaptureImagePlan -Variables $captureVars
     $captureArgs = $capture.Commands[0].Arguments -join ' '
     Assert-Equal (Join-Path $temp 'LAB-PC.wim') $capture.ImageFile 'BackupFile resolves against BackupShare'
+    Assert-Contains $captureArgs "/ImageFile:$($capture.ImageFile).new " 'DISM writes beside an image that is there'
     $captureVars['BackupDir'] = 'Captures'
     Assert-Equal (Join-Path $temp 'Captures\LAB-PC.wim') (Get-RdtCaptureImagePlan -Variables $captureVars).ImageFile 'the wizard''s BackupDir is the folder on BackupShare'
     $captureVars.Remove('BackupDir')
@@ -1309,27 +1313,18 @@ Set-Content -LiteralPath '$postApplyMarker' -Value 'ran'
     Write-Host "`n-- Handoff orchestration (Start-RdtPhaseHandoff) --"
     $targetRoot = Join-Path $temp 'target-os'
     New-Item -ItemType Directory -Path $targetRoot -Force | Out-Null
-    $unattend = Join-Path $temp 'unattend.xml'
-    '<unattend xmlns="urn:schemas-microsoft-com:unattend"><settings pass="oobeSystem" /></unattend>' |
-        Set-Content -LiteralPath $unattend -Encoding utf8
-
     $labSequence = Join-Path $temp 'Lab-Deploy.xml'
     Write-TestFile $labSequence '<sequence name="Lab-Deploy" />'
     $plan = Start-RdtPhaseHandoff -TargetRoot $targetRoot -TaskSequence $labSequence `
         -DeployRoot '\\srv\deploy$\Deploy' -EngineRoot 'D:\RDT\Engine' -Phase 'WinPE' `
-        -Variables @{ OSDComputerName = 'LAB-01' } -Completed @('Apply') -UnattendPath $unattend
-    Assert-Equal 6 $plan.Written.Count 'handoff writes the sequence copy, state, SetupComplete, LTIBootstrap, resume task and patched unattend'
+        -Variables @{ OSDComputerName = 'LAB-01' } -Completed @('Apply')
+    Assert-Equal 5 $plan.Written.Count 'handoff writes the sequence copy, state, SetupComplete, LTIBootstrap and resume task'
     Assert-Equal (Get-FileHash -LiteralPath $labSequence).Hash (Get-FileHash -LiteralPath (Join-Path $targetRoot 'RDT\state\TS.xml')).Hash 'handoff carries a copy of the sequence'
     Assert-True (Test-Path -LiteralPath $plan.StateFile) 'handoff state file exists on target'
     Assert-True (Test-Path -LiteralPath $plan.SetupCompleteFile) 'SetupComplete.cmd exists on target'
     Assert-Contains (Get-Content -LiteralPath $plan.BootstrapFile -Raw) 'SetupComplete.cmd' 'LTIBootstrap.vbs hands first logon to the resume hook'
     Assert-Contains (Get-Content -LiteralPath $plan.BootstrapFile -Raw) 'SetupComplete.cmd"" logon' 'LTIBootstrap.vbs runs the hook in logon mode'
     Assert-True (Test-Path -LiteralPath $plan.ResumeTaskFile) 'resume task XML exists on target'
-    Assert-True $plan.UnattendPatched 'unattend patched with FirstLogonCommands'
-    $unattendRaw = Get-Content -LiteralPath $unattend -Raw
-    $patched = [xml]$unattendRaw
-    Assert-Contains $unattendRaw 'FirstLogonCommands' 'unattend contains FirstLogonCommands'
-    Assert-Equal 1 @($patched.unattend.settings.component.FirstLogonCommands.SynchronousCommand).Count 'one resume command injected'
 
     $simulated = Start-RdtPhaseHandoff -TargetRoot (Join-Path $temp 'nowhere') -Simulate
     Assert-True $simulated.Simulated 'simulate mode flagged'
@@ -1764,27 +1759,6 @@ Set-Content -LiteralPath '$postApplyMarker' -Value 'ran'
         OSRoleIndex = '14'; OSCurrentVersion = '6.1.7601'; IsServerOS = 'TRUE'; OSFeatures = 'NetFx3'
     } -Mode Install -ServerManagerXml $smXml
     Assert-Equal 'PS' $osrServer61.Method 'Server 2008 R2 uses PowerShell'
-
-    $osrServer60 = Get-RdtOSRolePlan -Variables @{
-        OSRoleIndex = '14'; OSCurrentVersion = '6.0.6002'; IsServerOS = 'TRUE'; OSFeatures = 'NetFx3'
-    } -Mode Install -ServerManagerXml $smXml
-    Assert-Equal 'LHRoles' $osrServer60.Method 'Server 2008 uses ServerManagerCmd'
-
-    $osrCore60 = Get-RdtOSRolePlan -Variables @{
-        OSRoleIndex = '14'; OSCurrentVersion = '6.0.6002'; IsServerCoreOS = 'TRUE'; UninstallOSFeatures = 'NetFx3'
-    } -Mode Uninstall -ServerManagerXml $smXml
-    Assert-Equal 'CORE' $osrCore60.Method 'Server Core uses OCSetup'
-    Assert-Contains ($osrCore60.Items[0].ArgumentList -join ' ') '/uninstall' 'core uninstall passes /uninstall'
-
-    $osrServer2003 = Get-RdtOSRolePlan -Variables @{
-        OSRoleIndex = '14'; OSCurrentVersion = '5.2.3790'; OSFeatures = 'NetFx3'
-    } -Mode Install -ServerManagerXml $smXml
-    Assert-Equal 'SERVER2003' $osrServer2003.Method 'Server 2003 uses sysocmgr'
-
-    $osrVista = Get-RdtOSRolePlan -Variables @{
-        OSRoleIndex = '14'; OSCurrentVersion = '6.0.6002'; IsServerOS = 'FALSE'; OSFeatures = 'NetFx3'
-    } -Mode Install -ServerManagerXml $smXml
-    Assert-Equal 'UNSUPPORTED' $osrVista.Method 'Vista is unsupported but not fatal'
 
     $osrAdds = Get-RdtOSRolePlan -Variables @{
         OSRoleIndex = '14'; OSCurrentVersion = '10.0.19045'; IsServerOS = 'TRUE'; OSRoles = 'ADDS'
@@ -2256,6 +2230,12 @@ exit $Code
     [void](Invoke-RdtWizard -Variables $retryVars -Reader { param($p, $d, $s) $retry.Dequeue() } -Writer { param($t) })
     Assert-Equal 'PC-7' $retryVars['OSDComputerName'] 'console wizard asks again after an invalid computer name'
 
+    $slips = [System.Collections.Generic.Queue[string]]::new([string[]]@('55', '1-2', 'da-DK', '', '', '9', '2-9', '3-1', '1-2 4', ''))
+    $slipVars = @{} + $skipAll; $slipVars.Remove('SkipLocaleSelection'); $slipVars.Remove('SkipApplications')
+    [void](Invoke-RdtWizard -Variables $slipVars -Applications @(foreach ($id in 'a', 'b', 'c', 'd') { [pscustomobject]@{ Value = "{$id}"; Label = $id } }) `
+            -Reader { param($p, $d, $s) $slips.Dequeue() } -Writer { param($t) })
+    Assert-Equal 'da-DK|{a},{b},{d}|0' "$($slipVars['UILanguage'])|$((& $mod { param($v) Get-RdtListVariable $v 'Applications' } $slipVars) -join ',')|$($slips.Count)" 'console wizard asks again after a number that is not in the list, and takes typed values and ranges'
+
     # Graphical wizard: pure model and answer logic, no window.
     $gvars = @{ DeploymentType = 'NEWCOMPUTER'; OSDComputerName = 'OLD'; TaskSequenceID = 'WIN11'; Applications001 = '{b}' }
     $gapps = @([pscustomobject]@{ Value = '{a}'; Label = 'A'; Winget = $true; Hidden = $false; Enabled = $true },
@@ -2553,7 +2533,7 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     $wuRun = { param($vars, $api) & $mod { param($v, $a, $l) Invoke-RdtWindowsUpdate -Context @{ Variables = $v; LogPath = $l; Simulate = $false; StepNumber = 0; TotalSteps = 0 } -Api $a } $vars $api $wuLog }
     $wuState = @{ Left = 2; Installs = 0 }
     $wuApi = @{ RebootPending = { $false }; Search = { , @(1..$wuState.Left | Where-Object { $wuState.Left -gt 0 }) }
-        Install = { param($u) $wuState.Installs++; $wuState.Left--; @{ ResultCode = 2; RebootRequired = $wuState.Left -eq 1; Stage = 'install' } } }
+        Install = { param($u) $wuState.Installs++; $wuState.Left--; @{ RebootRequired = $wuState.Left -eq 1; Updates = @(@{ Id = 'u'; Title = 'U'; ResultCode = 2; HResult = 0; Stage = 'install' }) } } }
     $wuVars = @{}
     Assert-Equal 0 (& $wuRun $wuVars $wuApi) 'a round that needs a restart succeeds'
     Assert-True ($wuVars['SMSTSRebootRequested'] -eq 'true' -and $wuVars['SMSTSRetryRequested'] -eq 'true') 'updates that need a restart ask for one and for a second run'
@@ -2566,15 +2546,20 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     $wuOff = @{ WindowsUpdate = 'NO' }
     Assert-True ((& $wuRun $wuOff @{ Search = { throw 'must not search' } }) -eq 0 -and -not $wuOff['WindowsUpdateRound']) 'WindowsUpdate=NO turns the step off'
     Assert-Equal 0 (& $wuRun @{ WindowsUpdateRound = '8' } @{ RebootPending = { throw 'must not run' } }) 'after 8 rounds the sequence goes on'
-    $wuFail = @{ WindowsUpdateRound = '7' }
-    Assert-Equal 1 (& $wuRun $wuFail @{ RebootPending = { $false }; Search = { , @(1) }; Install = { @{ ResultCode = 4; RebootRequired = $false; Stage = 'download' } } }) 'a failed download fails the step'
-    Assert-True (-not $wuFail['WindowsUpdateRound']) 'a failed step ends its rounds, so a later update step searches again'
+    # What the Windows Update Agent answers: one result per update. One that fails twice is left out.
+    $wuUpdate = [pscustomobject]@{ Title = 'Bad'; Identity = [pscustomobject]@{ UpdateID = 'bad' } }
+    $wuResult = { param($stage, $reboot) @{ RebootRequired = $reboot; Updates = @(@{ Id = 'bad'; Title = 'Bad'; ResultCode = 4; HResult = -1; Stage = $stage }) } }
+    $wuTries = @{ Count = 0 }
     $wuBad = @{}
-    Assert-Equal 0 (& $wuRun $wuBad @{ RebootPending = { $false }; Search = { , @(1) }; Install = { @{ ResultCode = 4; RebootRequired = $false; Stage = 'install' } } }) 'an update that cannot be installed does not fail the deployment'
+    Assert-Equal 0 (& $wuRun $wuBad @{ RebootPending = { $false }; Search = { , @($wuUpdate) }; Install = { $wuTries.Count++; & $wuResult 'download' $false } }) 'updates that cannot be downloaded do not fail the deployment'
+    Assert-Equal '2|{"bad":2}' "$($wuTries.Count)|$($wuBad['WindowsUpdateFailures'])" 'each is tried twice'
     Assert-True (-not $wuBad['WindowsUpdateRound'] -and -not $wuBad['SMSTSRetryRequested']) 'it ends the rounds, so a later update step starts at one'
     $wuPart = @{}
-    [void](& $wuRun $wuPart @{ RebootPending = { $false }; Search = { , @(1, 2) }; Install = { @{ ResultCode = 4; RebootRequired = $true; Stage = 'install' } } })
-    Assert-True ($wuPart['SMSTSRebootRequested'] -eq 'true' -and -not $wuPart['SMSTSRetryRequested']) 'going on without them still restarts for the ones that need it'
+    [void](& $wuRun $wuPart @{ RebootPending = { $false }; Search = { , @($wuUpdate) }; Install = { & $wuResult 'install' $true } })
+    Assert-True ($wuPart['SMSTSRebootRequested'] -eq 'true' -and $wuPart['SMSTSRetryRequested'] -eq 'true') 'a failed update still restarts for the ones that need it'
+    $wuFail = @{ WindowsUpdateRound = '7' }
+    Assert-Equal 1 (& $wuRun $wuFail @{ RebootPending = { $false }; Search = { throw 'no connection' } }) 'a search that fails fails the step'
+    Assert-True (-not $wuFail['WindowsUpdateRound']) 'a failed step ends its rounds, so a later update step searches again'
     $wuDone = @{ WindowsUpdateRound = '3' }
     [void](& $wuRun $wuDone @{ RebootPending = { $false }; Search = { , @() } })
     Assert-True (-not $wuDone['WindowsUpdateRound']) 'an up-to-date PC clears the round count'

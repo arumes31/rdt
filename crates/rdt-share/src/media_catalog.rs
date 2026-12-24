@@ -19,7 +19,7 @@ pub(crate) const CATALOGS: [(&str, &str, &str); 5] = [
     ("Packages.xml", "PackageGroups.xml", "package"),
     ("TaskSequences.xml", "TaskSequenceGroups.xml", "ts"),
 ];
-const ROOT_GROUP: &str = "00000000-0000-0000-0000-000000000000";
+pub(crate) const ROOT_GROUP: &str = "00000000-0000-0000-0000-000000000000";
 pub(crate) const MACHINES: &str = "Machines.xml";
 
 pub(crate) fn is_catalog(name: &str) -> bool {
@@ -679,7 +679,7 @@ fn safe_relative(value: &str) -> Option<PathBuf> {
 }
 
 /// Read a share catalog whose on-disk spelling may differ in case, as Workbench treats names.
-fn control_xml(share: &Path, name: &str) -> io::Result<Option<String>> {
+pub(crate) fn control_xml(share: &Path, name: &str) -> io::Result<Option<String>> {
     match control_path(share, name)? {
         Some(path) => source_xml(&path),
         None => Ok(None),
@@ -717,7 +717,7 @@ fn control_path(share: &Path, name: &str) -> io::Result<Option<PathBuf>> {
     Ok(Some(path))
 }
 
-fn source_xml(path: &Path) -> io::Result<Option<String>> {
+pub(crate) fn source_xml(path: &Path) -> io::Result<Option<String>> {
     if !path.try_exists()? {
         return Ok(None);
     }
@@ -726,19 +726,19 @@ fn source_xml(path: &Path) -> io::Result<Option<String>> {
         .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
 }
 
-fn parse<'a>(xml: &'a str, name: &str) -> io::Result<Document<'a>> {
+pub(crate) fn parse<'a>(xml: &'a str, name: &str) -> io::Result<Document<'a>> {
     Document::parse(xml).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, format!("{name}: {error}")))
 }
 
-fn named(node: Node<'_, '_>, name: &str) -> bool {
+pub(crate) fn named(node: Node<'_, '_>, name: &str) -> bool {
     node.is_element() && node.tag_name().name().eq_ignore_ascii_case(name)
 }
 
-fn field<'a>(node: Node<'a, '_>, field: &str) -> &'a str {
+pub(crate) fn field<'a>(node: Node<'a, '_>, field: &str) -> &'a str {
     field_values(node, field).next().unwrap_or_default()
 }
 
-fn field_values<'a, 'input, 'field>(
+pub(crate) fn field_values<'a, 'input, 'field>(
     node: Node<'a, 'input>,
     field: &'field str,
 ) -> impl Iterator<Item = &'a str> + use<'a, 'input, 'field> {
@@ -755,7 +755,7 @@ fn guid(node: Node<'_, '_>) -> Option<String> {
     node.attribute("guid").map(guid_key)
 }
 
-fn guid_key(value: &str) -> String {
+pub(crate) fn guid_key(value: &str) -> String {
     value.trim().trim_matches(['{', '}']).to_ascii_lowercase()
 }
 
@@ -763,7 +763,7 @@ fn without_ranges(xml: &str, ranges: impl IntoIterator<Item = Range<usize>>) -> 
     rewrite_ranges(xml, ranges.into_iter().map(|range| (range, String::new())).collect())
 }
 
-fn rewrite_ranges(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
+pub(crate) fn rewrite_ranges(xml: &str, mut edits: Vec<(Range<usize>, String)>) -> String {
     edits.sort_unstable_by_key(|(range, _)| range.start);
     let mut pos = 0;
     let mut result = String::new();

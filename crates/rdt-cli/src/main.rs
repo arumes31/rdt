@@ -18,11 +18,14 @@
 //!   rdt boot iso <media> <out.iso>     Build an ISO from a media Content tree.
 //!   rdt drivers lenovo <share> <type>  Download the Lenovo driver pack of a
 //!                                      machine type (e.g. 21CB) into the share's
-//!                                      DriverPacks folder (Docker, no elevation).
+//!                                      DriverPacks folder.
 //!   rdt drivers dell <share> <sku>     Same for a Dell system SKU (e.g. 0A6C).
 //!   rdt drivers hp <share> <product>   Same for an HP baseboard product (e.g. 8B41).
+//!   rdt drivers report <share>         Which models have their pack, as CSV.
 //!   rdt os update <share>              Install the newest cumulative update into
 //!                                      every Windows image of the share (elevated).
+//!   rdt os hash <share>                Record the SHA-256 of every Windows image, which
+//!                                      PCs check before they erase their disk.
 //!   rdt serve <share>                  Run the web UI (default 127.0.0.1:8080).
 //!
 //! Options:
@@ -33,6 +36,7 @@
 //!   --platform <x86|x64> Boot platform (default: x64)
 //!   --driver <dir>       Driver folder added to the boot image (repeatable)
 //!   --scratch <mb>       WinPE scratch space (default: share Settings.xml)
+//!   --unpack <how>       Driver packs: auto (default), docker or local programs
 //!   --work <dir>         Boot build work directory (default: %TEMP%\rdt-boot)
 //!   --bind <addr>        UI listen address (default: 127.0.0.1:8080)
 
@@ -40,20 +44,23 @@ mod agent;
 mod boot;
 mod drivers;
 mod os;
+mod program;
 mod pxe;
 mod site;
+mod tools;
 
 use agent::*;
 use boot::*;
 use drivers::*;
+use program::*;
 use pxe::*;
 use site::*;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use rdt_share::boot::{
-    build_wim_in_docker, execute_plan, plan_iso, plan_litertouch_wim, stage_media_boot, Adk, MountContent,
-    ProcessRunner, Runner, SecureBootCa,
+    execute_plan, plan_iso, plan_litertouch_wim, stage_media_boot, Adk, MountContent, ProcessRunner, Runner,
+    SecureBootCa,
 };
 use rdt_share::settings::Platform;
 use rdt_share::{mutation::ShareLock, progress};
@@ -102,6 +109,12 @@ fn parse_args<'a>(args: &'a [String]) -> Result<ParsedArgs<'a>, String> {
         "--dhcp",
         "--dhcp-range",
         "--env-file",
+        "--unpack",
+        "--key",
+        "--block-size",
+        "--window-size",
+        "--root",
+        "--image",
     ];
     const SWITCHES: &[&str] = &[
         "--no-prompt",
@@ -112,8 +125,10 @@ fn parse_args<'a>(args: &'a [String]) -> Result<ParsedArgs<'a>, String> {
         "--delete",
         "--dry-run",
         "--print",
+        "--slim",
+        "--dotnet",
     ];
-    const REPEATABLE: &[&str] = &["--driver", "--preserve"];
+    const REPEATABLE: &[&str] = &["--driver", "--preserve", "--image"];
     let mut pos = Vec::new();
     let mut flags: std::collections::BTreeMap<&'static str, Vec<&'a str>> = std::collections::BTreeMap::new();
     let mut i = 0;
@@ -157,6 +172,9 @@ fn check_allowed(flags: &std::collections::BTreeMap<&'static str, Vec<&str>>, al
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let Some(status) = tools::run(&args) {
+        return status;
+    }
     let (pos, flags) = match parse_args(&args) {
         Ok(parsed) => parsed,
         Err(e) => {
@@ -208,13 +226,16 @@ fn main() -> ExitCode {
             "--powershell",
             "--engine",
             "--base",
+            "--slim",
         ],
+        ["boot", "report", _] => &[],
         ["boot", "base", _] => &["--platform", "--work", "--scratch"],
-        ["boot", "stage", _, _] => &["--platform"],
+        ["boot", "stage", _, _] => &["--platform", "--secure-boot-ca"],
         ["boot", "iso", _, _] => &["--platform", "--no-prompt", "--secure-boot-ca"],
-        ["drivers", "sync", _] => &["--os", "--release", "--work"],
-        ["drivers", "lenovo" | "dell" | "hp", _, _] => &["--os", "--release", "--work", "--catalog"],
-        ["os", "update", _] => &["--work"],
+        ["drivers", "sync" | "report", _] => &["--os", "--release", "--work", "--unpack"],
+        ["drivers", "lenovo" | "dell" | "hp", _, _] => &["--os", "--release", "--work", "--catalog", "--unpack"],
+        ["os", "update", _] => &["--work", "--image", "--dotnet"],
+        ["os", "hash", _] => &[],
         ["pxe", "serve", _, _] => &[
             "--boot-wim",
             "--server",
@@ -222,9 +243,19 @@ fn main() -> ExitCode {
             "--ipxe",
             "--no-run",
             "--docker",
+            "--secure-boot-ca",
+            "--block-size",
+            "--window-size",
         ],
         ["pxe", "tftp", _] => &["--bind"],
-        ["pxe", "dhcp"] => &["--server", "--bind-dhcp", "--bind-proxy", "--ipxe"],
+        ["pxe", "dhcp"] => &[
+            "--server",
+            "--bind-dhcp",
+            "--bind-proxy",
+            "--ipxe",
+            "--root",
+            "--secure-boot-ca",
+        ],
         ["agent", "join"] => &[
             "--master",
             "--code",
@@ -235,6 +266,8 @@ fn main() -> ExitCode {
             "--force",
         ],
         ["agent", "run"] => &["--state"],
+        ["agent", "guard"] => &["--state"],
+        ["program", "sign", _] => &["--key", "--release"],
         ["service", "install", "agent"] => &["--state", "--print"],
         ["service", "install", "server", _] => &["--bind", "--env-file", "--print"],
         ["serve", _] => &["--bind", "--env-file"],
@@ -250,6 +283,7 @@ fn main() -> ExitCode {
 
     let profile = one("--profile").unwrap_or("Everything");
     let platform = one("--platform").unwrap_or("x64");
+    let driver_options = || drivers_options(one("--os"), one("--release"), one("--unpack"));
     let status = match pos.as_slice() {
         ["settings", "resolve", path] => resolve(path),
         ["share", "update", share] => share_update(share, one("--templates"), one("--engine")),
@@ -275,26 +309,29 @@ fn main() -> ExitCode {
             one("--powershell"),
             one("--engine"),
             one("--base"),
+            has("--slim"),
         ),
+        ["boot", "report", wim] => boot_report(wim),
         ["boot", "base", out] => boot_base(out, platform, one("--work"), one("--scratch")),
-        ["boot", "stage", media, wim] => boot_stage(media, wim, platform),
+        ["boot", "stage", media, wim] => boot_stage(media, wim, platform, one("--secure-boot-ca")),
         ["boot", "iso", media, out] => boot_iso(media, out, platform, has("--no-prompt"), one("--secure-boot-ca")),
-        ["drivers", "sync", share] => drivers_sync(
-            share,
-            one("--os").unwrap_or("win11"),
-            one("--release").unwrap_or("24H2"),
-            one("--work"),
-        ),
+        ["drivers", "sync", share] => drivers_sync(share, driver_options(), one("--work")),
+        ["drivers", "report", share] => drivers_report(share, driver_options(), one("--work")),
         ["drivers", vendor @ ("lenovo" | "dell" | "hp"), share, machine_type] => drivers_fetch(
             vendor,
             share,
             machine_type,
-            one("--os").unwrap_or("win11"),
-            one("--release").unwrap_or("24H2"),
+            driver_options(),
             one("--work"),
             one("--catalog"),
         ),
-        ["os", "update", share] => os::os_update(share, one("--work")),
+        ["os", "update", share] => os::os_update(
+            share,
+            one("--work"),
+            flags.get("--image").map_or(&[], Vec::as_slice),
+            has("--dotnet"),
+        ),
+        ["os", "hash", share] => os::os_hash(share),
         ["pxe", "serve", media, root] => pxe_serve(
             media,
             root,
@@ -304,9 +341,21 @@ fn main() -> ExitCode {
             has("--ipxe"),
             has("--no-run"),
             has("--docker"),
+            PxeOptions {
+                secure_boot_ca: one("--secure-boot-ca"),
+                block_size: one("--block-size"),
+                window_size: one("--window-size"),
+            },
         ),
         ["pxe", "tftp", root] => pxe_tftp(root, one("--bind")),
-        ["pxe", "dhcp"] => pxe_dhcp(one("--server"), one("--bind-dhcp"), one("--bind-proxy"), has("--ipxe")),
+        ["pxe", "dhcp"] => pxe_dhcp(
+            one("--server"),
+            one("--bind-dhcp"),
+            one("--bind-proxy"),
+            has("--ipxe"),
+            one("--root"),
+            one("--secure-boot-ca"),
+        ),
         ["agent", "join"] => agent_join(
             one("--master"),
             one("--code"),
@@ -317,6 +366,10 @@ fn main() -> ExitCode {
             has("--force"),
         ),
         ["agent", "run"] => agent_run(one("--state")),
+        ["agent", "guard"] => agent_guard(one("--state")),
+        ["program", "key", file] => program_key(file),
+        ["program", "sign", program] => program_sign(program, one("--key"), one("--release")),
+        ["program", "check", program] => program_check(program),
         ["service", "install", "agent"] => service_agent(one("--state"), has("--print")),
         ["service", "install", "server", share] => {
             service_server(share, one("--bind"), one("--env-file"), has("--print"))
@@ -343,27 +396,35 @@ fn main() -> ExitCode {
             println!("  rdt site init <site-dir> --server <ip|host> [--domain <fqdn>] [--share-name <name>] [--smb-user <user>] [--share-dir <dir>] [--force]");
             println!("  rdt media update <share-dir> <media-dir> [--profile <name>]");
             println!("  rdt boot base <base.wim> [--platform x86|x64] [--scratch <MB>]   (elevated, once per ADK)");
-            println!("  rdt boot wim <share-dir> <out.wim> --templates <dir> [--platform x86|x64] [--driver <dir>]... [--base <base.wim>]");
-            println!("  rdt boot stage <media-dir> <boot.wim> [--platform x86|x64]");
+            println!("  rdt boot wim <share-dir> <out.wim> --templates <dir> [--platform x86|x64] [--driver <dir>]... [--base <base.wim>] [--slim]");
+            println!("  rdt boot report <boot.wim>   (what takes the room in it)");
+            println!("  rdt boot stage <media-dir> <boot.wim> [--platform x86|x64] [--secure-boot-ca 2011|2023]");
             println!(
                 "  rdt boot iso <media-dir> <out.iso> [--platform x86|x64] [--no-prompt] [--secure-boot-ca 2011|2023]"
             );
             println!("  rdt drivers sync <share-dir> [--os win11|win10] [--release 24H2]   (refresh all packs + DriverPacks\\Models.txt)");
+            println!("  rdt drivers report <share-dir> [--os win11|win10] [--release 24H2]   (models of records, history and queue against the packs, CSV)");
             println!("  rdt drivers lenovo <share-dir> <machine-type> [--os win11|win10] [--release 24H2] [--catalog <catalogv2.xml>]");
             println!(
                 "  rdt drivers dell <share-dir> <system-sku> [--os win11|win10] [--catalog <DriverPackCatalog.xml>]"
             );
             println!("  rdt drivers hp <share-dir> <baseboard-product> [--os win11|win10] [--release 24H2] [--catalog <HPClientDriverPackCatalog.xml>]");
-            println!("  rdt os update <share-dir> [--work <dir>]   (elevated: newest cumulative update into every Windows image)");
-            println!("  rdt pxe serve <media-dir> <pxe-root> --boot-wim <wim> --server <ip> [--interface <nic>] [--ipxe] [--docker] [--no-run]");
+            println!("      all of them: [--unpack auto|docker|local]   (what unpacks a pack, default auto)");
+            println!("  rdt os update <share-dir> [--work <dir>] [--image <name|file>]... [--dotnet]   (elevated: newest cumulative update into every Windows 11 and Server image)");
+            println!("  rdt os hash <share-dir>   (record the SHA-256 of every Windows image: PCs check it before they erase their disk)");
+            println!("  rdt pxe serve <media-dir> <pxe-root> --boot-wim <wim> --server <ip> [--interface <nic>] [--ipxe] [--docker] [--no-run] [--secure-boot-ca 2011|2023] [--block-size <bytes>] [--window-size <blocks>]");
             println!("  rdt pxe tftp <pxe-root> [--bind 0.0.0.0:69]   (read-only RFC 7440 TFTP server)");
-            println!("  rdt pxe dhcp --server <ip> [--bind-dhcp 0.0.0.0:67] [--bind-proxy 0.0.0.0:4011] [--ipxe]   (native proxyDHCP responder)");
+            println!("  rdt pxe dhcp --server <ip> [--bind-dhcp 0.0.0.0:67] [--bind-proxy 0.0.0.0:4011] [--ipxe] [--root <pxe-root>] [--secure-boot-ca 2011|2023]   (native proxyDHCP responder)");
             println!("  rdt serve <share-dir> [--bind 127.0.0.1:8080] [--env-file <file>]");
             println!("  rdt service install server <share-dir> [--bind <addr>] [--env-file <file>] [--print]   (start with the computer)");
             println!("  rdt agent join --master <server> --code <code> [--dhcp on|proxy|off] [--dhcp-range <from>-<to>] [--interface <nic>] [--force]   (site agent, code from the page Sites)");
             println!("  rdt agent run [--state <dir>]");
             println!("  rdt service install agent [--state <dir>] [--print]");
-            println!("  rdt mcp <share-dir>   (MCP server on stdio: create/update/build task sequences)");
+            for line in tools::HELP {
+                println!("  {line}");
+            }
+            println!("  rdt program key <new-key-file> | sign <program> --key <file> --release <version> | check <program>   (signatures for updates of site agents)");
+            println!("  rdt mcp <share-dir>|<server address>   (MCP server on stdio, for AI clients)");
             ExitCode::SUCCESS
         }
         _ => {
@@ -380,24 +441,6 @@ fn main() -> ExitCode {
         return ExitCode::from(130);
     }
     status
-}
-fn is_secret_key(key: &str) -> bool {
-    let k = key.to_ascii_lowercase();
-    if k.starts_with("skip") || k == "osdbitlockercreaterecoverypassword" {
-        return false;
-    }
-    [
-        "password",
-        "secret",
-        "token",
-        "productkey",
-        "userdatakey",
-        "api_key",
-        "private_key",
-    ]
-    .iter()
-    .any(|part| k.contains(part))
-        || k.ends_with("pin")
 }
 
 fn is_redactable_value(value: &str) -> bool {
@@ -429,7 +472,7 @@ fn resolve(path: &str) -> ExitCode {
     let mut secrets: Vec<_> = result
         .env
         .iter()
-        .filter(|(k, _)| is_secret_key(k))
+        .filter(|(k, _)| rdt_share::passwords::is_secret_name(k))
         .flat_map(|(_, v)| [v.clone(), engine.substitute(v, &mut Vec::new())])
         .filter(|value| is_redactable_value(value))
         .collect();
@@ -438,7 +481,9 @@ fn resolve(path: &str) -> ExitCode {
 
     for event in &result.trace {
         match event {
-            rdt_core::settings::engine::TraceEvent::KeySet { section, key, .. } if is_secret_key(key) => {
+            rdt_core::settings::engine::TraceEvent::KeySet { section, key, .. }
+                if rdt_share::passwords::is_secret_name(key) =>
+            {
                 println!("SET: [{section}] {key} = [redacted]");
             }
             _ => println!("{}", redact(event.to_string())),
@@ -449,7 +494,7 @@ fn resolve(path: &str) -> ExitCode {
     println!("; --- resolved variables ---");
     for (key, value) in vars {
         if inherited.get(key) != Some(value.as_str()) {
-            if is_secret_key(key) {
+            if rdt_share::passwords::is_secret_name(key) {
                 println!("{key}=[redacted]");
             } else {
                 println!("{}", redact(format!("{key}={value}")));

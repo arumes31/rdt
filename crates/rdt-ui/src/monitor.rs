@@ -5,14 +5,17 @@
 //! RDT's engine sends the same request when `EventService` is set, so
 //! `EventService=http://<rdt-server>:<port>` works for both.
 //!
-//! shortcut: deployments live in memory (lost on restart, capped at
-//! [`MAX_DEPLOYMENTS`]); persist them if history must survive restarts.
+//! Deployments live in memory, at most [`MAX_DEPLOYMENTS`]. `history` keeps a copy on disk when it is on.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
+pub(crate) use rdt_share::time::now;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
+
+use crate::history::History;
 
 pub const MAX_DEPLOYMENTS: usize = 1000;
 const MAX_EVENTS: usize = 50;
@@ -42,10 +45,25 @@ pub struct PostEvent {
     #[serde(rename = "taskSequence")]
     pub task_sequence: String,
     pub model: String,
+    /// With 41014 and 41019: the code the failed step got, and from which program.
+    #[serde(rename = "errorCode")]
+    pub error_code: String,
+    #[serde(rename = "errorSource")]
+    pub error_source: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+impl PostEvent {
+    /// The deployment it speaks for: the one the monitor files it under.
+    pub(crate) fn id(&self) -> &str {
+        match self.unique_id.trim() {
+            "" => self.computer_name.trim(),
+            id => id,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Event {
     pub time: u64,
     pub message_id: u32,
@@ -53,8 +71,8 @@ pub struct Event {
     pub message: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Deployment {
     pub authenticated: bool,
     pub step_started: u64,
@@ -77,22 +95,35 @@ pub struct Deployment {
     pub events: VecDeque<Event>,
     /// The site whose agent reports it, empty for the main share.
     pub site: String,
+    /// Set while a failed step waits for a decision, and after the deployment failed.
+    pub failure: Option<crate::errors::Failure>,
+    /// The change of the list that touched it last.
+    #[serde(skip)]
+    pub(crate) revision: u64,
 }
 
 #[derive(Default)]
 pub struct Monitor {
     deployments: Mutex<HashMap<String, Deployment>>,
+    /// Grows with every change. Only moved while `deployments` is locked.
+    revision: watch::Sender<u64>,
+    /// Finish summaries that arrived since the start.
+    summaries: AtomicU64,
+    closing: AtomicBool,
+    history: OnceLock<Arc<History>>,
+}
+
+/// What happened since a revision.
+#[derive(Debug, Default)]
+pub(crate) struct Changes {
+    pub revision: u64,
+    pub deployments: Vec<Deployment>,
+    pub removed: Vec<String>,
+    pub summaries: u64,
 }
 
 fn clip(text: &str) -> String {
     text[..text.floor_char_boundary(MAX_TEXT.min(text.len()))].to_string()
-}
-
-pub(crate) fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
 }
 
 impl Monitor {
@@ -107,11 +138,7 @@ impl Monitor {
     }
 
     pub(crate) fn record_from(&self, event: &PostEvent, authenticated: bool, site: &str) -> bool {
-        let id = if event.unique_id.trim().is_empty() {
-            event.computer_name.trim()
-        } else {
-            event.unique_id.trim()
-        };
+        let id = event.id();
         if id.is_empty() || id.len() > MAX_TEXT || id.starts_with("verified:") {
             return false;
         }
@@ -135,7 +162,9 @@ impl Monitor {
                 return false;
             };
             map.remove(&oldest);
+            self.keep(&oldest);
         }
+        let revision = self.next_revision();
         let entry = map.entry(id.clone()).or_insert_with(|| Deployment {
             id,
             authenticated,
@@ -156,7 +185,10 @@ impl Monitor {
             last_seen: time,
             events: VecDeque::new(),
             site: String::new(),
+            failure: None,
+            revision,
         });
+        entry.revision = revision;
         entry.site = site.to_owned();
         entry.last_seen = time;
         if !event.computer_name.trim().is_empty() {
@@ -211,6 +243,19 @@ impl Monitor {
         if matches!(message_id, 41001 | 41014..=41016 | 41018) {
             entry.reboot_pending = message_id == 41016;
         }
+        // 41019: a step failed and the PC asks a technician what to do.
+        match message_id {
+            41014 | 41019 => {
+                let waiting = message_id == 41019;
+                let known = crate::errors::explain(&event.error_source, &event.error_code).or(entry.failure.take());
+                entry.failure = (waiting || known.is_some()).then(|| crate::errors::Failure {
+                    waiting,
+                    ..known.unwrap_or_default()
+                });
+            }
+            41001 | 41002 | 41015 | 41016 | 41018 => entry.failure = None,
+            _ => {}
+        }
         // legacy: 41014 = deployment failed, 41015 = deployment completed.
         match message_id {
             41014 => entry.status = "Failed".into(),
@@ -229,7 +274,90 @@ impl Monitor {
         while entry.events.len() > MAX_EVENTS {
             entry.events.pop_front();
         }
+        // Anybody can send unverified reports: they are shown, but do not count as runs.
+        if authenticated && matches!(message_id, 41014 | 41015) {
+            if let Some(history) = self.history.get() {
+                history.ended(entry);
+            }
+        }
+        self.keep(&entry.id);
+        self.revision.send_replace(revision);
         true
+    }
+
+    /// Only while `deployments` is locked.
+    fn next_revision(&self) -> u64 {
+        *self.revision.borrow() + 1
+    }
+
+    fn keep(&self, id: &str) {
+        if let Some(history) = self.history.get() {
+            history.touch(id);
+        }
+    }
+
+    /// Show what an earlier server process saw, and save every change from now on.
+    pub(crate) fn attach(&self, history: Arc<History>, earlier: Vec<Deployment>) {
+        let mut map = self.deployments.lock().unwrap_or_else(|e| e.into_inner());
+        let revision = self.next_revision();
+        for mut deployment in earlier {
+            deployment.revision = revision;
+            map.entry(deployment.id.clone()).or_insert(deployment);
+        }
+        let _ = self.history.set(history);
+        self.revision.send_replace(revision);
+    }
+
+    /// Drop deployments not heard from since `time`.
+    pub(crate) fn forget_before(&self, time: u64) {
+        let mut map = self.deployments.lock().unwrap_or_else(|e| e.into_inner());
+        let old: Vec<String> = map
+            .values()
+            .filter(|d| d.last_seen < time)
+            .map(|d| d.id.clone())
+            .collect();
+        for id in &old {
+            map.remove(id);
+            self.keep(id);
+        }
+        if !old.is_empty() {
+            self.revision.send_replace(self.next_revision());
+        }
+    }
+
+    /// A finish summary was stored: open pages list the finished runs again.
+    pub(crate) fn summary_stored(&self) {
+        let _map = self.deployments.lock().unwrap_or_else(|e| e.into_inner());
+        self.summaries.fetch_add(1, Ordering::Relaxed);
+        self.revision.send_replace(self.next_revision());
+    }
+
+    pub(crate) fn watch(&self) -> watch::Receiver<u64> {
+        self.revision.subscribe()
+    }
+
+    /// The server stops: open live views end, or it would wait for them.
+    pub(crate) fn close(&self) {
+        let _map = self.deployments.lock().unwrap_or_else(|e| e.into_inner());
+        self.closing.store(true, Ordering::Relaxed);
+        self.revision.send_replace(self.next_revision());
+    }
+
+    pub(crate) fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::Relaxed)
+    }
+
+    /// What changed after `revision` for somebody who knows the deployments `known`.
+    pub(crate) fn changes(&self, revision: u64, known: &mut HashSet<String>) -> Changes {
+        let map = self.deployments.lock().unwrap_or_else(|e| e.into_inner());
+        let changes = Changes {
+            revision: *self.revision.borrow(),
+            deployments: map.values().filter(|d| d.revision > revision).cloned().collect(),
+            removed: known.iter().filter(|id| !map.contains_key(*id)).cloned().collect(),
+            summaries: self.summaries.load(Ordering::Relaxed),
+        };
+        *known = map.keys().cloned().collect();
+        changes
     }
 
     /// Deployments, most recently heard from first.
@@ -240,6 +368,11 @@ impl Monitor {
         list
     }
 
+    pub(crate) fn count(&self, status: &str) -> usize {
+        let map = self.deployments.lock().unwrap_or_else(|e| e.into_inner());
+        map.values().filter(|d| d.status == status).count()
+    }
+
     pub(crate) fn get(&self, id: &str) -> Option<Deployment> {
         let map = self.deployments.lock().unwrap_or_else(|e| e.into_inner());
         map.get(id).cloned()
@@ -247,7 +380,12 @@ impl Monitor {
 
     pub fn remove(&self, id: &str) -> bool {
         let mut map = self.deployments.lock().unwrap_or_else(|e| e.into_inner());
-        map.remove(id).is_some()
+        let known = map.remove(id).is_some();
+        if known {
+            self.keep(id);
+            self.revision.send_replace(self.next_revision());
+        }
+        known
     }
 }
 
@@ -274,9 +412,40 @@ mod tests {
         assert!(m.post(&event("a", "41001", "5", "20")));
         let d = &m.list()[0];
         assert_eq!((d.percent, d.status.as_str()), (25, "Running"));
+        assert_eq!((m.count("Running"), m.count("Failed")), (1, 0));
         assert!(m.post(&event("a", "41015", "", "")));
         let d = &m.list()[0];
         assert_eq!((d.percent, d.status.as_str(), d.events.len()), (100, "Success", 2));
+    }
+
+    #[test]
+    fn a_failed_step_waits_for_a_decision_and_keeps_its_explanation() {
+        let m = Monitor::default();
+        let failed = |id: &str, code: &str| {
+            let mut e = event("a", id, "3", "20");
+            e.error_code = code.into();
+            e.error_source = "dism".into();
+            e
+        };
+        m.post(&failed("41019", "112"));
+        let d = m.get("a").unwrap();
+        let failure = d.failure.unwrap();
+        assert_eq!((d.status.as_str(), failure.waiting), ("Running", true));
+        assert_eq!(
+            (failure.source.as_str(), failure.cause.as_str()),
+            ("DISM", "The disk is full.")
+        );
+        // The technician repeats the step.
+        m.post(&event("a", "41001", "3", "20"));
+        assert_eq!(m.get("a").unwrap().failure, None);
+        m.post(&failed("41019", "112"));
+        m.post(&event("a", "41014", "", ""));
+        let d = m.get("a").unwrap();
+        let failure = d.failure.unwrap();
+        assert_eq!(
+            (d.status.as_str(), failure.waiting, failure.code.as_str()),
+            ("Failed", false, "112")
+        );
     }
 
     #[test]
@@ -325,6 +494,28 @@ mod tests {
         m.post(&event("a", "41001", "1", "2"));
         let list = m.list();
         assert_eq!((list[0].task_sequence.as_str(), list[0].model.as_str()), ("", ""));
+    }
+
+    #[test]
+    fn changes_name_only_what_is_new_and_what_is_gone() {
+        let m = Monitor::default();
+        m.post(&event("a", "41001", "1", "2"));
+        m.post(&event("b", "41001", "1", "2"));
+        let mut known = HashSet::new();
+        let all = m.changes(0, &mut known);
+        assert_eq!((all.deployments.len(), known.len()), (2, 2));
+        let none = m.changes(all.revision, &mut known);
+        assert!(none.revision == all.revision && none.deployments.is_empty() && none.removed.is_empty());
+        m.post(&event("b", "41001", "2", "2"));
+        assert!(m.remove("a") && !m.remove("a"));
+        let changed = m.changes(all.revision, &mut known);
+        let ids: Vec<&str> = changed.deployments.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!((ids, changed.removed), (vec!["b"], vec!["a".to_string()]));
+        m.summary_stored();
+        let summary = m.changes(changed.revision, &mut known);
+        assert_eq!((summary.deployments.len(), summary.summaries), (0, 1));
+        m.forget_before(now() + 10);
+        assert!(m.list().is_empty());
     }
 
     #[test]

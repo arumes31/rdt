@@ -43,7 +43,7 @@ async function loadWingetInfo() {
   let text;
   try {
     const info = await api('/api/winget');
-    text = info ? `${info.packages.toLocaleString()} packages, downloaded ${formatDate(info.downloaded)}` : 'Not downloaded yet. Refresh the catalog first.';
+    text = info ? `${formatCount(info.packages)} packages, downloaded ${formatDate(info.downloaded)}` : 'Not downloaded yet. Refresh the catalog first.';
   } catch (error) {
     text = error.message;
   }
@@ -85,7 +85,7 @@ async function refreshWinget(button) {
     toast('Downloading the winget catalog…', 'info');
     try {
       const info = await api('/api/winget/refresh', { method: 'POST' });
-      toast(`winget catalog refreshed: ${info.packages.toLocaleString()} packages`);
+      toast(`winget catalog refreshed: ${formatCount(info.packages)} packages`);
       if (['applications', 'winget', 'dashboard'].includes(currentRoute().name) && modalRoot.hidden) render();
     } catch (error) {
       toast(error.message, 'error');

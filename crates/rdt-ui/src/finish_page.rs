@@ -6,7 +6,7 @@ use std::fmt::Write;
 
 use serde_json::Value;
 
-fn esc(text: &str) -> String {
+pub(crate) fn esc(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -77,8 +77,21 @@ white-space:pre-wrap;overflow-wrap:anywhere;margin:10px 0 0}pre .w{color:#FFD27A
 #problems:checked~pre .i{display:none}footer{color:#A9ABB3;font-size:12px;margin-top:8px}a{color:#4CB8FF}
 "#;
 
-/// The finish page of one deployment; `days` is how long the server keeps it.
-pub fn render(summary: &Value, log: &str, days: u64) -> String {
+/// The explained error of a failed deployment. Older engines only send the exit code of the step.
+pub(crate) fn failure(summary: &Value) -> Option<crate::errors::Failure> {
+    if text(summary, "Result") == "Success" {
+        return None;
+    }
+    let code = text(summary, "ErrorCode");
+    if code.is_empty() {
+        crate::errors::explain("", &text(summary, "ExitCode"))
+    } else {
+        crate::errors::explain(&text(summary, "ErrorSource"), &code)
+    }
+}
+
+/// The finish page of one deployment; `days` is how long the server keeps it, `link` the share of this server.
+pub fn render(summary: &Value, log: &str, days: u64, link: &str) -> String {
     let field = |name: &str| text(summary, name);
     let ok = field("Result") == "Success";
     let computer = field("ComputerName");
@@ -87,8 +100,14 @@ pub fn render(summary: &Value, log: &str, days: u64) -> String {
         html,
         r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>{title} · {computer} · RDT</title><style>{STYLE}</style></head><body><main>
-<header><img src="/logo.png" alt="RDT"><div><h1>{title}</h1><div class="sub">{computer} · {sequence}</div></div>
+<header><img src="{logo}" alt="RDT"><div><h1>{title}</h1><div class="sub">{computer} · {sequence}</div></div>
 <span class="badge {kind}">{result}</span></header>"#,
+        // The console opens this page in a window without an address of its own: the path must be a whole one.
+        logo = if link.is_empty() {
+            "/logo.png".into()
+        } else {
+            format!("/s/{}/logo.png", esc(link))
+        },
         title = if ok { "Deployment complete" } else { "Deployment failed" },
         computer = esc(&computer),
         sequence = esc(&field("TaskSequence")),
@@ -113,7 +132,16 @@ pub fn render(summary: &Value, log: &str, days: u64) -> String {
     if !ok {
         facts.push(("Exit code", field("ExitCode")));
         facts.push(("Reason", field("Message")));
+        if let Some(f) = failure(summary).filter(|f| !f.cause.is_empty()) {
+            facts.push(("What it means", format!("{} {}: {}", f.source, f.code, f.cause)));
+            facts.push(("What to do", f.action));
+        }
     }
+    let skipped: Vec<&str> = list(summary, "SkippedAfterError")
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    facts.push(("Skipped after an error", skipped.join(", ")));
     html.push_str(r#"<section class="panel"><dl>"#);
     for (name, value) in facts.iter().filter(|(_, v)| !v.trim().is_empty() && v != " · ") {
         let _ = write!(html, "<div><dt>{name}</dt><dd>{}</dd></div>", esc(value));
@@ -184,6 +212,25 @@ pub fn render(summary: &Value, log: &str, days: u64) -> String {
         html.push_str("</table></section>");
     }
 
+    let checks = list(summary, "Compliance");
+    if !checks.is_empty() {
+        html.push_str(r#"<section class="panel"><h2>Compliance</h2><table>"#);
+        for check in checks {
+            let (label, kind) = match text(check, "Result").as_str() {
+                "passed" => ("Passed", "ok"),
+                "failed" => ("Failed", "bad"),
+                _ => ("Not applicable", "muted"),
+            };
+            let _ = write!(
+                html,
+                r#"<tr><td>{}</td><td class="{kind}">{label}</td><td>{}</td></tr>"#,
+                esc(&text(check, "Check")),
+                esc(&text(check, "Found")),
+            );
+        }
+        html.push_str("</table></section>");
+    }
+
     html.push_str(
         r#"<section class="panel"><h2>Deployment log</h2><input type="checkbox" id="problems" class="toggle"> <label for="problems">Warnings and errors only</label><pre>"#,
     );
@@ -203,4 +250,26 @@ pub fn render(summary: &Value, log: &str, days: u64) -> String {
          Local logs on this computer follow the deployment's cleanup settings.</footer></main></body></html>"
     );
     html
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_failure_is_explained_and_skipped_steps_are_named() {
+        let failed = json!({ "Result": "Failed", "ExitCode": 1, "Message": "Apply exited 1", "ErrorSource": "dism", "ErrorCode": "112",
+            "SkippedAfterError": ["Scanner <driver>"] });
+        let html = render(&failed, "", 14, "");
+        assert!(html.contains("DISM 112: The disk is full."), "{html}");
+        assert!(html.contains(r#"src="/logo.png""#));
+        assert!(render(&failed, "", 14, "lab").contains(r#"src="/s/lab/logo.png""#));
+        assert!(html.contains("Scanner &lt;driver&gt;"));
+        // An older engine sends no more than the exit code.
+        let old = failure(&json!({ "Result": "Failed", "ExitCode": 1603 })).unwrap();
+        assert!(old.cause.contains("installer failed"));
+        assert_eq!(failure(&json!({ "Result": "Success", "ExitCode": 1603 })), None);
+        assert_eq!(failure(&json!({ "Result": "Failed" })), None);
+    }
 }

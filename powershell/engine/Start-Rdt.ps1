@@ -80,8 +80,10 @@ function Start-RdtProgressTask {
         $action = New-ScheduledTaskAction -Execute $pwsh -Argument ("-NoLogo -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ui`" -ProgressPath `"$env:RDT_PROGRESS`" -EnginePid $PID")
         $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited
         Register-ScheduledTask -TaskName $script:RdtProgressTask -Action $action -Principal $principal `
+            -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries) `
             -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Force | Out-Null
         Start-ScheduledTask -TaskName $script:RdtProgressTask
+        $env:RDT_RETRY = '1'  # a failed step can ask on this screen
     } catch {
         Write-Host "RDT: progress screen task not started: $($_.Exception.Message)"
     }
@@ -103,6 +105,7 @@ function Start-RdtProgressUI {
         $ui = Join-Path $PSScriptRoot 'Show-RdtProgress.ps1'
         Start-Process -FilePath $pwsh -WindowStyle Hidden -ArgumentList @('-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass',
             '-File', "`"$ui`"", '-ProgressPath', "`"$env:RDT_PROGRESS`"", '-EnginePid', $PID) | Out-Null
+        $env:RDT_RETRY = '1'  # a failed step can ask on this screen
         Set-RdtConsoleWindow 6  # SW_MINIMIZE
     } catch {
         Write-Host "RDT: progress screen not started: $($_.Exception.Message)"
@@ -127,6 +130,11 @@ try {
         catch [IO.IOException] {
             if (($_.Exception.HResult -band 0xffff) -ne 32) { throw }
             Write-Host 'RDT: another launcher is already resuming this deployment.'
+            exit 0
+        }
+        catch [UnauthorizedAccessException] {
+            # The first sign-in of a user without administrator rights. The boot task goes on as SYSTEM.
+            Write-Host 'RDT: this account cannot resume the deployment, its boot task does.'
             exit 0
         }
     }
@@ -166,7 +174,7 @@ try {
     exit ([int]$result.ExitCode)
 } catch {
     # The topmost progress screen steps back once it shows a failed state.
-    Write-RdtStatus -Message $_.Exception.Message -State failed -LogPath $LogPath
+    Write-RdtStatus -Message $_.Exception.Message -State failed -LogPath $LogPath -KeepFailure
     [Console]::Error.WriteLine("RDT: deployment failed: $($_.Exception.Message)")
     [Console]::Error.WriteLine($_.ScriptStackTrace)
     Wait-RdtFailure -Log $LogPath

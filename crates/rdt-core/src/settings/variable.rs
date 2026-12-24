@@ -5,8 +5,7 @@
 //! two via `GetOSDV4`/`SetOSDV4` and `GetDAT`/`SetDAT`).
 //!
 //! Variables are case-insensitive (legacy treats them so). List values are stored
-//! as a single comma-separated string, matching how legacy persists list
-//! properties (e.g. `OSDApplications`), and exposed through `list_items`.
+//! in numbered slots, exposed through `numbered_items`.
 
 use std::collections::BTreeMap;
 
@@ -49,22 +48,6 @@ impl VariableStore {
         slots
     }
 
-    /// Numbered slots take precedence over a direct comma-separated list.
-    pub fn list_items(&self, key: &str) -> Vec<String> {
-        let slots = self.numbered_items(key);
-        if !slots.is_empty() {
-            return slots;
-        }
-        match self.get(key) {
-            Some(v) if !v.trim().is_empty() => v
-                .split(',')
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect(),
-            _ => Vec::new(),
-        }
-    }
-
     pub fn iter(&self) -> impl Iterator<Item = (&String, &String)> {
         self.map.iter()
     }
@@ -81,7 +64,7 @@ mod tests {
         store.set("Apps1", "Ignored");
         store.set("Apps2", "B");
         store.set("Apps004", "AfterGap");
-        assert_eq!(store.list_items("Apps"), ["A", "B"]);
+        assert_eq!(store.numbered_items("Apps"), ["A", "B"]);
     }
 
     #[test]
@@ -91,18 +74,5 @@ mod tests {
         assert_eq!(v.get("osdcomputername"), Some("PC01"));
         assert_eq!(v.get("OSDComputerName"), Some("PC01"));
         assert_eq!(v.get("OsDcOMpUtErNaMe"), Some("PC01"));
-    }
-
-    #[test]
-    fn list_items_splits_scalar() {
-        let mut v = VariableStore::new();
-        v.set("Apps", "AppOne, AppTwo");
-        assert_eq!(v.list_items("Apps"), vec!["AppOne".to_string(), "AppTwo".to_string()]);
-    }
-
-    #[test]
-    fn empty_list_items() {
-        let v = VariableStore::new();
-        assert!(v.list_items("Nope").is_empty());
     }
 }

@@ -70,7 +70,7 @@ pub(super) fn link_driver_payload(share: &Path, path: &Path, hash: &str, checked
         } else {
             format!("{hash}.{shard}")
         };
-        // Not a plain file: a link, or one that Windows Data Deduplication took over. The staged copy will do.
+        // Not a plain file. The staged copy will do.
         if crate::mutation::ensure_plain(share, &relative.join(&name)).is_err() {
             return Ok(());
         }

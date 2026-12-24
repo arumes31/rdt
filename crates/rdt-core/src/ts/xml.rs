@@ -235,6 +235,19 @@ fn parse_group(el: &El) -> Result<super::model::Group, TsError> {
 }
 
 fn parse_step(el: &El) -> Result<super::model::Step, TsError> {
+    // Read by the engine only. A typing error would leave the step without its repeats or limit, unnoticed.
+    for (name, limit) in [
+        ("retryCount", 20),
+        ("retryPauseSeconds", 3600),
+        ("timeLimitMinutes", 10080),
+    ] {
+        let value = attr(&el.attrs, name).unwrap_or_default().trim();
+        if !value.is_empty() && !value.parse::<u32>().is_ok_and(|n| n <= limit) {
+            return Err(TsError::Msg(format!(
+                "{name} '{value}' is not a number from 0 to {limit}"
+            )));
+        }
+    }
     let mut vars = Vec::new();
     let mut condition = None;
     let mut action = String::new();
@@ -290,10 +303,55 @@ fn parse_condition(el: &El) -> Result<super::model::Condition, TsError> {
     Ok(super::model::Condition { items })
 }
 
+/// Everything about an item this model has no fields for.
+fn other_item(el: &El) -> super::model::OtherItem {
+    let mut item = super::model::OtherItem {
+        name: el.name.clone(),
+        attrs: el.attrs.clone(),
+        children: Vec::new(),
+        text: String::new(),
+    };
+    for node in &el.children {
+        match node {
+            Node::Element(child) => item.children.push(other_item(child)),
+            Node::Text(text) => item.text.push_str(text),
+        }
+    }
+    item
+}
+
+/// A variable expression as the Workbench writes it: these three elements and nothing else.
+fn variable_expression(el: &El) -> Option<super::model::VarExpr> {
+    let [(name, value)] = &el.attrs[..] else { return None };
+    if name != "type" || value != "SMS_TaskSequence_VariableConditionExpression" {
+        return None;
+    }
+    let mut found = super::model::VarExpr {
+        variable: String::new(),
+        operator: String::new(),
+        value: String::new(),
+    };
+    for node in &el.children {
+        let Node::Element(v) = node else { continue };
+        let field = match attr(&v.attrs, "name").filter(|_| v.name == "variable" && v.attrs.len() == 1)? {
+            "Variable" => &mut found.variable,
+            "Operator" => &mut found.operator,
+            "Value" => &mut found.value,
+            _ => return None,
+        };
+        *field = other_item(v).text;
+    }
+    Some(found)
+}
+
 fn parse_cond_item(el: &El) -> Result<super::model::CondItem, TsError> {
+    use super::model::CondItem;
     match el.name.as_str() {
         "operator" => {
             let op = attr(&el.attrs, "type").unwrap_or("and").to_ascii_lowercase();
+            if op == "not" {
+                return Ok(CondItem::Other(other_item(el)));
+            }
             let mut children = Vec::new();
             for node in &el.children {
                 if let Node::Element(c) = node {
@@ -301,53 +359,14 @@ fn parse_cond_item(el: &El) -> Result<super::model::CondItem, TsError> {
                 }
             }
             match op.as_str() {
-                "or" => Ok(super::model::CondItem::Or(children)),
-                "and" => Ok(super::model::CondItem::And(children)),
+                "or" => Ok(CondItem::Or(children)),
+                "and" => Ok(CondItem::And(children)),
                 other => Err(TsError::Msg(format!("unsupported condition operator '{other}'"))),
             }
         }
-        "expression" => {
-            let ty = attr(&el.attrs, "type").unwrap_or_default();
-            if ty == "SMS_TaskSequence_RegistryConditionExpression" {
-                return Ok(super::model::CondItem::Registry(super::model::RegistryExpr {
-                    attrs: el.attrs.clone(),
-                    vars: parse_var_list(el)?,
-                }));
-            }
-            if ty != "SMS_TaskSequence_VariableConditionExpression" {
-                return Err(TsError::Msg(format!("unsupported expression type <{ty}>")));
-            }
-            let mut variable = String::new();
-            let mut operator = String::new();
-            let mut value = String::new();
-            for node in &el.children {
-                if let Node::Element(v) = node {
-                    if v.name != "variable" {
-                        continue;
-                    }
-                    let val = v
-                        .children
-                        .iter()
-                        .find_map(|n| match n {
-                            Node::Text(t) => Some(t.as_str()),
-                            _ => None,
-                        })
-                        .unwrap_or_default()
-                        .to_string();
-                    match attr(&v.attrs, "name").unwrap_or_default() {
-                        "Variable" => variable = val,
-                        "Operator" => operator = val,
-                        "Value" => value = val,
-                        _ => {}
-                    }
-                }
-            }
-            Ok(super::model::CondItem::Expr(super::model::VarExpr {
-                variable,
-                operator,
-                value,
-            }))
-        }
+        "expression" => Ok(variable_expression(el).map_or_else(|| CondItem::Other(other_item(el)), CondItem::Expr)),
+        // Short forms the engine takes too.
+        "or" | "and" => Ok(CondItem::Other(other_item(el))),
         other => Err(TsError::Msg(format!("unexpected <{other}> inside <condition>"))),
     }
 }
@@ -484,27 +503,30 @@ fn write_cond_item(item: &super::model::CondItem, depth: usize, out: &mut String
             ));
             out.push_str(&format!("{pad}</expression>\n"));
         }
-        super::model::CondItem::Registry(r) => {
-            out.push_str(&format!("{pad}<expression"));
-            for (k, v) in &r.attrs {
-                out.push_str(&format!(" {k}=\"{}\"", esc_attr(v)));
-            }
-            if r.vars.is_empty() {
-                out.push_str(" />\n");
-            } else {
-                out.push_str(">\n");
-                for v in &r.vars {
-                    out.push_str(&format!(
-                        "{pad}  <variable name=\"{}\" property=\"{}\">{}</variable>\n",
-                        esc_attr(&v.name),
-                        esc_attr(&v.property),
-                        esc(&v.value)
-                    ));
-                }
-                out.push_str(&format!("{pad}</expression>\n"));
-            }
-        }
+        super::model::CondItem::Other(other) => write_other(other, depth, out),
     }
+}
+
+fn write_other(item: &super::model::OtherItem, depth: usize, out: &mut String) {
+    let pad = "  ".repeat(depth);
+    out.push_str(&format!("{pad}<{}", item.name));
+    for (k, v) in &item.attrs {
+        out.push_str(&format!(" {k}=\"{}\"", esc_attr(v)));
+    }
+    if item.children.is_empty() && item.text.is_empty() && item.name != "variable" {
+        out.push_str(" />\n");
+        return;
+    }
+    out.push('>');
+    out.push_str(&esc(&item.text));
+    if !item.children.is_empty() {
+        out.push('\n');
+        for child in &item.children {
+            write_other(child, depth + 1, out);
+        }
+        out.push_str(&pad);
+    }
+    out.push_str(&format!("</{}>\n", item.name));
 }
 
 fn b2s(b: bool) -> &'static str {
@@ -604,7 +626,10 @@ mod tests {
         assert!(parse("<other/>").is_err());
         assert!(parse("<sequence/><sequence/>").is_err());
         assert!(parse(r#"<sequence><step name="S" successCodeList="0,3010"/></sequence>"#).is_err());
-        assert!(parse(r#"<sequence><group><condition><operator type="not"/></condition></group></sequence>"#).is_err());
+        assert!(parse(r#"<sequence><step name="S" retryCount="many"/></sequence>"#).is_err());
+        assert!(parse(r#"<sequence><step name="S" retryCount="2" timeLimitMinutes="30"/></sequence>"#).is_ok());
+        assert!(parse(r#"<sequence><group><condition><operator type="xor"/></condition></group></sequence>"#).is_err());
+        assert!(parse(r#"<sequence><group><condition><expresion/></condition></group></sequence>"#).is_err());
     }
 
     #[test]
@@ -625,6 +650,31 @@ mod tests {
         assert_eq!(ts.description, "line1\nline2\tend");
         let saved = write(&ts);
         assert!(saved.contains("&#10;") && saved.contains("&#9;"));
+        assert_eq!(parse(&saved).unwrap(), ts);
+    }
+
+    #[test]
+    fn conditions_the_model_does_not_know_survive() {
+        let condition = r#"    <condition>
+      <expression type="SMS_TaskSequence_WMIConditionExpression">
+        <variable name="Namespace">root\cimv2</variable>
+        <variable name="Query">SELECT * FROM Win32_ComputerSystem WHERE Model LIKE "%X1%" AND TotalPhysicalMemory &gt; 1</variable>
+      </expression>
+      <operator type="not">
+        <expression type="SMS_TaskSequence_FolderConditionExpression">
+          <variable name="Path">C:\Old</variable>
+          <variable name="DateTime"></variable>
+        </expression>
+        <expression variable="Make" operator="equals" value="A &amp; B" />
+      </operator>
+    </condition>
+"#;
+        let xml = format!(
+            "<sequence><group name=\"G\">\n{condition}<step name=\"S\"><action>x</action></step></group></sequence>"
+        );
+        let ts = parse(&xml).unwrap();
+        let saved = write(&ts);
+        assert!(saved.contains(condition), "{saved}");
         assert_eq!(parse(&saved).unwrap(), ts);
     }
 }

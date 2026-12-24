@@ -26,9 +26,17 @@ const effects = {
   UILanguage: 'Display language.',
   UserLocale: 'Formats for dates and numbers.',
   KeyboardLocale: 'Keyboard layout.',
+  RdtLanguage: 'Language of the wizard and the progress screen: de or en.',
   EventService: 'Address of this server. PCs report their progress to it.',
   EventToken: 'Must match RDT_EVENT_TOKEN. Sent over HTTPS only.',
   ApplicationTimeoutMinutes: 'An installer still running then is stopped. 0 turns it off.',
+  VerifyInstallers: 'NO runs installers without comparing their recorded hashes.',
+  ApplicationPreload: 'YES copies the next applications while one installs.',
+  ApplicationPreloadLimitGB: 'Space these copies may take on the PC. 10 by default.',
+  PeerCache: 'YES lets PCs that deploy at the same time fetch large files from each other.',
+  PeerCachePort: 'Port for that, 47110 by default.',
+  PeerCacheUploads: 'How many PCs one PC serves at the same time. 4 by default.',
+  PeerCacheUploadMBps: 'Limit for what one PC sends, in MB per second. 0 for none.',
   RetryOptionalApplications: 'YES retries failed optional applications once by itself.',
   MinimumTpmVersion: 'A sequence can ask for another version.',
   ApplicationProfile: 'Customer profile chosen without asking.',
@@ -123,6 +131,8 @@ let settingsDraft = null;
 const rawMode = new Set();
 const foldedFiles = new Set();
 const shownSecrets = new Set();
+// `section\nkey` of the passwords the server keeps: empty in the file, and never shown.
+let storedValues = { customsettings: new Set(), bootstrap: new Set() };
 let suppliers = null; // `section\nkey` of every value the last simulation used.
 
 function settingsChanges() {
@@ -148,6 +158,7 @@ window.addEventListener('beforeunload', (event) => { if (settingsDirty() || reco
 
 async function loadSettings() {
   const [custom, bootstrap, server] = await Promise.all([api('/api/settings/customsettings'), api('/api/settings/bootstrap'), api('/api/server')]);
+  storedValues = { customsettings: new Set(custom.stored), bootstrap: new Set(bootstrap.stored) };
   const keep = (name, disk) => {
     const draft = settingsDraft?.ini[name];
     if (!draft || draft.text === draft.saved) return { saved: disk, text: disk };
@@ -178,6 +189,9 @@ function valueCell({ id, attributes, value, secret, pair, placeholder = '', numb
 
 // The server takes everything but these for "on".
 const legacyValue = (value) => (/^(0|false|no)$/i.test(value.trim()) ? '0' : '1');
+const isSwitch = (key) => key === 'RDT_LEGACY_EVENTS' || key === 'RDT_REQUIRE_PC_TOKEN';
+// This one is off unless the server finds a clear yes.
+const switchValue = (key, value) => (key === 'RDT_LEGACY_EVENTS' ? legacyValue(value) : /^(1|true|yes)$/i.test(value.trim()) ? '1' : '0');
 
 const savedCell = (from, value, hidden) => (from === value ? '' : from === null ? '<span class="muted">not set</span>' : `<s>${escapeHtml(masked(from, hidden)) || 'empty'}</s>`);
 
@@ -186,12 +200,13 @@ function iniRow(name, line, saved) {
   const hidden = isSecretKey(line.key);
   const id = `cfg-${name}-${line.index}`;
   const supplies = name === 'customsettings' && suppliers?.has(iniId(line));
+  const stored = storedValues[name].has(iniId(line));
   return `<tr class="${from === line.value ? '' : 'on'}" data-line="${line.index}" data-ini-key="${escapeHtml(line.key)}">
     <td><label class="mono" for="${id}">${escapeHtml(line.key)}</label></td>
-    <td>${valueCell({ id, attributes: `data-ini="${name}" data-index="${line.index}"`, value: line.value, secret: hidden, pair: pairOf(line.value) })}</td>
+    <td>${valueCell({ id, attributes: `data-ini="${name}" data-index="${line.index}"`, value: line.value, secret: hidden, pair: pairOf(line.value), placeholder: stored ? 'kept on the server, not shown' : '' })}</td>
     <td class="mono ${supplies ? 'ok' : 'muted'}" ${supplies ? 'title="Supplies the value in the last simulation"' : ''}>[${escapeHtml(line.section)}]${supplies ? icon('check', 11, 2.6) : ''}</td>
     <td class="mono muted saved">${savedCell(from, line.value, hidden)}</td>
-    <td class="muted effect">${escapeHtml(effectOf.get(line.key.toLowerCase()) || '')}</td>
+    <td class="muted effect">${escapeHtml(stored ? 'PCs get it from the server. Type a new value to replace it.' : effectOf.get(line.key.toLowerCase()) || '')}</td>
     <td class="more"><button type="button" class="icon-btn" data-set="remove" data-ini="${name}" data-index="${line.index}" title="Remove ${escapeHtml(line.key)}" aria-label="Remove ${escapeHtml(line.key)}">${icon('x', 12)}</button></td></tr>`;
 }
 
@@ -201,11 +216,18 @@ const serverEffects = {
   RDT_EVENT_TOKEN: 'Lets PCs report their progress, nothing else.',
   RDT_WEBHOOK_URL: 'Gets a message when a deployment fails or goes quiet.',
   RDT_LEGACY_EVENTS: 'Accept unverified reports on /MDTMonitorEvent/PostEvent.',
+  RDT_REQUIRE_PC_TOKEN: 'Refuse reports with the shared EventToken. PCs need a current engine, which gets a token for each PC.',
   RDT_FINISH_RETENTION_DAYS: 'Finish summaries are deleted after this many days.',
+  RDT_STATISTICS_DAYS: 'Records for the page Statistics are deleted after this many days. 0 keeps none.',
   RDT_BIND: 'Outside loopback the server refuses to start without RDT_TOKEN.',
   RDT_READ_ONLY: 'Blocks every change to the share.',
   RDT_ISO_DIR: 'Folder with Windows ISO files for the import.',
   RDT_SHARES: 'Further shares for the switcher.',
+  RDT_STATE_DIR: 'Folder on this server for the monitoring list and the statistics.',
+  RDT_VERSIONS_DIR: 'Folder of the version history. Must be outside the share.',
+  RDT_VERSIONS_KEEP: 'Versions kept of each file. 100 when empty.',
+  RDT_VERSIONS_DAYS: 'Versions are deleted after this many days. 365 when empty.',
+  RDT_UPLOAD_LIMIT_GB: 'Largest upload of installers. 30 when empty.',
 };
 
 function serverRow(setting) {
@@ -215,8 +237,8 @@ function serverRow(setting) {
   const id = `cfg-${key}`;
   const control = !editable
     ? `<span class="mono">${secret ? (setting.set ? '•'.repeat(8) + (value ? ` ${escapeHtml(value)}` : '') : '<span class="muted">not set</span>') : escapeHtml(value) || '<span class="muted">default</span>'}</span>`
-    : key === 'RDT_LEGACY_EVENTS' ? valueCell({ id, attributes: `data-server="${key}"`, value: legacyValue(now), pair: ['1', '0'] })
-      : `<span class="value">${valueCell({ id, attributes: `data-server="${key}"`, value: secret ? settingsDraft.changes[key] ?? '' : now, secret, number: key === 'RDT_FINISH_RETENTION_DAYS', placeholder: secret ? (setting.set ? (value ? `set: ${value}` : 'set, not shown') : 'not set') : 'default' })}
+    : isSwitch(key) ? valueCell({ id, attributes: `data-server="${key}"`, value: switchValue(key, now), pair: ['1', '0'] })
+      : `<span class="value">${valueCell({ id, attributes: `data-server="${key}"`, value: secret ? settingsDraft.changes[key] ?? '' : now, secret, number: key === 'RDT_FINISH_RETENTION_DAYS' || key === 'RDT_STATISTICS_DAYS', placeholder: secret ? (setting.set ? (value ? `set: ${value}` : 'set, not shown') : 'not set') : 'default' })}
         ${/_TOKEN$/.test(key) ? `<button type="button" class="icon-btn" data-set="rotate" data-key="${key}" title="Generate a new ${key}" aria-label="Generate a new ${key}">${icon('refresh', 13)}</button>` : ''}
         ${secret && setting.set && key !== 'RDT_TOKEN' ? `<button type="button" class="icon-btn" data-set="clear" data-key="${key}" title="Clear ${key}" aria-label="Clear ${key}">${icon('x', 12)}</button>` : ''}</span>`;
   return `<tr class="${changed ? 'on' : ''}" data-key="${key}"><td>${editable ? `<label class="mono" for="${id}">${key}</label>` : `<span class="mono">${key}</span>`}</td><td>${control}</td>
@@ -285,7 +307,7 @@ function editValue(input) {
     const key = input.dataset.server;
     const setting = serverSetting(key);
     const next = value ?? (input.checked ? '1' : '0');
-    if (setting.secret ? next === '' : next === (key === 'RDT_LEGACY_EVENTS' ? legacyValue(setting.value) : setting.value)) delete settingsDraft.changes[key];
+    if (setting.secret ? next === '' : next === (isSwitch(key) ? switchValue(key, setting.value) : setting.value)) delete settingsDraft.changes[key];
     else settingsDraft.changes[key] = next.trim();
     if (value === null) $('.word', row).textContent = next;
     row.classList.toggle('on', key in settingsDraft.changes);
@@ -349,6 +371,17 @@ function addKeyForm(name) {
   };
 }
 
+// A line that goes takes its password on the server with it: ask first.
+async function putRules(name, body) {
+  try {
+    await api(`/api/settings/${name}`, { method: 'PUT', body });
+  } catch (error) {
+    if (error.status !== 412) throw error;
+    if (!window.confirm(`${error.message}. Undo cannot bring it back. Save anyway?`)) throw new Error('Not saved: the stored password would have been deleted.');
+    await api(`/api/settings/${name}`, { method: 'PUT', body: { ...body, forget: true } });
+  }
+}
+
 async function saveSettings(button) {
   await withBusy(button, async () => {
     let saved = 0;
@@ -358,7 +391,7 @@ async function saveSettings(button) {
         const { text, saved: base } = settingsDraft.ini[name];
         if (text === base) continue;
         try {
-          await api(`/api/settings/${name}`, { method: 'PUT', body: { content: text, base } });
+          await putRules(name, { content: text, base });
         } catch (error) {
           if (error.status !== 409) throw error;
           await loadSettings();
@@ -369,6 +402,8 @@ async function saveSettings(button) {
         settingsDraft.ini[name].saved = text;
         saved += 1;
       }
+      // A new password is on the server now, and its line in the file is empty again.
+      if (saved && Object.values(storedValues).some((set) => set.size)) await loadSettings();
       if (saved) toast(`Rules saved to ${plural(saved, 'file')}`);
       const sent = { ...settingsDraft.changes };
       if (Object.keys(sent).length) {
@@ -391,6 +426,7 @@ async function saveSettings(button) {
 }
 
 function discardSettings() {
+  if (!leaveRecord()) return;
   for (const draft of Object.values(settingsDraft.ini)) draft.text = draft.saved;
   settingsDraft.changes = {};
   toast('Draft discarded', 'info');
@@ -398,18 +434,19 @@ function discardSettings() {
 }
 
 async function viewSettings() {
-  const [, winget, data, ops] = await Promise.all([loadSettings(), optional('/api/winget', null), api('/api/state'), api('/api/ops/status')]);
+  const [, winget, data, ops, branding] = await Promise.all([loadSettings(), optional('/api/winget', null), api('/api/state'), api('/api/ops/status'), optional('/api/branding', null)]);
   state.ops = ops;
   updateShell(data);
   setPage('Settings', '', [
     tool('sim-run', 'play', 'Simulate', { main: true }),
     tool('retry', 'refresh', 'Reload files'),
     tool('settings-backup', 'download', 'Download files'),
+    tool('', 'clock', 'Versions', { href: '#/versions/Control/CustomSettings.ini' }),
   ].join(''));
   setView(`<div class="settings">
     <div class="settings-main">
       ${pane('Property grid', '<span class="muted" id="settings-count"></span>', '<div id="settings-grid"></div>')}
-      <div class="settings-side">${accessPane()}${integrationsPane(winget)}${simulatorPane()}</div>
+      <div class="settings-side">${accessPane()}${integrationsPane(winget)}${branding ? brandingPane(branding) : ''}${alertsPane()}${simulatorPane()}</div>
     </div>
     <div id="save-bar" role="region" aria-label="Unsaved changes" hidden><b id="save-count" role="status"></b><span id="save-list" class="mono"></span>
       <button type="button" class="btn" data-action="sim-run">Simulate draft</button><button type="button" class="btn" data-action="settings-discard">Discard</button>
@@ -425,5 +462,7 @@ async function viewSettings() {
       drawSaveBar();
     } else if (event.target.dataset.ini || event.target.dataset.server) editValue(event.target);
   };
+  loadAlerts();
   wireSimulator();
+  if (branding) wireBranding(branding);
 }
