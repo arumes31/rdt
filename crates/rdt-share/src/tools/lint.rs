@@ -4,7 +4,8 @@
 
 use super::steps::{steps, Step};
 use super::Severity;
-use crate::media_catalog::parse;
+use crate::media_catalog::{named, parse};
+use roxmltree::Node;
 use serde::Serialize;
 use std::io;
 
@@ -26,7 +27,7 @@ const fn rule(id: &'static str, severity: Severity, title: &'static str, explana
     }
 }
 
-pub const RULES: [Rule; 15] = [
+pub const RULES: [Rule; 16] = [
     rule("drivers-before-image", Severity::Error, "Drivers before the image",
         "The driver step runs before the operating system is on the disk, so it adds nothing. Move it behind the step that installs the operating system, or add a second one there."),
     rule("updates-before-image", Severity::Error, "Offline updates before the image",
@@ -57,6 +58,8 @@ pub const RULES: [Rule; 15] = [
         "The engine runs this script with cscript but does not provide the objects of the MDT scripts (ZTIUtility.vbs). A script that uses them fails. Rewrite it in PowerShell."),
     rule("no-image", Severity::Warn, "Disk erased without an image",
         "The sequence erases the disk but never installs an operating system."),
+    rule("wipe-with-other-steps", Severity::Error, "Secure wipe among other steps",
+        "The engine runs no sequence that mixes a secure wipe with other steps, not even disabled ones. Create a wipe sequence of its own on the page Wipe certificates."),
 ];
 
 /// Where a rule applies.
@@ -79,10 +82,12 @@ enum Phase {
 }
 
 /// These do nothing useful, or harm, in Windows PE.
-const IN_WINDOWS: [&str; 13] = [
+const IN_WINDOWS: [&str; 15] = [
     "application",
     "windowsupdate",
     "vendorupdate",
+    "firmware",
+    "compliance",
     "domainjoin",
     "osrole",
     "langpacks",
@@ -105,6 +110,7 @@ fn mentions(step: &Step, words: &[&str]) -> bool {
     words.iter().any(|w| text.contains(w))
 }
 
+/// The steps `RDTFirmwareUpdate` and `RDTFirmwareSettings` suspend BitLocker themselves.
 fn is_firmware(step: &Step) -> bool {
     step.handler == "vendorupdate"
         || (step.handler.is_empty()
@@ -139,24 +145,37 @@ fn is_own_update(step: &Step) -> bool {
 pub fn lint(xml: &str, ignore: &[String]) -> io::Result<Vec<Hit>> {
     let doc = parse(xml, "TS.xml")?;
     let mut hits = inspect(&steps(&doc));
+    let all = || doc.descendants().filter(|n| named(*n, "step"));
+    let wipe = |node: &Node| {
+        node.attribute("type")
+            .is_some_and(|t| t.eq_ignore_ascii_case("RDTSecureWipe"))
+    };
+    if let Some(at) = all().position(|n| wipe(&n)).filter(|_| !all().all(|n| wipe(&n))) {
+        let name = all().nth(at).and_then(|n| n.attribute("name")).unwrap_or_default();
+        hits.push(hit("wipe-with-other-steps", at + 1, name));
+    }
     hits.retain(|h| !ignore.iter().any(|id| id.trim().eq_ignore_ascii_case(h.rule)));
     hits.sort_by_key(|h| (h.number, h.severity));
     Ok(hits)
 }
 
+fn hit(id: &str, number: usize, step: &str) -> Hit {
+    let rule = rule_by_id(id).expect("a rule of this file");
+    Hit {
+        rule: rule.id,
+        severity: rule.severity,
+        title: rule.title,
+        explanation: rule.explanation,
+        number,
+        step: step.to_string(),
+    }
+}
+
 fn inspect(steps: &[Step]) -> Vec<Hit> {
     let mut hits: Vec<Hit> = Vec::new();
     let mut hit = |id: &str, step: &Step| {
-        let rule = rule_by_id(id).expect("a rule of this file");
-        if !hits.iter().any(|h| h.rule == rule.id && h.number == step.number) {
-            hits.push(Hit {
-                rule: rule.id,
-                severity: rule.severity,
-                title: rule.title,
-                explanation: rule.explanation,
-                number: step.number,
-                step: step.name.clone(),
-            });
+        if !hits.iter().any(|h| h.rule == id && h.number == step.number) {
+            hits.push(self::hit(id, step.number, &step.name));
         }
     };
     let at = |name: &str| steps.iter().position(|s| s.handler == name);
@@ -397,6 +416,20 @@ mod tests {
                 "app"
             ]),
             []
+        );
+        // The firmware step suspends BitLocker itself. In Windows PE it does nothing.
+        let firmware = r#"<step name="BIOS and firmware updates" type="RDTFirmwareUpdate"><action>RDTFirmwareUpdate</action></step>"#;
+        let begin = run("ZTIConfigure") + &run("image");
+        assert_eq!(
+            ids(&format!("{begin}{}{}{firmware}", run("restart"), run("ZTIBde"))),
+            []
+        );
+        assert_eq!(ids(&format!("{begin}{firmware}")), [("missing-restart", 3)]);
+        let wipe = r#"<step name="Erase" type="RDTSecureWipe" runIn="WinPE"/>"#;
+        assert_eq!(ids(wipe), []);
+        assert_eq!(
+            ids(&format!(r#"<step name="Off" disable="true"/>{wipe}"#)),
+            [("wipe-with-other-steps", 2)]
         );
         assert_eq!(order(&["ZTIBackup"]), [("capture-without-sysprep", 1)]);
         assert_eq!(order(&["disk"]), [("no-image", 1)]);

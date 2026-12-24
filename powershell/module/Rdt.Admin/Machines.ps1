@@ -32,7 +32,7 @@ function Get-RdtMachine {
     .PARAMETER ShowSecret
     Show the passwords in a record instead of (hidden).
     .EXAMPLE
-    Get-RdtMachine PC-* | Export-Csv machines.csv
+    Get-RdtMachine PC-* | Format-Table ComputerName, SerialNumber, MacAddress
     .EXAMPLE
     Get-RdtMachine -SerialNumber PF123456
     #>

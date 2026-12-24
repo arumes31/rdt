@@ -125,18 +125,26 @@ fn path_at(text: &str, start: usize, from: usize) -> (Mention, usize) {
     } else {
         raw
     };
-    let path = cut
-        .split(['\\', '/'])
-        .map(|part| part.trim_end_matches(['.', ' ']))
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join("/");
     let mention = Mention {
-        path,
+        path: joined(cut),
         open,
         rooted: false,
     };
     (mention, start + end)
+}
+
+/// The path with `/`, without empty parts, and with every `..` followed.
+pub(super) fn joined(path: &str) -> String {
+    let mut parts = Vec::new();
+    for part in path.split(['\\', '/']) {
+        if part == ".." {
+            parts.pop();
+        } else {
+            parts.push(part.trim_end_matches(['.', ' ']));
+            parts.pop_if(|part| part.is_empty());
+        }
+    }
+    parts.join("/")
 }
 
 /// The words of a command line without their quotes. `NAME="a b"` and `/i"a b"` give two words.
@@ -544,6 +552,10 @@ mod tests {
             ("Applications".into(), true, false)
         );
         assert_eq!(one(r"%DEPLOYROOT%\%Make%\x"), (String::new(), true, true));
+        assert_eq!(
+            one(r"%DEPLOYROOT%\Applications\Tool\..\Common\.\x.cmd"),
+            ("Applications/Common/x.cmd".into(), false, true)
+        );
         assert_eq!(one(r"%DEPLOYROOT%\$OEM$\x"), ("$OEM$/x".into(), false, true));
         assert!(paths(r"C:\MyApplications\x and Packages of today").is_empty());
         assert!(paths("ä ö %DEPLOYROOT% ü").is_empty());

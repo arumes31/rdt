@@ -4,7 +4,8 @@ function Get-RdtAdminRuleLine {
     # What a line of a rule file is: a section, a rule or neither.
     param([string]$Line)
     $text = $Line.Trim()
-    if ($text -match '^\[([^\]]*)\]') { return @{ Section = $Matches[1].Trim() } }
+    # As on a PC: with text behind the bracket it is no section.
+    if ($text -match '^\[(.+)\]$') { return @{ Section = $Matches[1].Trim() } }
     if ($text -match '^[;#\[]' -or -not $text.Contains('=')) { return @{} }
     $name, $value = $text -split '=', 2
     return @{ Name = $name.Trim(); Value = $value.Trim() }

@@ -276,7 +276,7 @@ fn missing(command: &str, folders: &[String], inventory: &Inventory, roots: &Roo
             .replace('\\', "/");
         if !folders
             .iter()
-            .any(|folder| inventory.has_file(&format!("{folder}/{name}")))
+            .any(|folder| inventory.has_file(&texts::joined(&format!("{folder}/{name}"))))
         {
             lost.push(shown(&name));
         }
@@ -659,7 +659,7 @@ mod tests {
                 ),
                 (
                     "Applications/Tool/install.ps1",
-                    "# $PSScriptRoot\\comment.msi\nmsiexec /i \"$PSScriptRoot\\tool.msi\"\n& \"$PSScriptRoot\\setup.exe\"\n",
+                    "# $PSScriptRoot\\comment.msi\nmsiexec /i \"$PSScriptRoot\\tool.msi\"\n& \"$PSScriptRoot\\setup.exe\"\n& \"$PSScriptRoot\\..\\Tool\\setup.exe\"\n",
                 ),
             ],
         );

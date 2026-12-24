@@ -19,10 +19,10 @@ pub fn check(share: &Path, cases: &[Case]) -> io::Result<Vec<Finding>> {
 pub(super) fn inspect(share: &Path, catalog: &Catalog) -> io::Result<Vec<Finding>> {
     let mut findings = catalog.broken.clone();
     check_other_xml(share, &mut findings)?;
-    rules::check("CustomSettings.ini", &catalog.rules, &mut findings);
+    rules::check("CustomSettings.ini", &catalog.rules, &catalog.bootstrap, &mut findings);
     // Offline media and a share that is only used from its server have none.
     if !catalog.bootstrap.is_empty() {
-        rules::check("Bootstrap.ini", &catalog.bootstrap, &mut findings);
+        rules::check("Bootstrap.ini", &catalog.bootstrap, "", &mut findings);
     }
     references::check(catalog, &mut findings);
     for sequence in &catalog.sequences {
