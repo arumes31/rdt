@@ -398,6 +398,8 @@ try {
   assert.match(await page.evaluate(() => plainValue(historyColumns.find((col) => col.key === 'received'), finishSummaries[0])), /^20\d\d-\d\d-\d\d \d\d:\d\d$/);
   // The build uses saved settings only, and typing goes on while a save runs.
   await page.goto(url + '/#/boot-images');
+  // The first time the server asks for Docker, which can take a while.
+  await page.locator('#boot-form').waitFor({ timeout: 60000 });
   await page.check('#boot-form [name="slim"]');
   await page.click('[data-action="boot-build"]');
   await toast('Save the settings first').waitFor();

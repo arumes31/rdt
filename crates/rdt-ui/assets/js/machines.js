@@ -143,12 +143,13 @@ function machineImportModal() {
   $('#machine-import-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const csv = $('#imp-csv').value;
+    const updateExisting = $('#imp-update').checked;
     if (!csv.trim()) return toast('Provide CSV content to import.', 'error');
     await withBusy(event.currentTarget.querySelector('button[type="submit"]'), async () => {
       try {
         const res = await api('/api/machines/import', {
           method: 'POST',
-          body: { csv, updateExisting: $('#imp-update').checked },
+          body: { csv, updateExisting },
         });
         const errs = (res.errors || []).length
           ? `<ul class="checks mt">${res.errors.map((e) => `<li>${badge('Error', 'error')}<span>${escapeHtml(e)}</span></li>`).join('')}</ul>`
@@ -163,6 +164,7 @@ function machineImportModal() {
           if (!errs) return;
           machineImportModal();
           $('#imp-csv').value = csv;
+          $('#imp-update').checked = updateExisting;
         }
         $('#imp-result').innerHTML = result;
       } catch (error) {
