@@ -11,6 +11,7 @@ pub mod boot_size;
 pub mod boot_slim;
 pub mod drivers;
 mod folder_owner;
+pub mod leftovers;
 pub mod media;
 mod media_catalog;
 mod media_copy;

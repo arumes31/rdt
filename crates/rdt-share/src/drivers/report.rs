@@ -145,9 +145,14 @@ struct Found {
 }
 
 /// Compare what is deployed with what the share and the catalogs have, what needs attention first.
-pub fn coverage(share: &Path, sightings: &[Sighting], catalogs: &Catalogs, options: &Options) -> Vec<Row> {
+pub fn coverage(
+    share: &Path,
+    sightings: &[Sighting],
+    catalogs: &Catalogs,
+    options: &Options,
+) -> std::io::Result<Vec<Row>> {
     let mut found: BTreeMap<(String, String), Found> = BTreeMap::new();
-    for (vendor, key) in sync_models(share) {
+    for (vendor, key) in sync_models(share)? {
         if valid_model_key(&key) {
             let has = pack_dir(share, vendor.make(), &key).is_ok_and(|dir| dir.join("DriverPack.txt").is_file());
             let entry = found.entry((vendor.make().to_string(), key)).or_default();
@@ -182,7 +187,7 @@ pub fn coverage(share: &Path, sightings: &[Sighting], catalogs: &Catalogs, optio
     rows.sort_by(|a, b| {
         (a.state, std::cmp::Reverse(a.pcs), &a.make, &a.key).cmp(&(b.state, std::cmp::Reverse(b.pcs), &b.make, &b.key))
     });
-    rows
+    Ok(rows)
 }
 
 /// Make, key and model name of a PC.
@@ -426,7 +431,7 @@ mod tests {
             seen(Source::History, "PC-7", "", "ThinkPad", "Lenovo 99ZZ"),
             seen(Source::History, "PC-8", "..", "..", ""),
         ];
-        let rows = coverage(share, &sightings, &catalogs, &Options::default());
+        let rows = coverage(share, &sightings, &catalogs, &Options::default()).unwrap();
         let row = |make: &str, key: &str| {
             rows.iter()
                 .find(|row| row.make == make && row.key == key)

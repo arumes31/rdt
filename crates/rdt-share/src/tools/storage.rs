@@ -370,11 +370,29 @@ pub fn report(
     by_size(&mut report.largest_files);
     report.largest_files.truncate(LARGEST);
     unused(catalog, inventory, &uses, &mut report);
+    for path in &inventory.unfinished {
+        report.notes.push(format!(
+            "{} ({}) is a copy that is not finished, or was cut off.",
+            shown(path),
+            super::size_text(size_of(&share.join(path)))
+        ));
+    }
     idle(catalog, inventory, &uses, &mut report);
     if duplicates {
         report.duplicates = Some(find_duplicates(share, inventory, watch)?);
     }
     Ok(report)
+}
+
+fn size_of(path: &Path) -> u64 {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => {
+            let entries = fs::read_dir(path).into_iter().flatten().flatten();
+            entries.map(|entry| size_of(&entry.path())).sum()
+        }
+        Ok(meta) => meta.len(),
+        Err(_) => 0,
+    }
 }
 
 /// Why the catalog of a kind says nothing about its content. That does not make the content unused.
@@ -597,6 +615,7 @@ mod tests {
                 ("Operating Systems/W11/sources/sxs/a.cab", ""),
                 ("Operating Systems/W10/install.wim", "old image"),
                 ("Servicing/Previous/install-1.wim", "older"),
+                ("Operating Systems/W10/.rdt-wim-a1B2c3/serviced.wim", "half"),
                 ("Scripts/Copy.ps1", "Copy-Item \"$root\\Applications\\ByScript\\x.ps1\" C:\\"),
                 (
                     "Control/CustomSettings.ini",
@@ -624,6 +643,8 @@ mod tests {
             .notes
             .iter()
             .any(|n| n.contains("NamedOnly") && n.contains("CustomSettings.ini")));
+        let half = r"Operating Systems\W10\.rdt-wim-a1B2c3 (0.0 KB) is a copy";
+        assert!(found.notes.iter().any(|n| n.starts_with(half)), "{:?}", found.notes);
         assert!(found.duplicates.is_none());
         assert!(found.tops.iter().any(|t| t.path == "Applications" && t.files == 9));
         let old = found.unused.iter().find(|u| u.path == r"Applications\Old").unwrap();

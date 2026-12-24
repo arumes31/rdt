@@ -347,6 +347,7 @@ async function viewSequenceForm(id) {
       capture: form.capture ? form.capture.checked : false,
       removeApps: form.removeApps.checked,
       compliance: form.compliance.checked,
+      revision: detail?.revision,
     };
     await withBusy($('[form="sequence-form"]'), async () => {
       try {
@@ -376,7 +377,7 @@ function xmlEditor(detail) {
     <button class="btn" type="button" data-need="admin" data-action="conditions">Edit conditions</button>
     <button class="btn" type="button" data-need="admin" data-action="save-xml" data-id="${escapeHtml(detail.id)}">Save XML</button>`, `<div class="xml pad" data-edit="admin">
       <p class="hint">Every sequence can be edited as XML. The guided builder is only offered for sequences it can fully represent; imported XML is never rewritten.</p>
-      <textarea id="ts-xml" class="code" spellcheck="false" aria-label="Task sequence XML">${escapeHtml(detail.xml)}</textarea></div>`);
+      <textarea id="ts-xml" data-revision="${escapeHtml(detail.revision)}" class="code" spellcheck="false" aria-label="Task sequence XML">${escapeHtml(detail.xml)}</textarea></div>`);
 }
 
 async function viewRawSequence(detail) {

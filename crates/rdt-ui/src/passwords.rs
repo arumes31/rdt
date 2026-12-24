@@ -24,7 +24,7 @@ use crate::{blocking, model, shares, sites, undo, ApiError, AppState};
 const ENGINE_PART: &str = "Engine/Rdt/Passwords.ps1";
 const MAX_ASK: usize = 16 * 1024;
 
-fn apply(root: &Path, changes: &Changes) -> std::io::Result<()> {
+pub(crate) fn apply(root: &Path, changes: &Changes) -> std::io::Result<()> {
     let changes: Vec<_> = changes.iter().map(|(p, d)| (p.as_path(), d.as_deref())).collect();
     // Neither undo nor the version history gets the marker: put back later, it could name a store that is gone.
     let marker = root.join(MARKER);

@@ -595,6 +595,23 @@ fn a_dotnet_update_that_fits_nowhere_is_not_noted() {
 }
 
 #[test]
+fn only_package_folders_are_cleared() {
+    for ours in ["KB5143899-x64", "KB5143899-arm64-server", "KB5143899-x64.complete"] {
+        assert!(is_package(ours), "{ours}");
+    }
+    for other in [
+        "KB-x64",
+        "KB5143899",
+        "KB5143899-x64-old",
+        "kb1-x64",
+        "notes",
+        "KB1a-x64",
+    ] {
+        assert!(!is_package(other), "{other}");
+    }
+}
+
+#[test]
 fn a_required_update_that_does_not_fit_is_an_error() {
     assert!(not_applicable("dism.exe exited with exit code: 0x800F081E"));
     assert!(!not_applicable("dism.exe exited with exit code: 0x800f0823"));

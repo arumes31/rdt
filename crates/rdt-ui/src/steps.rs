@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::model::TaskSequenceDetail;
-use crate::share::{Error, Result, Share};
+use crate::share::{changed_since, Error, Result, Share};
 use crate::xml::{self, Element, Node};
 use crate::{blocking, steptypes, ApiError, AppState};
 
@@ -623,14 +623,12 @@ pub(crate) fn write(text: &str, tree: &Tree) -> Result<String> {
 impl Share {
     pub(crate) fn save_steps(&self, id: &str, tree: &Tree) -> Result<TaskSequenceDetail> {
         let current = self.task_sequence(id)?;
-        if sha256(current.xml.as_bytes()) != tree.revision {
-            return Err(Error::Conflict(
-                "somebody else changed this sequence since you opened it; copy what you need and open it again".into(),
-            ));
+        if current.revision != tree.revision {
+            return Err(changed_since("sequence"));
         }
         let xml = write(&current.xml, tree)?;
         self.check_sequence(&current.summary.id, &xml)?;
-        self.save_task_sequence_xml(id, &xml)
+        self.save_task_sequence_xml(id, &xml, None)
     }
 }
 

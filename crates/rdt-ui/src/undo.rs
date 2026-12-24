@@ -26,6 +26,7 @@ const MAX_ENTRIES: usize = 20;
 const MAX_BYTES: usize = 32 * 1024 * 1024;
 const KEEP: Duration = Duration::from_secs(600);
 
+#[derive(Clone)]
 pub(crate) struct Change {
     pub(crate) path: PathBuf,
     pub(crate) before: Option<Vec<u8>>,
@@ -36,6 +37,21 @@ pub(crate) struct Recording {
     /// `None` once a file could not be read back: a partial undo would be worse than none.
     changes: Mutex<Option<Vec<Change>>>,
     skipped: AtomicBool,
+}
+
+impl Default for Recording {
+    fn default() -> Self {
+        Recording {
+            changes: Mutex::new(Some(Vec::new())),
+            skipped: AtomicBool::new(false),
+        }
+    }
+}
+
+impl Recording {
+    fn take(&self) -> Option<Vec<Change>> {
+        self.changes.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
 }
 
 pub(crate) type Recorder = Arc<Recording>;
@@ -54,6 +70,15 @@ pub(crate) fn within<T>(recorder: Option<Recorder>, work: impl FnOnce() -> T) ->
         Some(recorder) => RECORDER.sync_scope(recorder, work),
         None => work(),
     }
+}
+
+/// Work outside of a request: the control files it writes get versions too. For one write at a time, as
+/// what others change in between would count as its own.
+pub(crate) fn recording<T>(state: &AppState, action: &str, work: impl FnOnce() -> T) -> T {
+    let recorder = Recorder::default();
+    let result = within(Some(recorder.clone()), work);
+    crate::versions::keep(state, "job", action, &recorder.take().unwrap_or_default());
+    result
 }
 
 pub(crate) fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
@@ -158,12 +183,9 @@ pub(crate) async fn middleware(State(state): State<AppState>, request: Request, 
     let role = request.extensions().get::<Role>().copied().unwrap_or(Role::Technician);
     let actor = request.extensions().get::<Actor>().map_or(role, |actor| actor.0);
     let action = format!("{} /api{}", request.method(), request.uri().path());
-    let recorder: Recorder = Arc::new(Recording {
-        changes: Mutex::new(Some(Vec::new())),
-        skipped: AtomicBool::new(false),
-    });
+    let recorder = Recorder::default();
     let mut response = RECORDER.scope(recorder.clone(), next.run(request)).await;
-    let changes = recorder.changes.lock().unwrap_or_else(|e| e.into_inner()).take();
+    let changes = recorder.take();
     // Also what a request wrote before it failed: the files changed all the same.
     if let Some(changes) = changes.as_deref().filter(|c| !c.is_empty()) {
         crate::versions::remember(&state, actor, action, changes).await;

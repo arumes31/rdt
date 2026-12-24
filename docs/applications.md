@@ -39,7 +39,8 @@ tried again from the internet.
 
 - `--version`, `--override`, `--custom` and `--scope user` in the command line are respected.
 - **Update from winget** fetches the new version too. The job **winget installers on the share** does it for all
-  applications by schedule; plan it after **winget catalog refresh**. The version before stays for PCs that still install it.
+  applications by schedule; plan it after **winget catalog refresh**. An application that somebody changes during its
+  download stays as it was changed; the next run follows. The version before stays for PCs that still install it.
 - The schedule of that job also says which architectures are kept: x64, and on request arm64. A
   package that has only an x86 installer is kept with that one.
 - Packages that winget has only as `zip`, `portable` or from the Microsoft Store cannot be kept. The job says so.

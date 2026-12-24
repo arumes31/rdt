@@ -157,6 +157,8 @@ impl Drop for Import {
 use serde::Serialize;
 
 pub const OS_FOLDER: &str = "Operating Systems";
+/// The folder beside an image in which its next version is staged.
+pub(crate) const STAGED_IMAGE: &str = ".rdt-wim-";
 /// The image XML of a real ISO is a few hundred kilobytes.
 const MAX_XML: u64 = 16 * 1024 * 1024;
 
@@ -245,6 +247,30 @@ pub fn list_isos(dir: &Path) -> Vec<Iso> {
 /// Older RDT versions extracted in place and marked the folder with this file until the
 /// copy finished; a killed import left it beside a partial image, so it still means "not complete".
 pub const IMPORTING: &str = ".rdt-importing";
+
+/// Remove what an import or an image update left in the share when it was cut off.
+pub(crate) fn clear_leftovers(share: &crate::share::Share) {
+    clear_older(share, std::time::SystemTime::now() - rdt_share::leftovers::IDLE);
+}
+
+fn clear_older(share: &crate::share::Share, before: std::time::SystemTime) {
+    use rdt_share::leftovers::{is_temporary, sweep};
+    let mut gone = Vec::new();
+    if let Ok(systems) = share.resolve(OS_FOLDER) {
+        let ours = |name: &str| is_temporary(name, rdt_share::media::IMPORT_PREFIX);
+        gone.extend(sweep(&systems, ours, before));
+    }
+    // An update stages the new image beside the old one.
+    let images = share.operating_systems().unwrap_or_default();
+    let images = images.iter().filter_map(|os| share.resolve(&os.image_file).ok());
+    let folders: HashSet<PathBuf> = images.filter_map(|image| Some(image.parent()?.to_path_buf())).collect();
+    for folder in folders {
+        gone.extend(sweep(&folder, |name| is_temporary(name, STAGED_IMAGE), before));
+    }
+    for path in gone {
+        println!("removed {}, left by work that was cut off", path.display());
+    }
+}
 
 fn image_in(dir: &Path) -> Result<PathBuf, String> {
     let found = |wanted: &str| {
@@ -520,6 +546,36 @@ mod tests {
         )
         .unwrap();
         assert!(wim_images(&path).unwrap_err().contains("not a WIM file"));
+    }
+
+    #[test]
+    fn what_was_cut_off_goes_and_a_kept_rollback_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let systems = dir.path().join(OS_FOLDER);
+        fs::create_dir_all(dir.path().join("Control")).unwrap();
+        fs::write(
+            dir.path().join("Control/OperatingSystems.xml"),
+            r#"<oss><os guid="{1}"><Name>W</Name><ImageFile>.\Operating Systems\W\sources\install.wim</ImageFile></os></oss>"#,
+        )
+        .unwrap();
+        let folders = [
+            ".rdt-import-a1B2c3",
+            "W/sources/.rdt-wim-a1B2c3",
+            "W/sources/.rdt-rollback-a1B2c3",
+        ];
+        for folder in folders {
+            fs::create_dir_all(systems.join(folder)).unwrap();
+            fs::write(systems.join(folder).join("install.wim"), "half").unwrap();
+        }
+        let share = crate::share::Share::new(dir.path()).unwrap();
+        let there = || folders.map(|folder| systems.join(folder).exists());
+        clear_leftovers(&share);
+        assert_eq!(there(), [true; 3], "somebody may still be at it");
+        clear_older(
+            &share,
+            std::time::SystemTime::now() + std::time::Duration::from_secs(60),
+        );
+        assert_eq!(there(), [false, false, true]);
     }
 
     #[test]

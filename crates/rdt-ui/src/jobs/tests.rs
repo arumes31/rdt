@@ -265,6 +265,29 @@ fn a_due_job_starts_once_and_after_a_downtime_only_when_wanted() {
 }
 
 #[test]
+fn a_schedule_that_meets_a_run_by_hand_adds_no_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let now = 1_798_070_400;
+    locked(&state.jobs.inner).saved.runs.push(Record {
+        id: "a".into(),
+        kind: "winget".into(),
+        items: Vec::new(),
+        scheduled: false,
+        started: now - 60,
+        finished: 0,
+        outcome: Outcome::Running,
+        text: String::new(),
+        results: Vec::new(),
+    });
+    due(&state, now, false, true);
+    tick(&state, now);
+    let runs = state.jobs.runs(dir.path(), "winget");
+    assert_eq!((runs.len(), runs[0].0.outcome), (1, Outcome::Running));
+    assert!(next(&state) > now);
+}
+
+#[test]
 fn an_idle_job_waits_for_deployments_and_the_share_lock() {
     let dir = tempfile::tempdir().unwrap();
     let state = state(dir.path());

@@ -294,6 +294,185 @@ async fn removing_applications_can_take_them_out_of_sequences_and_machines() {
 }
 
 #[tokio::test]
+async fn an_application_that_the_rules_name_stays() {
+    let dir = share();
+    let app = router(state(dir.path(), None));
+    let (alpha, beta) = catalog(&app).await;
+    let bare = alpha.trim_matches(['{', '}']).to_lowercase();
+    let rules =
+        format!("[Settings]\nPriority=Role\n;Applications001={beta}\nNote={beta}\n[Role-Lab]\nMandatoryApplications001={{x}};{bare}\n");
+    std::fs::write(dir.path().join("Control/CustomSettings.ini"), rules).unwrap();
+    for detach in [false, true] {
+        let body = json!({"guids":[beta, alpha],"detach":detach});
+        let (status, answer, _) = call(&app, "POST", "/api/applications/remove", body).await;
+        assert_eq!(status, 409, "{answer}");
+        assert!(answer["error"].as_str().unwrap().contains("in line 6:"), "{answer}");
+    }
+    // A comment and a rule that names no applications do not count.
+    ok(
+        &app,
+        "POST",
+        "/api/applications/remove",
+        json!({"guids":[beta],"detach":true}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_csv_changes_only_the_columns_it_has_and_is_saved_at_once() {
+    let dir = share();
+    let app = router(state(dir.path(), None));
+    let (alpha, _) = catalog(&app).await;
+    let record = json!({"description":"Front desk","serialNumber":"SN1","uuid":"U-1","assetTag":"A1",
+        "macAddresses":["00:11:22:33:44:55"],"applications":[alpha],
+        "variables":[{"name":"OSDComputerName","value":"PC-1"},{"name":"Room","value":"12"}]});
+    ok(&app, "POST", "/api/machines", record).await;
+    let import = |csv: &str| json!({"csv":csv,"updateExisting":true});
+
+    // Semicolons, as Excel writes them in some countries. A bad row and one of a new PC stand between.
+    let csv = "ComputerName;SerialNumber\r\nPC-9;SN1\r\nPC-X;\r\nPC-2;SN2\r\n";
+    let (status, answer, undo) = call(&app, "POST", "/api/machines/import", import(csv)).await;
+    assert_eq!(
+        (status, &answer["created"], &answer["updated"]),
+        (200, &json!(1), &json!(1))
+    );
+    let errors = answer["errors"].as_array().unwrap();
+    assert!(
+        errors.len() == 1 && errors[0].as_str().unwrap().starts_with("line 3: "),
+        "{answer}"
+    );
+    let machines = ok(&app, "GET", "/api/machines", Value::Null).await;
+    let first = &machines[0];
+    for (field, value) in [
+        ("description", json!("Front desk")),
+        ("uuid", json!("U-1")),
+        ("assetTag", json!("A1")),
+        ("macAddresses", json!(["00:11:22:33:44:55"])),
+        ("applications", json!([alpha])),
+        (
+            "variables",
+            json!([{"name":"OSDComputerName","value":"PC-9"},{"name":"Room","value":"12"}]),
+        ),
+    ] {
+        assert_eq!(first[field], value, "{field}");
+    }
+    // One save, so one undo takes all of it back.
+    ok(&app, "POST", &format!("/api/undo/{}", undo.unwrap()), Value::Null).await;
+    let machines = ok(&app, "GET", "/api/machines", Value::Null).await;
+    assert_eq!(machines.as_array().unwrap().len(), 1);
+
+    // A column that is there with an empty cell empties the field, and two rows with one MAC collide.
+    let csv = "SerialNumber,Description,MacAddress\nSN1,,00-11-22-33-44-55\nSN3,x,AABBCCDDEEFF\nSN4,y,AABBCCDDEEFF\n";
+    let answer = ok(&app, "POST", "/api/machines/import", json!({"csv":csv})).await;
+    assert_eq!(
+        (&answer["created"], &answer["skipped"]),
+        (&json!(1), &json!(2)),
+        "{answer}"
+    );
+    ok(&app, "POST", "/api/machines/import", import(csv)).await;
+    let machines = ok(&app, "GET", "/api/machines", Value::Null).await;
+    assert_eq!(
+        (&machines[0]["description"], &machines[0]["uuid"]),
+        (&json!(""), &json!("U-1"))
+    );
+}
+
+#[tokio::test]
+async fn a_save_from_an_old_state_is_refused_when_it_says_so() {
+    let dir = share();
+    let app = router(state(dir.path(), None));
+    let (alpha, _) = catalog(&app).await;
+    let machine = ok(&app, "POST", "/api/machines", json!({"serialNumber":"SN1"})).await;
+    let list = ok(&app, "GET", "/api/applications", Value::Null).await;
+    let application = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["guid"] == json!(alpha))
+        .unwrap();
+    let sequences = ok(&app, "GET", "/api/task-sequences", Value::Null).await;
+    let sequence = format!("/api/task-sequences/{}", sequences[0]["id"].as_str().unwrap());
+    let opened = ok(&app, "GET", &sequence, Value::Null).await;
+    let mut request = opened["request"].clone();
+    request["revision"] = opened["revision"].clone();
+    let body = |of: &Value, field: &str, value: &str| {
+        let mut body = of.clone();
+        body[field] = json!(value);
+        body
+    };
+    let xml = opened["xml"].as_str().unwrap();
+    for (path, first, second) in [
+        (
+            format!("/api/machines/{}", machine["guid"].as_str().unwrap()),
+            body(&machine, "description", "one"),
+            body(&machine, "assetTag", "two"),
+        ),
+        (
+            format!("/api/applications/{alpha}"),
+            body(application, "comments", "one"),
+            body(application, "version", "2"),
+        ),
+        (
+            sequence.clone(),
+            body(&request, "description", "one"),
+            body(&request, "name", "Two"),
+        ),
+        (
+            format!("{sequence}/xml"),
+            json!({"xml":xml.replace("\"Seq\"", "\"Three\"")}),
+            json!({"xml":xml,"revision":opened["revision"]}),
+        ),
+    ] {
+        ok(&app, "PUT", &path, first).await;
+        let (status, answer, _) = call(&app, "PUT", &path, second.clone()).await;
+        assert_eq!(status, 409, "{path}: {answer}");
+        assert!(answer["error"]
+            .as_str()
+            .unwrap()
+            .starts_with("somebody else changed this"));
+        // Clients that know no revision work as before.
+        let mut old = second;
+        old.as_object_mut().unwrap().remove("revision");
+        ok(&app, "PUT", &path, old).await;
+    }
+}
+
+#[tokio::test]
+async fn an_edited_import_keeps_the_name_it_has_in_the_catalog() {
+    let dir = share();
+    let control = dir.path().join("Control");
+    std::fs::create_dir_all(control.join("W11")).unwrap();
+    std::fs::write(
+        control.join("TaskSequences.xml"),
+        r#"<tss><ts guid="{1}"><Name>Windows 11 Office</Name><Comments>Second floor</Comments><ID>W11</ID></ts></tss>"#,
+    )
+    .unwrap();
+    let body = |name: &str, step: &str| {
+        format!(
+            r#"<sequence name="{name}" description="A complete sequence"><group name="G"/><step name="{step}"><action>a</action></step></sequence>"#
+        )
+    };
+    std::fs::write(control.join("W11/TS.xml"), body("Standard Client Task Sequence", "A")).unwrap();
+    let app = router(state(dir.path(), None));
+    let path = "/api/task-sequences/W11/steps";
+    let mut tree = ok(&app, "GET", path, Value::Null).await["tree"].clone();
+    tree["nodes"][1].as_object_mut().unwrap().remove("xml");
+    tree["nodes"][1]["name"] = json!("B");
+    let saved = ok(&app, "PUT", path, tree).await;
+    assert_eq!(
+        (&saved["name"], &saved["description"]),
+        (&json!("Windows 11 Office"), &json!("Second floor"))
+    );
+    // A new name in the body is meant.
+    let xml = json!({"xml":body("Renamed", "B")});
+    let saved = ok(&app, "PUT", "/api/task-sequences/W11/xml", xml).await;
+    assert_eq!(
+        (&saved["name"], &saved["description"]),
+        (&json!("Renamed"), &json!("Second floor"))
+    );
+}
+
+#[tokio::test]
 async fn winget_versions_are_compared_and_updated_together() {
     let dir = share();
     let app = router(state(dir.path(), None));

@@ -90,6 +90,9 @@ pub struct ApplicationDto {
     pub run_from_share: bool,
     #[serde(default)]
     pub folder_exists: bool,
+    /// Changes with the entry. Sent back with an edit, it keeps that from undoing somebody else's.
+    #[serde(default)]
+    pub revision: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,6 +130,9 @@ pub struct ApplicationInput {
     pub uninstall_command: Option<String>,
     #[serde(default)]
     pub run_from_share: Option<bool>,
+    /// Of the entry the edits started from. Left out, an update replaces whatever is there.
+    #[serde(default)]
+    pub revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -252,6 +258,9 @@ pub struct TaskSequenceRequest {
     /// Check the finished PC against the Compliance rules.
     #[serde(default)]
     pub compliance: bool,
+    /// Of the sequence the edits started from. Left out, an update replaces whatever is there.
+    #[serde(default, skip_serializing)]
+    pub revision: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -298,6 +307,8 @@ pub struct TaskSequenceDetail {
     #[serde(flatten)]
     pub summary: TaskSequenceDto,
     pub xml: String,
+    /// Hash of `xml`, to send back with an edit.
+    pub revision: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub request: Option<TaskSequenceRequest>,
 }
@@ -306,6 +317,8 @@ pub struct TaskSequenceDetail {
 #[serde(rename_all = "camelCase")]
 pub struct TaskSequenceXmlInput {
     pub xml: String,
+    #[serde(default)]
+    pub revision: Option<String>,
 }
 
 /// A pre-staged machine record (`Control\Machines.xml`). The same shape is
@@ -332,6 +345,9 @@ pub struct MachineDto {
     /// Names of the variables whose value is in the store of the server and empty here.
     #[serde(default, skip_deserializing, skip_serializing_if = "Vec::is_empty")]
     pub stored: Vec<String>,
+    /// Changes with the record. Sent back with an edit, it keeps that from undoing somebody else's.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub revision: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

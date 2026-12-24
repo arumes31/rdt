@@ -143,7 +143,7 @@ const actions = {
     const sent = inputState(editor.parentElement);
     return withBusy(element, async () => {
       try {
-        await api(`/api/task-sequences/${enc(element.dataset.id)}/xml`, { method: 'PUT', body: { xml: editor.value } });
+        await api(`/api/task-sequences/${enc(element.dataset.id)}/xml`, { method: 'PUT', body: { xml: editor.value, revision: editor.dataset.revision } });
         guardInput(editor.parentElement, sent);
         toast('Task sequence XML saved');
         render();

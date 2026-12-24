@@ -161,6 +161,13 @@ struct Inner {
     waiting: BTreeMap<String, String>,
 }
 
+impl Inner {
+    fn active<'a>(&'a self, kind: &'a Kind) -> impl Iterator<Item = &'a Record> {
+        let active = |run: &&Record| run.kind == kind.id && run.outcome == Outcome::Running;
+        self.saved.runs.iter().filter(active)
+    }
+}
+
 /// The jobs of one share.
 #[derive(Default)]
 pub(crate) struct Jobs {
@@ -469,16 +476,10 @@ pub(crate) fn start(
     }
     let share = state.share.root();
     let mut inner = state.jobs.inner(share);
-    let active: Vec<&Record> = inner
-        .saved
-        .runs
-        .iter()
-        .filter(|run| run.kind == kind.id && run.outcome == Outcome::Running)
-        .collect();
-    if active.iter().any(|run| run.items == items) {
+    if inner.active(kind).any(|run| run.items == items) {
         return Err(refuse(format!("{} is already running", kind.name)));
     }
-    if active.len() >= MAX_WAITING {
+    if inner.active(kind).count() >= MAX_WAITING {
         return Err(refuse(format!("{MAX_WAITING} runs are waiting already")));
     }
     let id = uuid::Uuid::new_v4().simple().to_string();
@@ -576,9 +577,16 @@ pub(crate) fn spawn(state: AppState) {
         return;
     }
     serve(&state);
-    std::thread::spawn(move || loop {
-        tick(&state, now());
-        std::thread::sleep(TICK);
+    std::thread::spawn(move || {
+        let mut cleared = 0;
+        loop {
+            tick(&state, now());
+            if now().saturating_sub(cleared) >= 3600 {
+                cleared = now();
+                crate::osimport::clear_leftovers(&state.share);
+            }
+            std::thread::sleep(TICK);
+        }
     });
 }
 
@@ -644,6 +652,9 @@ fn tick(state: &AppState, now: u64) {
         }
         let refused = if skipped {
             Some((Outcome::Missed, format!("The server did not run at {}", clock(next))))
+        } else if state.jobs.inner(share).active(kind).any(|run| run.items.is_empty()) {
+            // Somebody started it by hand, and it does the same.
+            None
         } else {
             start(state, kind, Vec::new(), true)
                 .err()

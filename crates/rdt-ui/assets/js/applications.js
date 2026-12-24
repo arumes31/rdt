@@ -267,6 +267,7 @@ function readApp(form, app) {
     platforms,
     dependencies: (app?.dependencies || []).filter(known),
     contentPaths: text('contentPaths').split('\n').map((line) => line.trim()).filter(Boolean),
+    revision: app?.revision,
   };
 }
 

@@ -454,12 +454,44 @@ fn rejects_model_keys_that_leave_the_vendor_folder() {
     let catalog = tmp.path().join("catalog.xml");
     fs::write(&catalog, CATALOG).unwrap();
     let host = Fake::with(&["innoextract"], true, true);
-    let report = sync(&share, tmp.path(), &options(&catalog), &host);
+    let report = sync(&share, tmp.path(), &options(&catalog), &host).unwrap();
     assert!(
         matches!(report.as_slice(), [(Vendor::Lenovo, key, SyncOutcome::Failed(_))] if key == "../.."),
         "{report:?}"
     );
     assert!(host.downloads.borrow().is_empty() && host.calls.borrow().is_empty());
+}
+
+#[test]
+fn an_edit_of_the_queue_keeps_its_encoding_and_an_unreadable_one_is_an_error() {
+    let tmp = tempfile::tempdir().unwrap();
+    let share = tmp.path();
+    let file = share.join("DriverPacks/Models.txt");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let utf16 = |text: &str| -> Vec<u8> {
+        let units = std::iter::once(0xFEFF).chain(text.encode_utf16());
+        units.flat_map(u16::to_le_bytes).collect()
+    };
+    for (before, after) in [
+        // Windows-1252, UTF-8 with a mark, UTF-16.
+        (
+            b"# B\xFCro\nLenovo 21CB\n".to_vec(),
+            b"# B\xFCro\nLenovo 21CB\nHP 8B41\n".to_vec(),
+        ),
+        (
+            "\u{feff}Lenovo 21CB\n# Büro\n".into(),
+            "\u{feff}Lenovo 21CB\n# Büro\nHP 8B41\n".into(),
+        ),
+        (utf16("# Büro\nLenovo 21CB\n"), utf16("# Büro\nLenovo 21CB\nHP 8B41\n")),
+    ] {
+        fs::write(&file, before).unwrap();
+        assert_eq!(sync_models(share).unwrap(), [(Vendor::Lenovo, "21CB".to_string())]);
+        edit_models(share, |text| format!("{text}HP 8B41\n")).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), after);
+    }
+    fs::write(&file, [0xFF, 0xFE, 0x41]).unwrap();
+    assert!(edit_models(share, |_| "HP 8B41\n".into()).is_err());
+    assert!(sync_models(share).is_err() && fs::read(&file).unwrap().len() == 3);
 }
 
 #[test]
@@ -487,7 +519,7 @@ fn sync_updates_changed_packs_and_adds_listed_models() {
     .unwrap();
 
     let host = Fake::with(&["innoextract"], false, true);
-    let report = sync(&share, &work, &options(&catalog), &host);
+    let report = sync(&share, &work, &options(&catalog), &host).unwrap();
     let outcome = |key: &str| {
         report
             .iter()
@@ -506,7 +538,7 @@ fn sync_updates_changed_packs_and_adds_listed_models() {
 
     // a second run finds both packs current and downloads nothing
     let again = Fake::default();
-    let report = sync(&share, &work, &options(&catalog), &again);
+    let report = sync(&share, &work, &options(&catalog), &again).unwrap();
     assert!(
         report
             .iter()
@@ -634,7 +666,7 @@ fn sync_recovers_previous_pack_before_reading_sha() {
     fs::write(prev.join("DriverPack.txt"), format!("SHA256={SHA_EE}\r\n")).unwrap();
     // No program and no Docker: a download would fail.
     let host = Fake::default();
-    let report = sync(&share, &work, &options(&catalog), &host);
+    let report = sync(&share, &work, &options(&catalog), &host).unwrap();
     assert!(host.downloads.borrow().is_empty());
     assert_eq!(report, vec![(Vendor::Lenovo, "21CB".into(), SyncOutcome::Unchanged)]);
     assert!(share.join("DriverPacks/Lenovo/21CB/DriverPack.txt").is_file());

@@ -10,6 +10,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -34,8 +35,8 @@ const MAX_NAME: usize = 200;
 const DEFAULT_LIMIT_GB: u64 = 30;
 /// Space that an upload leaves for everything else.
 const RESERVE: u64 = 512 * 1024 * 1024;
-/// An upload nobody continued is removed after this many seconds.
-const ABANDONED: u64 = 7 * 86400;
+/// An upload nobody continued is removed after this time.
+const ABANDONED: Duration = Duration::from_secs(7 * 86400);
 
 /// One lock for each upload: pieces, publication and removal must not meet.
 #[derive(Default)]
@@ -282,18 +283,19 @@ impl Share {
     }
 
     fn remove_abandoned_uploads(&self, uploads: &Uploads) {
-        let Ok(sessions) = self.upload_sessions() else { return };
-        for session in sessions {
-            let lock = uploads.lock(session.id);
+        let Ok(apps) = self.resolve(FOLDER) else { return };
+        let before = SystemTime::now() - ABANDONED;
+        for entry in fs::read_dir(&apps).into_iter().flatten().flatten() {
+            let name = entry.file_name();
+            let id = name.to_str().and_then(|name| name.strip_prefix(PREFIX));
+            let Some(id) = id.and_then(|id| Uuid::parse_str(id).ok()) else {
+                continue;
+            };
+            let lock = uploads.lock(id);
             let _lock = lock.lock().unwrap_or_else(|e| e.into_inner());
-            let last = fs::metadata(&session.dir)
-                .and_then(|meta| meta.modified())
-                .ok()
-                .and_then(|time| time.elapsed().ok())
-                .map_or(0, |age| age.as_secs());
-            if last > ABANDONED && now().saturating_sub(session.manifest.started) > ABANDONED {
-                let _ = fs::remove_dir_all(&session.dir);
-                uploads.forget(session.id);
+            // Also one whose list is gone, because its removal was cut off.
+            if !rdt_share::leftovers::sweep(&apps, |other| name == other, before).is_empty() {
+                uploads.forget(id);
             }
         }
     }
@@ -390,8 +392,10 @@ impl Share {
                 )));
             }
         }
-        // What was replaced goes with the staging folder.
-        fs::remove_dir_all(&session.dir)?;
+        // What was replaced goes with the staging folder. The new files are in place: when a virus scanner
+        // still reads an old one, the folder goes later. Without its list it is no upload any more.
+        let _ = fs::remove_file(session.dir.join(MANIFEST));
+        let _ = fs::remove_dir_all(&session.dir);
         Ok((folder, recorded))
     }
 }
@@ -764,6 +768,44 @@ mod tests {
         assert_eq!(fs::read_to_string(root.join("Applications/App/a.txt")).unwrap(), "new");
         assert_eq!(fs::read_to_string(root.join("Applications/App/b.txt")).unwrap(), "two");
         assert!(!session.dir.exists());
+    }
+
+    /// As a virus scanner does it with a file that was just replaced.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_is_open_does_not_turn_a_finished_upload_into_a_failure() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("Control")).unwrap();
+        fs::write(
+            dir.path().join("Control/Applications.xml"),
+            r#"<applications><application guid="{1}"><Name>App</Name><ShortName>App</ShortName></application></applications>"#,
+        )
+        .unwrap();
+        let share = Share::new(dir.path()).unwrap();
+        let input = NewUpload {
+            application: "{1}".into(),
+            files: vec![file("a.txt", 3)],
+        };
+        let session = share.start_upload(&input, 100).unwrap();
+        fs::write(session.part(0), "new").unwrap();
+        fs::write(session.dir.join("busy"), "x").unwrap();
+        let busy = fs::File::options()
+            .read(true)
+            .share_mode(1)
+            .open(session.dir.join("busy"))
+            .unwrap();
+        share.publish_upload(&session, false).unwrap();
+        assert!(session.dir.exists(), "the open file kept it");
+        assert!(
+            share.upload_sessions().unwrap().is_empty(),
+            "but it is no upload any more"
+        );
+        drop(busy);
+        assert_eq!(
+            fs::read_to_string(dir.path().join("Applications/App/a.txt")).unwrap(),
+            "new"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

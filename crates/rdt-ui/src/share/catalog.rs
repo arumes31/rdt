@@ -101,7 +101,7 @@ impl Share {
     }
 
     pub fn delete_operating_system(&self, guid: &str) -> Result<()> {
-        self.ensure_unreferenced(guid, false)?;
+        self.ensure_unreferenced(&[guid.to_string()], false)?;
         let mut doc = self.load_doc("OperatingSystems.xml", "operatingSystems")?;
         let before = doc.children.len();
         let key = guid_key(guid);
@@ -142,18 +142,6 @@ impl Share {
             .children_named("driver")
             .map(|element| self.driver_dto(element))
             .collect())
-    }
-
-    pub fn add_driver(&self, input: &DriverInput) -> Result<DriverDto> {
-        let folder = require_text(&input.folder, "driver folder")?;
-        let path = self.resolve(&folder)?;
-        if !path.is_dir() {
-            return Err(Error::Invalid(format!(
-                "driver folder '{folder}' does not exist in the share"
-            )));
-        }
-        let ids = crate::inf::folder_hardware_ids(&path);
-        self.add_driver_with_ids(input, &ids)
     }
 
     pub fn add_driver_with_ids(&self, input: &DriverInput, hardware_ids: &[String]) -> Result<DriverDto> {

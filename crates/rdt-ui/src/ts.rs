@@ -631,6 +631,7 @@ pub fn analyze(ts: &TaskSequence) -> Option<TaskSequenceRequest> {
         capture,
         remove_apps,
         compliance,
+        revision: None,
     };
     let original = rdt_core::ts::write(ts);
     let same = |request: &TaskSequenceRequest, wizard_steps| {
@@ -789,6 +790,7 @@ mod tests {
             capture: false,
             remove_apps: true,
             compliance: true,
+            revision: None,
         }
     }
 
