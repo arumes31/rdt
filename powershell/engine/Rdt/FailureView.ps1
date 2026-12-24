@@ -51,6 +51,7 @@ function Get-RdtFailureChoiceView {
     [pscustomobject]@{
         Open     = $open
         Later    = $later
+        CanClose = $later -and -not $open
         Id       = if ($choice) { [string]$choice.Id } else { '' }
         CanSkip  = $open -and [bool]$choice.CanSkip
         Erases   = $open -and [bool]$choice.Erases

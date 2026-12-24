@@ -439,7 +439,9 @@ fn a_site_gets_only_what_is_released_for_it() {
     until("the new catalog", || !catalog("Applications").contains("{b}"));
     until("the end of the sequence", || !site.shared("Control/W").exists());
     assert!(catalog("Applications").contains("{a}") && !catalog("Applications").contains("Sites"));
-    assert!(!catalog("TaskSequences").contains("<ID>") && !catalog("OperatingSystems").contains("{1}"));
+    until("the other catalogs", || {
+        !catalog("TaskSequences").contains("<ID>") && !catalog("OperatingSystems").contains("{1}")
+    });
     assert_eq!(answers(&site), 0);
     let received = site.master.received(&id).unwrap().unwrap();
     assert_eq!(

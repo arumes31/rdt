@@ -178,7 +178,7 @@ try {
     if ($IsWindows) {
         $asked = [Collections.Generic.List[string]]::new()
         $yes = { param($question) $asked.Add($question); $true }.GetNewClosure()
-        $window = & $laterModule { param($r, $c) New-RdtFinishWindow -Rows $r -Subtitle 'x' -Confirm $c } $rows $yes
+        $window = & $laterModule { param($r, $c) New-RdtFinishWindow -Rows $r -Subtitle 'x' -Ask $c } $rows $yes
         try {
             $null = $window.Form.Handle; $null = $window.List.Handle
             $find = { param($text) $window.List.Items | Where-Object { $_.Text.Trim() -eq $text } | Select-Object -First 1 }
@@ -217,6 +217,9 @@ try {
     Assert-Equal 0 (& $laterModule { param($l) Get-RdtProgressOffset -Rows $l -RowHeight 50 -SubHeight 30 -ViewHeight 500 } $list) 'before that the running one decides'
     $view = & $laterModule { Get-RdtFailureChoiceView -Data ([pscustomobject]@{ State = 'failed'; Choice = [pscustomobject]@{ Id = 'a'; Step = 's'; CanSkip = $true; Erases = $false; Until = 0; Later = $true } }) }
     Assert-True ($view.Later -and $view.Why.Contains('Finish RDT deployment')) 'the failure screen says that the rest can wait'
+    Assert-True (-not $view.CanClose) 'and stays while it waits for an answer'
+    $ended = & $laterModule { foreach ($later in $true, $false) { (Get-RdtFailureChoiceView -Data ([pscustomobject]@{ State = 'failed'; Later = $later })).CanClose } }
+    Assert-Equal 'True|False' ($ended -join '|') 'after the end it can be closed, but only where a desktop is behind it'
 } finally {
     $env:RDT_RETRY = $laterRetry; $env:RDT_PROGRESS = $laterKeep
     & $laterModule { Remove-RdtStateSecrets }

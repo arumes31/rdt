@@ -119,7 +119,8 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- After a failure the progress screen shows the failed step instead of the top of the list.
+- After a failure the progress screen shows the failed step instead of the top of the list, and has a **Close** button once
+  the deployment has ended in the installed Windows. It no longer guesses the time left from the first percent of a step.
 - Applications and command steps that use `powershell.exe` find their own modules again: they got the module folders of
   PowerShell 7, so signatures, certificates and module installs failed in them.
 - `rdt os update` finds updates for Windows 11 23H2 and older, whose release pages no longer link files.

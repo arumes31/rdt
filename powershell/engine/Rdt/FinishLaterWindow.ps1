@@ -52,11 +52,11 @@ function Format-RdtFinishRow {
 }
 
 function New-RdtFinishWindow {
-    <# The window over the rows of Get-RdtFinishRows. State.Answer becomes run, all or forget; Keys, Apps and Forced hold the choice. $Confirm asks a question (tests answer it). #>
-    param([Parameter(Mandatory)][object[]]$Rows, [string]$Subtitle, [scriptblock]$Confirm)
+    <# The window over the rows of Get-RdtFinishRows. State.Answer becomes run, all or forget; Keys, Apps and Forced hold the choice. $Ask asks a question (tests answer it). #>
+    param([Parameter(Mandatory)][object[]]$Rows, [string]$Subtitle, [scriptblock]$Ask)
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
     $form = New-RdtFinishForm -Title (Get-RdtText 'Finish RDT deployment') -Width 1080 -Height 720
-    if (-not $Confirm) { $Confirm = { param($question) [Windows.Forms.MessageBox]::Show($form, $question, 'RDT', 'YesNo', 'Warning', 'Button2') -eq 'Yes' }.GetNewClosure() }
+    if (-not $Ask) { $Ask = { param($question) [Windows.Forms.MessageBox]::Show($form, $question, 'RDT', 'YesNo', 'Warning', 'Button2') -eq 'Yes' }.GetNewClosure() }
     $about = [Windows.Forms.Label]@{ Dock = 'Top'; Height = 58; Padding = '22,0,20,8'; ForeColor = Get-RdtUiColor Muted; Text = $Subtitle }
     $list = [Windows.Forms.ListView]@{ Dock = 'Fill'; View = 'Details'; CheckBoxes = $true; FullRowSelect = $true; MultiSelect = $false; HeaderStyle = 'None'; BorderStyle = 'None'
         BackColor = Get-RdtUiColor Paper; ForeColor = Get-RdtUiColor Ink; ShowItemToolTips = $true }
@@ -91,7 +91,7 @@ function New-RdtFinishWindow {
             $tag = $s.Items[$e.Index].Tag; $row = $tag.Row; $on = $e.NewValue -eq 'Checked'
             if ($on -and $row.Block) { $e.NewValue = 'Unchecked'; return }
             if ($on -and -not $row.Met -and $row.Key -notin $state.Forced) {
-                if (-not (& $Confirm $askForce)) { $e.NewValue = 'Unchecked'; return }
+                if (-not (& $Ask $askForce)) { $e.NewValue = 'Unchecked'; return }
                 $state.Forced.Add($row.Key)
             }
             $state.Busy = $true
@@ -112,7 +112,7 @@ function New-RdtFinishWindow {
             if ($state.Keys.Count) { & $end 'run' }
         }.GetNewClosure())
     $runAll.Add_Click({ & $end 'all' }.GetNewClosure())
-    $forget.Add_Click({ if (& $Confirm $askForget) { & $end 'forget' } }.GetNewClosure())
+    $forget.Add_Click({ if (& $Ask $askForget) { & $end 'forget' } }.GetNewClosure())
     $close.Add_Click({ $form.Close() }.GetNewClosure())
     $runAll.Enabled = @($Rows | Where-Object { -not $_.Block -and $_.State -in 'failed', 'open' }).Count -gt 0
     $form.CancelButton = $close

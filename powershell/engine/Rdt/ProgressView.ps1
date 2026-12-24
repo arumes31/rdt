@@ -42,7 +42,7 @@ function Get-RdtProgressEstimate {
         if ($s.Status -in 'done', 'failed') { $done += $w } elseif ($s.Status -eq 'running') { $running = $s; $runWeight = $w }
     }
     $finished = $done
-    $stepLeft = $null
+    $stepLeft = $null; $closed = 0; $pctVal = $null
     if ($running) {
         $items = @($running.PSObject.Properties['Items']?.Value | Where-Object { $_ })
         $closed = @($items | Where-Object { $_.Status -in 'done', 'failed' }).Count
@@ -62,7 +62,8 @@ function Get-RdtProgressEstimate {
     $etaClock = ''
     $left = if ($State -eq 'succeeded') { '' }
     elseif ($State -eq 'failed') { Get-RdtText 'Stopped' }
-    elseif ($ActiveSeconds -lt 90 -or $percent -lt 5) { Get-RdtText 'Estimating time left' }
+    # From the first percent of a step the rest cannot be told.
+    elseif ($ActiveSeconds -lt 90 -or $percent -lt 5 -or (-not $closed -and $pctVal -gt 0 -and $pctVal -lt 5)) { Get-RdtText 'Estimating time left' }
     else {
         $seconds = if ($null -ne $stepLeft) {
             $before = $ActiveSeconds - $StepSeconds
