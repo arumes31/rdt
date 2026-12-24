@@ -52,6 +52,7 @@ impl Share {
             winget_cache: element.child_text("WingetCache"),
             run_from_share: parse_bool(&element.child_text("RunFromShare")),
             folder_exists,
+            sites: site_release::of(element).ids(),
             revision: revision(element),
         }
     }
@@ -160,6 +161,9 @@ impl Share {
         if let Some(paths) = &input.content_paths {
             element.set_child_list("ContentPath", &checked_content_paths(paths)?);
         }
+        if let Some(sites) = &input.sites {
+            site_release::set(&mut element, &site_release::parse(sites)?);
+        }
         set_options(&mut element, input);
 
         if dependencies.is_empty() || !input.command_line.trim().is_empty() {
@@ -178,6 +182,7 @@ impl Share {
             None => None,
         };
         let content_paths = input.content_paths.as_deref().map(checked_content_paths).transpose()?;
+        let sites = input.sites.as_deref().map(site_release::parse).transpose()?;
         let element = doc
             .children
             .iter_mut()
@@ -228,6 +233,9 @@ impl Share {
         }
         if let Some(paths) = &content_paths {
             element.set_child_list("ContentPath", paths);
+        }
+        if let Some(sites) = &sites {
+            site_release::set(element, sites);
         }
         set_options(element, input);
         if dependencies.is_some() && super::replace::needs_itself(&doc, guid) {

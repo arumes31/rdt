@@ -122,6 +122,24 @@ fn write(root: &Path, path: &str, bytes: &[u8]) {
     std::fs::write(path, bytes).unwrap();
 }
 
+/// The catalogs of the test share: applications A and B and the sequence W, each with the sites that get it.
+fn release(share: &Path, a: &str, b: &str, w: &str) {
+    let app = |name: &str, sites: &str| {
+        format!(
+            r#"<application guid="{{{name}}}" enable="True"><Name>{name}</Name><Source>.\Applications\{name}</Source><CommandLine>setup.exe</CommandLine><Sites>{sites}</Sites></application>"#
+        )
+    };
+    let apps = format!("<applications>{}{}</applications>", app("a", a), app("b", b));
+    write(share, "Control/Applications.xml", apps.as_bytes());
+    let systems =
+        br#"<oss><os guid="{1}"><Name>W</Name><ImageFile>.\Operating Systems\W\install.wim</ImageFile></os></oss>"#;
+    write(share, "Control/OperatingSystems.xml", systems);
+    let sequences = format!(r#"<tss><ts guid="{{2}}"><Name>W</Name><ID>W</ID><Sites>{w}</Sites></ts></tss>"#);
+    write(share, "Control/TaskSequences.xml", sequences.as_bytes());
+    let body = br#"<sequence><step type="BDD_InstallOS" name="I"><defaultVarList><variable name="OSGUID">{1}</variable></defaultVarList></step></sequence>"#;
+    write(share, "Control/W/TS.xml", body);
+}
+
 fn content(size: usize, seed: u8) -> Vec<u8> {
     (0..size).map(|i| (i % 251) as u8 ^ seed).collect()
 }
@@ -154,6 +172,7 @@ impl Site {
             "Control/W/Unattend.xml",
             b"<unattend><AdministratorPassword><Value>Example-4</Value></AdministratorPassword></unattend>",
         );
+        release(&share, "all", "all", "all");
         write(&share, "Scripts/a.ps1", b"script");
         write(&share, "Operating Systems/W/install.wim", &content(6_000_000, 1));
         write(&share, "Applications/A/setup.exe", &content(400_000, 2));
@@ -396,6 +415,80 @@ fn a_site_fetches_what_a_deployment_needs_and_nothing_twice() {
     .unwrap();
     let error = call::<(), PrepareStatus>(&site.local(), "GET", "/prepare?deployment=%7B1%7D", None).unwrap_err();
     assert_eq!(refused(&error), Some(404));
+}
+
+#[test]
+fn a_site_gets_only_what_is_released_for_it() {
+    let site = Site::new(SiteSettings::default());
+    let share = site.dir.path().join("share");
+    let id = site.master.sites.list().unwrap()[0].id.clone();
+    let release = |a: &str, b: &str, w: &str| {
+        release(&share, a, b, w);
+        site.master.scan(false, &AtomicBool::new(false)).unwrap();
+        site.agent.round();
+    };
+    let catalog = |name: &str| std::fs::read_to_string(site.shared(&format!("Control/{name}.xml"))).unwrap();
+    let answers = |site: &Site| {
+        let all = site.secrets().unwrap().secrets;
+        all.iter().filter(|s| s.section.starts_with("answer:")).count()
+    };
+    assert_eq!(answers(&site), 1);
+
+    // B goes to another site only, and nobody gets the sequence.
+    release(&id, "0123456789abcdef", "");
+    until("the new catalog", || !catalog("Applications").contains("{b}"));
+    until("the end of the sequence", || !site.shared("Control/W").exists());
+    assert!(catalog("Applications").contains("{a}") && !catalog("Applications").contains("Sites"));
+    assert!(!catalog("TaskSequences").contains("<ID>") && !catalog("OperatingSystems").contains("{1}"));
+    assert_eq!(answers(&site), 0);
+    let received = site.master.received(&id).unwrap().unwrap();
+    assert_eq!(
+        (received.applications, received.bytes),
+        (vec!["a".to_string()], 400_046)
+    );
+    for path in ["Applications/B", "Operating Systems/W"] {
+        site.prepare("{1}", &[path]);
+        let refused = site.finished("{1}");
+        assert!(refused.message.contains("does not have"), "{refused:?}");
+    }
+
+    // The agent itself asks the master, past its own list.
+    let master = site.agent.membership.endpoint().unwrap();
+    let list: serde_json::Value = call::<(), _>(&master, "GET", "/agent/v1/manifest?since=0", None).unwrap();
+    let list = list.to_string();
+    assert!(list.contains("Applications/A/setup.exe"));
+    for hidden in ["Applications/B", "Operating Systems", "Control/W/"] {
+        assert!(!list.contains(hidden), "{hidden}");
+    }
+    let hash_of = |path: &str| rdt_agent::util::sha256(&std::fs::read(share.join(path)).unwrap());
+    for hidden in [
+        "Applications/B/setup.exe",
+        "Control/Applications.xml",
+        "Control/W/TS.xml",
+    ] {
+        let target = format!("/agent/v1/objects/{}", hash_of(hidden));
+        let error = call::<(), serde_json::Value>(&master, "GET", &target, None).unwrap_err();
+        assert_eq!(refused(&error), Some(409), "{hidden}");
+    }
+
+    // A deployment runs with A when it is taken back: it keeps what it began with, and nobody else gets it.
+    site.prepare("{2}", &["Applications/A"]);
+    assert_eq!(site.finished("{2}").state, "ready");
+    release("", "", "");
+    until("the catalog without A", || !catalog("Applications").contains("{a}"));
+    let running = site
+        .shared(".rdt-agent/running")
+        .join(&rdt_agent::util::sha256(b"{2}")[..32]);
+    let kept = std::fs::read_to_string(running.join("Applications.xml")).unwrap();
+    assert!(kept.contains("{a}") && site.same("Applications/A/setup.exe"));
+    site.prepare("{3}", &["Applications/A"]);
+    assert_eq!(site.finished("{3}").state, "failed");
+    site.agent.store.alive("{2}", true, rdt_agent::util::now()).unwrap();
+    site.agent.store.alive("{3}", true, rdt_agent::util::now()).unwrap();
+    until("the end of A", || {
+        site.agent.round();
+        !site.shared("Applications/A").exists() && !running.exists()
+    });
 }
 
 #[test]

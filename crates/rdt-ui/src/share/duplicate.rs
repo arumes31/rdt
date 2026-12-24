@@ -57,6 +57,8 @@ impl Share {
         entry.set_attr("guid", &new_guid());
         entry.set_child_text("Name", &name);
         entry.set_child_text("ID", &id);
+        // Who gets the copy is a new decision.
+        site_release::set(&mut entry, &Default::default());
         doc.children.push(Node::Element(entry));
         crate::xml::validate_element(&doc).map_err(Error::Invalid)?;
         // The catalog last: until it is written, nothing names the new folder.

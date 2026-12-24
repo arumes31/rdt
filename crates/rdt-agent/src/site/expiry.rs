@@ -129,6 +129,7 @@ impl Store {
     /// Remove versions the master no longer lists, and forget deployments that ended.
     pub fn tidy(&self, now: u64) -> io::Result<()> {
         self.unlink_replaced(now)?;
+        self.drop_catalogs(now)?;
         let replaced: Vec<String> = {
             let db = self.db();
             db.execute(
@@ -144,7 +145,9 @@ impl Store {
             .map_err(sql)?;
             let mut statement = db
                 .prepare(&format!(
-                    "SELECT hash FROM objects WHERE hash NOT IN (SELECT hash FROM manifest) AND hash NOT IN ({IN_USE})"
+                    "SELECT hash FROM objects WHERE hash NOT IN (SELECT hash FROM manifest) AND hash NOT IN ({IN_USE})
+                     AND hash NOT IN (SELECT l.hash FROM links l
+                                      JOIN manifest m ON m.area = 0 AND m.key = l.key AND m.always = 1)"
                 ))
                 .map_err(sql)?;
             let rows = statement.query_map([oldest(now)], |row| row.get(0)).map_err(sql)?;

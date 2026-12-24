@@ -327,7 +327,7 @@ function Start-RdtDeployment {
         }
         $vars['TaskSequenceID'] = $id
         $TaskSequencePath = Resolve-RdtSequenceFile -DeployRoot $deployRoot -Id $id
-        if (-not $TaskSequencePath) { throw "task sequence '$id' not found under $deployRoot" }
+        if (-not $TaskSequencePath) { throw "task sequence '$id' $(Get-RdtMissingReason -DeployRoot $deployRoot -Otherwise "not found under $deployRoot")" }
         if ($onRequest -and -not $Simulate) { Initialize-RdtAnswerPasswords -Folder (Split-Path -Parent $TaskSequencePath) -Variables $vars -LogPath $LogPath }
     }
 

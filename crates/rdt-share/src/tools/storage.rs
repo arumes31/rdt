@@ -122,7 +122,7 @@ impl Uses {
         }
     }
 
-    fn field(value: &str, roots: &Roots) -> Vec<Mention> {
+    pub(super) fn field(value: &str, roots: &Roots) -> Vec<Mention> {
         match relative(value).filter(|_| !value.contains('%')) {
             Some(path) => vec![Mention {
                 path,
@@ -172,6 +172,11 @@ impl Uses {
             .iter()
             .find(|(p, _)| is_below(&path, p))
             .map(|(p, who)| (p.as_str(), who.as_str()))
+    }
+
+    /// Whether a text names `path`, or may lead there by way of a variable.
+    pub(super) fn leads_to(&self, path: &str) -> bool {
+        self.of(path).is_some() || self.open_at(path).is_some()
     }
 
     /// A text that has the name of the folder in it, without its path.

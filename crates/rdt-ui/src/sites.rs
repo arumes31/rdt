@@ -26,6 +26,14 @@ pub(crate) struct Sites {
     address: String,
 }
 
+#[cfg(test)]
+impl Sites {
+    pub(crate) fn of(master: Arc<Master>) -> Arc<Self> {
+        let address = String::new();
+        Arc::new(Sites { master, address })
+    }
+}
+
 pub(crate) fn routes() -> Router<AppState> {
     Router::new()
         .route("/", get(list).post(add))
@@ -148,6 +156,14 @@ pub(crate) fn agents(state: &AppState) -> Vec<(String, bool)> {
     approved.map(|s| (s.name, s.online)).collect()
 }
 
+/// Every site with its ID, also one that waits for its approval. Empty without rdt-anywhere.
+pub(crate) fn all(state: &AppState) -> Result<Vec<rdt_agent::master::sites::Site>, ApiError> {
+    match &state.sites {
+        Some(sites) => sites.master.sites.list().map_err(failed),
+        None => Ok(Vec::new()),
+    }
+}
+
 fn sites(state: &AppState) -> Result<Arc<Sites>, ApiError> {
     state
         .sites
@@ -174,6 +190,16 @@ async fn list(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
         let last = master.scan_state();
         let [always, demand] = master.totals().map_err(failed)?;
         let few = |list: &[String]| list.iter().take(20).cloned().collect::<Vec<_>>();
+        let mut shown = Vec::new();
+        for site in master.sites.list().map_err(failed)? {
+            let mut entry = json!(site);
+            // Told by the page as "not known yet": the log says why.
+            entry["receives"] = json!(master.received(&site.id).unwrap_or_else(|error| {
+                eprintln!("rdt: site agents: {}: {error}", site.name);
+                None
+            }));
+            shown.push(entry);
+        }
         Ok(Json(json!({
             "enabled": true,
             "address": sites.address,
@@ -191,7 +217,7 @@ async fn list(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
             "bootImage": master.boot_image().map_err(failed)?,
             "programs": master.program_states(),
             "signedUpdates": !release::keys().is_empty(),
-            "sites": master.sites.list().map_err(failed)?,
+            "sites": shown,
         })))
     })
     .await
@@ -287,10 +313,14 @@ async fn approve(State(state): State<AppState>, Path(id): Path<String>) -> Resul
 }
 
 async fn remove(State(state): State<AppState>, Path(id): Path<String>) -> Result<StatusCode, ApiError> {
-    state.check_writable()?;
     let sites = sites(&state)?;
+    let lock = state.writable().await?;
     blocking(move || {
-        sites.master.sites.remove(&id).map_err(failed)?;
+        let _lock = lock;
+        sites.master.remove_site(&id).map_err(failed)?;
+        // The site itself does not come back with an undo.
+        crate::undo::skip();
+        state.share.forget_site(&id)?;
         Ok(StatusCode::NO_CONTENT)
     })
     .await

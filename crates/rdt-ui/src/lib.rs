@@ -41,6 +41,7 @@ mod screens;
 mod server;
 pub mod share;
 mod shares;
+mod site_content;
 mod sites;
 mod statistics;
 mod status;
@@ -106,6 +107,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("labels.js", include_str!("../assets/js/labels.js")),
     ("screen.js", include_str!("../assets/js/screen.js")),
     ("sites.js", include_str!("../assets/js/sites.js")),
+    ("sitecontent.js", include_str!("../assets/js/sitecontent.js")),
     ("sharetools.js", include_str!("../assets/js/sharetools.js")),
     ("mdtimport.js", include_str!("../assets/js/mdtimport.js")),
     ("builtinapps.js", include_str!("../assets/js/builtinapps.js")),
@@ -426,6 +428,7 @@ pub fn router(state: AppState) -> Router<()> {
         .nest("/os-update", image_updates::routes())
         .nest("/labels", labels::routes())
         .nest("/sites", sites::routes())
+        .nest("/site-content", site_content::routes())
         .nest("/tools", tools::routes())
         .nest("/built-in-apps", builtinapps::routes())
         .nest("/domain-join", odj::routes())

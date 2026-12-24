@@ -10,6 +10,7 @@ pub mod network;
 pub mod prepare;
 mod reports;
 pub mod rewrite;
+mod running;
 pub mod screens;
 pub mod secrets;
 pub mod service;

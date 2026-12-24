@@ -72,6 +72,21 @@ try {
     $thrown = try { & $plan "<step name='Boot PE' type='$run'><action>cscript LTIApply.wsf /PE</action></step>" @{}; '' } catch { $_.Exception.Message }
     Assert-Contains $thrown 'Run this sequence from the main share' 'a capture that a site cannot do stops before the first step'
 
+    # What is not released for the site has a reason a person understands, and a running deployment keeps its catalog.
+    $file = { param($root, $id) & $siteModule { param($r, $i) Get-RdtCatalogFile @{ DEPLOYROOT = $r; LTIGUID = $i } 'Applications.xml' } $root $id }
+    Assert-Equal (Join-Path $share 'Control\Applications.xml') (& $file $share '{RUN}') 'a deployment that has just begun reads the catalog of the site'
+    # The name of the folder is the one of the agent (running.rs).
+    $folder = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes('{RUN}'))).ToLowerInvariant().Substring(0, 32)
+    $keptFile = Join-Path $share ".rdt-agent/running/$folder/Applications.xml"
+    Write-TestFile $keptFile $applications
+    Assert-Equal $keptFile (& $file $share '{RUN}').Replace('/', [IO.Path]::DirectorySeparatorChar).Replace('\', [IO.Path]::DirectorySeparatorChar) 'a running deployment reads the catalog it began with'
+    Assert-Equal (Join-Path $share 'Control\Applications.xml') (& $file $share '{OTHER}') 'another deployment does not'
+    Assert-Equal (Join-Path $main 'Control\Applications.xml') (& $file $main '{RUN}') 'the main share has one catalog'
+    $queue = & $siteModule { param($x) (Get-RdtApplicationQueue -Variables @{ ApplicationGUID = '{GONE}' } -Catalog ([xml]$x)).Skipped } $applications
+    Assert-Contains $queue "not released for the site 'Branch'" 'an application the site does not get says so'
+    $thrown = try { Start-RdtDeployment -Share $share -TaskSequenceId 'HQ' -Phase FullOS -Simulate -SkipGather -LogPath (Join-Path $siteDir 'hq.log'); '' } catch { $_.Exception.Message }
+    Assert-Contains $thrown "task sequence 'HQ' not released for the site 'Branch'. Ask an administrator" 'a sequence the site does not get says so'
+
     # Share paths in scripts.
     $find = { param($text) (& $siteModule { param($t) @(Get-RdtTextContentPaths -Text $t -Root '\\10.20.0.2\Deploy$') -join '|' } $text) }
     Assert-Equal 'Applications\Tool' (& $find 'msiexec /i \\10.20.0.2\Deploy$\Applications\Tool\x64\a.msi /qn') 'the agent''s own address is recognized'
@@ -161,6 +176,7 @@ try {
     $asked = @{ Count = 0 }
     & $siteModule { param($c, $n) Invoke-RdtSitePreparation -Context $c -Choose { $n.Count++; 'Retry' } } $context $asked
     Assert-Equal 1 $asked.Count 'a failure asks the technician'
+    Assert-True ('Control\S' -in (& $siteModule { $script:siteCalls } | Where-Object { $_.Path -eq '/prepare' -and $_.Body } | Select-Object -First 1).Body.optional) 'the agent keeps the folder of the sequence for this deployment'
     Assert-Equal 'prepare=done' "$($context.ProgressSteps[0].Key)=$($context.ProgressSteps[0].Status)" 'the preparation is the first step on the screen'
     Assert-True (@(& $siteModule { $script:siteCalls } | Where-Object { $_.Path -eq '/reports' }).Count -ge 1) 'monitoring goes by way of the agent, without an EventService'
 

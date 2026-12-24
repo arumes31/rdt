@@ -25,6 +25,30 @@ function Get-RdtSiteAgent {
     $site
 }
 
+function Get-RdtCatalogFile {
+    <#
+        Applications.xml or OperatingSystems.xml for a deployment that runs. At a site the agent keeps them as they were when
+        the deployment began: the master can take an application back while this PC still needs it (site/running.rs).
+    #>
+    param([Parameter(Mandatory)]$Variables, [Parameter(Mandatory)][ValidateSet('Applications.xml', 'OperatingSystems.xml')][string]$Name)
+    $root = Get-RdtVariable $Variables 'DEPLOYROOT'
+    if (-not $root) { return '' }
+    $id = Get-RdtVariable $Variables 'LTIGUID'
+    if ($id -and (Get-RdtSiteAgent $root)) {
+        $folder = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($id))).ToLowerInvariant().Substring(0, 32)
+        $kept = Join-Path $root ".rdt-agent/running/$folder/$Name"
+        if (Test-Path -LiteralPath $kept -PathType Leaf) { return $kept }
+    }
+    Join-Path $root "Control\$Name"
+}
+
+function Get-RdtMissingReason {
+    <# Why a sequence or application that the rules name is not there: at a site somebody has to release it. #>
+    param([string]$DeployRoot, [string]$Otherwise)
+    $site = if ($DeployRoot) { Get-RdtSiteAgent $DeployRoot } else { $script:RdtSites.Values | Select-Object -First 1 }
+    if ($site) { "not released for the site '$($site.Name)'. Ask an administrator to add the site under Available at" } else { $Otherwise }
+}
+
 function Invoke-RdtSiteRequest {
     <# One request to the rdt-anywhere agent. Its certificate must be the one named on the encrypted share; dates do not matter, WinPE's clock is often wrong.
        Returns Status (0 without an answer) and Body, and never throws. #>
@@ -327,7 +351,7 @@ function Get-RdtSiteStepPaths {
 function Get-RdtSiteContent {
     <# Everything the enabled steps of a sequence read from the share. A step whose condition only shows later is included: missing content after the disk was erased is worse than a download too many. #>
     param([Parameter(Mandatory)][xml]$Sequence, [Parameter(Mandatory)]$Variables)
-    $file = Join-Path (Get-RdtVariable $Variables 'DEPLOYROOT') 'Control\Applications.xml'
+    $file = Get-RdtCatalogFile $Variables 'Applications.xml'
     $catalog = if (Test-Path -LiteralPath $file -PathType Leaf) { [xml](Get-Content -LiteralPath $file -Raw) }
     $required = [Collections.Generic.List[string]]::new()
     $optional = [Collections.Generic.List[string]]::new()
@@ -435,8 +459,9 @@ function Invoke-RdtSitePreparation {
         throw 'The master does not answer, and this site does not keep the administrator password. Windows would be installed without one. The disk of this computer was not changed.'
     }
     $content = Get-RdtSiteContent -Sequence $Context.SequenceDoc -Variables $v
+    # The folder of the sequence too: the agent then keeps its answer file until this deployment ends.
     $request = @{ deployment = Get-RdtVariable $v 'LTIGUID'; computer = Get-RdtVariable $v 'OSDComputerName' $env:COMPUTERNAME
-        paths = @($content.Required); optional = @($content.Optional) }
+        paths = @($content.Required); optional = @($content.Optional) + @(if (Get-RdtVariable $v 'TaskSequenceID') { "Control\$(Get-RdtVariable $v 'TaskSequenceID')" }) }
     Write-RdtLog -Message "rdt-anywhere $($site.Name): build data: $(@($content.Required + $content.Optional) -join '; ')" -Path $Context.LogPath
     $rounds = 1
     $tries = 0
@@ -503,7 +528,7 @@ function Confirm-RdtSiteContent {
         $site = Get-RdtSiteAgent $root
         if (-not $site) { return }
         $catalog = if ($Handler -eq 'application') {
-            $file = Join-Path $root 'Control\Applications.xml'
+            $file = Get-RdtCatalogFile $v 'Applications.xml'
             if (Test-Path -LiteralPath $file -PathType Leaf) { [xml](Get-Content -LiteralPath $file -Raw) }
         }
         $paths = Get-RdtSiteStepPaths -Handler $Handler -Variables $v -Action $Action -StartIn $StartIn -Catalog $catalog

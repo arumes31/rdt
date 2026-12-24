@@ -227,12 +227,13 @@ fn round(agent: &Arc<Agent>, job: &Job, request: &PrepareRequest) -> std::io::Re
         Ok(files) => files,
         Err(unknown) => {
             return Ok(Outcome::Unknown(format!(
-                "The master does not have: {}",
+                "The master does not have it, or it is not released for this site: {}",
                 names(&unknown)
             )))
         }
     };
     store.use_files(&request.deployment, &request.computer, &files, agent.time())?;
+    store.keep_catalogs(&request.deployment)?;
     let mut seen = HashSet::new();
     let unique: Vec<&Needed> = files.iter().filter(|f| seen.insert(f.hash.as_str())).collect();
     let total: u64 = unique.iter().map(|f| f.size).sum();

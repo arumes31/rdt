@@ -11,6 +11,7 @@ use crate::model::{
     PackageDto, PackageInput, TaskSequenceDetail, TaskSequenceDto, TaskSequenceRequest, TaskSequenceXmlInput,
 };
 use crate::share::{self, SettingFile};
+use crate::site_content::{self, Saved};
 use crate::{blocking, inf, model, osimport, winget, ApiError, AppState};
 
 // ----- task sequences ---------------------------------------------------
@@ -31,13 +32,15 @@ pub(crate) async fn get_task_sequence(
 pub(crate) async fn create_task_sequence(
     State(state): State<AppState>,
     Json(request): Json<TaskSequenceRequest>,
-) -> Result<Json<TaskSequenceDetail>, ApiError> {
+) -> Result<Json<Saved<TaskSequenceDetail>>, ApiError> {
     let lock = state.writable().await?;
-    let share = state.share.clone();
     Ok(Json(
         blocking(move || {
             let _lock = lock;
-            Ok(share.create_task_sequence(&request)?)
+            site_content::check(&state, request.sites.as_deref(), &[])?;
+            let entry = state.share.create_task_sequence(&request)?;
+            let gaps = site_content::gaps_of(&state, &entry.summary.id);
+            Ok(Saved { entry, gaps })
         })
         .await?,
     ))
@@ -47,13 +50,18 @@ pub(crate) async fn update_task_sequence(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(request): Json<TaskSequenceRequest>,
-) -> Result<Json<TaskSequenceDetail>, ApiError> {
+) -> Result<Json<Saved<TaskSequenceDetail>>, ApiError> {
     let lock = state.writable().await?;
-    let share = state.share.clone();
     Ok(Json(
         blocking(move || {
             let _lock = lock;
-            Ok(share.update_task_sequence(&id, &request)?)
+            if request.sites.is_some() {
+                let now = state.share.task_sequence(&id)?.summary.sites;
+                site_content::check(&state, request.sites.as_deref(), &now)?;
+            }
+            let entry = state.share.update_task_sequence(&id, &request)?;
+            let gaps = site_content::gaps_of(&state, &entry.summary.id);
+            Ok(Saved { entry, gaps })
         })
         .await?,
     ))
@@ -134,13 +142,15 @@ pub(crate) async fn application_xml(
 pub(crate) async fn create_application(
     State(state): State<AppState>,
     Json(input): Json<ApplicationInput>,
-) -> Result<Json<ApplicationDto>, ApiError> {
+) -> Result<Json<Saved<ApplicationDto>>, ApiError> {
     let lock = state.writable().await?;
-    let share = state.share.clone();
     Ok(Json(
         blocking(move || {
             let _lock = lock;
-            Ok(share.add_application(&input)?)
+            site_content::check(&state, input.sites.as_deref(), &[])?;
+            let entry = state.share.add_application(&input)?;
+            let gaps = site_content::gaps_of(&state, &entry.guid);
+            Ok(Saved { entry, gaps })
         })
         .await?,
     ))
@@ -150,13 +160,17 @@ pub(crate) async fn update_application(
     State(state): State<AppState>,
     Path(guid): Path<String>,
     Json(input): Json<ApplicationInput>,
-) -> Result<Json<ApplicationDto>, ApiError> {
+) -> Result<Json<Saved<ApplicationDto>>, ApiError> {
     let lock = state.writable().await?;
-    let share = state.share.clone();
     Ok(Json(
         blocking(move || {
             let _lock = lock;
-            Ok(share.update_application(&guid, &input)?)
+            if input.sites.is_some() {
+                site_content::check(&state, input.sites.as_deref(), &state.share.application_sites(&guid)?)?;
+            }
+            let entry = state.share.update_application(&guid, &input)?;
+            let gaps = site_content::gaps_of(&state, &entry.guid);
+            Ok(Saved { entry, gaps })
         })
         .await?,
     ))
@@ -393,6 +407,7 @@ pub(crate) async fn winget_add(
             content_paths: None,
             uninstall_command: None,
             run_from_share: None,
+            sites: None,
             revision: None,
         })
         .collect();
