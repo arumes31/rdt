@@ -393,9 +393,10 @@ fn encoded(original: &[u8], text: &str) -> Vec<u8> {
     }
 }
 
-/// Make sure that only the owner and administrators can open a folder, also when somebody else created it.
+/// Make sure that only the owner and administrators can open a folder, and that the owner is nobody else.
 pub fn private_dir(path: &Path) -> io::Result<()> {
     std::fs::create_dir_all(path)?;
+    crate::folder_owner::ensure(path)?;
     #[cfg(windows)]
     {
         // SYSTEM, administrators and the owner. Folders below ProgramData are readable for everyone otherwise.

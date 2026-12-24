@@ -14,7 +14,10 @@ function bootParts(report) {
     <tbody>${report.parts.map((part) => `<tr><td class="wide">${escapeHtml(part.name)}</td><td class="num">${formatBytes(part.stored)}</td><td class="num">${formatBytes(part.size)}</td><td class="num">${part.files.toLocaleString()}</td></tr>`).join('')}</tbody></table>`;
 }
 
-function bootPublished({ published }) {
+function bootPublished({ published, publishVariable }) {
+  if (!published && publishVariable !== 'RDT_PXE_ROOT') {
+    return `<div class="pad">${banner('info', `This share has no folder for network boot of its own. Set ${publishVariable} to one and restart the server.`)}</div>`;
+  }
   if (!published) {
     return `<div class="pad">${banner('info', 'There is no folder for network boot. Set RDT_PXE_ROOT to the folder of rdt pxe serve, or RDT_SITES_BOOT for other sites, and restart the server.')}</div>`;
   }

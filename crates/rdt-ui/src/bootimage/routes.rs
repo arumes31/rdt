@@ -36,7 +36,7 @@ fn bad(text: impl Into<String>) -> ApiError {
 fn failed(error: std::io::Error) -> ApiError {
     let status = match error.kind() {
         std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
-        std::io::ErrorKind::ResourceBusy => StatusCode::CONFLICT,
+        std::io::ErrorKind::ResourceBusy | std::io::ErrorKind::InvalidInput => StatusCode::CONFLICT,
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     };
     ApiError::new(status, error.to_string())
@@ -51,7 +51,7 @@ fn age(file: &Path) -> Option<Value> {
 async fn show(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     blocking(move || {
         let share = state.share.root();
-        let (settings, files) = (settings(share), Files::here());
+        let (settings, files) = (settings(share), Files::of(&state));
         let facts = facts(&state, &settings, &files);
         let (steps, missing) = match plan::steps(&facts, &settings, false) {
             Ok(steps) => (steps.iter().map(|step| step.text()).collect(), Vec::new()),
@@ -93,6 +93,7 @@ async fn show(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
             "image": age(&files.image()),
             "iso": age(&files.iso()),
             "published": published,
+            "publishVariable": files.variable,
             "active": active.into_iter().map(jobs::run_json).collect::<Vec<_>>(),
             "last": ended.first().map(|run| jobs::run_json(run)),
         })))
@@ -143,7 +144,7 @@ async fn build(State(state): State<AppState>, Json(input): Json<BuildInput>) -> 
         };
         let share = state.share.root();
         let settings = settings(share);
-        let facts = facts(&state, &settings, &Files::here());
+        let facts = facts(&state, &settings, &Files::of(&state));
         plan::steps(&facts, &settings, input.new_base)
             .map_err(|missing| ApiError::new(StatusCode::CONFLICT, missing.join(" ")))?;
         Ok(Json(json!({ "run": jobs::start(&state, kind, items, false)? })))
@@ -153,7 +154,7 @@ async fn build(State(state): State<AppState>, Json(input): Json<BuildInput>) -> 
 
 fn root(state: &AppState) -> Result<std::path::PathBuf, ApiError> {
     state.check_writable()?;
-    Files::here()
+    Files::of(state)
         .publish
         .filter(|root| root.is_dir())
         .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "nothing is published yet"))

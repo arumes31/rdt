@@ -436,7 +436,19 @@ pub fn execute_plan(plan: &BootPlan, content: Option<MountContent<'_>>, runner: 
     crate::share::copy_file(&plan.winpe_source, &plan.boot_wim)?;
     fs::create_dir_all(&plan.mount_dir)?;
 
-    runner.run(&plan.mount)?;
+    // Never leave the image mounted: the next build would reuse a mounted work folder.
+    let mut discard = plan.unmount.clone();
+    for arg in &mut discard.args {
+        if arg.eq_ignore_ascii_case("/Commit") {
+            *arg = "/Discard".into();
+        }
+    }
+    if let Err(error) = runner.run(&plan.mount) {
+        // A cancel can come when DISM has mounted already. When it has not, there is nothing to discard.
+        let _ = runner.run_cleanup(&discard);
+        let _ = fs::remove_file(&plan.boot_wim);
+        return Err(error);
+    }
     let mounted = (|| {
         if let Some(content) = content {
             deploy_into_mount(
@@ -457,13 +469,6 @@ pub fn execute_plan(plan: &BootPlan, content: Option<MountContent<'_>>, runner: 
         runner.run(&plan.unmount)
     })();
     if let Err(error) = mounted {
-        // Never leave the image mounted: the next build would reuse a mounted work folder.
-        let mut discard = plan.unmount.clone();
-        for arg in &mut discard.args {
-            if arg.eq_ignore_ascii_case("/Commit") {
-                *arg = "/Discard".into();
-            }
-        }
         let result = match runner.run_cleanup(&discard) {
             Ok(()) => Err(error),
             Err(unmount) => Err(io::Error::new(

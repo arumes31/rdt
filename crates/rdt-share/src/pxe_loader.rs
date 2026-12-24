@@ -254,6 +254,11 @@ impl Choice {
         crate::mutation::write_atomic(&root.join(CHOICE_FILE), self.text().as_bytes())
     }
 
+    /// Whether anybody gets the boot manager signed by CA 2023.
+    pub fn wants_2023(&self) -> bool {
+        self.default == SecureBootCa::Uefi2023 || self.macs.values().any(|ca| *ca == SecureBootCa::Uefi2023)
+    }
+
     pub fn for_mac(&self, mac: &str) -> SecureBootCa {
         self.macs.get(mac).copied().unwrap_or(self.default)
     }
@@ -284,26 +289,20 @@ impl Loaders {
 
     /// The choice, reduced to what the root really has, and what is wrong with it.
     pub fn read(&self) -> (Choice, Option<String>) {
-        let mut choice = match self.root.as_deref().map(Choice::load) {
-            Some(Err(error)) => {
-                return (
-                    Choice::default(),
-                    Some(format!("{error}. PCs get the usual boot manager")),
-                )
-            }
-            Some(Ok(choice)) => choice,
-            None => Choice::default(),
+        let (mut choice, problem) = match self.root.as_deref().map(Choice::load) {
+            // What the site or the command line says does not come from the file.
+            Some(Err(error)) => (Choice::default(), Some(format!("{error}. Its choices are ignored"))),
+            Some(Ok(choice)) => (choice, None),
+            None => (Choice::default(), None),
         };
         choice.default = self.default.unwrap_or(choice.default);
-        let wanted =
-            choice.default == SecureBootCa::Uefi2023 || choice.macs.values().any(|ca| *ca == SecureBootCa::Uefi2023);
-        if wanted && self.root.as_deref().is_some_and(|root| !has_2023(root)) {
+        if choice.wants_2023() && self.root.as_deref().is_some_and(|root| !has_2023(root)) {
             let problem = format!(
                 "the boot files have no boot manager signed by CA 2023: PCs get {LOADER}. Stage them again from a newer boot image"
             );
             return (Choice::default(), Some(problem));
         }
-        (choice, None)
+        (choice, problem)
     }
 }
 
@@ -457,5 +456,10 @@ pub(crate) mod tests {
         assert_eq!(loaders.choice().default, SecureBootCa::Pca2011);
         fs::write(dir.path().join(CHOICE_FILE), "nonsense").unwrap();
         assert_eq!(loaders.choice(), Choice::default());
+        // The choice of the site or of --secure-boot-ca is not in the file.
+        loaders.default = Some(SecureBootCa::Uefi2023);
+        let (choice, problem) = loaders.read();
+        assert_eq!(choice.default, SecureBootCa::Uefi2023);
+        assert!(problem.unwrap().contains("nonsense"));
     }
 }

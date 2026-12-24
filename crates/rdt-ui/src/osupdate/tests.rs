@@ -377,6 +377,8 @@ const DOTNET_FILES: &str = include_str!("../../tests/data/updates/catalog-files.
 /// Plays DISM for a server image and notes the packages in the order they are added.
 struct ServerDism {
     revision: u32,
+    /// No .NET file fits this image.
+    no_dotnet: bool,
     added: RefCell<Vec<String>>,
 }
 
@@ -386,7 +388,7 @@ impl Runner for ServerDism {
             let name = Path::new(package).file_name().unwrap().to_string_lossy().into_owned();
             self.added.borrow_mut().push(name.clone());
             // This image has .NET Framework 4.8, not 4.8.1.
-            if name.contains("ndp481") {
+            if name.contains("ndp481") || (self.no_dotnet && name.contains("ndp")) {
                 return Err(io::Error::other("dism.exe exited with exit code: 0x800f081e"));
             }
         }
@@ -419,7 +421,19 @@ fn server_wim(build: u32, revision: u32) -> Vec<u8> {
 }
 
 fn run_server(dir: &Path, revision: u32, choice: &Choice) -> (Result<Vec<String>, String>, Vec<String>) {
+    run_server_with(dir, revision, choice, false)
+}
+
+fn run_server_with(
+    dir: &Path,
+    revision: u32,
+    choice: &Choice,
+    no_dotnet: bool,
+) -> (Result<Vec<String>, String>, Vec<String>) {
     let page = |url: &str| {
+        if url == update_catalog::HISTORY_URL {
+            return Err(format!("{url}: no answer"));
+        }
         Ok(match url {
             url if url.contains("update-history") => HISTORY_2022,
             url if url.contains("kb5143584") => PAGE_2022,
@@ -453,6 +467,7 @@ fn run_server(dir: &Path, revision: u32, choice: &Choice) -> (Result<Vec<String>
     };
     let dism = ServerDism {
         revision,
+        no_dotnet,
         added: RefCell::default(),
     };
     let result = update(
@@ -524,6 +539,59 @@ fn a_server_image_gets_what_its_update_needs_first_and_then_dotnet() {
         },
     );
     assert!(result.unwrap_err().contains("'Server 2019'"));
+}
+
+fn put_image(share: &Path, folder: &str, content: Vec<u8>) -> PathBuf {
+    let folder = share.join("Operating Systems").join(folder);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("install.wim"), content).unwrap();
+    folder.join("install.wim")
+}
+
+#[test]
+fn a_page_that_cannot_be_read_fails_only_its_own_images() {
+    let dir = tempfile::tempdir().unwrap();
+    let share = dir.path().join("share");
+    share_with(
+        &share,
+        &[
+            ("Client", ".\\Operating Systems\\W11\\install.wim"),
+            ("Server 2022", ".\\Operating Systems\\S22\\install.wim"),
+        ],
+    );
+    put_image(&share, "W11", wim(9457, 1));
+    let server = put_image(&share, "S22", server_wim(20348, 3932));
+    let report = run_server(dir.path(), 6019, &Choice::default()).0.unwrap_err();
+    assert!(report.contains("W11") && report.contains("no answer"), "{report}");
+    assert!(report.contains("updated to 20348.6019 (KB5143584)"), "{report}");
+    assert_eq!(wim_images(&server).unwrap()[0].revision, 6019);
+}
+
+#[test]
+fn a_dotnet_update_that_fits_nowhere_is_not_noted() {
+    let dir = tempfile::tempdir().unwrap();
+    let share = dir.path().join("share");
+    share_with(&share, &[("Server 2022", ".\\Operating Systems\\S22\\install.wim")]);
+    let image = put_image(&share, "S22", server_wim(20348, 3932));
+    let choice = Choice {
+        images: Vec::new(),
+        dotnet: true,
+    };
+    let run = || run_server_with(dir.path(), 6019, &choice, true).0.unwrap()[0].clone();
+    let line = run();
+    assert!(
+        line.contains("updated to 20348.6019 (KB5143584); the .NET update KB5139776 does not fit"),
+        "{line}"
+    );
+    assert_eq!(noted_dotnet(&share, &image), None);
+    // With nothing else to add, the share keeps its file.
+    let before = identity(&image).unwrap();
+    let line = run();
+    assert!(
+        line.contains("current (20348.6019); the .NET update KB5139776 does not fit"),
+        "{line}"
+    );
+    assert_eq!(identity(&image).unwrap(), before);
 }
 
 #[test]

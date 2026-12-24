@@ -140,6 +140,10 @@ pub fn releases(html: &str, base: &str) -> Vec<Release> {
             continue;
         };
         let builds = builds_of(&title);
+        // A hotpatch fits only PCs that restarted with its baseline and are on that track, never an image.
+        if title.to_ascii_lowercase().contains("hotpatch") {
+            continue;
+        }
         if builds.is_empty() || found.iter().any(|r| r.kb.eq_ignore_ascii_case(kb)) {
             continue;
         }
@@ -362,6 +366,10 @@ mod tests {
             nav(
                 "../../2026/12/kb5143899-update",
                 "December 11, 2026—KB5143899 (OS Builds 26300.10253, 26200.10253 and 26100.10253) Out-of-band",
+            ),
+            nav(
+                "../../../hotpatch/windows-server-2025/2026/kb5143994-windows-server-2025-security-update",
+                "December 14, 2026—Hotpatch KB5143994 (OS Build 26100.33923) Out-of-band",
             ),
             r#"<a href="/x" class="other">KB1 (OS Build 1.2)</a>"#.to_string(),
         ]

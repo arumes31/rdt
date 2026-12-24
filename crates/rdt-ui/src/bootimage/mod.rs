@@ -26,6 +26,8 @@ pub(crate) use routes::routes;
 pub(crate) const JOB: &str = "boot-image";
 /// The item of a run that builds WinPE itself anew.
 const NEW_BASE: &str = "new WinPE";
+/// Below the build folder of the main share, those of the further ones.
+const SHARES: &str = "shares";
 const SETTINGS: &str = ".rdt-state/boot.json";
 /// Where drivers for WinPE can come from.
 const DRIVER_FOLDERS: [(&str, usize); 3] = [("Boot/Drivers", 1), ("Out-of-Box Drivers", 1), ("DriverPacks", 2)];
@@ -35,28 +37,55 @@ struct Files {
     folder: PathBuf,
     /// Where TFTP and the sites read.
     publish: Option<PathBuf>,
+    /// The variable that names it.
+    variable: String,
 }
 
 impl Files {
-    fn here() -> Self {
+    /// Each share has its own: an image of one share would become the network boot of the other, and its base
+    /// and account with it. Only the main share uses the folder of the sites.
+    fn of(state: &AppState) -> Self {
+        Self::named(&state.link, config::path)
+    }
+
+    fn named(link: &str, path: impl Fn(&str) -> Option<PathBuf>) -> Self {
         let usual = || match std::env::var_os("ProgramData").filter(|_| cfg!(windows)) {
             Some(data) => PathBuf::from(data).join("RDT").join("boot"),
             None => "/var/lib/rdt/boot".into(),
         };
+        let folder = path("RDT_BOOT_DIR").unwrap_or_else(usual);
+        let main = path("RDT_PXE_ROOT").or_else(|| path("RDT_SITES_BOOT"));
+        if link.is_empty() {
+            return Files {
+                folder,
+                publish: main,
+                variable: "RDT_PXE_ROOT".into(),
+            };
+        }
+        let variable = format!("RDT_PXE_ROOT_{}", link.replace('-', "_").to_ascii_uppercase());
+        let own = path(&variable);
         Files {
-            folder: config::path("RDT_BOOT_DIR").unwrap_or_else(usual),
-            publish: config::path("RDT_PXE_ROOT").or_else(|| config::path("RDT_SITES_BOOT")),
+            folder: folder.join(SHARES).join(link),
+            // The folder of the main share does not count as one of its own, whatever the variable says.
+            publish: own.filter(|own| {
+                ![&main, &path("RDT_SITES_BOOT")]
+                    .into_iter()
+                    .flatten()
+                    .any(|other| same(own, other))
+            }),
+            variable,
         }
     }
 
     /// The access rights of the folder are changed: it must not be one that holds something else.
     fn own(&self) -> io::Result<()> {
-        const NAMES: [&str; 5] = [
+        const NAMES: [&str; 6] = [
             "base-x64.wim",
             "LiteTouchPE_x64.wim",
             "LiteTouchPE_x64.iso",
             "media",
             "work",
+            SHARES,
         ];
         let entries = match fs::read_dir(&self.folder) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
@@ -93,6 +122,11 @@ impl Files {
     fn work(&self) -> PathBuf {
         self.folder.join("work")
     }
+}
+
+fn same(one: &Path, other: &Path) -> bool {
+    let whole = |path: &Path| fs::canonicalize(path).or_else(|_| std::path::absolute(path));
+    whole(one).ok() == whole(other).ok()
 }
 
 fn powershell() -> Option<PathBuf> {
@@ -148,6 +182,7 @@ fn facts(state: &AppState, settings: &Settings, files: &Files) -> Facts {
         powershell: powershell(),
         engine: state.share.root().join("Engine").join("Start-Rdt.ps1").is_file(),
         publish: files.publish.clone(),
+        publish_variable: files.variable.clone(),
     }
 }
 
@@ -182,10 +217,19 @@ fn driver_folders(share: &Path) -> Vec<String> {
     out
 }
 
+/// Make good at the start of the server what a crash cut off while it published.
+pub(crate) fn recover(state: &AppState) {
+    if let Some(root) = Files::of(state).publish.filter(|_| !state.read_only) {
+        if let Err(error) = boot_publish::recover(&root) {
+            eprintln!("WARN boot images in {}: {error}", root.display());
+        }
+    }
+}
+
 /// Why the schedule or the page Jobs cannot start a build.
 pub(crate) fn problem(state: &AppState) -> Option<String> {
     let settings = settings(state.share.root());
-    let files = Files::here();
+    let files = Files::of(state);
     plan::steps(&facts(state, &settings, &files), &settings, false)
         .err()
         .map(|missing| missing.join(" "))
@@ -240,7 +284,7 @@ struct Build<'a> {
 pub(crate) fn build(run: &Run) -> Result<String, String> {
     let share = run.state.share.root().to_path_buf();
     let settings = settings(&share);
-    let files = Files::here();
+    let files = Files::of(&run.state);
     let facts = facts(&run.state, &settings, &files);
     let steps = plan::steps(&facts, &settings, run.items.iter().any(|item| item == NEW_BASE))
         .map_err(|missing| missing.join(" "))?;
@@ -256,7 +300,8 @@ pub(crate) fn build(run: &Run) -> Result<String, String> {
         .files
         .own()
         .map_err(|e| format!("{}: {e}", build.files.folder.display()))?;
-    rdt_agent::util::private_dir(&build.files.folder).map_err(|e| format!("{}: {e}", build.files.folder.display()))?;
+    rdt_share::passwords::private_dir_outside(&build.files.folder, &crate::shares::folders(&run.state))
+        .map_err(|e| format!("the folder for boot images, {}: {e}", build.files.folder.display()))?;
     let result = build.all(&steps);
     // It holds the account of the share.
     let _ = fs::remove_dir_all(build.files.work());

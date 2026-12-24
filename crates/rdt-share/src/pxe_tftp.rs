@@ -272,6 +272,9 @@ pub fn serve(root: &Path, bind: SocketAddr, stop: Arc<AtomicBool>) -> io::Result
 /// Serve files under `root` (read-only) on an already-bound UDP socket until `stop` becomes true.
 pub fn serve_socket(root: &Path, sock: UdpSocket, stop: Arc<AtomicBool>) -> io::Result<()> {
     let root = Arc::new(fs::canonicalize(root)?);
+    if let Err(error) = crate::boot_publish::recover(&root) {
+        eprintln!("rdt: a publication that was cut off could not be made good: {error}");
+    }
     let bind_ip = sock.local_addr()?.ip();
     sock.set_read_timeout(Some(Duration::from_millis(250)))?;
     let active = Arc::new(AtomicUsize::new(0));

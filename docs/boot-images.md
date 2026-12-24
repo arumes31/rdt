@@ -25,7 +25,8 @@ Set these variables for `rdt serve` when the defaults do not fit:
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `RDT_PXE_ROOT` | `RDT_SITES_BOOT` | Folder to publish to: the one `rdt pxe serve` or `rdt pxe tftp` reads |
-| `RDT_BOOT_DIR` | `%ProgramData%\RDT\boot`, `/var/lib/rdt/boot` | Folder for the images and the work. RDT closes it for everybody but administrators, because an image holds the account of the share |
+| `RDT_PXE_ROOT_<ID>` | None | The same for a further share of `RDT_SHARES`: `RDT_PXE_ROOT_LAB` for `/s/lab/`, with `_` for each dash. Without it, that share builds images but publishes none |
+| `RDT_BOOT_DIR` | `%ProgramData%\RDT\boot`, `/var/lib/rdt/boot` | Folder for the images and the work. RDT closes it for everybody but administrators, because an image holds the account of the share. It must be outside of all shares. Further shares build in `shares\<id>` below it |
 | `RDT_BOOT_POWERSHELL` | `%ProgramFiles%\PowerShell\7` | PowerShell 7 for Windows (x64) that goes into the image. On Linux, unpack the win-x64 zip file |
 | `RDT_BOOT_TEMPLATES` | `Templates` in the share | Folder with `Unattend_PE_x64.xml`, when you have one |
 | `RDT_ADK_ROOT` | The usual folder | Folder `Assessment and Deployment Kit` |
@@ -36,7 +37,8 @@ to reach the network and the disk.
 **Publish.** The new version is complete beside the old one before the first file is replaced, and running transfers keep
 the file they read. The version before stays in the hidden folder `.previous`. **Go back to the version before** swaps the
 two. [Agents of other sites](sites.md) get the same files within a few minutes. A cancel or a failure leaves the published
-version alone.
+version alone, and after a crash the version before is put back when the server or TFTP starts. While PCs are set to the
+boot manager of CA 2023, a version without it is not published.
 
 Serve the published folder with `rdt pxe tftp <folder>` and `rdt pxe dhcp --server <ip> --root <folder>`. `rdt pxe serve`
 also works, but it copies the boot files of its media tree into the folder first.

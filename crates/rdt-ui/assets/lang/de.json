@@ -1332,6 +1332,7 @@
   "The server does this, one after the other: {0}.": "Der Server führt nacheinander aus: {0}.",
   "The version before is published again": "Die vorherige Version ist wieder veröffentlicht",
   "The version before stays, to go back to": "Die vorherige Version bleibt, um zu ihr zurückzukehren",
+  "This share has no folder for network boot of its own. Set {0} to one and restart the server.": "Diese Freigabe hat keinen eigenen Ordner für den Netzwerkstart. Setzen Sie {0} auf einen Ordner und starten Sie den Server neu.",
   "There is no folder for network boot. Set RDT_PXE_ROOT to the folder of rdt pxe serve, or RDT_SITES_BOOT for other sites, and restart the server.": "Es gibt keinen Ordner für den Netzwerkstart. Setzen Sie RDT_PXE_ROOT auf den Ordner von rdt pxe serve oder RDT_SITES_BOOT für andere Standorte, und starten Sie den Server neu.",
   "This server cannot build with the saved settings.": "Dieser Server kann mit den gespeicherten Einstellungen nichts erstellen.",
   "Took": "Dauer",

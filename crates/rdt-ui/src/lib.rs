@@ -820,6 +820,7 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
     let mut open = vec![state.clone()];
     diagnostics::alerts::spawn(state.clone());
     jobs::spawn(state.clone());
+    bootimage::recover(&state);
     if state.webhook.as_deref().is_some_and(|url| !webhook::valid_url(url)) {
         eprintln!("WARN RDT_WEBHOOK_URL is not an https address (http only works on this computer): no failure messages are sent");
     }
@@ -859,6 +860,7 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
         open.push(state.clone());
         diagnostics::alerts::spawn(state.clone());
         jobs::spawn(state.clone());
+        bootimage::recover(&state);
         println!("share:  {} at /s/{}/", link.path, link.id);
         app = app.nest_service(&format!("/s/{}", link.id), router(state));
     }
