@@ -171,6 +171,7 @@ function Show-RdtFinishWindow {
         if (-not $choice.Answer) { return 0 }
         if ($choice.Answer -eq 'forget') {
             $vars['FinishAction'] = ''
+            Close-RdtEndedScreen
             Remove-RdtFinishRecord -LogPath $log
             [void](Complete-RdtDeployment -LogPath $log -Variables $vars)
             return 0

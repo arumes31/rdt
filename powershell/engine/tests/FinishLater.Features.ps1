@@ -157,8 +157,10 @@ try {
         function Test-RdtRestartPending { $false }
         function Unregister-ScheduledTask { param($TaskName) $did.Add("-$TaskName") }
         function robocopy.exe { $global:LASTEXITCODE = 1 }
+        function Get-CimInstance { [pscustomobject]@{ ProcessId = 11; CommandLine = 'pwsh.exe -File C:\RDT\Engine\Show-RdtProgress.ps1' }; [pscustomobject]@{ ProcessId = 12; CommandLine = 'pwsh.exe -File other.ps1' } }
+        function Stop-Process { param($Id) $did.Add("stop $Id") }
         function schtasks.exe { $did.Add("$($args[0]) $($args[-1])"); $global:LASTEXITCODE = 0 }
-        if (Get-Command robocopy.exe, schtasks.exe, Unregister-ScheduledTask | Where-Object CommandType -NE Function) { throw 'the tasks are not faked' }
+        if (Get-Command robocopy.exe, schtasks.exe, Unregister-ScheduledTask, Get-CimInstance, Stop-Process | Where-Object CommandType -NE Function) { throw 'the tasks are not faked' }
         $old = $env:SystemDrive
         try {
             $env:SystemDrive = $root
@@ -172,7 +174,7 @@ try {
         } finally { $env:SystemDrive = $old; Remove-RdtStateSecrets }
         [pscustomobject]@{ Did = $did -join ','; State = $state; Again = $again; Engine = Test-Path "$root\RDT\Engine\Rdt\FinishLater.ps1"; Task = [IO.File]::ReadAllText("$root\RDT\state\rdt-resume.xml") }
     } $all (Join-Path $laterDir 'pc') $share
-    Assert-Equal '-RDT Cleanup,/Create /F,/Run RDT\Resume' $planted.Did 'an old cleanup is called off and the resume task starts'
+    Assert-Equal 'stop 11,-RDT Cleanup,/Create /F,/Run RDT\Resume' $planted.Did 'the screen of the failed run closes, an old cleanup is called off and the resume task starts'
     Assert-True ($planted.Engine -and $planted.Task.Contains('\RDT\PowerShell\pwsh.exe')) 'the engine runs from its usual folder'
     Assert-True (-not $planted.State.Contains('FromRules1') -and -not $planted.State.Contains('ShareSecret1')) 'the saved state holds its passwords encrypted, as always'
     Assert-Equal 'A deployment is already running on this PC.' $planted.Again 'a second run waits'

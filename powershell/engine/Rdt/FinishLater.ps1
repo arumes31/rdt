@@ -303,12 +303,19 @@ function New-RdtFinishRun {
     [pscustomobject]@{ Sequence = $sequence; Completed = $completed; Variables = $v; Open = $open; Steps = $run }
 }
 
+function Close-RdtEndedScreen {
+    <# The screen of the run that failed. It stays until somebody closes it, does not hear of the next run, and keeps the RDT folder in use. #>
+    Get-CimInstance Win32_Process -Filter "Name='pwsh.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*Show-RdtProgress.ps1*' } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+}
+
 function Start-RdtFinishRun {
     <# Plant the state of the run as at a restart in Windows and start the task that resumes it: from here on it is an ordinary deployment. #>
     param([Parameter(Mandatory)]$Run, [Parameter(Mandatory)][string]$DeployRoot)
     $paths = Get-RdtHandoffPaths -TargetRoot $env:SystemDrive
     if (Test-Path -LiteralPath $paths.StateFile -PathType Leaf) { throw (Get-RdtText 'A deployment is already running on this PC.') }
     if (Test-RdtRestartPending) { throw (Get-RdtText 'Windows waits for a restart. Restart this PC first.') }
+    Close-RdtEndedScreen
     # Its files would vanish under this run.
     Unregister-ScheduledTask -TaskName 'RDT Cleanup' -Confirm:$false -ErrorAction SilentlyContinue
     $root = "$($paths.TargetRoot)\RDT"
