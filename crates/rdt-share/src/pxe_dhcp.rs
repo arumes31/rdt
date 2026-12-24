@@ -345,21 +345,6 @@ pub fn bind_to_interface(sock: &UdpSocket, interface: &str) -> io::Result<()> {
     }
 }
 
-fn is_oversized_datagram(err: &io::Error) -> bool {
-    #[cfg(windows)]
-    {
-        err.raw_os_error() == Some(10040) // WSAEMSGSIZE
-    }
-    #[cfg(target_os = "linux")]
-    {
-        err.raw_os_error() == Some(90) // EMSGSIZE
-    }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        err.raw_os_error() == Some(40) // EMSGSIZE (BSD/macOS)
-    }
-}
-
 fn serve_loop(cfg: ProxyDhcpConfig, sock: UdpSocket, is_proxy_port: bool, stop: Arc<AtomicBool>) -> io::Result<()> {
     sock.set_broadcast(true)?;
     sock.set_read_timeout(Some(Duration::from_millis(200)))?;
@@ -373,9 +358,7 @@ fn serve_loop(cfg: ProxyDhcpConfig, sock: UdpSocket, is_proxy_port: bool, stop: 
     while !stop.load(Ordering::Relaxed) {
         let (len, peer) = match sock.recv_from(&mut buf) {
             Ok(res) => res,
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
-            // Windows WSAEMSGSIZE (10040) / POSIX EMSGSIZE: drop oversized datagram and keep serving.
-            Err(e) if is_oversized_datagram(&e) => continue,
+            Err(e) if crate::pxe::passing(&e) => continue,
             Err(e) => return Err(e),
         };
         let Some(req) = parse_request(&buf[..len]) else {
@@ -561,14 +544,6 @@ mod tests {
         odd.pop();
         odd.extend_from_slice(&[OPT_CLIENT_ARCH, 3, 0, 9, 1, OPT_END]);
         assert!(parse_request(&odd).is_none());
-        let msgsize = if cfg!(windows) {
-            10040
-        } else if cfg!(target_os = "linux") {
-            90
-        } else {
-            40
-        };
-        assert!(is_oversized_datagram(&io::Error::from_raw_os_error(msgsize)));
     }
 
     #[test]
@@ -658,6 +633,14 @@ mod tests {
         let client = UdpSocket::bind("127.0.0.1:0").unwrap();
         client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let client_addr = client.local_addr().unwrap();
+
+        // A PC that asks and is gone, and a packet larger than any DHCP message: the server goes on.
+        let gone = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let ask = make_packet(MSG_REQUEST, b"PXEClient", Some(ARCH_EFI_BC), None, &[]);
+        gone.send_to(&ask, proxy_addr).unwrap();
+        drop(gone);
+        client.send_to(&[0; 6000], proxy_addr).unwrap();
+        thread::sleep(Duration::from_millis(300));
 
         // Port 4011 unicast reply directly back to client_addr.
         let req_pkt = make_packet(MSG_REQUEST, b"PXEClient", Some(ARCH_EFI_BC), None, &[]);

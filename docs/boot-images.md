@@ -117,7 +117,7 @@ that the boot manager reads. `tftp.conf` in the PXE folder, or the page, changes
 default=4096,16
 52:54:00=1456,8       # network cards whose address begins like this: often one model
 10.20.0.50=1456,32
-adapt=yes             # halve the window of a PC that lost more than 5 % of the blocks
+adapt=yes             # for a day, halve the window of a PC that lost more than 5 % of the blocks
 ```
 
 - The most exact rule wins: IP address, then the longest part of the MAC address, then `default`.
@@ -126,6 +126,7 @@ adapt=yes             # halve the window of a PC that lost more than 5 % of the 
   blocks are sent again, try `1456` with a window of 8 to 64.
 - `rdt pxe serve ... --block-size 1456 --window-size 32` sets the default.
 - Without `tftp.conf` nothing changes.
+- Up to 256 files go out at a time, at most 8 to one address. More requests get `server busy`.
 
 **Measure.** The server notes each transfer from 1 MB on in `.transfers.jsonl` of the PXE folder, with speed and
 blocks sent again; the page lists them. Change one value, start the PC again, and compare. No value is best for

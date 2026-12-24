@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::media_catalog::{filter_catalogs, is_catalog};
 use crate::media_copy::{CopyPlan, PENDING};
-use crate::mutation::{ensure_plain, is_link, ShareLock};
+use crate::mutation::{ensure_plain, is_link, is_own, ShareLock};
 use crate::passwords::{folder_from_env, Store};
 use crate::share::{CopyStats, CONTENT_DIRS};
 
@@ -16,21 +16,6 @@ const MEDIA_OWNED: [&str; 3] = ["CustomSettings.ini", "Bootstrap.ini", "Settings
 /// An OS import extracts into a folder with this prefix and renames it once complete: media never copies it.
 pub const IMPORT_PREFIX: &str = ".rdt-import-";
 pub(crate) const SUPPORT: [&str; 5] = ["Scripts", "Tools", "DriverPacks", "Engine", "Boot"];
-
-pub(crate) fn staging(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    [
-        IMPORT_PREFIX,
-        crate::mutation::ATOMIC_PREFIX,
-        ".rdt-pack-",
-        crate::drivers::PAYLOADS,
-        ".rdt-copy-",
-        ".rdt-wim-",
-        ".rdt-iso-",
-    ]
-    .iter()
-    .any(|prefix| name.starts_with(prefix))
-}
 
 #[derive(Debug, Clone)]
 pub struct MediaUpdate {
@@ -182,7 +167,7 @@ fn publish_media(share: &Path, media: &Path, profile: &Profile) -> io::Result<Me
         let entry = entry?;
         let name = entry.file_name();
         let text = name.to_string_lossy();
-        if staging(&text) {
+        if is_own(&text) {
             continue;
         }
         let metadata = fs::symlink_metadata(entry.path())?;

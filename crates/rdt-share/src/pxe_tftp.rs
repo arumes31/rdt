@@ -2,12 +2,13 @@
 //! (`blksize`, `tsize`, `timeout`), and RFC 7440 (`windowsize`) so signed
 //! `bootmgfw.efi` streams `boot.wim` over UDP without dnsmasq's lock-step limit.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -34,6 +35,9 @@ pub const DEFAULT_BLKSIZE: u32 = 512;
 /// Maximum RFC 7440 window size accepted per transfer.
 pub const MAX_WINDOWSIZE: u16 = 64;
 const DEFAULT_TIMEOUT_SECS: u64 = 3;
+/// A PC may ask for up to 255 seconds. Sending again earlier does no harm, and a silent PC gives its place back
+/// after seven times this.
+const MAX_TIMEOUT_SECS: u64 = 5;
 const MAX_RETRIES: u32 = 6;
 /// Shortest wait for a window's ACK before it is sent again.
 const MIN_RETRANSMIT: Duration = Duration::from_millis(200);
@@ -42,7 +46,10 @@ const MIN_BLOCK_GAP: Duration = Duration::from_micros(20);
 const MAX_BLOCK_GAP: Duration = Duration::from_micros(500);
 /// Windows without loss before the pause between blocks shrinks.
 const CLEAN_WINDOWS: u32 = 64;
-const MAX_CONCURRENT: usize = 64;
+/// Transfers at a time. Each has a thread and one block in memory.
+const MAX_CONCURRENT: usize = 256;
+/// Of one PC, which loads one file after the other but may ask again before it hears the first answer.
+const MAX_PER_PC: usize = 8;
 
 /// Parsed TFTP read request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,10 +262,31 @@ pub fn transfers() -> usize {
     TRANSFERS.load(Ordering::Acquire)
 }
 
-struct ActiveGuard(Arc<AtomicUsize>);
-impl Drop for ActiveGuard {
+type Places = Arc<Mutex<HashMap<IpAddr, usize>>>;
+
+/// A place among the transfers of a server, given back at the end.
+struct Place(Places, IpAddr);
+
+impl Place {
+    fn take(places: &Places, pc: IpAddr) -> Option<Self> {
+        let mut taken = places.lock().unwrap_or_else(|e| e.into_inner());
+        let own = taken.get(&pc).copied().unwrap_or(0);
+        if own >= MAX_PER_PC || taken.values().sum::<usize>() >= MAX_CONCURRENT {
+            return None;
+        }
+        taken.insert(pc, own + 1);
+        TRANSFERS.fetch_add(1, Ordering::AcqRel);
+        Some(Place(Arc::clone(places), pc))
+    }
+}
+
+impl Drop for Place {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::AcqRel);
+        let mut taken = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        match taken.get_mut(&self.1) {
+            Some(own) if *own > 1 => *own -= 1,
+            _ => drop(taken.remove(&self.1)),
+        }
         TRANSFERS.fetch_sub(1, Ordering::AcqRel);
     }
 }
@@ -277,33 +305,32 @@ pub fn serve_socket(root: &Path, sock: UdpSocket, stop: Arc<AtomicBool>) -> io::
     }
     let bind_ip = sock.local_addr()?.ip();
     sock.set_read_timeout(Some(Duration::from_millis(250)))?;
-    let active = Arc::new(AtomicUsize::new(0));
+    let places = Places::default();
     let tuning = Arc::new(Tuning::new(&root));
     let mut buf = [0u8; 2048];
     while !stop.load(Ordering::Relaxed) {
         tuning.look(Instant::now());
         let (n, peer) = match sock.recv_from(&mut buf) {
             Ok(v) => v,
-            Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
-            // Windows reports here that an earlier answer found its PC gone. The others still boot.
-            Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::ConnectionReset) => continue,
+            Err(e) if crate::pxe::passing(&e) => continue,
             Err(e) => return Err(e),
         };
-        if active.fetch_add(1, Ordering::AcqRel) >= MAX_CONCURRENT {
-            active.fetch_sub(1, Ordering::AcqRel);
+        let Some(place) = Place::take(&places, peer.ip()) else {
             send_error_once(bind_ip, peer, ERR_NOT_DEFINED, "server busy");
             continue;
-        }
-        TRANSFERS.fetch_add(1, Ordering::AcqRel);
-        let guard = ActiveGuard(Arc::clone(&active));
+        };
         let pkt = buf[..n].to_vec();
         let root = Arc::clone(&root);
         let stop = Arc::clone(&stop);
         let tuning = Arc::clone(&tuning);
-        thread::spawn(move || {
-            let _guard = guard;
+        let started = thread::Builder::new().spawn(move || {
+            let _place = place;
             handle_request(&root, bind_ip, peer, &pkt, &stop, &tuning);
         });
+        // The PC asks again.
+        if let Err(error) = started {
+            eprintln!("rdt: tftp {peer}: {error}");
+        }
     }
     Ok(())
 }
@@ -344,11 +371,15 @@ impl Pacer {
         wait.min(timeout)
     }
 
-    /// Sleeping is too coarse for gaps of some microseconds.
+    /// Lets other transfers run meanwhile, so that they do not wait for a processor.
+    ///
+    /// shortcut: this keeps a processor busy when nothing else wants it. A sleep of 20 to 500 µs takes 550 to 850 µs on
+    /// Windows, and 15 ms before Windows Server 2019: at 16 blocks of 4 KB that is 5 or 0.3 MB/s instead of 8 at the
+    /// longest pause. Sleep when all systems have fine timers.
     fn pause(&self) {
         let started = Instant::now();
         while started.elapsed() < self.gap {
-            std::hint::spin_loop();
+            thread::yield_now();
         }
     }
 }
@@ -439,6 +470,11 @@ fn open_for(
     Ok((Box::new(file), length, name))
 }
 
+/// How long to wait for a PC before a packet is sent again.
+fn wait_for(rrq: &Rrq) -> Duration {
+    Duration::from_secs(rrq.timeout.unwrap_or(DEFAULT_TIMEOUT_SECS).min(MAX_TIMEOUT_SECS))
+}
+
 fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], stop: &AtomicBool, tuning: &Tuning) {
     let Ok(sock) = UdpSocket::bind(SocketAddr::new(bind_ip, 0)) else {
         return;
@@ -471,7 +507,7 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
     }
     let blksize = rrq.blksize.unwrap_or(DEFAULT_BLKSIZE);
     let windowsize = rrq.windowsize.unwrap_or(1);
-    let timeout = Duration::from_secs(rrq.timeout.unwrap_or(DEFAULT_TIMEOUT_SECS));
+    let timeout = wait_for(&rrq);
 
     if let Some(oack) = encode_oack(&rrq, file_len) {
         if !wait_oack_ack(&sock, &oack, timeout, stop) {
@@ -813,6 +849,58 @@ mod tests {
 
         stop.store(true, Ordering::Relaxed);
         handle.join().unwrap();
+    }
+
+    #[test]
+    fn one_pc_cannot_take_the_places_of_all() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("a.bin"), b"short").unwrap();
+        let (addr, stop, handle) = spawn_server(tmp.path());
+        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut buf = [0u8; 2048];
+        // Larger than any request: on Windows the receive reports an error, and the server goes on.
+        client.send_to(&[0; 4000], addr).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        while client.set_nonblocking(true).is_ok() && client.recv_from(&mut buf).is_ok() {}
+        client.set_nonblocking(false).unwrap();
+
+        let ask = build_rrq("a.bin", &[("timeout", "255")]);
+        assert_eq!(
+            wait_for(&parse_rrq(&ask).unwrap()),
+            Duration::from_secs(MAX_TIMEOUT_SECS)
+        );
+        let mut answers = Vec::new();
+        for _ in 0..=MAX_PER_PC {
+            client.send_to(&ask, addr).unwrap();
+            let (_, peer) = client.recv_from(&mut buf).unwrap();
+            answers.push((u16::from_be_bytes([buf[0], buf[1]]), peer));
+        }
+        let (busy, open) = answers.split_last().unwrap();
+        assert!(
+            busy.0 == OP_ERROR && open.iter().all(|(op, _)| *op == OP_OACK),
+            "{answers:?}"
+        );
+        // A PC that gives up gets its place back.
+        for (_, peer) in open {
+            client.send_to(&encode_error(0, "enough"), *peer).unwrap();
+        }
+        thread::sleep(Duration::from_millis(300));
+        client.send_to(&ask, addr).unwrap();
+        client.recv_from(&mut buf).unwrap();
+        assert_eq!(u16::from_be_bytes([buf[0], buf[1]]), OP_OACK);
+        stop.store(true, Ordering::Relaxed);
+        handle.join().unwrap();
+
+        // Many PCs fit, but not any number.
+        let places = Places::default();
+        let pc = |i: usize| IpAddr::from([10, 20, (i / 250) as u8, (i % 250) as u8]);
+        let taken: Vec<_> = (0..MAX_CONCURRENT)
+            .map(|i| Place::take(&places, pc(i)).unwrap())
+            .collect();
+        assert!(Place::take(&places, pc(MAX_CONCURRENT)).is_none());
+        drop(taken);
+        assert!(places.lock().unwrap().is_empty());
     }
 
     #[test]

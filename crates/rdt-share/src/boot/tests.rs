@@ -200,7 +200,7 @@ fn an_interrupted_docker_build_keeps_the_published_image() {
     };
 
     let runner = FailAfterMount(std::cell::RefCell::new(Vec::new()));
-    assert!(build_wim_in_docker(&base, &dest, &dir.join("work"), content, &runner).is_err());
+    assert!(build_wim_from_base(&base, &dest, &dir.join("work"), content, Overlay::Docker, &runner).is_err());
 
     assert_eq!(fs::read(&dest).unwrap(), b"published");
     assert!(!dir.join("work/stage").exists());
@@ -258,7 +258,7 @@ fn docker_build_stages_content_over_a_copy_of_the_base() {
         calls: std::cell::RefCell::new(Vec::new()),
         stage: stage.clone(),
     };
-    build_wim_in_docker(&base, &dest, &dir.join("work"), content, &runner).unwrap();
+    build_wim_from_base(&base, &dest, &dir.join("work"), content, Overlay::Docker, &runner).unwrap();
 
     assert_eq!(fs::read(&dest).unwrap(), b"base image");
     assert!(!stage.exists(), "stage cleaned up after build");

@@ -250,7 +250,6 @@ fn write_if_needed(
     path: &Path,
     data: &[u8],
     force: bool,
-    secret: bool,
     created: &mut Vec<PathBuf>,
     skipped: &mut Vec<PathBuf>,
 ) -> io::Result<()> {
@@ -258,11 +257,7 @@ fn write_if_needed(
         skipped.push(path.to_path_buf());
         return Ok(());
     }
-    if secret {
-        write_secret_file(path, data)?;
-    } else {
-        write_atomic(path, data)?;
-    }
+    write_atomic(path, data)?;
     created.push(path.to_path_buf());
     Ok(())
 }
@@ -330,7 +325,6 @@ pub fn init_site(opts: &SiteInitOptions<'_>) -> io::Result<SiteInitResult> {
         &opts.site_dir.join("docker-compose.site.yml"),
         render_compose().as_bytes(),
         opts.force,
-        false,
         &mut created,
         &mut skipped,
     )?;
@@ -338,7 +332,6 @@ pub fn init_site(opts: &SiteInitOptions<'_>) -> io::Result<SiteInitResult> {
         &opts.site_dir.join("Caddyfile"),
         render_caddyfile(opts.server, opts.domain).as_bytes(),
         opts.force,
-        false,
         &mut created,
         &mut skipped,
     )?;
@@ -350,7 +343,6 @@ pub fn init_site(opts: &SiteInitOptions<'_>) -> io::Result<SiteInitResult> {
         &opts.site_dir.join("smb.conf"),
         render_smb_conf(opts.share_name, opts.smb_user, &smb_share_path).as_bytes(),
         opts.force,
-        false,
         &mut created,
         &mut skipped,
     )?;

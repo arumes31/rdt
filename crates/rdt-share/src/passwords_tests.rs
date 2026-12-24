@@ -208,6 +208,72 @@ fn a_failed_write_changes_nothing() {
     assert_eq!(lab.all(), before);
 }
 
+/// The files as a journal that was cut off leaves them: staged and announced, but not replaced yet.
+fn cut_off(lab: &Lab, changes: &Changes) -> io::Result<()> {
+    let mut journal = Vec::new();
+    for (path, data) in changes {
+        let folder = path.parent().unwrap();
+        let staged = format!(".rdt-atomic-{}", journal.len());
+        std::fs::write(folder.join(&staged), data.as_ref().unwrap())?;
+        journal.push(serde_json::json!({
+            "path": relative(&lab.share, path).unwrap(),
+            "replace": true,
+            "staged": staged,
+            "sha256": ring::digest::digest(&ring::digest::SHA256, data.as_ref().unwrap()).as_ref(),
+        }));
+    }
+    let folder = lab.share.join(".rdt-state/control");
+    std::fs::create_dir_all(&folder)?;
+    std::fs::write(folder.join("ready.json"), serde_json::to_vec(&journal)?)?;
+    Err(io::Error::other("the file is in use"))
+}
+
+#[test]
+fn a_write_that_is_finished_later_loses_no_password() {
+    let expected = {
+        let lab = lab();
+        lab.turn_on();
+        lab.all()
+    };
+    let lab = lab();
+    let mut store = Store::create(&lab.share, &lab.folder).unwrap();
+    let changes = store.collect().unwrap();
+    store.publish(|| cut_off(&lab, &changes)).unwrap_err();
+    drop(crate::mutation::ShareLock::acquire(&lab.share).unwrap());
+    assert!(!lab.read("Control/CustomSettings.ini").contains("Example-1"));
+    assert_eq!(lab.all(), expected);
+
+    // The same for a new password in a share that has a store.
+    let mut store = lab.store();
+    let rules = RULES.replace("AdminPassword=Example-1", "AdminPassword=new");
+    let path = lab.share.join("Control/CustomSettings.ini");
+    let changes = store.keep(vec![(path, Some(rules.into()))]).unwrap();
+    store.publish(|| cut_off(&lab, &changes)).unwrap_err();
+    drop(crate::mutation::ShareLock::acquire(&lab.share).unwrap());
+    assert!(lab.all().contains(&row("Default", "AdminPassword", "new")));
+}
+
+#[test]
+fn a_write_that_replaced_a_part_of_the_files_loses_no_password() {
+    let lab = lab();
+    lab.turn_on();
+    let mut store = lab.store();
+    let old = lab.share.join("Task Sequences/OLD/Unattend.xml");
+    let changes = store.keep(vec![(old.clone(), Some(ANSWERS.into()))]).unwrap();
+    // As a restore does outside of Control: one file is there, the next one fails.
+    let failed = store.publish(|| {
+        std::fs::create_dir_all(old.parent().unwrap())?;
+        std::fs::write(&old, changes[0].1.as_ref().unwrap())?;
+        Err(io::Error::other("disk full"))
+    });
+    assert!(failed.is_err());
+    let filled = lab
+        .store()
+        .fill("Task Sequences/OLD/Unattend.xml", std::fs::read(&old).unwrap())
+        .unwrap();
+    assert!(String::from_utf8(filled).unwrap().contains("<Password>two</Password>"));
+}
+
 #[test]
 fn a_missing_store_and_a_folder_inside_the_share_are_errors() {
     let lab = lab();

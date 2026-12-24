@@ -21,6 +21,26 @@ use std::path::Path;
 use crate::boot::SecureBootCa;
 use crate::pxe_loader::{self, file_name, Choice};
 
+/// Errors of a receive that say nothing about the socket: nothing came in time, a packet larger than the buffer, or
+/// on Windows an earlier answer whose PC no longer listens. Any PC can cause them, so a server must go on.
+pub(crate) fn passing(error: &io::Error) -> bool {
+    let too_large = match std::env::consts::OS {
+        "windows" => 10040,
+        "linux" => 90,
+        _ => 40,
+    };
+    // WSAENETRESET has no kind of its own.
+    let reset = cfg!(windows) && error.raw_os_error() == Some(10052);
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock
+            | io::ErrorKind::TimedOut
+            | io::ErrorKind::Interrupted
+            | io::ErrorKind::ConnectionReset
+    ) || reset
+        || error.raw_os_error() == Some(too_large)
+}
+
 /// Docker image tag `rdt pxe serve` builds and runs.
 pub const IMAGE: &str = "rdt-pxe";
 

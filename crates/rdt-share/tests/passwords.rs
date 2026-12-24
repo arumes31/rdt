@@ -72,7 +72,7 @@ fn media_and_branch_shares_carry_the_passwords_themselves() {
         },
     )
     .unwrap();
-    assert_eq!((again.copied_files, again.deleted_files), (0, 0));
+    assert!(again.copied_files == 0 && again.deleted.is_empty());
     assert!(
         blank("Control/CustomSettings.ini") && blank("Control/Machines.xml"),
         "the share stays without passwords"
