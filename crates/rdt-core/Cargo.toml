@@ -8,6 +8,6 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
-quick-xml = "0.42.0"
+quick-xml = "0.43.0"
 
 [dev-dependencies]
