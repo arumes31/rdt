@@ -157,8 +157,8 @@ try {
         function Test-RdtRestartPending { $false }
         function Unregister-ScheduledTask { param($TaskName) $did.Add("-$TaskName") }
         function robocopy.exe { $global:LASTEXITCODE = 1 }
-        function Get-CimInstance { [pscustomobject]@{ ProcessId = 11; CommandLine = 'pwsh.exe -File C:\RDT\Engine\Show-RdtProgress.ps1' }; [pscustomobject]@{ ProcessId = 12; CommandLine = 'pwsh.exe -File other.ps1' } }
-        function Stop-Process { param($Id) $did.Add("stop $Id") }
+        Set-Item function:Get-CimInstance { [pscustomobject]@{ ProcessId = 11; CommandLine = 'pwsh.exe -File C:\RDT\Engine\Show-RdtProgress.ps1' }; [pscustomobject]@{ ProcessId = 12; CommandLine = 'pwsh.exe -File other.ps1' } }
+        Set-Item function:Stop-Process { param($Id) $did.Add("stop $Id") }
         function schtasks.exe { $did.Add("$($args[0]) $($args[-1])"); $global:LASTEXITCODE = 0 }
         if (Get-Command robocopy.exe, schtasks.exe, Unregister-ScheduledTask, Get-CimInstance, Stop-Process | Where-Object CommandType -NE Function) { throw 'the tasks are not faked' }
         $old = $env:SystemDrive
