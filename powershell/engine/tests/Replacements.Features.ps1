@@ -57,13 +57,14 @@ try {
     $arch = & $apModule { Get-RdtWingetArch }
     $cache = { param($file = 'bb\W_2_x64.msi') Write-TestFile (Join-Path $app 'winget\cache.json') (@{ id = 'W'; version = '2'; architectures = @{ $arch = @(
                     @{ id = 'Need'; version = '1'; file = 'aa\Need_1_x64.exe'; start = 'exe'; arguments = '/quiet'; success = @(); restart = @() }
-                    @{ id = 'W'; version = '2'; file = $file; start = 'msi'; arguments = '/quiet /norestart'; success = @(5); restart = @(9) }) } } | ConvertTo-Json -Depth 6) }
+                    @{ id = 'W'; version = '2'; file = $file; start = 'msi'; arguments = '/quiet /norestart'; success = @(5, 4294967294); restart = @(9) }) } } | ConvertTo-Json -Depth 6) }
     & $cache
     $winget = { param($mode) Write-TestFile (Join-Path $apRoot 'Control\Applications.xml') "<applications><application guid=`"{w}`"><Name>W</Name><Source>.\Applications\W</Source><CommandLine>winget install --id W</CommandLine>$mode</application></applications>" }
     & $winget '<WingetCache>only</WingetCache>'
     $run = & $install $apRoot '{w}' @{} @(1638, 9)
     Assert-Equal 3010 $run.Code 'a needed package that is there in a newer version is fine, and a restart code of the manifest asks for a restart'
     Assert-Equal "Need_1_x64.exe /quiet|msiexec.exe /i `"$(Join-Path $app 'winget\bb\W_2_x64.msi')`" /quiet /norestart" ($run.Starts -join '|') 'the kept installers start without winget, the needed one first'
+    Assert-Equal 0 (& $install $apRoot '{w}' @{} @(0, -2)).Code 'a code the manifest writes without a sign counts too'
     Assert-Equal 1 (& $install $apRoot '{w}' @{} @(0, 1603)).Code 'an installer that fails is not tried again from the internet'
     $copy = & $damaged $app; Write-TestFile (Join-Path $copy 'winget\bb\W_2_x64.msi') 'bad'
     $run = & $install $apRoot '{w}' @{} @(0, 0) $copy

@@ -338,12 +338,21 @@ function Complete-RdtOptionalApplications {
         return
     }
     $installed = @(Get-RdtListVariable $vars 'InstalledApplications')
+    $restarting = $false
     $remaining = @(foreach ($id in $failed) {
+        # The installer before this one is restarting the PC: the rest gets its retry after that.
+        if ($restarting) { $id; continue }
+        $name = if ($names[$id]) { [string]$names[$id] } else { $id }
+        Update-RdtFinishRecord -Context $Context -Items @([ordered]@{ Name = $name; Status = 'running' })
         $code = Install-RdtApplication -Guid $id -Context $Context
-        if ($code -eq 3010) { $vars['RdtApplicationRebootPending'] = 'YES' }
-        if ($code -notin 0, 3010) { $id }
+        $ok = $code -in 0, 3010, 1641
+        Update-RdtFinishRecord -Context $Context -Items @([ordered]@{ Name = $name; Status = $(if ($ok) { 'done' } else { 'failed' }) })
+        if ($code -in 3010, 1641) { $vars['RdtApplicationRebootPending'] = 'YES' }
+        $restarting = $code -eq 1641
+        if (-not $ok) { $id }
         elseif ($installed -notcontains $id) { $installed += $id }
     })
+    if ($restarting -and $remaining.Count) { $vars['RdtOptionalApplicationsOffered'] = '' }
     Set-RdtListVariable -Variables $vars -Name 'InstalledApplications' -Values $installed
     Set-RdtListVariable -Variables $vars -Name 'RdtOptionalApplicationFailures' -Values $remaining
     if ($remaining.Count) { Write-RdtLog -Message "optional applications still failing after retry: $($remaining -join ', ')" -Level WARN -Path $Context.LogPath }
@@ -423,6 +432,58 @@ function Invoke-RdtInstallerProcess {
             TimedOut = $timedOut
         }
     } finally { $process.Dispose() }
+}
+
+function ConvertTo-RdtExitCode {
+    <# An exit code of a list as Windows reports it, or nothing when it is no number. Lists may write 4294967295 for -1. #>
+    param([AllowNull()]$Value)
+    if ("$Value" -notmatch '\A(-?\d{1,10}|0x[0-9a-fA-F]{1,8})\z') { return }
+    $number = [long]"$Value"
+    if ($number -gt [int]::MaxValue) { $number -= 4294967296 }
+    if ($number -ge [int]::MinValue -and $number -le [int]::MaxValue) { [int]$number }
+}
+
+function Get-RdtApplicationSuccessCodes {
+    <# <SuccessCodes> of the application, exactly as listed; or else 0, 3010 and 1641 and what the step names (ApplicationSuccessCodes). #>
+    param([Parameter(Mandatory)][Xml.XmlElement]$App, [Parameter(Mandatory)][hashtable]$Context)
+    $own = ([string]$App.SelectSingleNode('SuccessCodes')?.InnerText).Trim()
+    $raw = if ($own) { $own } else { Get-RdtVariable $Context.Variables 'ApplicationSuccessCodes' }
+    $codes = @(foreach ($text in $raw -split '[,;\s]+' | Where-Object { $_ }) {
+            $code = ConvertTo-RdtExitCode $text
+            if ($null -ne $code) { $code }
+            else { Write-RdtLog -Message "install application: success code '$text' is not a number and is ignored" -Level WARN -Path $Context.LogPath }
+        })
+    if ($own -and $codes.Count) { return $codes }
+    @(0, 3010, 1641) + $codes
+}
+
+function Get-RdtNetworkDrives {
+    <# The mapped drive letters and the share each one leads to. #>
+    $map = @{}
+    foreach ($drive in Get-PSDrive -PSProvider FileSystem) { if ("$($drive.DisplayRoot)" -like '\\*') { $map["$($drive.Name):"] = $drive.DisplayRoot.TrimEnd('\') } }
+    $map
+}
+
+function Remove-RdtNetworkDrive {
+    <# Not by force: a letter with open files stays. #>
+    param([Parameter(Mandatory)][string]$Letter)
+    if (-not ('RdtDriveLetter' -as [type])) {
+        Add-Type -Name RdtDriveLetter -Namespace '' -MemberDefinition '[DllImport("mpr.dll", CharSet = CharSet.Unicode)] public static extern int WNetCancelConnection2(string name, int flags, bool force);'
+    }
+    [void][RdtDriveLetter]::WNetCancelConnection2($Letter, 0, $false)
+}
+
+function Remove-RdtPushedDrive {
+    <# pushd maps the share of a working folder to the first free letter from Z: down, and nothing gives it back when cmd ends:
+       after some twenty applications there is none left. Only that one letter goes. #>
+    param([Parameter(Mandatory)][string]$WorkDir, [Parameter(Mandatory)][hashtable]$Before)
+    if ($WorkDir -notmatch '\A\\\\[^\\]+\\[^\\]+') { return }
+    $share = $Matches[0]
+    try {
+        $now = Get-RdtNetworkDrives
+        $letter = $now.Keys | Where-Object { -not $Before.ContainsKey($_) -and $now[$_] -ieq $share } | Sort-Object -Descending | Select-Object -First 1
+        if ($letter) { Remove-RdtNetworkDrive $letter }
+    } catch { Write-Verbose "drive letter of the working folder: $($_.Exception.Message)" }  # never the fault of the application
 }
 
 function Expand-RdtSourceCommand {
@@ -539,7 +600,9 @@ function Install-RdtApplication {
         Remove-RdtReplacedVersions -App $app -Context $Context -Minutes $minutes
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $env:ComSpec
+        $drives = $null
         if ($workDir -and $workDir.StartsWith('\\')) {
+            $drives = Get-RdtNetworkDrives
             $psi.Arguments = "/d /c `"pushd `"$workDir`" && $cmdLine`""
         } else {
             $psi.Arguments = "/d /c `"$cmdLine`""
@@ -550,7 +613,8 @@ function Install-RdtApplication {
         $psi.RedirectStandardError = $true
         if ($isWinget -and $wingetPath) { $psi.EnvironmentVariables['PATH'] = "$wingetPath;$env:PATH" }
 
-        $result = Invoke-RdtInstallerProcess -StartInfo $psi -TimeoutSeconds ($minutes * 60) -LogPath $Context.LogPath
+        try { $result = Invoke-RdtInstallerProcess -StartInfo $psi -TimeoutSeconds ($minutes * 60) -LogPath $Context.LogPath }
+        finally { if ($null -ne $drives) { Remove-RdtPushedDrive -WorkDir $workDir -Before $drives } }
         $exitCode = $result.ExitCode
 
         if ($result.TimedOut) {
@@ -558,11 +622,7 @@ function Install-RdtApplication {
             return 1
         }
 
-        $successCodes = @(0, 3010, 1641)
-        $rawCodes = $app.SelectSingleNode('SuccessCodes')?.InnerText
-        if ($rawCodes) {
-            $successCodes = @($rawCodes -split '\s+' | Where-Object { $_ } | ForEach-Object { [int]$_ })
-        }
+        $successCodes = @(Get-RdtApplicationSuccessCodes -App $app -Context $Context)
         if ($isWinget) {
             $successCodes += $script:RdtWingetSuccessCodes
         }

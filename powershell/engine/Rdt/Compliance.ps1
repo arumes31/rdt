@@ -4,7 +4,7 @@ function Get-RdtComplianceFacts {
     <# What this Windows is like. Reads only what the rules ask for. A fact that cannot be read is an error text under 'Problem'. #>
     param([Parameter(Mandatory)]$Variables)
     $facts = @{}
-    $read = { param($Rule, $Name, $Script) if (Get-RdtVariable $Variables $Rule) { $facts[$Name] = try { & $Script } catch { @{ Problem = $_.Exception.Message } } } }
+    $read = { param($Rule, $Name, $Script) if ((Get-RdtVariable $Variables $Rule) -notin '', 'NO') { $facts[$Name] = try { & $Script } catch { @{ Problem = $_.Exception.Message } } } }
     & $read 'ComplianceBitLocker' 'BitLocker' {
         $volume = Get-BitLockerVolume -MountPoint $env:SystemDrive -ErrorAction Stop
         @{ On = "$($volume.ProtectionStatus)" -eq 'On'; State = "$($volume.VolumeStatus)"; Percent = [int]$volume.EncryptionPercentage; Recovery = [bool](@($volume.KeyProtector) | Where-Object { "$($_.KeyProtectorType)" -eq 'RecoveryPassword' }) }
@@ -17,7 +17,10 @@ function Get-RdtComplianceFacts {
     }
     & $read 'ComplianceFirewall' 'Firewall' { @{ Off = @(Get-NetFirewallProfile -PolicyStore ActiveStore -ErrorAction Stop | Where-Object { "$($_.Enabled)" -ne 'True' } | ForEach-Object Name) } }
     & $read 'ComplianceUpdates' 'Updates' {
-        $found = (New-Object -ComObject Microsoft.Update.Session).CreateUpdateSearcher().Search("IsInstalled=0 and IsHidden=0 and Type='Software' and BrowseOnly=0")
+        $searcher = New-Object -ComObject Microsoft.Update.Searcher
+        $found = Invoke-RdtWuaJob -Label 'search' -Timeout ([timespan]::FromMinutes(15)) `
+            -Start { param($cb) $searcher.BeginSearch("IsInstalled=0 and IsHidden=0 and Type='Software' and BrowseOnly=0", $cb, 0) } `
+            -Finish { param($j) $searcher.EndSearch($j) }
         @{ Missing = @($found.Updates | ForEach-Object { [string]$_.Title }) }
     }
     & $read 'ComplianceJoin' 'Join' {
@@ -103,6 +106,15 @@ function Invoke-RdtCompliance {
         Write-RdtLog -Message 'compliance: checked in the installed Windows only' -Path $Context.LogPath
         $Context.StepSkipped = $true
         return 0
+    }
+    # An application that the retry at the end would still install must not fail the check before it.
+    if ((Get-RdtListVariable $v 'RdtOptionalApplicationFailures') -and -not (Test-RdtYes $v 'RdtOptionalApplicationsOffered')) {
+        Complete-RdtOptionalApplications -Context $Context
+        if (Test-RdtYes $v 'RdtApplicationRebootPending') {
+            Write-RdtLog -Message 'compliance: checked after the restart the applications asked for' -Path $Context.LogPath
+            $v['SMSTSRebootRequested'] = 'true'; $v['SMSTSRetryRequested'] = 'true'
+            return 0
+        }
     }
     $results = @(Get-RdtComplianceResults -Variables $v -Facts (Get-RdtComplianceFacts -Variables $v))
     foreach ($line in $results) {

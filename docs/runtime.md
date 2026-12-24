@@ -46,7 +46,8 @@ sessions without an interactive desktop, choose a retry policy in advance.
 Set `RetryOptionalApplications=NO` to suppress the offer. An unsuccessful
 retry leaves a warning with the IDs still failing. A required install or a
 step that explicitly selects a single application keeps its step failure
-behavior.
+behavior. With a **Check compliance** step the retry comes before the check,
+and so does the restart when the applications asked for one.
 
 Each installer has a time limit of 60 minutes. An installer that is still
 running then, usually because it waits for an answer in a window nobody sees,
@@ -54,6 +55,12 @@ is stopped together with every process it started, and its application counts
 as failed (optional or required as above). Set `ApplicationTimeoutMinutes` to
 change the limit, or to 0 to turn it off. After a stopped MSI installer the
 Windows Installer service can still be busy, so the next MSI may fail with 1618.
+
+Exit codes 0, 3010 and 1641 mean success, and so do those that the variable
+`ApplicationSuccessCodes` of the step lists (`0 3010 5`). A list in the
+`<SuccessCodes>` element of an application in `Control\Applications.xml`
+replaces all of them for this application. Separate the codes with spaces or
+commas.
 
 Applications that indicate a pending restart share the next task sequence
 reboot boundary. If the sequence reaches its end with requests pending, the
@@ -72,6 +79,16 @@ path relative to the share. MSI packages are installed quietly with reboot
 suppression. For an EXE, set `VendorUpdateInstallerArguments` to the vendor's
 silent, no-restart options. RDT tries winget if the selected package or
 installation does not provide the tool.
+
+## Speed settings
+
+These are on by default. `NO` in the rules turns one off.
+
+| Setting | During the deployment | At the end |
+| --- | --- | --- |
+| `HighPerformancePowerPlan` | The power plan High performance is active | The plan of the new Windows is back |
+| `DefenderStagingExclusions` | Defender does not scan `RDT`, `MININT`, `SWSetup`, `Windows\Temp` and the temporary folder on the system drive. This applies in Windows, not in Windows PE | The exclusions that RDT added are removed, also after a failure |
+| `SkipFirstLogonAnimation` | The policy `EnableFirstLogonAnimation` is 0, so the first sign-in is quicker | After a successful deployment the policy is as it was in the image |
 
 ## Windows Update
 

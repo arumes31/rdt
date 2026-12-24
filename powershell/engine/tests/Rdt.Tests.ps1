@@ -2256,6 +2256,12 @@ exit $Code
     [void](Invoke-RdtWizard -Variables $retryVars -Reader { param($p, $d, $s) $retry.Dequeue() } -Writer { param($t) })
     Assert-Equal 'PC-7' $retryVars['OSDComputerName'] 'console wizard asks again after an invalid computer name'
 
+    $slips = [System.Collections.Generic.Queue[string]]::new([string[]]@('55', '1-2', 'da-DK', '', '', '9', '2-9', '3-1', '1-2 4', ''))
+    $slipVars = @{} + $skipAll; $slipVars.Remove('SkipLocaleSelection'); $slipVars.Remove('SkipApplications')
+    [void](Invoke-RdtWizard -Variables $slipVars -Applications @(foreach ($id in 'a', 'b', 'c', 'd') { [pscustomobject]@{ Value = "{$id}"; Label = $id } }) `
+            -Reader { param($p, $d, $s) $slips.Dequeue() } -Writer { param($t) })
+    Assert-Equal 'da-DK|{a},{b},{d}|0' "$($slipVars['UILanguage'])|$((& $mod { param($v) Get-RdtListVariable $v 'Applications' } $slipVars) -join ',')|$($slips.Count)" 'console wizard asks again after a number that is not in the list, and takes typed values and ranges'
+
     # Graphical wizard: pure model and answer logic, no window.
     $gvars = @{ DeploymentType = 'NEWCOMPUTER'; OSDComputerName = 'OLD'; TaskSequenceID = 'WIN11'; Applications001 = '{b}' }
     $gapps = @([pscustomobject]@{ Value = '{a}'; Label = 'A'; Winget = $true; Hidden = $false; Enabled = $true },
@@ -2553,7 +2559,7 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     $wuRun = { param($vars, $api) & $mod { param($v, $a, $l) Invoke-RdtWindowsUpdate -Context @{ Variables = $v; LogPath = $l; Simulate = $false; StepNumber = 0; TotalSteps = 0 } -Api $a } $vars $api $wuLog }
     $wuState = @{ Left = 2; Installs = 0 }
     $wuApi = @{ RebootPending = { $false }; Search = { , @(1..$wuState.Left | Where-Object { $wuState.Left -gt 0 }) }
-        Install = { param($u) $wuState.Installs++; $wuState.Left--; @{ ResultCode = 2; RebootRequired = $wuState.Left -eq 1; Stage = 'install' } } }
+        Install = { param($u) $wuState.Installs++; $wuState.Left--; @{ RebootRequired = $wuState.Left -eq 1; Updates = @(@{ Id = 'u'; Title = 'U'; ResultCode = 2; HResult = 0; Stage = 'install' }) } } }
     $wuVars = @{}
     Assert-Equal 0 (& $wuRun $wuVars $wuApi) 'a round that needs a restart succeeds'
     Assert-True ($wuVars['SMSTSRebootRequested'] -eq 'true' -and $wuVars['SMSTSRetryRequested'] -eq 'true') 'updates that need a restart ask for one and for a second run'
@@ -2566,15 +2572,20 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     $wuOff = @{ WindowsUpdate = 'NO' }
     Assert-True ((& $wuRun $wuOff @{ Search = { throw 'must not search' } }) -eq 0 -and -not $wuOff['WindowsUpdateRound']) 'WindowsUpdate=NO turns the step off'
     Assert-Equal 0 (& $wuRun @{ WindowsUpdateRound = '8' } @{ RebootPending = { throw 'must not run' } }) 'after 8 rounds the sequence goes on'
-    $wuFail = @{ WindowsUpdateRound = '7' }
-    Assert-Equal 1 (& $wuRun $wuFail @{ RebootPending = { $false }; Search = { , @(1) }; Install = { @{ ResultCode = 4; RebootRequired = $false; Stage = 'download' } } }) 'a failed download fails the step'
-    Assert-True (-not $wuFail['WindowsUpdateRound']) 'a failed step ends its rounds, so a later update step searches again'
+    # What the Windows Update Agent answers: one result per update. One that fails twice is left out.
+    $wuUpdate = [pscustomobject]@{ Title = 'Bad'; Identity = [pscustomobject]@{ UpdateID = 'bad' } }
+    $wuResult = { param($stage, $reboot) @{ RebootRequired = $reboot; Updates = @(@{ Id = 'bad'; Title = 'Bad'; ResultCode = 4; HResult = -1; Stage = $stage }) } }
+    $wuTries = @{ Count = 0 }
     $wuBad = @{}
-    Assert-Equal 0 (& $wuRun $wuBad @{ RebootPending = { $false }; Search = { , @(1) }; Install = { @{ ResultCode = 4; RebootRequired = $false; Stage = 'install' } } }) 'an update that cannot be installed does not fail the deployment'
+    Assert-Equal 0 (& $wuRun $wuBad @{ RebootPending = { $false }; Search = { , @($wuUpdate) }; Install = { $wuTries.Count++; & $wuResult 'download' $false } }) 'updates that cannot be downloaded do not fail the deployment'
+    Assert-Equal '2|{"bad":2}' "$($wuTries.Count)|$($wuBad['WindowsUpdateFailures'])" 'each is tried twice'
     Assert-True (-not $wuBad['WindowsUpdateRound'] -and -not $wuBad['SMSTSRetryRequested']) 'it ends the rounds, so a later update step starts at one'
     $wuPart = @{}
-    [void](& $wuRun $wuPart @{ RebootPending = { $false }; Search = { , @(1, 2) }; Install = { @{ ResultCode = 4; RebootRequired = $true; Stage = 'install' } } })
-    Assert-True ($wuPart['SMSTSRebootRequested'] -eq 'true' -and -not $wuPart['SMSTSRetryRequested']) 'going on without them still restarts for the ones that need it'
+    [void](& $wuRun $wuPart @{ RebootPending = { $false }; Search = { , @($wuUpdate) }; Install = { & $wuResult 'install' $true } })
+    Assert-True ($wuPart['SMSTSRebootRequested'] -eq 'true' -and $wuPart['SMSTSRetryRequested'] -eq 'true') 'a failed update still restarts for the ones that need it'
+    $wuFail = @{ WindowsUpdateRound = '7' }
+    Assert-Equal 1 (& $wuRun $wuFail @{ RebootPending = { $false }; Search = { throw 'no connection' } }) 'a search that fails fails the step'
+    Assert-True (-not $wuFail['WindowsUpdateRound']) 'a failed step ends its rounds, so a later update step searches again'
     $wuDone = @{ WindowsUpdateRound = '3' }
     [void](& $wuRun $wuDone @{ RebootPending = { $false }; Search = { , @() } })
     Assert-True (-not $wuDone['WindowsUpdateRound']) 'an up-to-date PC clears the round count'

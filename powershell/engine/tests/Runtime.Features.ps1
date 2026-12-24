@@ -290,7 +290,14 @@ Start-Sleep 120
         $hung = $calls -join ','
         $calls.Clear()
         $result = Invoke-RdtUpdateDownload -Downloader (& $downloader (& $newJob $true)) -Updates @() -Progress {}
-        @{ Timeout = $timeout; Hung = $hung; Result = $result; Done = $calls -join ',' }
+        $done = $calls -join ','
+        $polls = @{ Count = 0 }
+        $busy = & $newJob $false
+        $busy | Add-Member ScriptProperty IsCompleted { $this.Polls.Count -ge 1 } -Force
+        $busy | Add-Member NoteProperty Polls $polls
+        $busy | Add-Member ScriptMethod GetProgress { $this.Polls.Count++; throw 'agent busy' } -Force
+        $survived = try { Invoke-RdtUpdateDownload -Downloader (& $downloader $busy) -Updates @() -Progress {} } catch { "$_" }
+        @{ Timeout = $timeout; Hung = $hung; Result = $result; Done = $done; Busy = $survived }
     }
     $install = & $runtimeModule {
         $reports = [System.Collections.Generic.List[string]]::new()
@@ -318,6 +325,7 @@ Start-Sleep 120
     Assert-Equal 'installed' $install.Result 'an install goes on when its progress cannot be read'
     Assert-Equal 'update0 install 3 1/2|update0 install 13 1/2|update1 install 33 2/2' $install.Reports 'install progress names each update with its percentage and number'
     Assert-Equal 2 $install.Quiet 'an update that stays at one percentage still reports'
+    Assert-Equal 'result' $download.Busy 'a download goes on when its progress cannot be read'
     Assert-Contains $download.Timeout 'timed out' 'an unfinished download times out at its deadline'
     Assert-Equal 'abort' $download.Hung 'a timed out download is aborted without waiting for CleanUp'
     Assert-True ($download.Result -eq 'result' -and $download.Done -eq 'cleanup') 'a finished download is cleaned up'
