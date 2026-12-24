@@ -529,6 +529,15 @@ fn relative(root: &Path, path: &Path) -> Option<String> {
     Some(parts.join("/"))
 }
 
+fn add_missing(values: &mut Values, more: &Values) {
+    for (file, places) in more {
+        let kept = values.entry(file.clone()).or_default();
+        for (key, value) in places {
+            kept.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+}
+
 impl Store {
     /// The store of a share, or `None` while its passwords are in its files.
     pub fn open(root: &Path, folder: &Path) -> io::Result<Option<Self>> {
@@ -599,20 +608,24 @@ impl Store {
     }
 
     /// Save the new values, run `write` for the files, then drop the values nobody needs any more. When
-    /// `write` fails, everything is as before.
+    /// `write` fails, the old values count again, unless its journal is there: then the files still change.
+    /// No value goes before it is sure that no file needs it, also when this process ends in between.
     pub fn publish(&mut self, write: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         let after = self.content.values.clone();
-        for (file, values) in &self.before {
-            let kept = self.content.values.entry(file.clone()).or_default();
-            for (key, value) in values {
-                kept.entry(key.clone()).or_insert_with(|| value.clone());
-            }
-        }
+        add_missing(&mut self.content.values, &self.before);
         self.save()?;
         let done = write();
-        self.content.values = if done.is_ok() { after } else { self.before.clone() };
-        self.save()?;
-        done
+        if done.is_ok() {
+            self.content.values = after;
+        } else if crate::mutation::lock_state(&self.root).map_or(true, |state| state.journal_pending) {
+            return done;
+        } else {
+            // The new ones stay beside the old: `write` can have replaced a part of the files.
+            self.content.values = self.before.clone();
+            add_missing(&mut self.content.values, &after);
+        }
+        let saved = self.save();
+        done.and(saved)
     }
 
     fn stored(&self, path: &str, place: &Place) -> Option<&String> {
@@ -748,12 +761,6 @@ impl Store {
     /// Take away the marker of a store that is lost. The files keep their empty places.
     pub fn abandon(root: &Path) -> Changes {
         vec![(root.join(MARKER), None)]
-    }
-
-    /// Values without a place any more, such as of a line somebody deleted with an editor.
-    pub fn orphans(&self) -> io::Result<usize> {
-        let known: usize = self.content.values.values().map(BTreeMap::len).sum();
-        Ok(known - self.list()?.iter().filter(|place| place.stored).count())
     }
 
     /// Forget the values. After [`Store::give_back`] was written.

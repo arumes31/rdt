@@ -10,6 +10,7 @@
 
 use super::catalog::{mac_key, Catalog, Machine};
 use super::{invalid, Finding};
+use crate::passwords::is_secret_name;
 use rdt_core::settings::engine::Engine;
 use rdt_core::settings::ini::Ini;
 use rdt_core::settings::variable::VariableStore;
@@ -98,7 +99,7 @@ pub fn check(catalog: &Catalog, cases: &[Case], findings: &mut Vec<Finding>) {
         // A variable with a harmless name can repeat a password: `Note=%AdminPassword%`.
         let secrets: Vec<&String> = variables
             .iter()
-            .filter(|(name, value)| is_secret(name) && value.len() > 3)
+            .filter(|(name, value)| is_secret_name(name) && value.len() > 3)
             .map(|(_, value)| value)
             .collect();
         for (name, wanted) in &case.expect {
@@ -107,7 +108,7 @@ pub fn check(catalog: &Catalog, cases: &[Case], findings: &mut Vec<Finding>) {
             if actual.eq_ignore_ascii_case(wanted) {
                 continue;
             }
-            let message = if is_secret(name) || secrets.iter().any(|s| actual.contains(s.as_str())) {
+            let message = if is_secret_name(name) || secrets.iter().any(|s| actual.contains(s.as_str())) {
                 format!("{name} is not what the case expects")
             } else {
                 let text = |value: &str| {
@@ -125,24 +126,6 @@ pub fn check(catalog: &Catalog, cases: &[Case], findings: &mut Vec<Finding>) {
             );
         }
     }
-}
-
-/// Values of these never go into a report.
-pub(super) fn is_secret(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    !name.starts_with("skip")
-        && ([
-            "password",
-            "secret",
-            "token",
-            "productkey",
-            "userdatakey",
-            "api_key",
-            "private_key",
-        ]
-        .iter()
-        .any(|part| name.contains(part))
-            || name.ends_with("pin"))
 }
 
 #[cfg(test)]

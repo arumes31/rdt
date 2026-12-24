@@ -670,19 +670,8 @@ fn overlay_steps(tool: Overlay, docker_dir: &Path, stage: &Path, image: &Path, s
 
 /// Build a LiteTouch boot image without elevation: copy `base_wim` (WinPE
 /// with its packages, made once by an elevated DISM build without content)
-/// to `dest_wim` and overlay the share content with wimlib in Docker.
+/// to `dest_wim` and overlay the share content with wimlib, by the `tool` that is there.
 /// Drivers need DISM and are not supported here.
-pub fn build_wim_in_docker(
-    base_wim: &Path,
-    dest_wim: &Path,
-    work_dir: &Path,
-    content: MountContent<'_>,
-    runner: &dyn Runner,
-) -> io::Result<()> {
-    build_wim_from_base(base_wim, dest_wim, work_dir, content, Overlay::Docker, runner)
-}
-
-/// [`build_wim_in_docker`] with the tool that is there.
 pub fn build_wim_from_base(
     base_wim: &Path,
     dest_wim: &Path,

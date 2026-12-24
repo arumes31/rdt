@@ -1,23 +1,25 @@
 //! Reads the driver pack catalogs of Lenovo, Dell and HP.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use quick_xml::events::Event;
 use quick_xml::Reader;
 
 use super::{DriverPack, Vendor};
 
-/// The driver packs (`<SCCM>` entries) of every model in Lenovo's catalog
-/// that lists `machine_type` (the first four characters of the model, e.g.
-/// `21CB`). BIOS and HSA entries are not driver packs and are skipped.
-pub fn lenovo_packs(catalog: &str, machine_type: &str) -> Result<Vec<DriverPack>, quick_xml::Error> {
-    let mut reader = Reader::from_str(catalog.trim_start_matches('\u{feff}'));
-    let wanted = machine_type.trim().to_ascii_uppercase();
+/// The packs of a catalog by model key, in upper case.
+pub type Packs = BTreeMap<String, Vec<DriverPack>>;
 
-    let mut packs = Vec::new();
+/// The driver packs (`<SCCM>` entries) in Lenovo's catalog by machine type (the
+/// first four characters of the model, e.g. `21CB`). BIOS and HSA entries are
+/// not driver packs and are skipped.
+pub(super) fn lenovo_packs(catalog: &str) -> Result<Packs, quick_xml::Error> {
+    let mut reader = Reader::from_str(catalog.trim_start_matches('\u{feff}'));
+
+    let mut packs = Packs::new();
     let mut model = String::new();
     let mut model_packs: Vec<DriverPack> = Vec::new();
-    let mut matches = false;
+    let mut types = BTreeSet::new();
     let mut element = String::new();
     let mut text = String::new();
     let mut pending: Option<DriverPack> = None;
@@ -31,7 +33,7 @@ pub fn lenovo_packs(catalog: &str, machine_type: &str) -> Result<Vec<DriverPack>
                     "Model" => {
                         model = attr(&el, "name");
                         model_packs.clear();
-                        matches = false;
+                        types.clear();
                     }
                     "SCCM" => {
                         pending = Some(DriverPack {
@@ -57,9 +59,7 @@ pub fn lenovo_packs(catalog: &str, machine_type: &str) -> Result<Vec<DriverPack>
             },
             Event::End(el) => match el.local_name().as_ref() {
                 "Type" => {
-                    if text.trim().eq_ignore_ascii_case(&wanted) {
-                        matches = true;
-                    }
+                    types.insert(text.trim().to_ascii_uppercase());
                     text.clear();
                     element.clear();
                 }
@@ -72,8 +72,8 @@ pub fn lenovo_packs(catalog: &str, machine_type: &str) -> Result<Vec<DriverPack>
                     element.clear();
                 }
                 "Model" => {
-                    if matches {
-                        packs.append(&mut model_packs);
+                    for key in std::mem::take(&mut types) {
+                        packs.entry(key).or_default().extend(model_packs.iter().cloned());
                     }
                     text.clear();
                     element.clear();
@@ -103,18 +103,18 @@ fn attr(el: &quick_xml::events::BytesStart, name: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The packs of Dell's `DriverPackCatalog.xml` that list the system SKU
-/// `sku` (the `systemID` of a supported model), one per x64 Windows 10/11 OS
-/// the pack supports. Dell packs are not per release (`*`).
-pub fn dell_packs(catalog: &str, sku: &str) -> Result<Vec<DriverPack>, quick_xml::Error> {
+/// The packs of Dell's `DriverPackCatalog.xml` by system SKU (the `systemID`
+/// of a supported model), one per x64 Windows 10/11 OS the pack supports.
+/// Dell packs are not per release (`*`).
+pub(super) fn dell_packs(catalog: &str) -> Result<Packs, quick_xml::Error> {
     let mut reader = Reader::from_str(catalog.trim_start_matches('\u{feff}'));
     reader.config_mut().trim_text(true);
-    let wanted = sku.trim().to_ascii_uppercase();
 
-    let mut packs = Vec::new();
+    let mut packs = Packs::new();
     let mut base: Option<DriverPack> = None;
     let mut oses: Vec<&str> = Vec::new();
-    let mut matches = false;
+    // SKU and name of the models.
+    let mut models: BTreeMap<String, String> = BTreeMap::new();
     let mut in_metadata = false;
     let mut in_sha256 = false;
     loop {
@@ -135,7 +135,7 @@ pub fn dell_packs(catalog: &str, sku: &str) -> Result<Vec<DriverPack>, quick_xml
                         }
                     });
                     oses.clear();
-                    matches = false;
+                    models.clear();
                     in_metadata = false;
                     in_sha256 = false;
                 }
@@ -146,11 +146,8 @@ pub fn dell_packs(catalog: &str, sku: &str) -> Result<Vec<DriverPack>, quick_xml
                         _ => {}
                     }
                 }
-                "Model" if attr(&el, "systemID").trim().eq_ignore_ascii_case(&wanted) => {
-                    matches = true;
-                    if let Some(b) = base.as_mut() {
-                        b.model = attr(&el, "name");
-                    }
+                "Model" => {
+                    models.insert(attr(&el, "systemID").trim().to_ascii_uppercase(), attr(&el, "name"));
                 }
                 // Only Start enters a block; self-closing tags emit no End event.
                 "DriverPackMetadataInfo" => in_metadata = true,
@@ -166,11 +163,8 @@ pub fn dell_packs(catalog: &str, sku: &str) -> Result<Vec<DriverPack>, quick_xml
                         _ => {}
                     }
                 }
-                "Model" if attr(&el, "systemID").trim().eq_ignore_ascii_case(&wanted) => {
-                    matches = true;
-                    if let Some(b) = base.as_mut() {
-                        b.model = attr(&el, "name");
-                    }
+                "Model" => {
+                    models.insert(attr(&el, "systemID").trim().to_ascii_uppercase(), attr(&el, "name"));
                 }
                 _ => {}
             },
@@ -183,8 +177,10 @@ pub fn dell_packs(catalog: &str, sku: &str) -> Result<Vec<DriverPack>, quick_xml
                 "Hash" => in_sha256 = false,
                 "DriverPackMetadataInfo" => in_metadata = false,
                 "DriverPackage" => {
-                    if let (true, Some(b)) = (matches, base.take()) {
-                        packs.extend(oses.iter().map(|os| DriverPack {
+                    let Some(b) = base.take() else { continue };
+                    for (key, model) in std::mem::take(&mut models) {
+                        packs.entry(key).or_default().extend(oses.iter().map(|os| DriverPack {
+                            model: model.clone(),
                             os: os.to_string(),
                             ..b.clone()
                         }));
@@ -208,13 +204,12 @@ fn us_date(date: &str) -> String {
     }
 }
 
-/// The packs of HP's `HPClientDriverPackCatalog.xml` for the baseboard
-/// product `product` (one of the comma-separated `SystemId`s of a
-/// `ProductOSDriverPack`), joined with their `SoftPaq` for URL and SHA-256.
-pub fn hp_packs(catalog: &str, product: &str) -> Result<Vec<DriverPack>, quick_xml::Error> {
+/// The packs of HP's `HPClientDriverPackCatalog.xml` by baseboard product
+/// (the comma-separated `SystemId`s of a `ProductOSDriverPack`), joined with
+/// their `SoftPaq` for URL and SHA-256.
+pub(super) fn hp_packs(catalog: &str) -> Result<Packs, quick_xml::Error> {
     // No reader trimming: it would also cut the spaces around an `&amp;` inside a value.
     let mut reader = Reader::from_str(catalog.trim_start_matches('\u{feff}'));
-    let wanted = product.trim();
 
     let mut softpaqs: HashMap<String, HashMap<String, String>> = HashMap::new();
     let mut products: Vec<HashMap<String, String>> = Vec::new();
@@ -254,12 +249,7 @@ pub fn hp_packs(catalog: &str, product: &str) -> Result<Vec<DriverPack>, quick_x
                         let f = std::mem::take(&mut fields);
                         softpaqs.insert(f.get("Id").cloned().unwrap_or_default(), f);
                     }
-                    "ProductOSDriverPack" => {
-                        let ids = fields.get("SystemId").map(String::as_str).unwrap_or("");
-                        if ids.split(',').any(|id| id.trim().eq_ignore_ascii_case(wanted)) {
-                            products.push(std::mem::take(&mut fields));
-                        }
-                    }
+                    "ProductOSDriverPack" => products.push(std::mem::take(&mut fields)),
                     _ => {}
                 }
                 element.clear();
@@ -270,7 +260,7 @@ pub fn hp_packs(catalog: &str, product: &str) -> Result<Vec<DriverPack>, quick_x
     }
 
     let get = |m: &HashMap<String, String>, k: &str| m.get(k).cloned().unwrap_or_default();
-    let mut packs = Vec::new();
+    let mut packs = Packs::new();
     for p in &products {
         // `Windows 11 64-bit, 24H2`; IoT/LTSC names have another shape and are skipped
         let os_name = get(p, "OSName");
@@ -282,14 +272,18 @@ pub fn hp_packs(catalog: &str, product: &str) -> Result<Vec<DriverPack>, quick_x
         let Some(sp) = softpaqs.get(&get(p, "SoftPaqId")) else {
             continue;
         };
-        packs.push(DriverPack {
+        let pack = DriverPack {
             model: get(p, "SystemName"),
             os: os.into(),
             release: release.trim().into(),
             date: us_date(&get(sp, "DateReleased")),
             url: get(sp, "Url"),
             sha256: get(sp, "SHA256").to_ascii_lowercase(),
-        });
+        };
+        let ids = get(p, "SystemId").to_ascii_uppercase();
+        for key in ids.split(',').map(str::trim).collect::<BTreeSet<_>>() {
+            packs.entry(key.to_string()).or_default().push(pack.clone());
+        }
     }
     Ok(packs)
 }

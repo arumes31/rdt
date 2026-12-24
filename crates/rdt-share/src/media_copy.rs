@@ -2,7 +2,7 @@
 
 #[cfg(test)]
 use crate::media::IMPORT_PREFIX;
-use crate::mutation::{ensure_plain, is_link, reserve, write_atomic, ATOMIC_PREFIX};
+use crate::mutation::{ensure_plain, is_link, is_own, reserve, write_atomic, ATOMIC_PREFIX};
 use crate::progress;
 use crate::share::{copy_into, make_writable, CopyStats};
 use std::collections::BTreeMap;
@@ -126,7 +126,7 @@ impl CopyPlan {
         }
         for entry in fs::read_dir(src.join(relative))? {
             let entry = entry?;
-            if crate::media::staging(&entry.file_name().to_string_lossy()) {
+            if is_own(&entry.file_name().to_string_lossy()) {
                 continue;
             }
             let path = relative.join(entry.file_name());

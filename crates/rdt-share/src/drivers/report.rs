@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use super::{pack_dir, record, select_pack, sync_models, valid_model_key, Options, Vendor};
+use super::{pack_dir, record, select_pack, sync_models, valid_model_key, Options, Packs, Vendor};
 
 const SURFACE_PAGE: &str = "https://learn.microsoft.com/surface/manage-surface-driver-and-firmware-updates";
 
@@ -175,9 +175,14 @@ pub fn coverage(share: &Path, sightings: &[Sighting], catalogs: &Catalogs, optio
         entry.last_seen = entry.last_seen.max(sighting.time);
         entry.sources.insert(sighting.source);
     }
+    let packs: Vec<(Vendor, Packs)> = catalogs
+        .0
+        .iter()
+        .map(|(vendor, text)| (*vendor, vendor.all_packs(text).unwrap_or_default()))
+        .collect();
     let mut rows: Vec<Row> = found
         .into_iter()
-        .map(|((make, key), found)| judge(share, make, key, found, catalogs, options))
+        .map(|((make, key), found)| judge(share, make, key, found, &packs, options))
         .collect();
     rows.sort_by(|a, b| {
         (a.state, std::cmp::Reverse(a.pcs), &a.make, &a.key).cmp(&(b.state, std::cmp::Reverse(b.pcs), &b.make, &b.key))
@@ -237,7 +242,14 @@ fn identify(
     }
 }
 
-fn judge(share: &Path, make: String, key: String, found: Found, catalogs: &Catalogs, options: &Options) -> Row {
+fn judge(
+    share: &Path,
+    make: String,
+    key: String,
+    found: Found,
+    catalogs: &[(Vendor, Packs)],
+    options: &Options,
+) -> Row {
     let vendor = Vendor::of_make(&make).filter(|_| valid_model_key(&key));
     let folder = match vendor {
         Some(vendor) => pack_dir(share, vendor.make(), &key).ok(),
@@ -281,17 +293,19 @@ fn judge(share: &Path, make: String, key: String, found: Found, catalogs: &Catal
         }
         return row;
     };
-    let Some(catalog) = catalogs.get(maker) else {
+    let Some((_, catalog)) = catalogs.iter().find(|(read, _)| *read == maker) else {
         row.note = format!("The catalog of {} was not read", maker.make());
         return row;
     };
-    let packs = vendor
-        .and_then(|vendor| vendor.packs(catalog, &row.key).ok())
+    let packs = catalog
+        .get(&row.key)
+        .filter(|_| vendor.is_some())
+        .map(Vec::as_slice)
         .unwrap_or_default();
     if row.model.is_empty() {
         row.model = packs.first().map(|pack| pack.model.clone()).unwrap_or_default();
     }
-    match (select_pack(&packs, &options.os, &options.release), &have) {
+    match (select_pack(packs, &options.os, &options.release), &have) {
         (Some(pack), have) => {
             row.newest = shown(&pack.release, &pack.date);
             if have.as_ref().is_some_and(|have| have.sha256 != pack.sha256) {

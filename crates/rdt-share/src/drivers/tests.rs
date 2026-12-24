@@ -23,17 +23,17 @@ pub(super) const CATALOG: &str = "\u{feff}\n<ModelList version=\"1.0\">\n\
 
 #[test]
 fn finds_the_packs_of_a_machine_type() {
-    let packs = lenovo_packs(CATALOG, "21cc").unwrap();
+    let packs = Vendor::Lenovo.packs(CATALOG, "21cc").unwrap();
     assert_eq!(packs.len(), 4, "SCCM packs only, no BIOS/HSA: {packs:?}");
     assert!(packs.iter().all(|p| p.model == "ThinkPad X1 Carbon 10TH Gen"));
     assert_eq!(packs[2].url, "https://x/w11_24.exe");
     assert_eq!(packs[2].sha256, SHA_EE);
-    assert!(lenovo_packs(CATALOG, "9999").unwrap().is_empty());
+    assert!(Vendor::Lenovo.packs(CATALOG, "9999").unwrap().is_empty());
 }
 
 #[test]
 fn selects_the_release_or_the_closest_older_one() {
-    let packs = lenovo_packs(CATALOG, "21CB").unwrap();
+    let packs = Vendor::Lenovo.packs(CATALOG, "21CB").unwrap();
     assert_eq!(select_pack(&packs, "win11", "24H2").unwrap().release, "24H2");
     assert_eq!(select_pack(&packs, "win11", "23H2").unwrap().release, "22H2");
     assert_eq!(select_pack(&packs, "win11", "26H1").unwrap().release, "25H2");
@@ -43,7 +43,7 @@ fn selects_the_release_or_the_closest_older_one() {
         select_pack(&packs, "win10", "22H2").unwrap().url,
         "https://x/w10_22h2.exe"
     );
-    let m715q = lenovo_packs(CATALOG, "10M4").unwrap();
+    let m715q = Vendor::Lenovo.packs(CATALOG, "10M4").unwrap();
     assert!(select_pack(&m715q, "win11", "24H2").is_none(), "no win11 pack");
     assert_eq!(select_pack(&m715q, "win10", "22H2").unwrap().release, "*");
 }
@@ -386,7 +386,7 @@ const HP: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<NewDataSet>\n\
 
 #[test]
 fn finds_dell_packs_by_sku() {
-    let packs = dell_packs(DELL, "0e5e").unwrap();
+    let packs = Vendor::Dell.packs(DELL, "0e5e").unwrap();
     assert_eq!(packs.len(), 1, "{packs:?}");
     let p = &packs[0];
     assert_eq!(p.model, "Dell Pro 3 16 P316265");
@@ -403,16 +403,16 @@ fn finds_dell_packs_by_sku() {
         "not the metadata hash"
     );
     // 0E2A also has an older pack: x64 Windows 10 only (the ARM64 OS is skipped)
-    let packs = dell_packs(DELL, "0E2A").unwrap();
+    let packs = Vendor::Dell.packs(DELL, "0E2A").unwrap();
     assert_eq!(packs.len(), 2);
     assert_eq!(select_pack(&packs, "win11", "24H2").unwrap().date, "2026-12-07");
     assert_eq!(select_pack(&packs, "win10", "22H2").unwrap().sha256, "ab");
-    assert!(dell_packs(DELL, "FFFF").unwrap().is_empty());
+    assert!(Vendor::Dell.packs(DELL, "FFFF").unwrap().is_empty());
 }
 
 #[test]
 fn finds_hp_packs_by_product() {
-    let packs = hp_packs(HP, "8a8e").unwrap();
+    let packs = Vendor::Hp.packs(HP, "8a8e").unwrap();
     assert_eq!(packs.len(), 2, "IoT entries skipped: {packs:?}");
     let w11 = select_pack(&packs, "win11", "24H2").unwrap();
     assert_eq!((w11.release.as_str(), w11.date.as_str()), ("22H2", "2022-09-27"));
@@ -422,12 +422,12 @@ fn finds_hp_packs_by_product() {
         "89692d165c4a886bd4e23da26a7739b21be28a5dbdebe06eac46482b3797b31c"
     );
     assert_eq!(select_pack(&packs, "win10", "22H2").unwrap().url, "https://x/sp1.exe");
-    assert_eq!(hp_packs(HP, "8861").unwrap().len(), 1);
-    assert!(hp_packs(HP, "9999").unwrap().is_empty());
+    assert_eq!(Vendor::Hp.packs(HP, "8861").unwrap().len(), 1);
+    assert!(Vendor::Hp.packs(HP, "9999").unwrap().is_empty());
     let amp = HP
         .replace("https://x/sp1.exe", "https://x/a?b=1&amp;c=&#50;")
         .replace("HP ProBook 445 G7", "HP ProBook &amp; Elite");
-    let packs = hp_packs(&amp, "8a8e").unwrap();
+    let packs = Vendor::Hp.packs(&amp, "8a8e").unwrap();
     assert_eq!(select_pack(&packs, "win10", "22H2").unwrap().url, "https://x/a?b=1&c=2");
     assert_eq!(packs[0].model, "HP ProBook & Elite");
 }
@@ -523,7 +523,7 @@ fn empty_extraction_keeps_the_previous_pack() {
     let dest = pack_dir(tmp.path(), "Lenovo", "21CB").unwrap();
     fs::create_dir_all(&dest).unwrap();
     fs::write(dest.join("prior.inf"), b"keep").unwrap();
-    let pack = lenovo_packs(CATALOG, "21CB").unwrap().remove(0);
+    let pack = Vendor::Lenovo.packs(CATALOG, "21CB").unwrap().remove(0);
     let pack = DriverPack {
         sha256: SHA_EE.into(),
         url: "https://download.lenovo.com/pack.exe".into(),
@@ -566,7 +566,7 @@ fn dell_self_closing_metadata_and_empty_path_are_handled() {
         <Cryptography><Hash algorithm="SHA256">DEAD</Hash></Cryptography>
       </DriverPackage>
     </DriverPackManifest>"#;
-    let packs = dell_packs(xml, "0E2A").unwrap();
+    let packs = Vendor::Dell.packs(xml, "0E2A").unwrap();
     assert_eq!(packs.len(), 2);
     assert_eq!(packs[0].sha256, "");
     assert_eq!(packs[1].sha256, "dead");
@@ -597,7 +597,7 @@ fn rejects_non_https_and_bad_sha_and_decodes_lenovo_entities() {
     let bad_sha = DriverPack {
         url: "https://x/a.exe".into(),
         sha256: "short".into(),
-        ..lenovo_packs(CATALOG, "21CB").unwrap().remove(0)
+        ..Vendor::Lenovo.packs(CATALOG, "21CB").unwrap().remove(0)
     };
     assert!(install(
         Vendor::Lenovo,
@@ -615,7 +615,7 @@ fn rejects_non_https_and_bad_sha_and_decodes_lenovo_entities() {
     let amp = CATALOG
         .replace("https://x/w11_24.exe", "https://x/a?b=1&amp;c=&#50;")
         .replace("ThinkPad X1 Carbon 10TH Gen", "ThinkPad &amp; X1");
-    let packs = lenovo_packs(&amp, "21CB").unwrap();
+    let packs = Vendor::Lenovo.packs(&amp, "21CB").unwrap();
     assert_eq!(packs[2].url, "https://x/a?b=1&c=2");
     assert_eq!(packs[2].model, "ThinkPad & X1");
     let _ = SHA_CC;

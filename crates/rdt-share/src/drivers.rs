@@ -13,11 +13,11 @@ pub mod report;
 mod tools;
 mod unpack;
 
-pub use catalog::{dell_packs, hp_packs, lenovo_packs, models};
+use catalog::{dell_packs, hp_packs, lenovo_packs};
+pub use catalog::{models, Packs};
 pub use install::Fetched;
 use install::{install, load_catalog};
-use payloads::prune_payloads;
-pub(crate) use payloads::PAYLOADS;
+use payloads::{prune_payloads, PAYLOADS};
 pub use tools::{Host, Machine};
 pub use unpack::Unpack;
 
@@ -100,13 +100,19 @@ impl Vendor {
         }
     }
 
+    /// The packs of all models in `catalog`.
+    pub fn all_packs(self, catalog: &str) -> Result<Packs, quick_xml::Error> {
+        match self {
+            Vendor::Lenovo => lenovo_packs(catalog),
+            Vendor::Dell => dell_packs(catalog),
+            Vendor::Hp => hp_packs(catalog),
+        }
+    }
+
     /// The packs in `catalog` for the model `key`.
     pub fn packs(self, catalog: &str, key: &str) -> Result<Vec<DriverPack>, quick_xml::Error> {
-        match self {
-            Vendor::Lenovo => lenovo_packs(catalog, key),
-            Vendor::Dell => dell_packs(catalog, key),
-            Vendor::Hp => hp_packs(catalog, key),
-        }
+        let mut all = self.all_packs(catalog)?;
+        Ok(all.remove(&key.trim().to_ascii_uppercase()).unwrap_or_default())
     }
 }
 

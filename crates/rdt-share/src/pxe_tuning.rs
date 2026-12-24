@@ -27,6 +27,8 @@ pub const MEASURED: u64 = 1024 * 1024;
 /// A PC that trusts its boot manager asks for the boot settings within seconds.
 const GOES_ON: Duration = Duration::from_secs(45);
 const MIN_WINDOW: u16 = 4;
+/// How long a PC keeps a smaller window. Its address belongs to another PC some day.
+const LEARNED: Duration = Duration::from_secs(24 * 60 * 60);
 /// PCs that are remembered at a time.
 const MAX_KNOWN: usize = 4096;
 
@@ -225,8 +227,8 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// What the TFTP server knows about its PCs while it runs.
 pub(crate) struct Tuning {
     root: PathBuf,
-    /// The largest window for PCs that lost many blocks.
-    learned: Mutex<HashMap<IpAddr, u16>>,
+    /// The largest window for PCs that lost many blocks, and since when.
+    learned: Mutex<HashMap<IpAddr, (u16, SystemTime)>>,
     /// PCs that have their boot manager and asked for nothing since.
     waiting: Mutex<HashMap<IpAddr, (String, Instant)>>,
     log: Mutex<()>,
@@ -255,7 +257,10 @@ impl Tuning {
     pub fn sizes(&self, address: IpAddr) -> Option<Sizes> {
         let rules = self.rules();
         let sizes = rules.sizes(address, || (self.neighbour)(address));
-        let most = locked(&self.learned).get(&address).copied().filter(|_| rules.adapt);
+        let most = locked(&self.learned)
+            .get(&address)
+            .filter(|(_, since)| rules.adapt && recent_enough(since))
+            .map(|(window, _)| *window);
         match (sizes, most) {
             (Some(sizes), Some(most)) => Some(Sizes {
                 window: sizes.window.min(most),
@@ -303,8 +308,9 @@ impl Tuning {
             transfer.note = format!("many blocks were lost: from now on a window of {window} for this PC");
             eprintln!("rdt: tftp {address}: {}", transfer.note);
             let mut learned = locked(&self.learned);
-            if learned.len() < MAX_KNOWN {
-                learned.insert(address, window);
+            learned.retain(|_, (_, since)| recent_enough(since));
+            if learned.len() < MAX_KNOWN || learned.contains_key(&address) {
+                learned.insert(address, (window, SystemTime::now()));
             }
         }
         self.write(address, transfer);
@@ -371,6 +377,10 @@ impl Tuning {
         let file = fs::File::options().create(true).append(true).open(&path);
         let _ = file.and_then(|mut file| file.write_all(line.as_bytes()));
     }
+}
+
+fn recent_enough(since: &SystemTime) -> bool {
+    since.elapsed().is_ok_and(|age| age < LEARNED)
 }
 
 fn is_loader(file: &str) -> bool {
@@ -450,6 +460,9 @@ mod tests {
             None,
             "other PCs keep theirs"
         );
+        // A day later the address can belong to another PC.
+        locked(&tuning.learned).get_mut(&pc).unwrap().1 -= LEARNED;
+        assert_eq!(tuning.sizes(pc), None);
         fs::write(dir.path().join(FILE), "nonsense").unwrap();
         assert_eq!(tuning.sizes(pc), None);
         let list = recent(dir.path(), 2);
