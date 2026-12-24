@@ -498,3 +498,7 @@ Assert-Equal 'SELECT DISK 0' $osOnSmall.Erased "the step that creates Windows is
 $dataOnZero = & $runTwoDisks @('Data0', 'OS') @{ OSDTargetDiskIndex = '1'; OSDTargetDiskIdentity = 'disk-1' }
 Assert-Equal 'SELECT DISK 1' $dataOnZero.Erased 'a data step with OSDDiskIndex=0 cannot reach disk 0 and never erases the OS disk twice'
 Assert-Contains $dataOnZero.Failure 'already partitioned' 'the second erase of the same disk stops the deployment'
+
+# A provider that never answers must not stop the deployment without a word.
+$queries = @(Select-String -Path (Join-Path $PSScriptRoot '../Rdt/*.ps1') -Pattern 'Get-CimInstance.*(Windows/Storage|MicrosoftVolumeEncryption)')
+Assert-True ($queries.Count -ge 4 -and -not ($queries | Where-Object Line -NotMatch 'OperationTimeoutSec')) 'every question to the storage and BitLocker providers has a time limit'

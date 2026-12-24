@@ -47,7 +47,7 @@ function Get-RdtWipeDisks {
     if (-not $facts.Count) { throw 'No disk was found. Check that the boot image has the storage driver of this PC.' }
     $owners = Get-RdtDeploymentMediaOwners -DeployRoot (Get-RdtVariable $Variables 'DEPLOYROOT') -ResourceRoot (Get-RdtVariable $Variables 'ResourceRoot') -Disks $facts
     $physical = @{}
-    foreach ($disk in Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_PhysicalDisk -ErrorAction Stop) { $physical[[string]$disk.DeviceId] = $disk }
+    foreach ($disk in Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_PhysicalDisk -OperationTimeoutSec 60 -ErrorAction Stop) { $physical[[string]$disk.DeviceId] = $disk }
     foreach ($disk in $facts) {
         $detail = $physical[[string]$disk.Index]
         [pscustomobject]@{

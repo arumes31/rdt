@@ -4,7 +4,7 @@ function Get-RdtBitLockerLockFacts {
     $volumes = @{}
     $known = $false
     try {
-        foreach ($volume in Get-CimInstance -Namespace 'root/CIMV2/Security/MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -ErrorAction Stop) {
+        foreach ($volume in Get-CimInstance -Namespace 'root/CIMV2/Security/MicrosoftVolumeEncryption' -ClassName Win32_EncryptableVolume -OperationTimeoutSec 20 -ErrorAction Stop) {
             $lock = Invoke-CimMethod -InputObject $volume -MethodName GetLockStatus -ErrorAction Stop
             if ($lock.ReturnValue -ne 0) { throw "GetLockStatus returned $($lock.ReturnValue)" }
             if ($lock.LockStatus -ne 1) { continue }
@@ -30,14 +30,15 @@ function Get-RdtDiskFacts {
         return
     }
     $storage = @{}; $paths = @{}; $volumes = @{}
+    # With a limit: on some PCs the storage provider of Windows PE never answers, and the wizard would never open.
     try {
-        foreach ($disk in Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_Disk -ErrorAction Stop) {
+        foreach ($disk in Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_Disk -OperationTimeoutSec 20 -ErrorAction Stop) {
             $storage[[int]$disk.Number] = $disk
         }
-        foreach ($part in Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_Partition -ErrorAction Stop) {
+        foreach ($part in Get-CimInstance -Namespace 'root/Microsoft/Windows/Storage' -ClassName MSFT_Partition -OperationTimeoutSec 20 -ErrorAction Stop) {
             $paths["$($part.DiskNumber):$($part.Offset)"] = @($part.AccessPaths | Where-Object { $_ -like '\\?\Volume{*' })
         }
-        foreach ($volume in Get-CimInstance -ClassName Win32_Volume -ErrorAction Stop) {
+        foreach ($volume in Get-CimInstance -ClassName Win32_Volume -OperationTimeoutSec 20 -ErrorAction Stop) {
             $volumes[([string]$volume.DeviceID).TrimEnd('\')] = $volume
         }
     } catch { Write-Verbose "disk inventory: extended volume information unavailable: $_" }

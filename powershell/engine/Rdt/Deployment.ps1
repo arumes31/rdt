@@ -227,6 +227,8 @@ function Start-RdtDeployment {
     # CIM data is collected; first-wins merge keeps hook-set values.
     if ($Simulate -or (Invoke-RdtHook -Name Gather -Phase Before -Variables $gather -ScriptRoot $gather['SCRIPTROOT'])) {
         if (-not $SkipGather) {
+            # Until the wizard opens, this is all that somebody at the PC sees.
+            Write-RdtStatus 'Looking at this PC' -LogPath $startupLog
             $data = Get-RdtGatherData
             foreach ($key in $data.Keys) {
                 if (-not $gather.ContainsKey([string]$key)) {
