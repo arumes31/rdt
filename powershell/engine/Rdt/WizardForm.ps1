@@ -13,7 +13,7 @@ function Get-RdtWizardPageGroups {
     $apps = & $of 'ApplicationSelection'
     $pages = @(
         [pscustomobject]@{ Title = 'Windows'; Subtitle = 'Pick the operating system for this PC.'; Fields = @(& $of 'SelectTaskSequence') }
-        [pscustomobject]@{ Title = 'This PC'; Subtitle = 'Name it, and choose what was not detected.'; Fields = @(& $of 'ComputerName', 'DiskTarget', 'Drivers', 'SelectLanguageUI') }
+        [pscustomobject]@{ Title = 'This PC'; Subtitle = 'Name it, and choose what was not detected.'; Fields = @(& $of 'ComputerName', 'Drivers', 'DiskTarget', 'SelectLanguageUI') }
         [pscustomobject]@{ Title = 'Customer'; Subtitle = 'The customer profile brings its applications.'; Fields = @($apps | Where-Object Name -EQ 'ApplicationProfile') }
         [pscustomobject]@{ Title = 'Apps'; Subtitle = 'Add single applications from the catalog.'; Fields = @($apps | Where-Object Name -NE 'ApplicationProfile') }
         foreach ($p in $Model | Where-Object { $_.Id -notin $grouped }) { [pscustomobject]@{ Title = $p.Title; Subtitle = ''; Fields = @($p.Fields) } }
@@ -48,6 +48,7 @@ function Show-RdtWizardForm {
         .SYNOPSIS
             Windows Forms version of Invoke-RdtWizard over the same panes.
         .DESCRIPTION
+            Full screen in Windows PE, a window with its own title bar elsewhere.
             A sidebar lists the pages; Back/Next move through them, an optional
             read-only Review page precedes Deploy, and Cancel asks before
             discarding answers. -PassThru returns the built form unshown.
@@ -72,38 +73,27 @@ function Show-RdtWizardForm {
     $netRead = ${function:Get-RdtNetworkStatus}; $netFormat = ${function:Format-RdtNetworkStatus}
     $networkOf = { & $netFormat -Status @(& $netRead) }.GetNewClosure()
     $brand = $script:RdtUiBrand
-    $logoPath = Join-Path $PSScriptRoot 'logo.png'
-    $logo = if ($brand.Logo) { try { [Drawing.Image]::FromStream([IO.MemoryStream]::new([IO.File]::ReadAllBytes($brand.Logo))) } catch { Write-Verbose "logo unavailable: $_" } }
-    if (-not $logo -and (Test-Path -LiteralPath $logoPath)) { $logo = [Drawing.Image]::FromFile($logoPath) }
-    $ink = Get-RdtUiColor Ink; $muted = Get-RdtUiColor Muted; $accent = Get-RdtUiColor Accent; $fieldColor = Get-RdtUiColor Field; $paper = Get-RdtUiColor Paper
-    $warn = Get-RdtUiColor Warn; $danger = Get-RdtUiColor Danger
-    $colors = @{ Ink = $ink; Muted = $muted; Accent = $accent; Field = $fieldColor; Paper = $paper; Warn = $warn; Danger = $danger }
+    $logo = Get-RdtUiLogo
+    $colors = @{}; foreach ($n in 'Ink', 'Muted', 'Soft', 'Accent', 'Paper', 'Line', 'Warn', 'Danger') { $colors[$n] = Get-RdtUiColor $n }
+    $ink = $colors.Ink; $muted = $colors.Muted; $accent = $colors.Accent; $paper = $colors.Paper; $danger = $colors.Danger
     $regular = Get-RdtUiFontFamily
     $font = { param($size, $style = 'Regular') [Drawing.Font]::new($(if ($style -eq 'Regular') { $regular } else { 'Segoe UI' }), [float]$size, [Drawing.FontStyle]$style) }.GetNewClosure()
     $area = [Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     # Its own title bar replaces the system frame, which WinPE draws in the basic Windows 7 look.
     $form = [Windows.Forms.Form]@{ Text = 'RDT Setup'; BackColor = Get-RdtUiColor Back; ForeColor = $ink; Font = (& $font 10); TopMost = $true; FormBorderStyle = 'None'; KeyPreview = $true
         StartPosition = 'CenterScreen'; Size = [Drawing.Size]::new([Math]::Min(1280, $area.Width), [Math]::Min(860, $area.Height)) }
-    # WinPE runs at 1024 x 768 or similar: there the wizard takes the whole screen. A window gets a thin frame.
-    if ($area.Width -le 1280 -or $area.Height -le 860) { $form.WindowState = 'Maximized' }
+    # Windows PE has nothing beside the wizard, and a small screen no room: there it takes the whole screen. A window gets a thin frame.
+    $full = (Get-RdtCurrentPhase) -eq 'WinPE' -or $area.Width -le 1280 -or $area.Height -le 860
+    if ($full) { $form.WindowState = 'Maximized' }
     else {
         $form.Padding = '1,1,1,1'; $frame = Get-RdtUiColor Line
         $form.Add_Paint({ param($s, $e) $p = [Drawing.Pen]::new($frame); try { $e.Graphics.DrawRectangle($p, 0, 0, $s.Width - 1, $s.Height - 1) } finally { $p.Dispose() } }.GetNewClosure())
     }
     # The progress screen is TopMost too; the wizard must still come out above it.
     $form.Add_Shown({ $this.Activate() })
-    $style = { param($control)
-        if ($control -is [Windows.Forms.CheckBox]) { $control.ForeColor = $muted; return }
-        if ($control -is [Windows.Forms.Label] -and $control.Name -eq 'edition-label') { return }
-        $control.BackColor = $fieldColor; $control.ForeColor = $ink
-        if ($control -is [Windows.Forms.TextBox]) { $control.BorderStyle = 'FixedSingle' }
-        if ($control -is [Windows.Forms.ListBox]) { $control.BorderStyle = 'None'; Set-RdtUiList -Control $control } }
-    $caption = { param($text) [Windows.Forms.Label]@{ Text = $text.ToUpperInvariant(); AutoSize = $true; ForeColor = $muted; Font = (& $font 8.5 'Bold'); Margin = '0,14,0,4' } }
-    $table = { param([object[]]$Columns, [object[]]$Rows)
-        $grid = [Windows.Forms.TableLayoutPanel]@{ ColumnCount = $Columns.Count; RowCount = $Rows.Count; Height = 470; Margin = '0,8,0,0' }
-        foreach ($w in $Columns) { [void]$grid.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new($(if ($w -le 1) { 'Percent' } else { 'Absolute' }), $(if ($w -le 1) { 100 * $w } else { $w }))) }
-        foreach ($h in $Rows) { [void]$grid.RowStyles.Add([Windows.Forms.RowStyle]::new($(if ($h -le 1) { 'Percent' } else { 'Absolute' }), $(if ($h -le 1) { 100 * $h } else { $h }))) }
-        $grid }
+    # Small fields wait here for their neighbours, to stand side by side.
+    $cells = [Collections.Generic.List[Windows.Forms.Panel]]::new()
+    $endRow = { if ($cells.Count) { $row = New-RdtUiRow -Cells $cells.ToArray(); $flow.Controls.Add($row); $wide.Add($row); $cells.Clear() } }
     $read = @{}  # field name -> scriptblock returning the answer
     $shown = @{}  # page index -> scriptblock run when the page opens
     $state = @{ Page = 0; Visited = 0; Profile = { '' }; ProfileIds = { @() }; Network = @(& $networkOf); Armed = $null; CancelArmed = $false; ArmedAt = [datetime]::MinValue; AppById = @{} }
@@ -125,17 +115,18 @@ function Show-RdtWizardForm {
             $contents.Add($rev.Panel)
             continue
         }
-        $flow = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Fill'; FlowDirection = 'TopDown'; WrapContents = $false; AutoScroll = $true; Visible = $false }
+        $flow = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Fill'; FlowDirection = 'TopDown'; WrapContents = $false; BackColor = $form.BackColor }
         $wide = [Collections.Generic.List[object]]::new()  # controls that follow the page width
         foreach ($f in $page.Fields) {
             if ($f.Name -eq 'ApplicationProfile') {
                 # Customer: a filtering combo box and the profile it would bring.
                 $choices = @(ConvertTo-RdtWizardProfileChoices -Choices $f.Choices)
                 $profileChoicesAll = $choices
-                $search = [Windows.Forms.TextBox]@{ Dock = 'Fill'; PlaceholderText = Get-RdtText 'Search {0} customers' @($choices | Where-Object Value).Count; Name = 'search-ApplicationProfile'; Font = (& $font 12) }
-                $list = [Windows.Forms.ListBox]@{ Dock = 'Fill'; IntegralHeight = $false; DisplayMember = 'Label'; Font = (& $font 11); Margin = '3,6,3,3' }
-                $preview = [Windows.Forms.Label]@{ Dock = 'Fill'; Font = (& $font 10.5); Padding = '14,10,14,10'; BackColor = $paper; Margin = '16,3,3,3' }
-                & $style $search; & $style $list
+                $search = [Windows.Forms.TextBox]@{ PlaceholderText = Get-RdtText 'Search {0} customers' @($choices | Where-Object Value).Count; Name = 'search-ApplicationProfile'; Font = (& $font 11) }
+                $list = [Windows.Forms.ListBox]@{ DisplayMember = 'Label'; Font = (& $font 11) }
+                Set-RdtUiList -Control $list -RowHeight 36
+                $about = New-RdtUiText -Size 10.5
+                $preview = $about.Label
                 $picked = @{ Value = [string]$f.Current }
                 $show = { $choice = $choices | Where-Object Value -EQ $picked.Value | Select-Object -First 1
                     $preview.Text = if ($choice -and $choice.Value) { "$($choice.Label)`r`n$(& $say 'Profile with {0} applications:' $choice.Details.Count)`r`n`r`n  " + ($choice.Details -join "`r`n  ") } else { & $say 'No customer profile: only the applications chosen next are installed.' } }.GetNewClosure()
@@ -148,9 +139,17 @@ function Show-RdtWizardForm {
                 $list.Add_SelectedIndexChanged({ if ($list.SelectedItem) { $picked.Value = $list.SelectedItem.Value; & $show } }.GetNewClosure())
                 & $fill ''; & $show
                 # The combo box on the left, the profile it brings on the right.
-                $grid = & $table @(.55, .45) @(30, 40, 1)
-                $grid.Controls.Add((& $caption (Get-RdtText 'Customer')), 0, 0); $grid.Controls.Add((& $caption (Get-RdtText 'Profile')), 1, 0)
-                $grid.Controls.Add($search, 0, 1); $grid.Controls.Add($list, 0, 2); $grid.Controls.Add($preview, 1, 1); $grid.SetRowSpan($preview, 2)
+                $grid = [Windows.Forms.TableLayoutPanel]@{ ColumnCount = 2; RowCount = 3; Height = 470; Margin = '0,0,0,0' }
+                foreach ($w in 55, 45) { [void]$grid.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', $w)) }
+                foreach ($h in 28, 48) { [void]$grid.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute', $h)) }
+                [void]$grid.RowStyles.Add([Windows.Forms.RowStyle]::new('Percent', 100))
+                $searchFrame = New-RdtUiFrame -Inner $search -Icon ([string][char]0xE721); $searchFrame.Dock = 'Fill'; $searchFrame.Margin = '0,0,0,10'
+                $listFrame = New-RdtUiListScroll -List $list; $listFrame.Dock = 'Fill'
+                $about.Panel.Dock = 'Fill'; $about.Panel.Margin = '20,0,0,0'
+                $heads = (New-RdtUiCaption -Text (Get-RdtText 'Customer')), (New-RdtUiCaption -Text (Get-RdtText 'Profile'))
+                foreach ($h in $heads) { $h.Dock = 'Fill' }; $heads[1].Margin = '20,0,0,0'
+                $grid.Controls.Add($heads[0], 0, 0); $grid.Controls.Add($heads[1], 1, 0)
+                $grid.Controls.Add($searchFrame, 0, 1); $grid.Controls.Add($listFrame, 0, 2); $grid.Controls.Add($about.Panel, 1, 1); $grid.SetRowSpan($about.Panel, 2)
                 $flow.Controls.Add($grid); $wide.Add($grid)
                 $read[$f.Name] = { $picked.Value }.GetNewClosure()
                 $state.Profile = { ($choices | Where-Object Value -EQ $picked.Value | Select-Object -First 1)?.Details }.GetNewClosure()
@@ -158,18 +157,22 @@ function Show-RdtWizardForm {
                 continue
             }
             if ($f.Kind -eq 'CheckList') {
-                $appsPage = Add-RdtWizardAppsPage -Flow $flow -Wide $wide -Field $f -State $state -Font $font -Style $style -CatalogOf $catalogOf -Colors $colors
+                $appsPage = Add-RdtWizardAppsPage -Flow $flow -Wide $wide -Field $f -State $state -Font $font -CatalogOf $catalogOf -Colors $colors
                 $shown[$pageIdx] = $appsPage.Refresh
                 $read[$f.Name] = $appsPage.Read
                 continue
             }
-            $flow.Controls.Add((& $caption $f.Prompt))
-            if ($f.Notice) { $flow.Controls.Add([Windows.Forms.Label]@{ Text = $f.Notice -join "`r`n"; AutoSize = $true; ForeColor = $warn }) }
             switch ($f.Kind) {
                 'ChoiceList' {
+                    & $endRow
+                    # The page about Windows says what its list is for.
+                    if ($f.Name -ne 'TaskSequenceID') { $name = New-RdtUiCaption -Text $f.Prompt; $flow.Controls.Add($name); $wide.Add($name) }
+                    if ($f.Notice) { $flow.Controls.Add([Windows.Forms.Label]@{ Text = $f.Notice -join "`r`n"; AutoSize = $true; ForeColor = $colors.Warn; Margin = '0,0,0,6' }) }
                     $before = $flow.Controls.Count
                     $read[$f.Name] = Add-RdtWizardChoiceList -Flow $flow -Field $f -Read $read -Variables $Variables
-                    for ($i = $before; $i -lt $flow.Controls.Count; $i++) { & $style $flow.Controls[$i]; $wide.Add($flow.Controls[$i]) }
+                    for ($i = $before; $i -lt $flow.Controls.Count; $i++) { if ($flow.Controls[$i] -isnot [Windows.Forms.CheckBox]) { $wide.Add($flow.Controls[$i]) } }
+                    # Room before the fields that follow.
+                    $flow.Controls.Add([Windows.Forms.Panel]@{ Height = 18; Width = 10; Margin = '0,0,0,0' })
                 }
                 'Combo' {
                     $box = [Windows.Forms.ComboBox]@{ DropDownStyle = 'DropDownList'; Font = (& $font 11) }
@@ -179,7 +182,8 @@ function Show-RdtWizardForm {
                     for ($i = 0; $i -lt $values.Count; $i++) { if ([string]$values[$i] -ieq [string]$f.Current) { $index = $i; break } }
                     # Nothing chosen yet: the first choice is the default. A rule value the list does not offer stays as it is.
                     $box.SelectedIndex = if ($index -lt 0 -and -not $f.Current) { 0 } else { $index }
-                    & $style $box; Set-RdtUiCombo -Box $box; $flow.Controls.Add($box); $wide.Add($box)
+                    Set-RdtUiCombo -Box $box
+                    $cells.Add((New-RdtUiCell -Caption $f.Prompt -Notice $f.Notice -Frame (New-RdtUiFrame -Inner $box)))
                     $read[$f.Name] = { if ($box.SelectedIndex -ge 0) { $values[$box.SelectedIndex] } else { $null } }.GetNewClosure()
                     if ($f.Name -eq 'UILanguage' -and -not $f.Current) {
                         # The Windows language follows the image chosen on the first page until the technician picks one.
@@ -194,42 +198,53 @@ function Show-RdtWizardForm {
                     }
                 }
                 default {
-                    $box = [Windows.Forms.TextBox]@{ Text = $f.Current; UseSystemPasswordChar = $f.Kind -eq 'Password'; Font = (& $font 12) }
-                    & $style $box; $flow.Controls.Add($box); $wide.Add($box)
+                    $box = [Windows.Forms.TextBox]@{ Text = $f.Current; UseSystemPasswordChar = $f.Kind -eq 'Password'; Font = (& $font 11) }
+                    $hint = $null; $count = $null
                     if ($f.Name -eq 'OSDComputerName') {
                         # The name is checked while it is typed.
-                        $hint = [Windows.Forms.Label]@{ AutoSize = $true; ForeColor = $muted }
+                        $hint = [Windows.Forms.Label]@{ ForeColor = $muted; UseMnemonic = $false; AutoEllipsis = $true }; $count = [Windows.Forms.Label]@{ UseMnemonic = $false }
                         $check = { $problem = & $validate 'OSDComputerName' $box.Text
-                            $hint.Text = if ($problem) { $problem } elseif ($box.Text) { & $say '{0} of 15 characters' $box.Text.Length } else { & $say 'Letters, digits and hyphens, 15 at most' }
+                            $count.Text = & $say '{0} of 15' $box.Text.Length
+                            $hint.Text = if ($problem) { $problem } else { & $say 'Letters, digits and hyphens, 15 at most' }
                             $hint.ForeColor = if ($problem) { $danger } else { $muted } }.GetNewClosure()
                         $box.Add_TextChanged($check); & $check
-                        $flow.Controls.Add($hint)
                     }
+                    $cells.Add((New-RdtUiCell -Caption $f.Prompt -Notice $f.Notice -Frame (New-RdtUiFrame -Inner $box -Suffix $count) -Below $hint))
                     $read[$f.Name] = { $box.Text }.GetNewClosure()
                 }
             }
         }
-        $fit = { $w = [Math]::Max(300, $flow.ClientSize.Width - 28)
-            foreach ($control in $wide) { $control.Width = $w; if ($control -is [Windows.Forms.TableLayoutPanel]) { $control.Height = [Math]::Max(320, $flow.ClientSize.Height - 16) } } }.GetNewClosure()
-        $flow.Add_Resize($fit); $flow.Add_VisibleChanged($fit)
-        $contents.Add($flow)
+        & $endRow
+        $scroll = New-RdtUiScroll -Panel $flow; $scroll.Dock = 'Fill'; $scroll.Visible = $false
+        # The fields take the full width, the lists of a page all of its height.
+        $fit = { $w = [Math]::Max(300, $flow.Width)
+            foreach ($control in $wide) { $control.Width = $w; if ($control -is [Windows.Forms.TableLayoutPanel]) { $control.Height = [Math]::Max(320, $scroll.Height) } } }.GetNewClosure()
+        $flow.Add_SizeChanged($fit); $scroll.Add_SizeChanged($fit); $scroll.Add_VisibleChanged($fit)
+        $contents.Add($scroll)
     }
 
-    $main = [Windows.Forms.Panel]@{ Dock = 'Fill'; Padding = '40,24,40,16' }
-    $title = [Windows.Forms.Label]@{ Dock = 'Top'; Height = 54; Font = (& $font 24 'Bold') }
-    $sub = [Windows.Forms.Label]@{ Dock = 'Top'; Height = 34; ForeColor = $muted; Font = (& $font 11) }
-    $bar = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Bottom'; Height = 56; FlowDirection = 'RightToLeft'; Padding = '0,10,0,0' }
-    $next = [Windows.Forms.Button]@{ Text = Get-RdtText 'Next'; Width = 130; Height = 40; Font = (& $font 11 'Bold') }
-    $back = [Windows.Forms.Button]@{ Text = Get-RdtText 'Back'; Width = 110; Height = 40 }
-    $cancel = [Windows.Forms.Button]@{ Text = Get-RdtText 'Cancel'; Width = 110; Height = 40 }
+    $main = [Windows.Forms.Panel]@{ Dock = 'Fill'; Padding = '44,30,44,22' }
+    # On a wide screen the page keeps a width that is easy to read.
+    $main.Add_SizeChanged({ $right = [Math]::Max(44, $main.Width - 44 - 1080); if ($main.Padding.Right -ne $right) { $main.Padding = [Windows.Forms.Padding]::new(44, 30, $right, 22) } }.GetNewClosure())
+    # A label writes a few pixels in from its edge: moved back, the heading stands in line with the fields.
+    $head = [Windows.Forms.Panel]@{ Dock = 'Top'; Height = 88; Width = 800 }
+    $title = [Windows.Forms.Label]@{ Location = '-5,0'; Width = 805; Height = 44; Anchor = 'Top, Left, Right'; Font = (& $font 20 'Bold'); UseMnemonic = $false }
+    $sub = [Windows.Forms.Label]@{ Location = '-2,44'; Width = 802; Height = 36; Anchor = 'Top, Left, Right'; ForeColor = $muted; Font = (& $font 11); UseMnemonic = $false }
+    $head.Controls.AddRange(@($title, $sub))
+    $bar = [Windows.Forms.Panel]@{ Dock = 'Bottom'; Height = 56; Padding = '0,16,0,0' }
+    $next = [Windows.Forms.Button]@{ Text = Get-RdtText 'Next'; Dock = 'Right'; Width = 130; Font = (& $font 11 'Bold') }
+    $back = [Windows.Forms.Button]@{ Text = Get-RdtText 'Back'; Dock = 'Right'; Width = 110 }
+    $cancel = [Windows.Forms.Button]@{ Text = Get-RdtText 'Cancel'; Dock = 'Left'; Width = 110 }
     Set-RdtUiButton -Button $next -Kind Primary; Set-RdtUiButton -Button $back; Set-RdtUiButton -Button $cancel
     # Problems, disk erase, and cancel confirmation show inline above the buttons.
     $notice = New-RdtUiNotice
-    $bar.Controls.AddRange(@($next, $back, $cancel))
+    $bar.Controls.AddRange(@($back, [Windows.Forms.Panel]@{ Dock = 'Right'; Width = 8 }, $next, $cancel))
+    # The keyboard goes back, next, cancel.
+    $back.TabIndex = 0; $next.TabIndex = 1; $cancel.TabIndex = 2
     $body = [Windows.Forms.Panel]@{ Dock = 'Fill' }
     $body.Controls.AddRange(@($contents.ToArray()))
     # Dock order: last added docks first.
-    $main.Controls.AddRange(@($body, $notice.Panel, $bar, $sub, $title))
+    $main.Controls.AddRange(@($body, $notice.Panel, $bar, $head))
 
     $device = "$(Get-RdtVariable $Variables 'Make') $(Get-RdtVariable $Variables 'Model')".Trim()
     $side = [Windows.Forms.Panel]@{ Dock = 'Left'; Width = 250; BackColor = $paper }
@@ -252,7 +267,7 @@ function Show-RdtWizardForm {
             [Windows.Forms.TextRenderer]::DrawText($g, $(if ($brand.Name) { $brand.Name } else { 'RDT Setup' }), (& $sideFont $(if ($brand.Name.Length -gt 14) { 11 } else { 13 }) 'Bold'),
                 [Drawing.Rectangle]::new($nameLeft, 18, $s.Width - $nameLeft - 6, 44), $ink, [Windows.Forms.TextFormatFlags]'VerticalCenter, WordBreak, EndEllipsis, NoPrefix')
             for ($i = 0; $i -lt $pages.Count; $i++) {
-                $y = 104 + $i * 48
+                $y = 126 + $i * 48
                 $color = if ($i -eq $state.Page) { $accent } elseif ($i -lt $state.Page) { $ink } else { $muted }
                 if ($i -lt $pages.Count - 1) { $g.DrawLine((& $pen $(if ($i -lt $state.Page) { $accent } else { [Drawing.Color]::FromArgb(70, $muted) })), 38, $y + 12, 38, $y + 46) }
                 if ($i -lt $state.Page) {
@@ -295,7 +310,7 @@ function Show-RdtWizardForm {
         $back.Enabled = $to -gt 0
         & $disarm
         $side.Invalidate() }.GetNewClosure()
-    $side.Add_MouseClick({ param($s, $e) $i = [int][Math]::Floor(($e.Y - 92) / 48); if ($i -ge 0 -and $i -lt $pages.Count -and $i -le $state.Visited) { & $go $i } }.GetNewClosure())
+    $side.Add_MouseClick({ param($s, $e) $i = [int][Math]::Floor(($e.Y - 114) / 48); if ($i -ge 0 -and $i -lt $pages.Count -and $i -le $state.Visited) { & $go $i } }.GetNewClosure())
     $back.Add_Click({ if ($state.Armed -or $state.CancelArmed) { & $disarm } elseif ($state.Page -gt 0) { & $go ($state.Page - 1) } }.GetNewClosure())
     $cancel.Add_Click({
             if (-not $state.CancelArmed) {
@@ -340,16 +355,16 @@ function Show-RdtWizardForm {
             if ($problems) { $notice.Show((& $say 'Check this page'), ($problems -join "`r`n"), 'Warn'); return }
             if ($state.Page -lt $pages.Count - 1) { & $go ($state.Page + 1) } else { & $deploy } }.GetNewClosure())
 
+    # The search field of a page that has a text in it.
     $findFilter = {
         param($root)
-        foreach ($child in $root.Controls) {
-            if ($child -is [Windows.Forms.TextBox] -and ($child.Name -like 'filter-*' -or $child.Name -like 'search-*') -and $child.Text) { return $child }
-            if ($child.HasChildren) {
-                $hit = & $findFilter $child
-                if ($hit) { return $hit }
+        $queue = [Collections.Generic.Queue[object]]::new(); $queue.Enqueue($root)
+        while ($queue.Count) {
+            foreach ($child in $queue.Dequeue().Controls) {
+                if ($child -is [Windows.Forms.TextBox] -and ($child.Name -like 'filter-*' -or $child.Name -like 'search-*') -and $child.Text) { return $child }
+                $queue.Enqueue($child)
             }
         }
-        return $null
     }
     $form.Add_KeyDown({
             param($s, $e)
@@ -372,7 +387,8 @@ function Show-RdtWizardForm {
             }
         }.GetNewClosure())
 
-    $form.Controls.AddRange(@($main, $side, (New-RdtUiTitleBar -Form $form -Title (Get-RdtText 'Windows deployment') -CancelButton $cancel)))
+    $form.Controls.AddRange(@($main, $side))
+    if (-not $full) { $form.Controls.Add((New-RdtUiTitleBar -Form $form -Title (Get-RdtText 'Windows deployment') -CancelButton $cancel)) }
     if ($pages.Count) { & $go 0 }
     if ($PassThru) { return $form }
     $result = $form.ShowDialog(); $form.Dispose()

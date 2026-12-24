@@ -191,6 +191,12 @@ try {
         "$idx|$($removed -join ',')|$($list -join ',')"
     }
     Assert-Equal '1|{b}|{a},{c}' $orderRes 'app order moves up cleanly and profile switch drops duplicates'
+    # The row of a disk names its volumes, but not one that only has a path of 50 characters.
+    $volume = { param($name) [pscustomobject]@{ Name = $name; Label = ''; Size = 100GB; Used = 40GB; Locked = $false; LockStatusKnown = $true } }
+    $rowDisk = [pscustomobject]@{ Index = 0; Model = 'Demo'; Bus = 'NVMe'; Size = 512GB; Letters = @('C:'); Volumes = @((& $volume 'C:'), (& $volume '\\?\Volume{0}\')) }
+    $rowNote = (& $wizardModule { param($d) Get-RdtWizardDiskTargets -Variables @{} -Disks @($d) } $rowDisk).Choices[0]
+    Assert-Equal 'C:, 100 GiB total, 40 GiB used|3' "$($rowNote.Note)|$($rowNote.Details.Count)" 'the row of a disk leaves out volumes without a letter, its details do not'
+
 
     # Capture field validation (BackupShare, BackupDir, BackupFile).
     Assert-Equal '' (& $wizardModule { Test-RdtWizardValue 'BackupShare' '\\server\captures' }) 'valid UNC BackupShare accepted'
@@ -221,7 +227,7 @@ try {
             & $page.Render @([pscustomobject]@{ Label = 'A'; Value = 'short'; Kind = 'Normal' }, [pscustomobject]@{ Label = 'B'; Value = 'a long value ' * 30; Kind = 'Danger' })
             $form.Controls.Add($page.Panel); $page.Panel.Visible = $true; $form.PerformLayout()
             $page.Panel.Size = '900,600'
-            $page.Panel.Controls | ForEach-Object { $_.Width; $_.Height }
+            $page.Rows.Controls | ForEach-Object { $_.Width; $_.Height }
         } finally { $form.Dispose() }
     }
     Assert-True ($reviewSizes[0] -gt 800 -and $reviewSizes[0] -eq $reviewSizes[2]) 'Review rows are as wide as the page'

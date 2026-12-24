@@ -461,11 +461,17 @@ The technician connects the PC, boots the RDT image (PXE, USB or ISO) and answer
 deployment runs unattended: Windows is installed, signs in by itself, installs Windows updates (restarting as
 often as the updates need), then installs the applications. The progress screen comes back after every restart.
 
-The graphical wizard shows its pages in a sidebar: Windows, This PC (computer name, the disk to erase when more
-than one fits, drivers, language and keyboard), Customer (a search box over the customer profiles and the
+Windows PE opens with a **start menu**: deploy Windows, erase this PC for good (when the share offers a
+[secure wipe](identity.md#secure-wipe)), look at the PC (model, serial number, firmware, network, disks), open a command
+prompt (F8), or restart and leave the PC as it is. Enter or 1 goes on to the wizard. The menu shows only where somebody answers the wizard:
+with `SkipWizard=YES` a deployment starts by itself. `SkipStartMenu=YES` goes straight to the wizard, except where a
+secure wipe is offered. `StartMenuCommandPrompt=NO` takes the command prompt off the menu.
+
+The graphical wizard shows its pages in a sidebar: Windows, This PC (computer name, drivers, the disk to erase when more
+than one fits, language and keyboard), Customer (a search box over the customer profiles and the
 applications the chosen profile brings) and Apps (the catalog on the left, what this PC gets on the right; profile
 and mandatory applications cannot be removed). Every other page the rules leave on follows in the sidebar.
-The wizard has its own title bar instead of the WinPE window frame. Problems and the disk question show on the page,
+The wizard takes the whole screen in Windows PE. Problems and the disk question show on the page,
 above the buttons, not in a pop-up: when Deploy erases a disk, the first click lists the disk and its volumes and
 turns the button into a red Erase disk and deploy; only that second click goes on, and Back keeps the disk. WinPE
 lacks the regular Segoe UI face, so the wizard and the progress screen draw regular text in Segoe UI Semilight there.

@@ -144,7 +144,7 @@ A check without a rule is **not applicable**. A state that cannot be read fails 
 For a PC that leaves the company. It erases every internal disk and writes a certificate to the server.
 
 1. Open **Wipe certificates** and choose **Offer secure wipe on PCs**. It creates the task sequence `SECURE-WIPE`.
-2. Start the PC into WinPE. It asks whether to install Windows or to erase the PC for good.
+2. Start the PC into WinPE and choose **Erase this PC for good** in the start menu.
 3. It lists the disks and what it will do with each. Type the serial number or the name of the PC, and your name.
 
 **It cannot start by accident.** It starts only from that choice, in WinPE, after that approval. Rules, machine records,

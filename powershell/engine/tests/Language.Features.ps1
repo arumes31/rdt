@@ -118,7 +118,7 @@ try {
                 @(& $all $form)
             } finally { $form.Dispose() }
         } $vars $panes
-        foreach ($text in 'Weiter', 'Zurück', 'Abbrechen', 'COMPUTERNAME', 'Wählen Sie das Betriebssystem für diesen PC.') { Assert-Equal $true ($texts -ccontains $text) "the wizard shows '$text'" }
+        foreach ($text in 'Weiter', 'Zurück', 'Abbrechen', 'Computername', 'Wählen Sie das Betriebssystem für diesen PC.') { Assert-Equal $true ($texts -ccontains $text) "the wizard shows '$text'" }
         Assert-Equal $true ([bool]($texts | Where-Object { $_ -like 'Computername: nur Buchstaben*' })) 'the hint below the computer name'
         Assert-Equal 'Computername: höchstens 15 Zeichen' (& $lookModule { Test-RdtWizardValue 'OSDComputerName' 'a-name-that-is-too-long' }) 'a problem is told in German'
         # The console wizard takes the German answer as well.

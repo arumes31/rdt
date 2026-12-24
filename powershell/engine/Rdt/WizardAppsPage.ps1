@@ -67,7 +67,7 @@ function Sync-RdtWizardAppOrder {
 
 function Add-RdtWizardAppsPage {
     <# Build the dual-list Install / Apps wizard page with details pane, move up/down ordering, estimates, and profile hygiene. #>
-    param($Flow, $Wide, $Field, $State, $Font, $Style, $CatalogOf, $Colors)
+    param($Flow, $Wide, $Field, $State, $Font, $CatalogOf, $Colors)
 
     $items = @(foreach ($c in @($Field.Choices)) {
             $est = 0
@@ -105,37 +105,39 @@ function Add-RdtWizardAppsPage {
         }
     }
 
-    $grid = [Windows.Forms.TableLayoutPanel]@{ ColumnCount = 3; RowCount = 5; Height = 490; Margin = '0,8,0,0' }
+    $grid = [Windows.Forms.TableLayoutPanel]@{ ColumnCount = 3; RowCount = 5; Height = 490; Margin = '0,0,0,0' }
     foreach ($w in @(.47, 132, .53)) {
         [void]$grid.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new($(if ($w -le 1) { 'Percent' } else { 'Absolute' }), $(if ($w -le 1) { 100 * $w } else { $w })))
     }
-    foreach ($h in @(28, 38, 1, 22, 118)) {
+    foreach ($h in @(26, 48, 1, 38, 118)) {
         [void]$grid.RowStyles.Add([Windows.Forms.RowStyle]::new($(if ($h -eq 1) { 'Percent' } else { 'Absolute' }), $(if ($h -eq 1) { 100 } else { $h })))
     }
 
-    $catalogHead = [Windows.Forms.Label]@{ Dock = 'Fill'; ForeColor = $Colors.Muted; Font = (& $Font 10 'Bold') }
-    $pcHead = [Windows.Forms.Label]@{ Dock = 'Fill'; ForeColor = $Colors.Accent; Font = (& $Font 10 'Bold') }
-    $search = [Windows.Forms.TextBox]@{ Dock = 'Fill'; PlaceholderText = Get-RdtText 'Search applications'; Name = "search-$($Field.Name)"; Font = (& $Font 11) }
-    $hygiene = [Windows.Forms.Label]@{ Dock = 'Fill'; ForeColor = $Colors.Warn; Font = (& $Font 8.5); Text = '' }
-    $catalog = [Windows.Forms.ListBox]@{ Dock = 'Fill'; IntegralHeight = $false; DisplayMember = 'Text'; SelectionMode = 'MultiExtended'; Font = (& $Font 10.5); Margin = '3,6,3,3' }
-    $pc = [Windows.Forms.ListBox]@{ Dock = 'Fill'; IntegralHeight = $false; DisplayMember = 'Display'; SelectionMode = 'One'; Font = (& $Font 10.5); Margin = '3,6,3,3' }
-    $detailsBox = [Windows.Forms.TextBox]@{
-        Dock = 'Fill'; Multiline = $true; ReadOnly = $true; ScrollBars = 'Vertical'; WordWrap = $true
-        BackColor = $Colors.Paper; ForeColor = $Colors.Ink; BorderStyle = 'FixedSingle'
-        Font = (& $Font 9.5); Margin = '3,6,3,3'; Text = (Format-RdtAppDetails $null)
-    }
+    $heads = (New-RdtUiCaption), (New-RdtUiCaption -Color Accent), (New-RdtUiCaption -Text (Get-RdtText 'Details'))
+    foreach ($head in $heads) { $head.Dock = 'Fill' }
+    $heads[2].Margin = '0,12,0,0'
+    $catalogHead = $heads[0].Controls[0]; $pcHead = $heads[1].Controls[0]
+    $search = [Windows.Forms.TextBox]@{ PlaceholderText = Get-RdtText 'Search applications'; Name = "search-$($Field.Name)"; Font = (& $Font 11) }
+    $hygiene = [Windows.Forms.Label]@{ Dock = 'Fill'; ForeColor = $Colors.Warn; Font = (& $Font 9.5); Text = '' }
+    $catalog = [Windows.Forms.ListBox]@{ DisplayMember = 'Text'; SelectionMode = 'MultiExtended'; Font = (& $Font 10.5) }
+    $pc = [Windows.Forms.ListBox]@{ DisplayMember = 'Display'; SelectionMode = 'One'; Font = (& $Font 10.5) }
+    $details = New-RdtUiText -Size 9.5
+    $detailsBox = $details.Label; $detailsBox.Text = Format-RdtAppDetails $null
 
-    $buttons = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Fill'; FlowDirection = 'TopDown'; Padding = '10,48,0,0' }
+    $buttons = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Fill'; FlowDirection = 'TopDown'; Padding = '12,0,0,0'; Margin = '0,0,0,0' }
     $add = [Windows.Forms.Button]@{ Text = "$(Get-RdtText 'Add')  $([char]0x203A)"; Width = 108; Height = 36; Font = (& $Font 10 'Bold'); Margin = '0,0,0,8' }
     $remove = [Windows.Forms.Button]@{ Text = "$([char]0x2039)  $(Get-RdtText 'Remove')"; Width = 108; Height = 36; Font = (& $Font 10); Margin = '0,0,0,18' }
     $moveUp = [Windows.Forms.Button]@{ Text = "$([char]0x25B2)  $(Get-RdtText 'Move up')"; Width = 108; Height = 34; Font = (& $Font 9.5); Margin = '0,0,0,8' }
-    $moveDown = [Windows.Forms.Button]@{ Text = "$([char]0x25BC)  $(Get-RdtText 'Move down')"; Width = 108; Height = 34; Font = (& $Font 9.5) }
+    $moveDown = [Windows.Forms.Button]@{ Text = "$([char]0x25BC)  $(Get-RdtText 'Move down')"; Width = 108; Height = 34; Font = (& $Font 9.5); Margin = '0,0,0,0' }
     Set-RdtUiButton -Button $add -Kind Primary
     Set-RdtUiButton -Button $remove
     Set-RdtUiButton -Button $moveUp
     Set-RdtUiButton -Button $moveDown
     $buttons.Controls.AddRange(@($add, $remove, $moveUp, $moveDown))
-    & $Style $search; & $Style $catalog; & $Style $pc
+    Set-RdtUiList -Control $catalog -RowHeight 34; Set-RdtUiList -Control $pc -RowHeight 34
+    $searchFrame = New-RdtUiFrame -Inner $search -Icon ([string][char]0xE721); $searchFrame.Margin = '0,0,0,10'
+    $catalogFrame = New-RdtUiListScroll -List $catalog; $pcFrame = New-RdtUiListScroll -List $pc
+    foreach ($part in $searchFrame, $catalogFrame, $pcFrame, $details.Panel) { $part.Dock = 'Fill' }
 
     $brings = $State.Profile
     $bringsIds = $State.ProfileIds
@@ -269,17 +271,17 @@ function Add-RdtWizardAppsPage {
     $pc.Add_SelectedIndexChanged($updateMoveButtons)
     $search.Add_TextChanged({ & $refresh }.GetNewClosure())
 
-    $grid.Controls.Add($catalogHead, 0, 0)
-    $grid.Controls.Add($pcHead, 2, 0)
-    $grid.Controls.Add($search, 0, 1)
-    $grid.Controls.Add($hygiene, 2, 1)
-    $grid.Controls.Add($catalog, 0, 2)
+    $grid.Controls.Add($heads[0], 0, 0)
+    $grid.Controls.Add($heads[1], 2, 0)
+    $grid.Controls.Add($searchFrame, 0, 1)
+    $grid.Controls.Add($catalogFrame, 0, 2)
     $grid.Controls.Add($buttons, 1, 2)
-    $grid.SetRowSpan($buttons, 3)
-    $grid.Controls.Add($pc, 2, 2)
-    $grid.SetRowSpan($pc, 3)
-    $grid.Controls.Add(([Windows.Forms.Label]@{ Text = (Get-RdtText 'Details').ToUpperInvariant(); Dock = 'Fill'; ForeColor = $Colors.Muted; Font = (& $Font 8.5 'Bold'); Padding = '2,4,0,0' }), 0, 3)
-    $grid.Controls.Add($detailsBox, 0, 4)
+    $grid.Controls.Add($pcFrame, 2, 1)
+    $grid.SetRowSpan($pcFrame, 2)
+    $grid.Controls.Add($hygiene, 2, 3)
+    $grid.Controls.Add($heads[2], 0, 3)
+    $grid.Controls.Add($details.Panel, 0, 4)
+    $grid.SetColumnSpan($details.Panel, 3)
 
     $Flow.Controls.Add($grid)
     $Wide.Add($grid)

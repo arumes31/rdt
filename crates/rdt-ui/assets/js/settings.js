@@ -48,6 +48,8 @@ const effects = {
   FinishAction: 'What the PC does after a successful deployment.',
   SkipBDDWelcome: 'YES goes straight to the deployment wizard.',
   SkipWizard: 'YES hides the whole wizard.',
+  SkipStartMenu: 'YES goes straight to the wizard. A secure wipe still asks first.',
+  StartMenuCommandPrompt: 'NO takes the command prompt off the start menu.',
   SLShare: 'Folder that receives a copy of the logs.',
   DoCapture: 'YES captures an image at the end.',
   DeployRoot: 'UNC path of the share as the PC sees it.',

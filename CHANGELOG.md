@@ -87,9 +87,13 @@ and uses [Semantic Versioning](https://semver.org/).
 - Newer winget versions are shown and applied to several applications at once.
 - Optional server settings `RDT_ENV_FILE`, `RDT_SHARES` and `RDT_WEBHOOK_URL`, and a technician view for admins.
 - Monitoring reports name the task sequence and the model of the PC.
+- Windows PE opens with a start menu: deploy Windows, erase the PC for good, look at the PC, open a command prompt or restart.
+  `SkipStartMenu=YES` goes straight to the wizard. See `docs/guide.md`.
 
 ### Changed
 
+- The wizard takes the whole screen in Windows PE. Its fields, lists, scroll bars and buttons have one look, small fields stand
+  side by side, the list of task sequences shows name, image and ID, and the Review page is one table with the disk to erase in red.
 - The server refuses a private folder inside a share, or one that contains a share, and takes over or refuses one that belongs to
   another user.
 - USB, ISO and network boot folders also get the CA 2023 boot manager as a second file, and the TFTP server records its transfers there.

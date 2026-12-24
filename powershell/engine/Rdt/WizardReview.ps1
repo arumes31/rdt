@@ -100,41 +100,56 @@ function Get-RdtWizardReviewLines {
 }
 
 function Add-RdtWizardReviewPage {
-    <# Create the scrollable read-only Review page panel and a refresh closure over the current wizard answers. #>
+    <# The read-only Review page: one framed table, and what will be erased in a red box below it. Rows is the panel with the rows, Panel the page. #>
     param($Font, $Colors)
-    $panel = [Windows.Forms.FlowLayoutPanel]@{
-        Dock = 'Fill'; FlowDirection = 'TopDown'; WrapContents = $false; AutoScroll = $true
-        Visible = $false; Padding = '0,4,12,8'
-    }
+    $rows = [Windows.Forms.FlowLayoutPanel]@{ FlowDirection = 'TopDown'; WrapContents = $false; BackColor = Get-RdtUiColor Back }
+    $page = New-RdtUiScroll -Panel $rows
+    $page.Dock = 'Fill'; $page.Visible = $false
     # Rows as wide as the page, and as high as their text needs. The page gets its size only when it is shown.
     $fit = {
-        $width = [Math]::Max(360, $panel.Width - $panel.Padding.Horizontal - [Windows.Forms.SystemInformation]::VerticalScrollBarWidth)
-        $panel.SuspendLayout()
-        foreach ($row in @($panel.Controls)) {
+        $width = [Math]::Max(360, $rows.Width)
+        $rows.SuspendLayout()
+        foreach ($row in @($rows.Controls)) {
             $val, $lbl = $row.Controls[0], $row.Controls[1]
-            $space = $width - $row.Padding.Horizontal - $row.Controls[2].Width - $lbl.Width - $val.Padding.Horizontal
+            $space = $width - $row.Padding.Horizontal - $lbl.Width - $val.Padding.Horizontal
             $high = foreach ($part in @($val, $space), @($lbl, ($lbl.Width - $lbl.Padding.Horizontal))) {
                 [Windows.Forms.TextRenderer]::MeasureText($part[0].Text, $part[0].Font, [Drawing.Size]::new($part[1], 0), 'WordBreak, TextBoxControl, NoPrefix').Height
             }
             $row.Size = [Drawing.Size]::new($width, [Math]::Max(44, ($high | Measure-Object -Maximum).Maximum + 20))
         }
-        $panel.ResumeLayout()
+        $rows.ResumeLayout()
     }.GetNewClosure()
-    $panel.Add_SizeChanged($fit)
+    $rows.Add_SizeChanged($fit)
+    $edge = Get-RdtUiColor Edge; $soft = Get-RdtUiColor Soft
     $render = {
         param([object[]]$Lines)
-        $panel.SuspendLayout()
-        foreach ($old in @($panel.Controls)) { $panel.Controls.Remove($old); $old.Dispose() }
-        foreach ($line in @($Lines)) {
-            $row = [Windows.Forms.Panel]@{ Margin = '0,0,0,6'; BackColor = $Colors.Paper; Padding = '12,6,12,6' }
-            $bar = [Windows.Forms.Panel]@{ Dock = 'Left'; Width = 4; BackColor = $(switch ($line.Kind) { 'Danger' { $Colors.Danger } 'Warn' { $Colors.Warn } default { $Colors.Accent } }) }
-            $lbl = [Windows.Forms.Label]@{ Dock = 'Left'; Width = 210; Text = [string]$line.Label; ForeColor = $Colors.Muted; Font = (& $Font 9.5 'Bold'); TextAlign = 'MiddleLeft'; Padding = '8,0,8,0'; UseMnemonic = $false }
-            $val = [Windows.Forms.Label]@{ Dock = 'Fill'; Text = [string]$line.Value; ForeColor = $(if ($line.Kind -eq 'Danger') { $Colors.Danger } else { $Colors.Ink }); Font = (& $Font 10 $(if ($line.Kind -eq 'Danger') { 'Bold' } else { 'Regular' })); TextAlign = 'MiddleLeft'; UseMnemonic = $false }
-            $row.Controls.AddRange(@($val, $lbl, $bar))
-            $panel.Controls.Add($row)
+        $rows.SuspendLayout()
+        foreach ($old in @($rows.Controls)) { $rows.Controls.Remove($old); $old.Dispose() }
+        # What is lost stands last, right above the button that does it.
+        $first = $true
+        foreach ($line in @($Lines | Where-Object Kind -NE 'Danger') + @($Lines | Where-Object Kind -EQ 'Danger')) {
+            $red = $line.Kind -eq 'Danger'
+            $color = if ($red) { $Colors.Danger } else { $edge }
+            $top = $first -or $red
+            $row = [Windows.Forms.Panel]@{ Margin = $(if ($red) { '0,16,0,0' } else { '0,0,0,0' }); BackColor = $Colors.Paper; Padding = '2,4,14,4' }
+            $lbl = [Windows.Forms.Label]@{ Dock = 'Left'; Width = 214; Text = [string]$line.Label; ForeColor = $soft; Font = (& $Font 10 'Bold'); TextAlign = 'MiddleLeft'; Padding = '14,0,8,0'; UseMnemonic = $false }
+            $val = [Windows.Forms.Label]@{ Dock = 'Fill'; Text = [string]$line.Value; ForeColor = $(if ($line.Kind -eq 'Warn') { $Colors.Warn } else { $Colors.Ink }); Font = (& $Font 10.5 $(if ($red) { 'Bold' } else { 'Regular' })); TextAlign = 'MiddleLeft'; UseMnemonic = $false }
+            $row.Controls.AddRange(@($val, $lbl))
+            $row.Add_SizeChanged({ $this.Invalidate() })
+            $row.Add_Paint({
+                    param($s, $e)
+                    $pen = [Drawing.Pen]::new($color); $w = $s.Width - 1; $h = $s.Height - 1
+                    try {
+                        if ($top) { $e.Graphics.DrawLine($pen, 0, 0, $w, 0) }
+                        foreach ($x in 0, $w) { $e.Graphics.DrawLine($pen, $x, 0, $x, $h) }
+                        $e.Graphics.DrawLine($pen, 0, $h, $w, $h)
+                    } finally { $pen.Dispose() }
+                }.GetNewClosure())
+            $rows.Controls.Add($row)
+            $first = $false
         }
-        $panel.ResumeLayout()
+        $rows.ResumeLayout()
         & $fit
     }.GetNewClosure()
-    [pscustomobject]@{ Panel = $panel; Render = $render }
+    [pscustomobject]@{ Panel = $page; Rows = $rows; Render = $render }
 }

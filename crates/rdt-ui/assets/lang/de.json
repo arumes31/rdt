@@ -1003,6 +1003,8 @@
   "What the PC does after a successful deployment.": "Was der PC nach einer erfolgreichen Bereitstellung tut.",
   "YES goes straight to the deployment wizard.": "YES geht direkt zum Bereitstellungsassistenten.",
   "YES hides the whole wizard.": "YES blendet den ganzen Assistenten aus.",
+  "YES goes straight to the wizard. A secure wipe still asks first.": "YES öffnet sofort den Assistenten. Eine sichere Löschung fragt trotzdem zuerst.",
+  "NO takes the command prompt off the start menu.": "NO nimmt die Eingabeaufforderung aus dem Startmenü.",
   "Folder that receives a copy of the logs.": "Ordner, der eine Kopie der Protokolle erhält.",
   "YES captures an image at the end.": "YES zeichnet am Ende ein Abbild auf.",
   "UNC path of the share as the PC sees it.": "UNC-Pfad der Freigabe aus Sicht des PCs.",
