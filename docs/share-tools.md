@@ -41,8 +41,8 @@ regard to case. UserExit scripts and the default gateway of a real network are n
 `rdt check rules` lists the rules with their IDs: drivers or offline updates before the image, a disk erased after it,
 no answer file, no restart before a step that needs Windows, a step in the wrong phase or one that never runs, domain
 join before the network settings, BitLocker before a firmware update, applications after the cleanup, own update
-commands without a restart, capture without Sysprep, ignored errors of a critical step, and scripts the engine does not
-replace. They read the sequence as a new computer runs it and stay quiet when a condition decides that only the PC can
+commands without a restart, capture without Sysprep, ignored errors of a critical step, scripts the engine does not
+replace, and a secure wipe among other steps. They read the sequence as a new computer runs it and stay quiet when a condition decides that only the PC can
 answer. The Windows Update step restarts by itself, so it never counts as an update without a restart.
 
 The page of a task sequence shows the same notes. **Ignore here** turns one rule off for that sequence. It is kept as
@@ -100,8 +100,14 @@ The archive is on the same drive, so the space is free only after `purge`.
 ## Backup and restore
 
 `rdt backup` writes rules, catalogs, task sequences, scripts, answer files, machine records and settings to one ZIP file,
-also those of older shares in `Task Sequences`, under the lock of the share, and reads it back before it gets its name. `--content` adds applications, images, drivers,
-packages, the engine and every other folder except logs, captures and ISO files. Nobody can save changes while that runs.
+also those of older shares in `Task Sequences`, and reads it back before it gets its name. The schedules of the page **Jobs**,
+the settings of the page **Boot images** and the [wipe certificates](identity.md#secure-wipe) are in it as well. `--content` adds
+applications, images, drivers, packages, the engine and every other folder except logs, captures and ISO files.
+
+Nobody can save changes while the rules and catalogs are read, which takes seconds. The content follows without the lock. A file
+of the content that somebody changes or deletes before its turn is left out, and the command and the page name it: make
+another backup then. Files and folders in the root of the share whose name begins with a dot (`.DS_Store`, `.git`, a recycle
+bin) are left out and named too.
 
 **The file holds the passwords of the share.** Only administrators, SYSTEM and its owner can open it. A copy on another
 device needs the same care. A target inside the share is refused.
@@ -112,7 +118,9 @@ So a backup also works on a new server, and one made before or after you turned 
 
 Files that cannot be read stop the backup. Links to other places are not followed; the command names them.
 
-With a folder as the target the file is named after the time in UTC, and `--keep <n>` deletes older ones in that folder.
+With a folder as the target the file is named after the time in UTC, and `--keep <n>` deletes older ones in that folder. It counts
+only backups of the same share, and those with content apart from those without. A file that cannot be read is named and
+stays.
 
 ```powershell
 rdt backup D:\Deploy E:\Backup\ --keep 14
@@ -120,12 +128,18 @@ rdt restore E:\Backup\rdt-backup-20261223-184500.zip D:\Deploy         # lists t
 rdt restore E:\Backup\rdt-backup-20261223-184500.zip D:\Deploy --yes   # writes them
 ```
 
-A restore replaces and adds files, and never deletes one that the backup does not have. Everything in `Control` changes
-in one step. It is not part of the undo in the console.
+A restore replaces and adds files, and never deletes one that the backup does not have. A wipe certificate that the share has
+already is never replaced. Everything in `Control` changes in one step. It is not part of the undo in the console.
+
+**Schedules:** stop the server before a restore. It reads the schedules when it starts, and a running server writes its own over
+them. A restore starts no job by itself. After the next start of the server the restored schedules count again, also in a copy
+of the share on another server: a job that missed its time meanwhile starts at once if **Make up for a missed run** is on.
 
 The button on the page **Backups** writes to `RDT_BACKUP_DIR`, by default `%ProgramData%\RDT\backups` or
-`/var/lib/rdt/backups`, and keeps the newest 10 (`RDT_BACKUP_KEEP`). In a container, mount a folder there. The
-settings of the server itself (`.env`) and the state of the site agents are not part of a backup.
+`/var/lib/rdt/backups`, and keeps the newest 10 with content and the newest 10 without (`RDT_BACKUP_KEEP`). In a container,
+mount a folder there. What the server keeps outside the share is not part of a backup: its settings (`.env`), monitoring, statistics
+and alerts (`RDT_STATE_DIR`), the version history (`RDT_VERSIONS_DIR`) and the state of the site agents. Back up
+[these folders](04-WEB-UI.md#server-settings) as well.
 
 ## Import from MDT
 
@@ -151,7 +165,8 @@ What a chosen task sequence or application needs comes along. Files are copied, 
 of the new share. After an interruption the same command goes on: files that are there with the same size and time are
 not copied again. The catalogs are written at the end, in one step.
 
-Entries and files this share has already stay as they are unless you add `--replace`. An application whose folder has other
+Entries and files this share has already stay as they are unless you add `--replace`, also those that somebody makes while the
+import copies. An application whose folder has other
 files here is left out, and nothing replaces the folder of another entry. If the share has rules of its own, the converted
 ones are written beside them as `Control\CustomSettings.from-mdt.ini`, without their passwords. With passwords on request,
 passwords of the old rules and answer files go to the store. The report is in `Logs\mdt-import-<time>.json`. Run

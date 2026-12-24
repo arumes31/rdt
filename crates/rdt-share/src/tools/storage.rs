@@ -25,6 +25,8 @@ const MIN_DUPLICATE: u64 = 1024 * 1024;
 const LARGEST: usize = 25;
 /// Kinds of content with a catalog of their own.
 const CONTENT: [Kind; 4] = [Kind::Application, Kind::System, Kind::Driver, Kind::Package];
+/// Ends the name of the file with the recorded hash of the one beside it.
+pub(super) const RECORD: &str = ".hash.json";
 const LANGUAGE_PACKS: &str = "Packages/LanguagePacks";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -175,13 +177,18 @@ impl Uses {
     /// A text that has the name of the folder in it, without its path.
     fn by_name(&self, path: &str) -> Option<&str> {
         let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
-        if name.len() < 4 {
-            // Such a short name is in every text.
-            return None;
-        }
+        // Such a short name is a part of many words, or an ID: it counts as a part of a path or in quotes.
+        let short = name.len() < 4;
+        let alone = |text: &str, at: usize| {
+            let around = [text[..at].chars().next_back(), text[at + name.len()..].chars().next()];
+            let both = |set: &str| around.iter().all(|c| c.is_some_and(|c| set.contains(c)));
+            let one = around.iter().any(|c| matches!(c, Some('\\' | '/')));
+            both("\"'") || one && !around.iter().any(|c| c.is_some_and(char::is_alphanumeric))
+        };
+        let named = |text: &str| text.match_indices(&name).any(|(at, _)| !short || alone(text, at));
         self.texts
             .iter()
-            .find(|(_, text)| text.contains(&name))
+            .find(|(_, text)| named(text))
             .map(|(who, _)| who.as_str())
     }
 }
@@ -391,6 +398,11 @@ fn silent(catalog: &Catalog, kind: Kind) -> Option<String> {
 
 fn unused(catalog: &Catalog, inventory: &Inventory, uses: &Uses, report: &mut Report) {
     // The list of sequences, the machine records and the settings can lead to any content.
+    // The recorded hash of a file goes with that file.
+    let record = |file: &Entry| {
+        let of = file.path.strip_suffix(RECORD);
+        !file.dir && of.is_some_and(|of| inventory.has_file(of))
+    };
     let any = |place: &str| {
         !CONTENT
             .iter()
@@ -429,7 +441,7 @@ fn unused(catalog: &Catalog, inventory: &Inventory, uses: &Uses, report: &mut Re
                     folders.push(child.path.clone());
                 } else if uses.of(&child.path).is_none()
                     && uses.open_at(&child.path).is_none()
-                    && (child.dir || folder == top)
+                    && (child.dir || folder == top && !record(child))
                 {
                     if let Some(who) = uses.by_name(&child.path) {
                         report.notes.push(format!(
@@ -455,7 +467,10 @@ fn unused(catalog: &Catalog, inventory: &Inventory, uses: &Uses, report: &mut Re
     }
     // The image update keeps the file it replaced. One generation is worth keeping, but not forever.
     let known = silent(catalog, Kind::System).is_none();
-    for file in inventory.below("Servicing/Previous").filter(|e| !e.dir && known) {
+    for file in inventory
+        .below("Servicing/Previous")
+        .filter(|e| !e.dir && known && !record(e))
+    {
         if uses.of(&file.path).is_none() && uses.open_at(&file.path).is_none() && uses.by_name(&file.path).is_none() {
             report.unused.push(Unused {
                 path: shown(&file.path),
@@ -592,7 +607,11 @@ mod tests {
                 ("Applications/ByScript/x.ps1", ""),
                 ("Applications/ByRule/x", ""),
                 ("Applications/NamedOnly/x", ""),
+                ("Applications/VC/setup.exe", ""),
+                ("Applications/Git/setup.exe", ""),
+                ("Applications/ByScript/y.cmd", "start %~dp0..\\VC\\setup.exe\r\nrem digital, git"),
                 ("Applications/loose.zip", "zip"),
+                ("Applications/loose.zip.hash.json", "{}"),
                 ("Packages/KB1/kb.msu", ""),
                 ("Operating Systems/W11/sources/sxs/a.cab", ""),
                 ("Operating Systems/W10/install.wim", "old image"),
@@ -612,6 +631,7 @@ mod tests {
         assert_eq!(
             unused(&found),
             [
+                r"Applications\Git",
                 r"Applications\Old",
                 r"Applications\Studio\Lost",
                 r"Applications\loose.zip",
@@ -625,7 +645,7 @@ mod tests {
             .iter()
             .any(|n| n.contains("NamedOnly") && n.contains("CustomSettings.ini")));
         assert!(found.duplicates.is_none());
-        assert!(found.tops.iter().any(|t| t.path == "Applications" && t.files == 9));
+        assert!(found.tops.iter().any(|t| t.path == "Applications" && t.files == 13));
         let old = found.unused.iter().find(|u| u.path == r"Applications\Old").unwrap();
         assert_eq!((old.bytes, old.files), (4, 1));
         assert!(old.why.contains("Applications.xml") && old.modified > 0);

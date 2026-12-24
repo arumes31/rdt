@@ -118,7 +118,8 @@ fn the_backup_job_fills_the_folder_of_the_page_backups() {
     let kind = Kind::find("backup").unwrap();
     let id = start(&state, kind, Vec::new(), false).unwrap();
     let run = finished(&state, kind, &id);
-    assert_eq!((run.outcome, run.text.as_str()), (Outcome::Done, "1 files"), "{run:?}");
+    // The rules, and the schedules of the jobs.
+    assert_eq!((run.outcome, run.text.as_str()), (Outcome::Done, "2 files"), "{run:?}");
     let made = rdt_share::tools::backup::list(&safe).unwrap();
     assert_eq!(made.len(), 1);
 }
@@ -152,6 +153,16 @@ fn one_lane_runs_one_job_and_a_cancel_reaches_both() {
     assert_eq!(finished(&state, &ACT, &first).outcome, Outcome::Cancelled);
     assert_eq!(finished(&state, &NEIGHBOUR, &second).outcome, Outcome::Done);
     assert!(!state.jobs.cancel(&first));
+}
+
+/// The page Backups makes its backup in the lane of the job.
+#[test]
+fn other_work_waits_for_its_turn_in_a_lane() {
+    let stop = || Err(std::io::Error::other("stop"));
+    let first = turn("a lane", stop).unwrap();
+    assert!(turn("a lane", stop).is_err(), "the first is not done");
+    drop(first);
+    assert!(turn("a lane", stop).is_ok(), "nobody is left in it");
 }
 
 #[test]

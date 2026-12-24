@@ -6,7 +6,7 @@
 //! With passwords on request they are not in the files of the share. The backup has the files with
 //! them, and not the marker, so that it works on any server, as offline media do.
 
-use super::{display, invalid, named, now, pump, resolved, restrict, share_root, shown, stamp, Watch};
+use super::{display, invalid, named, now, pump, relative, resolved, restrict, share_root, shown, stamp, Watch};
 use crate::mutation::{is_link, ShareLock};
 use crate::passwords::{folder_from_env, is_filtered, Store, MARKER};
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -26,6 +27,18 @@ const VERSION: u32 = 1;
 const SMALL: [&str; 4] = ["Control", "Scripts", "Templates", "Task Sequences"];
 /// Runtime data and what belongs to the server.
 const NEVER: [&str; 4] = [".rdt-state", "Logs", "Captures", "ISO"];
+/// Settings and proofs that lie in one of those folders, or in one with content.
+pub(super) const ALSO: [&str; 4] = [
+    // The models that wait for a driver pack.
+    "DriverPacks/Models.txt",
+    ".rdt-state/boot.json",
+    JOBS,
+    CERTIFICATES,
+];
+/// The schedules of the page Jobs.
+pub const JOBS: &str = ".rdt-state/jobs/jobs.json";
+/// Proofs of erased disks, one file each.
+pub(super) const CERTIFICATES: &str = "Logs/WipeCertificates";
 /// Files that are packed already, or hardly get smaller.
 const PACKED: [&str; 14] = [
     "wim", "esd", "swm", "cab", "msu", "msi", "msp", "exe", "zip", "7z", "msix", "iso", "png", "jpg",
@@ -47,6 +60,9 @@ pub struct Stored {
     pub sha256: String,
     /// Seconds since 1970.
     pub modified: u64,
+    /// The part of that second. Recorded hashes belong to an exact time.
+    #[serde(default)]
+    pub millis: u32,
     /// Who may read it, on a server with Unix permissions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<u32>,
@@ -73,8 +89,10 @@ pub struct Made {
     pub files: usize,
     /// Older backups that went, by name.
     pub removed: Vec<String>,
-    /// Links, which are not followed: what they lead to is not in the backup.
+    /// What is not in the backup, with the reason: links, hidden files, what changed meanwhile.
     pub skipped: Vec<String>,
+    /// Older backups that could not be read or deleted, with the reason. They stay.
+    pub problems: Vec<String>,
     /// Passwords came from the store of this server.
     pub on_request: bool,
 }
@@ -136,24 +154,47 @@ pub fn make(share: &Path, target: &Path, options: &Options, watch: &Watch) -> io
     let staged = tempfile::Builder::new().prefix(".rdt-backup-").tempfile_in(&folder)?;
     // Before the first byte of a password is in it.
     restrict(staged.path())?;
-    let (manifest, skipped) = {
+    let mut manifest = Manifest {
+        version: VERSION,
+        created,
+        share: display(&root),
+        content: options.content,
+        on_request: false,
+        files: BTreeMap::new(),
+    };
+    let mut zip = ZipWriter::new(BufWriter::with_capacity(1024 * 1024, staged.as_file()));
+    let mut skipped = Vec::new();
+    let content = {
         // Nobody changes a rule or catalog while they are read, so they belong together.
         let _lock = ShareLock::acquire_source(&root)?;
         let store = Store::open(&root, &options.passwords.clone().unwrap_or_else(folder_from_env))?;
-        let (files, skipped) = collect(&root, options.content, watch)?;
-        let manifest = Manifest {
-            version: VERSION,
-            created,
-            share: display(&root),
-            content: options.content,
-            on_request: store.is_some(),
-            files: BTreeMap::new(),
-        };
-        (
-            write(staged.as_file(), manifest, files, store.as_ref(), watch)?,
-            skipped,
-        )
+        manifest.on_request = store.is_some();
+        let (settings, content) = collect(&root, options.content, &mut skipped, watch)?;
+        let all = settings.iter().chain(&content);
+        watch.begin("Writing the backup", all.map(|file| file.size).sum());
+        for file in settings {
+            let source = File::open(&file.path).map_err(|e| named(&file.path, e))?;
+            add(&mut zip, &mut manifest, file, source, store.as_ref(), watch)?;
+        }
+        content
     };
+    // Images and drivers take hours, and nobody could save anything in that time. What somebody replaced
+    // since it was listed does not fit to the catalogs above any more.
+    for file in content {
+        let opened = File::open(&file.path).and_then(|source| {
+            let meta = source.metadata()?;
+            Ok(((meta.len(), meta.modified()?), source))
+        });
+        match opened {
+            Ok((now, source)) if now == (file.size, file.modified) => {
+                add(&mut zip, &mut manifest, file, source, None, watch)?;
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(named(&file.path, error)),
+            _ => skipped.push(format!("{} (changed while the backup was made)", shown(&file.name))),
+        }
+    }
+    finish(zip, &manifest)?;
+    skipped.sort();
     let checked = verify(staged.path(), watch)?;
     if checked != manifest {
         return Err(io::Error::other(
@@ -162,68 +203,97 @@ pub fn make(share: &Path, target: &Path, options: &Options, watch: &Watch) -> io
     }
     staged.as_file().sync_all()?;
     staged.persist_noclobber(&target).map_err(|e| named(&target, e.error))?;
+    let (removed, problems) = match options.keep {
+        Some(keep) => rotate(&target, keep, &manifest)?,
+        None => Default::default(),
+    };
     Ok(Made {
         path: display(&target),
         bytes: fs::metadata(&target)?.len(),
         files: manifest.files.len(),
-        removed: options
-            .keep
-            .map(|keep| rotate(&folder, keep))
-            .transpose()?
-            .unwrap_or_default(),
+        removed,
         skipped,
+        problems,
         on_request: manifest.on_request,
     })
 }
 
-/// Name, path and size of a file.
-type Found = (String, PathBuf, u64);
+struct Found {
+    name: String,
+    path: PathBuf,
+    size: u64,
+    modified: SystemTime,
+}
 
-/// The files, and the links that are left out.
-fn collect(root: &Path, content: bool, watch: &Watch) -> io::Result<(Vec<Found>, Vec<String>)> {
+/// The settings, and the content. What is left out goes to `skipped`.
+fn collect(
+    root: &Path,
+    content: bool,
+    skipped: &mut Vec<String>,
+    watch: &Watch,
+) -> io::Result<(Vec<Found>, Vec<Found>)> {
     watch.begin("Collecting files", 0);
-    let mut found = Vec::new();
-    let mut skipped = Vec::new();
-    let mut open = Vec::new();
+    let mut open: Vec<(String, PathBuf, bool)> = Vec::new();
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         let is = |list: &[&str]| list.iter().any(|n| n.eq_ignore_ascii_case(&name));
-        if is(&SMALL) || (content && !is(&NEVER)) {
-            open.push((name, entry.path()));
+        if is(&SMALL) {
+            open.push((name, entry.path(), true));
+        } else if content && !is(&NEVER) && !name.starts_with(".rdt-") {
+            if name.starts_with('.') {
+                // `.DS_Store`, a recycle bin, `.git`: leftovers of other programs. A restore takes none.
+                skipped.push(format!("{name} (hidden)"));
+            } else {
+                open.push((name, entry.path(), false));
+            }
         }
     }
-    // The models that wait for a driver pack are a setting, not content.
-    let models = root.join("DriverPacks").join("Models.txt");
-    if !content && models.is_file() {
-        open.push(("DriverPacks/Models.txt".into(), models));
+    for name in ALSO {
+        let path = root.join(name);
+        if path.exists() {
+            open.push((name.into(), path, true));
+        }
     }
-    while let Some((name, path)) = open.pop() {
+    let (mut settings, mut rest) = (Vec::new(), Vec::new());
+    while let Some((name, path, small)) = open.pop() {
         watch.check()?;
         let meta = fs::symlink_metadata(&path).map_err(|e| named(&path, e))?;
         let last = name.rsplit('/').next().unwrap_or(&name);
         // The winget index is a download, and staging of the tools is no content. The marker belongs to
         // the store of this server.
         let own = ["Control/Winget", MARKER].iter().any(|n| name.eq_ignore_ascii_case(n));
-        if own || last.starts_with(".rdt-") {
+        if own || last.starts_with(".rdt-") || (!small && ALSO.contains(&name.as_str())) {
             continue;
         }
         if is_link(&meta) {
-            skipped.push(shown(&name));
+            skipped.push(format!("{} (a link to another place)", shown(&name)));
+            continue;
+        }
+        if relative(&name).as_deref() != Some(&name) {
+            // Linux allows it. No PC can open it, and a restore refuses it.
+            skipped.push(format!("{name} (a name Windows does not allow)"));
             continue;
         }
         if meta.is_dir() {
             for entry in fs::read_dir(&path).map_err(|e| named(&path, e))? {
                 let entry = entry?;
-                open.push((format!("{name}/{}", entry.file_name().to_string_lossy()), entry.path()));
+                let name = format!("{name}/{}", entry.file_name().to_string_lossy());
+                open.push((name, entry.path(), small));
             }
         } else if meta.is_file() {
-            found.push((name, path, meta.len()));
+            let found = Found {
+                name,
+                path,
+                size: meta.len(),
+                modified: meta.modified()?,
+            };
+            if small { &mut settings } else { &mut rest }.push(found);
         }
     }
-    found.sort();
-    skipped.sort();
-    Ok((found, skipped))
+    settings.sort_by(|a, b| a.name.cmp(&b.name));
+    rest.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok((settings, rest))
 }
 
 fn zip_error(error: zip::result::ZipError) -> io::Error {
@@ -233,68 +303,69 @@ fn zip_error(error: zip::result::ZipError) -> io::Error {
     }
 }
 
-fn write(
-    file: &File,
-    mut manifest: Manifest,
-    files: Vec<Found>,
+type Zip<'a> = ZipWriter<BufWriter<&'a File>>;
+
+fn add(
+    zip: &mut Zip,
+    manifest: &mut Manifest,
+    file: Found,
+    mut source: File,
     store: Option<&Store>,
     watch: &Watch,
-) -> io::Result<Manifest> {
-    let mut zip = ZipWriter::new(BufWriter::with_capacity(1024 * 1024, file));
-    watch.begin("Writing the backup", files.iter().map(|(_, _, size)| size).sum());
-    for (name, path, size) in files {
-        let extension = name
-            .rsplit_once('.')
-            .map(|(_, e)| e.to_ascii_lowercase())
-            .unwrap_or_default();
-        let method = if PACKED.contains(&extension.as_str()) {
-            CompressionMethod::Stored
-        } else {
-            CompressionMethod::Deflated
-        };
-        let options = SimpleFileOptions::default()
-            .compression_method(method)
-            .large_file(size >= u32::MAX.into());
-        zip.start_file(format!("{FILES}{name}"), options).map_err(zip_error)?;
-        let mut source = File::open(&path).map_err(|e| named(&path, e))?;
-        let meta = source.metadata()?;
-        #[cfg(unix)]
-        let mode = Some(std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777);
-        #[cfg(not(unix))]
-        let mode = None;
-        let modified = meta
-            .modified()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let filled = match store.filter(|_| is_filtered(&name)) {
-            Some(store) => {
-                let mut bytes = Vec::new();
-                source.read_to_end(&mut bytes).map_err(|e| named(&path, e))?;
-                Some(store.fill(&name, bytes).map_err(|e| named(&path, e))?)
-            }
-            None => None,
-        };
-        let (size, sha256) = match &filled {
-            Some(bytes) => pump(&mut bytes.as_slice(), &mut zip, watch),
-            None => pump(&mut source, &mut zip, watch),
+) -> io::Result<()> {
+    let Found { name, path, size, .. } = file;
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    let method = if PACKED.contains(&extension.as_str()) {
+        CompressionMethod::Stored
+    } else {
+        CompressionMethod::Deflated
+    };
+    let options = SimpleFileOptions::default()
+        .compression_method(method)
+        .large_file(size >= u32::MAX.into());
+    zip.start_file(format!("{FILES}{name}"), options).map_err(zip_error)?;
+    let meta = source.metadata()?;
+    #[cfg(unix)]
+    let mode = Some(std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o777);
+    #[cfg(not(unix))]
+    let mode = None;
+    let modified = meta.modified()?.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let filled = match store.filter(|_| is_filtered(&name)) {
+        Some(store) => {
+            let mut bytes = Vec::new();
+            source.read_to_end(&mut bytes).map_err(|e| named(&path, e))?;
+            Some(store.fill(&name, bytes).map_err(|e| named(&path, e))?)
         }
-        .map_err(|e| named(&path, e))?;
-        let stored = Stored {
-            size,
-            sha256,
-            modified,
-            mode,
-        };
-        manifest.files.insert(name, stored);
+        None => None,
+    };
+    let (size, sha256) = match &filled {
+        Some(bytes) => pump(&mut bytes.as_slice(), zip, watch),
+        None => pump(&mut source, zip, watch),
     }
+    .map_err(|e| named(&path, e))?;
+    let stored = Stored {
+        size,
+        sha256,
+        modified: modified.as_secs(),
+        millis: modified.subsec_millis(),
+        mode,
+    };
+    manifest.files.insert(name, stored);
+    Ok(())
+}
+
+fn finish(mut zip: Zip, manifest: &Manifest) -> io::Result<()> {
     zip.start_file(MANIFEST, SimpleFileOptions::default())
         .map_err(zip_error)?;
-    zip.write_all(&serde_json::to_vec_pretty(&manifest).map_err(io::Error::other)?)?;
+    zip.write_all(&serde_json::to_vec_pretty(manifest).map_err(io::Error::other)?)?;
     zip.finish()
         .map_err(zip_error)?
         .into_inner()
         .map_err(|e| e.into_error())?;
-    Ok(manifest)
+    Ok(())
 }
 
 pub(super) fn open(path: &Path) -> io::Result<(ZipArchive<File>, Manifest)> {
@@ -371,13 +442,33 @@ pub fn list(folder: &Path) -> io::Result<Vec<Kept>> {
     Ok(found)
 }
 
-fn rotate(folder: &Path, keep: usize) -> io::Result<Vec<String>> {
-    let mut removed = Vec::new();
-    for old in list(folder)?.into_iter().skip(keep) {
-        fs::remove_file(folder.join(&old.name))?;
-        removed.push(old.name);
+/// Delete older backups than the newest `keep` of the same share and kind. A small backup never pushes out
+/// one with content. Returns what went, and what could not be read or deleted.
+fn rotate(made: &Path, keep: usize, manifest: &Manifest) -> io::Result<(Vec<String>, Vec<String>)> {
+    let folder = made.parent().unwrap_or(made);
+    let (mut removed, mut problems, mut kept) = (Vec::new(), Vec::new(), 1);
+    for old in list(folder)? {
+        let path = folder.join(&old.name);
+        if path == made {
+            continue;
+        }
+        match open(&path) {
+            Ok((_, other)) if other.share == manifest.share && other.content == manifest.content => {}
+            Ok(_) => continue,
+            Err(error) => {
+                problems.push(format!("the old backup {} stays: {error}", old.name));
+                continue;
+            }
+        }
+        if kept < keep {
+            kept += 1;
+        } else if let Err(error) = fs::remove_file(&path) {
+            problems.push(format!("the old backup {} could not be deleted: {error}", old.name));
+        } else {
+            removed.push(old.name);
+        }
     }
-    Ok(removed)
+    Ok((removed, problems))
 }
 
 #[cfg(test)]
@@ -398,6 +489,11 @@ mod tests {
                 ("DriverPacks/Lenovo/21CB/a.inf", ""),
                 ("Task Sequences/OLD/OLD.xml", "<sequence/>"),
                 ("Logs/audit.jsonl", ""),
+                ("Logs/WipeCertificates/a.json", "{}"),
+                (".rdt-state/boot.json", "{}"),
+                (".rdt-state/jobs/jobs.json", "{}"),
+                (".rdt-state/jobs/a.log", ""),
+                (".DS_Store", ""),
             ],
         );
         fs::create_dir_all(&safe).unwrap();
@@ -414,6 +510,8 @@ mod tests {
         assert_eq!(
             names,
             [
+                ".rdt-state/boot.json",
+                ".rdt-state/jobs/jobs.json",
                 "Control/Applications.xml",
                 "Control/Bootstrap.ini",
                 "Control/CustomSettings.ini",
@@ -421,6 +519,7 @@ mod tests {
                 "Control/TaskSequences.xml",
                 "Control/W11/TS.xml",
                 "DriverPacks/Models.txt",
+                "Logs/WipeCertificates/a.json",
                 "Scripts/Custom.ps1",
                 "Task Sequences/OLD/OLD.xml",
                 "Templates/Unattend_x64.xml",
@@ -428,7 +527,7 @@ mod tests {
         );
         assert_eq!(
             (made.files, made.bytes),
-            (10, fs::metadata(safe.join("one.zip")).unwrap().len())
+            (13, fs::metadata(safe.join("one.zip")).unwrap().len())
         );
         assert!(watch.progress().done > 0);
 
@@ -436,14 +535,15 @@ mod tests {
             content: true,
             ..Options::default()
         };
-        make(&share, &safe.join("all.zip"), &all, &watch).unwrap();
+        let made = make(&share, &safe.join("all.zip"), &all, &watch).unwrap();
+        assert_eq!(made.skipped, [".DS_Store (hidden)"]);
         let all = verify(&safe.join("all.zip"), &watch).unwrap();
         assert!(all.content && all.files.contains_key("Applications/Tool/setup.exe"));
         assert!(all.files.contains_key("DriverPacks/Lenovo/21CB/a.inf"));
         assert!(!all
             .files
             .keys()
-            .any(|k| k.starts_with("Logs") || k.contains("Winget") || k.starts_with('.')));
+            .any(|k| k.contains("audit") || k.contains("Winget") || k.ends_with(".log")));
     }
 
     #[test]
@@ -464,7 +564,8 @@ mod tests {
 
         make(&share, &safe.join("good.zip"), &Options::default(), &watch).unwrap();
         let mut bytes = fs::read(safe.join("good.zip")).unwrap();
-        let at = bytes.windows(5).position(|w| w == b"files").unwrap() + 60;
+        let name = b"Control/Applications.xml";
+        let at = bytes.windows(name.len()).position(|w| w == name).unwrap() + name.len() + 40;
         bytes[at] ^= 0xff;
         fs::write(safe.join("bad.zip"), bytes).unwrap();
         assert!(verify(&safe.join("bad.zip"), &watch).is_err());
@@ -489,7 +590,7 @@ mod tests {
             assert!(done.status.success());
         }
         let made = make(&share, &safe.join("a.zip"), &Options::default(), &watch).unwrap();
-        assert_eq!(made.skipped, [r"Scripts\Elsewhere"]);
+        assert_eq!(made.skipped, [r"Scripts\Elsewhere (a link to another place)"]);
         // A reparse point that is no link belongs into the backup. Nobody can open this one.
         #[cfg(windows)]
         {
@@ -502,25 +603,71 @@ mod tests {
     }
 
     #[test]
-    fn rotation_counts_only_its_own_files() {
+    fn rotation_counts_only_backups_of_this_share_and_kind() {
         let (_dir, share, safe) = share();
-        for name in [
-            "rdt-backup-20200101-000000.zip",
-            "rdt-backup-20200102-000000.zip",
-            "rdt-backup-mine.zip",
-            "notes.txt",
-        ] {
-            fs::write(safe.join(name), "").unwrap();
+        let watch = Watch::default();
+        let make = |target: &Path, content, keep| {
+            let options = Options {
+                content,
+                keep,
+                ..Options::default()
+            };
+            super::make(&share, target, &options, &watch).unwrap()
+        };
+        let old = |day: u32| safe.join(format!("rdt-backup-202001{day:02}-000000.zip"));
+        make(&old(1), true, None);
+        make(&old(2), false, None);
+        make(&old(3), false, None);
+        fs::write(old(4), "damaged").unwrap();
+        fs::write(safe.join("rdt-backup-mine.zip"), "").unwrap();
+        // A backup of another share in the same folder.
+        let other = safe.join("other");
+        testing::share(&other);
+        super::make(&other, &old(5), &Options::default(), &watch).unwrap();
+
+        let made = make(&safe, false, Some(2));
+        assert_eq!(made.removed, ["rdt-backup-20200102-000000.zip"]);
+        assert!(
+            made.problems.len() == 1 && made.problems[0].contains("20200104"),
+            "{made:?}"
+        );
+        for stays in [old(1), old(3), old(4), old(5), safe.join("rdt-backup-mine.zip")] {
+            assert!(stays.exists(), "{}", stays.display());
         }
+        assert!(made.path.ends_with(&list(&safe).unwrap()[0].name));
+    }
+
+    /// Somebody replaces an image while the content is packed: nobody waits for the lock any more.
+    #[test]
+    fn the_lock_is_free_while_content_is_packed() {
+        let (_dir, share, safe) = share();
+        // One file is read after the settings, so the share is locked no more once it is reached.
+        let big = share.join("Applications/A big one.bin");
+        File::create(&big).unwrap().set_len(256 << 20).unwrap();
+        seed(&share, &[("Packages/late.msu", "listed")]);
+        let watch = Watch::default();
         let options = Options {
-            keep: Some(2),
+            content: true,
             ..Options::default()
         };
-        let made = make(&share, &safe, &options, &Watch::default()).unwrap();
-        assert_eq!(made.removed, ["rdt-backup-20200101-000000.zip"]);
-        let left = list(&safe).unwrap();
-        assert_eq!(left.len(), 2);
-        assert!(made.path.ends_with(&left[0].name));
-        assert!(safe.join("rdt-backup-mine.zip").exists() && safe.join("notes.txt").exists());
+        let made = std::thread::scope(|scope| {
+            let made = scope.spawn(|| make(&share, &safe.join("a.zip"), &options, &watch));
+            while watch.progress().step != "Writing the backup" || watch.progress().done < 1 << 20 {
+                std::thread::yield_now();
+            }
+            let _lock = ShareLock::acquire_within(&share, std::time::Duration::from_secs(5)).unwrap();
+            assert_eq!(watch.progress().step, "Writing the backup");
+            seed(&share, &[("Packages/late.msu", "another one")]);
+            made.join().unwrap().unwrap()
+        });
+        assert_eq!(
+            made.skipped,
+            [
+                ".DS_Store (hidden)",
+                r"Packages\late.msu (changed while the backup was made)"
+            ]
+        );
+        let files = verify(&safe.join("a.zip"), &watch).unwrap().files;
+        assert!(files.contains_key("Applications/A big one.bin") && !files.contains_key("Packages/late.msu"));
     }
 }
