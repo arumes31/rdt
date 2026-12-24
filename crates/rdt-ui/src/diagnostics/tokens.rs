@@ -5,6 +5,7 @@
 //! The server keeps hashes. Once a deployment has its own token, the shared one no longer speaks for it.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use axum::body::Body;
@@ -25,6 +26,8 @@ const FILE: &str = "report-tokens";
 const LIFETIME: u64 = 48 * 3600;
 /// The summary follows the last report after the cleanup.
 const AFTER_FINISH: u64 = 3600;
+/// A PC whose answer to the summary got lost sends it again.
+const AFTER_SUMMARY: u64 = 600;
 const MAX_RECORDS: usize = 5000;
 const MAX_NAME: usize = 512;
 
@@ -49,6 +52,8 @@ pub(crate) struct Tokens {
     records: Mutex<Records>,
     /// One writer at a time, so that an older state never replaces a newer one.
     saving: Mutex<()>,
+    /// A save is on its way that has not read the records yet: it also takes what changes now.
+    waiting: AtomicBool,
     required: bool,
 }
 
@@ -61,12 +66,10 @@ pub(crate) enum Reporter {
     Own(String),
 }
 
-fn bearer(headers: &HeaderMap) -> Option<&str> {
-    headers
-        .get(header::AUTHORIZATION)?
-        .to_str()
-        .ok()?
-        .strip_prefix("Bearer ")
+/// The token a caller sends.
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    value.strip_prefix("Bearer ").map(str::trim)
 }
 
 impl Tokens {
@@ -146,6 +149,7 @@ impl Tokens {
 
     fn save(&self, store: &Store) {
         let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        self.waiting.store(false, Ordering::SeqCst);
         let records = self.records().clone();
         if let Err(error) = store.write(FILE, &records) {
             eprintln!("WARN report tokens: {error}. After a restart PCs exchange the shared token again");
@@ -197,6 +201,10 @@ fn save_soon(state: &AppState) {
     if state.read_only || state.diagnostics.store.is_none() {
         return;
     }
+    // A hundred PCs that start together need one file, not a hundred.
+    if state.diagnostics.tokens.waiting.swap(true, Ordering::SeqCst) {
+        return;
+    }
     let diagnostics = state.diagnostics.clone();
     tokio::task::spawn_blocking(move || {
         if let Some(store) = &diagnostics.store {
@@ -219,7 +227,7 @@ pub(crate) fn heard(state: &AppState, event: &PostEvent) {
 
 /// The summary of a finished deployment arrived. A failed one can go on, so its token stays.
 pub(crate) fn finished(state: &AppState, deployment: &str, result: &str) {
-    if result == "Success" && state.diagnostics.tokens.end(deployment.trim(), now()) {
+    if result == "Success" && state.diagnostics.tokens.end(deployment.trim(), now() + AFTER_SUMMARY) {
         save_soon(state);
     }
 }
@@ -338,6 +346,11 @@ mod tests {
         assert_eq!(upload(summary("{1}", "Failed"), again.clone()).await, 201);
         assert_eq!(report(again.clone(), "{1}", "41015").await, 204);
         assert_eq!(upload(summary("{1}", "Success"), again.clone()).await, 201);
+        // The answer can get lost: for a while the PC may send it again.
+        assert_eq!(upload(summary("{1}", "Success"), again.clone()).await, 201);
+        let left = state.diagnostics.tokens.records()["{1}"].expires - now();
+        assert!((AFTER_SUMMARY - 60..=AFTER_SUMMARY).contains(&left), "{left}");
+        state.diagnostics.tokens.end("{1}", now());
         assert_eq!(report(again.clone(), "{1}", "41001").await, 401);
         assert_eq!(own_token(&state, "{1}", 'a').await.0, 409);
         assert_eq!(report(SHARED.into(), "{1}", "41001").await, 403);
@@ -381,6 +394,27 @@ mod tests {
             "the exchange still takes it"
         );
         assert!(!opens_screen(&state, "{8}", &screen_token(SHARED, "{8}")));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn many_exchanges_at_once_are_saved_together_and_completely() {
+        let (_dir, state) = state();
+        let tokens = &state.diagnostics.tokens;
+        let store = state.diagnostics.store.as_ref().unwrap();
+        let saving = tokens.saving.lock().unwrap();
+        for i in 0..50 {
+            tokens.issue(&format!("n{i}"), "x", now()).unwrap();
+            save_soon(&state);
+        }
+        assert!(tokens.waiting.load(Ordering::SeqCst));
+        drop(saving);
+        for _ in 0..200 {
+            if matches!(store.read::<Records>(FILE), Ok(Some(saved)) if saved.len() == 50) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        panic!("the file does not have every token");
     }
 
     #[test]

@@ -62,7 +62,7 @@ See [the guide](identity.md). No answer has a password or a prepared join.
 - `PUT /api/settings/{file}` answers 412 when a save would delete a stored password. Send `"forget": true` to do it.
 - `GET /api/domain-join`, and for admins `POST /api/domain-join`, `POST /api/domain-join/upload`, `DELETE /api/domain-join/{computer}`
 - `GET /api/built-in-apps`, and for admins `PUT /api/built-in-apps/{guid}` and `POST /api/built-in-apps/{guid}/scan`
-- `GET /api/compliance` and `GET /api/compliance.csv`
+- `GET /api/compliance` and `GET /api/compliance.csv` (times in UTC)
 - `GET /api/wipes`, `GET /api/wipes/{id}` (HTML to print), and for admins `POST /api/wipes/sequence`
 - `POST /events/passwords`, `/events/offline-join` and `/events/wipe` are for PCs. The bearer token is the HMAC-SHA256 of
   `<purpose>:<deployment>` with `RDT_EVENT_TOKEN` as the key. The event token itself does not open them.
@@ -259,6 +259,10 @@ upload in `Logs\Deployments\<id>` under the share write lock and returns `201` w
 also works below `/s/<id>/`. A read-only share answers 403. The share keeps at most 5000 summaries: a full store answers 507 (the client logs a warning) rather than delete a summary still
 inside the retention window; uploads never purge, the hourly purge makes room.
 
+`summary.SubmissionId` (32 lower case hex digits, random, the same in every try of one run) makes it safe to repeat an
+upload whose answer got lost: the run is kept once, and the links of both answers work. The server does not keep that value.
+Without it every upload is a run of its own. `summary.Site` is ignored: the server sets it for PCs at a site.
+
 - `GET /finish/{id}?k={key}` is the finish page. It needs no API token, only the key; the server keeps just the
   key's SHA-256. A wrong key, an unknown id and an expired summary all answer 404. The page is read-only, sent with
   `Cache-Control: no-store`, and escapes every value from the client.
@@ -272,7 +276,7 @@ Summaries are deleted after `RDT_FINISH_RETENTION_DAYS` days (default and maximu
 - `GET /api/ops/status` — Driver pack completeness (`DriverPacks\<Make>\<Key>\DriverPack.txt`), `DriverPacks\Models.txt` queue, OS image timestamps and `Servicing\Previous` backup count, `Boot\*.wim`/`*.iso` files, and Autopilot CSV count.
 - `POST /api/ops/models` and `POST /api/ops/models/remove` — Add or remove a `<make> <key>` entry in `DriverPacks\Models.txt`.
 - `POST /api/settings/simulate` — Evaluate candidate `CustomSettings.ini` content against submitted hardware facts (never reading host env); secrets are redacted from resolved values and trace output.
-- `GET /api/machines/export.csv` and `POST /api/machines/import` — Bulk RFC 4180 CSV export/import for `Control\Machines.xml` (optional `updateExisting` matches by serial number, UUID, or MAC).
+- `GET /api/machines/export.csv` and `POST /api/machines/import` — Bulk RFC 4180 CSV export/import for `Control\Machines.xml` (optional `updateExisting` matches by serial number, UUID, or MAC). A value that a spreadsheet would take for a formula has a `'` in front, which the import takes away.
 - `GET /api/autopilot`, `GET /api/autopilot/{file}`, and `GET /api/autopilot/all.csv` — List and download captured Autopilot hash CSV files (single or merged Intune import CSV).
 
 ## Share check, storage, backups and MDT import
@@ -297,4 +301,4 @@ Set `RDT_TECH_TOKEN` alongside `RDT_TOKEN` to issue a scoped technician bearer t
 An admin can choose **View as technician** in the share menu. The browser then sends `X-RDT-View: technician` and the server
 applies the technician's limits to that request. The header never adds rights.
 
-- `GET /api/audit` (admin only) returns up to 200 recent state-changing API calls from `Logs\audit.jsonl` (rotated at 2 MiB; records time, role, method, path, and status only—never headers, tokens, or bodies).
+- `GET /api/audit` (admin only) returns up to 200 recent state-changing API calls from `Logs\audit.jsonl`, and up to 200 notes of what PCs and site agents did, such as reading passwords, from `Logs\audit-pcs.jsonl` (role `agent`). Both rotate at 2 MiB (they record time, role, method, path, and status only—never headers, tokens, or bodies).

@@ -7,7 +7,7 @@ mod bundle;
 mod hardware;
 mod logview;
 mod redact;
-mod store;
+pub(crate) mod store;
 pub(crate) mod tokens;
 
 use axum::http::StatusCode;

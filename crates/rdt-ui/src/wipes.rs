@@ -14,6 +14,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::finish::valid_id;
 use crate::finish_page::esc;
 use crate::{blocking, monitor, passwords, sites, ApiError, AppState};
 
@@ -83,10 +84,6 @@ struct Stored {
 
 fn root(share: &FsPath) -> PathBuf {
     share.join("Logs").join("WipeCertificates")
-}
-
-fn valid_id(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn read(share: &FsPath, id: &str) -> Option<Stored> {

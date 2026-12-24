@@ -6,7 +6,7 @@
 //! never writes it.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -14,12 +14,12 @@ use std::time::{Duration, Instant};
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use serde_json::Value;
 
+use crate::diagnostics::store::{self, FOLDER};
 use crate::monitor::{now, Deployment, Monitor};
 use crate::run::Run;
 use crate::statistics::Usuals;
-use crate::{config, finish, shares, AppState};
+use crate::{finish, AppState};
 
-pub(crate) const FOLDER: &str = "RDT_STATE_DIR";
 pub(crate) const DAYS: &str = "RDT_STATISTICS_DAYS";
 const DEFAULT_DAYS: u64 = 730;
 pub(crate) const MAX_DAYS: u64 = 3650;
@@ -28,6 +28,8 @@ const DAY: u64 = 86_400;
 /// Between two writes. What is reported meanwhile is one write.
 const PAUSE: Duration = Duration::from_secs(1);
 const PURGE_EVERY: Duration = Duration::from_secs(3600);
+/// Between two looks at all runs for the usual durations, while one PC after the other finishes.
+const LEARN_EVERY: Duration = Duration::from_secs(60);
 /// Between two tries while the disk does not take the changes.
 const RETRY: Duration = Duration::from_secs(10);
 /// Runs that wait for such a disk.
@@ -80,32 +82,14 @@ pub(crate) struct History {
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
-/// A folder of this server, not of the share.
-fn default_folder() -> PathBuf {
-    if cfg!(windows) {
-        let base = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
-        PathBuf::from(base).join("RDT").join("server")
-    } else {
-        PathBuf::from("/var/lib/rdt/server")
-    }
-}
-
-/// `Deploy-1a2b3c4d.db`: servers of different shares on one computer do not mix.
 fn file_name(root: &Path) -> String {
-    let name: String = shares::short_name(&root.display().to_string())
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .take(32)
-        .collect();
-    let hash = rdt_agent::util::sha256(root.to_string_lossy().to_lowercase().as_bytes());
-    format!("{name}-{}.db", &hash[..8])
+    format!("{}.db", store::prefix(root))
 }
 
 /// Turn it on for a share the server is about to serve. Without it the server works as before, from memory.
 pub(crate) async fn attach(mut state: AppState) -> Result<AppState, String> {
     tokio::task::spawn_blocking(move || {
-        let folder = config::path(FOLDER).unwrap_or_else(default_folder);
-        if let Err(error) = History::start(&mut state, &folder) {
+        if let Err(error) = History::start(&mut state, &store::folder()) {
             eprintln!("WARN {error}. Monitoring starts empty after a restart, and there are no statistics");
             state.history = Err(error.into());
         }
@@ -270,7 +254,13 @@ impl History {
         let mut purge = Instant::now();
         let mut failing = false;
         let mut next = Instant::now();
+        let (mut news, mut learn) = (false, Instant::now());
         loop {
+            if news && Instant::now() >= learn {
+                self.learn();
+                news = false;
+                learn = Instant::now() + LEARN_EVERY;
+            }
             if Instant::now() >= purge {
                 purge = Instant::now() + PURGE_EVERY;
                 monitor.forget_before(now().saturating_sub(self.list_days * DAY));
@@ -278,11 +268,13 @@ impl History {
                     eprintln!("WARN monitoring history: {error}");
                 }
             }
-            let work = self.wait(purge, next);
+            let work = self.wait(if news { purge.min(learn) } else { purge }, next);
             let written = self.write(monitor, &work);
             next = Instant::now() + PAUSE;
+            // A run without its summary has no steps to learn from.
             if work.runs.iter().any(|run| !run.summary.is_empty()) {
                 monitor.summary_stored();
+                news = true;
             }
             if let Err(error) = written {
                 if !failing {
@@ -296,9 +288,6 @@ impl History {
                 continue;
             }
             failing = false;
-            if !work.runs.is_empty() {
-                self.learn();
-            }
             if work.stop {
                 return;
             }
@@ -547,8 +536,49 @@ pub(crate) mod tests {
         assert!(state.monitor.record_from(&event, true, site));
     }
 
+    /// Save everything, and learn from it without the pause.
+    pub(crate) fn stop_and_learn(state: &AppState) {
+        stop(state);
+        history(state).learn();
+    }
+
     fn history(state: &AppState) -> Arc<History> {
         state.history.clone().unwrap()
+    }
+
+    #[test]
+    fn the_usual_durations_follow_the_first_summary_and_then_wait() {
+        let (share, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let state = serve(share.path(), folder.path());
+        let summary = |i: usize| {
+            json!({ "UniqueId": i.to_string(), "Result": "Success", "TaskSequence": "W11", "Model": "Model A",
+                "Steps": [{ "Name": "Apply", "Status": "done", "Seconds": 600 }] })
+        };
+        let known = || {
+            let running = Deployment {
+                status: "Running".into(),
+                step_name: "Apply".into(),
+                task_sequence: "W11".into(),
+                model: "Model A".into(),
+                ..Deployment::default()
+            };
+            history(&state).usuals().of(&running).map(|usual| usual.runs)
+        };
+        let runs = (0..5).map(|i| Run::from_summary(&format!("s{i}"), now(), &summary(i), "", None));
+        history(&state).queue().runs.extend(runs);
+        history(&state).wake.notify_one();
+        for _ in 0..200 {
+            if known().is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let first = known().expect("learned at once");
+        finished(&state, "", "s9", now(), &summary(9));
+        stop(&state);
+        assert_eq!(known(), Some(first), "not again within a minute");
+        history(&state).learn();
+        assert_eq!(known(), Some(6));
     }
 
     #[test]

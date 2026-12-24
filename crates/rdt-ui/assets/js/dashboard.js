@@ -131,7 +131,7 @@ async function viewDashboard() {
       ${pane('Driver packs', '<button type="button" class="btn" data-need="any" data-action="model-queue">Queue model</button>', ops.error ? failed(ops) : table([['Make'], ['Key'], ['State']], packRows(ops), 'No vendor driver packs in DriverPacks\\ yet.'))}
       ${pane('Operating system images', `<span class="muted">${ops.error ? '' : plural(ops.previousBackups, 'backup')}</span>`, ops.error ? failed(ops) : table([['Name'], ['Size', 1], ['Age', 1]], imageRows(ops), 'No operating system images registered.'))}
       ${pane('Runs per day', '<span class="muted">14 days</span>', '<div id="runs-chart"></div>', 'data-kind="chart"')}
-      ${audit ? pane('Audit trail', '<a href="#/audit">audit.jsonl</a>', audit.error ? failed(audit) : table([['Time'], ['Role'], ['Call'], ['Status', 1]], audit.slice(0, 25).map(auditRow), 'No changes recorded yet.')) : ''}
+      ${audit ? pane('Audit trail', '<a href="#/audit">audit.jsonl</a>', audit.error ? failed(audit) : table([['Time'], ['Role'], ['Call'], ['Status', 1]], audit.filter((e) => e.role !== 'agent').slice(0, 25).map(auditRow), 'No changes recorded yet.')) : ''}
     </div></div>`);
   const grid = createGrid($('#monitor-list'), {
     id: 'dashboard',

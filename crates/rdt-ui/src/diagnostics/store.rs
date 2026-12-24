@@ -8,25 +8,28 @@ use serde::Serialize;
 
 use crate::{config, shares, AppState};
 
-const FOLDER: &str = "RDT_STATE_DIR";
+pub(crate) const FOLDER: &str = "RDT_STATE_DIR";
 
 pub(crate) struct Store {
     folder: PathBuf,
-    /// Servers of different shares on one computer do not mix.
     prefix: String,
     shares: Vec<PathBuf>,
 }
 
-fn default_folder() -> PathBuf {
-    if cfg!(windows) {
-        let base = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
-        PathBuf::from(base).join("RDT").join("server")
-    } else {
-        PathBuf::from("/var/lib/rdt/server")
-    }
+/// A folder of this server, not of the share. The monitoring history is there as well.
+pub(crate) fn folder() -> PathBuf {
+    config::path(FOLDER).unwrap_or_else(|| {
+        if cfg!(windows) {
+            let base = std::env::var_os("ProgramData").unwrap_or_else(|| r"C:\ProgramData".into());
+            PathBuf::from(base).join("RDT").join("server")
+        } else {
+            PathBuf::from("/var/lib/rdt/server")
+        }
+    })
 }
 
-fn prefix(root: &Path) -> String {
+/// `Deploy-1a2b3c4d`, the begin of every file of a share: servers of different shares do not mix.
+pub(crate) fn prefix(root: &Path) -> String {
     let name: String = shares::short_name(&root.display().to_string())
         .chars()
         .filter(|c| c.is_ascii_alphanumeric())
@@ -38,9 +41,8 @@ fn prefix(root: &Path) -> String {
 
 impl Store {
     pub fn of(state: &AppState) -> Self {
-        let folder = config::path(FOLDER).unwrap_or_else(default_folder);
         let listed = state.links.iter().map(|link| PathBuf::from(&link.path));
-        Self::new(folder, state.share.root(), listed.collect())
+        Self::new(folder(), state.share.root(), listed.collect())
     }
 
     pub fn new(folder: PathBuf, root: &Path, mut shares: Vec<PathBuf>) -> Self {

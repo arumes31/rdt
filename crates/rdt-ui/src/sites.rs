@@ -109,15 +109,24 @@ fn take(state: &AppState, site: &str, report: Report) -> Result<Value, (u16, Str
     }
 }
 
-/// A line for the log and the audit trail that is no API call. An empty site is this server.
+/// What a PC or an agent did, for the log and the audit trail. An empty site is this server.
 pub(crate) fn note(state: &AppState, site: &str, action: &str) {
+    write_note(state, None, site, action);
+}
+
+/// The same for what an admin did.
+pub(crate) fn admin_note(state: &AppState, site: &str, action: &str) {
+    write_note(state, Some(audit::Role::Admin), site, action);
+}
+
+fn write_note(state: &AppState, role: Option<audit::Role>, site: &str, action: &str) {
     let site = if site.is_empty() { "server" } else { site };
     println!("site {site}: {action}");
     if state.read_only {
         return;
     }
     let _lock = state.audit_lock.blocking_lock();
-    let entry = audit::AuditEntry::agent(site, action);
+    let entry = audit::AuditEntry::note(role, site, action);
     if let Err(error) = audit::append(state.share.root(), &entry) {
         eprintln!("WARN audit trail: {error}");
     }
@@ -484,7 +493,8 @@ mod tests {
         assert_eq!(send(&app, "DELETE", &path, "admin", Value::Null).await.0, 204);
         assert_eq!(send(&app, "DELETE", &path, "admin", Value::Null).await.0, 404);
 
-        let audit = std::fs::read_to_string(share.join("Logs/audit.jsonl")).unwrap();
+        let read = |file: &str| std::fs::read_to_string(share.join("Logs").join(file)).unwrap();
+        let audit = read("audit.jsonl") + &read("audit-pcs.jsonl");
         assert!(audit.contains("controls PC-1"));
         // Only the refused try of the technician. What an admin types is not in there.
         assert_eq!(audit.matches("/input").count(), 1);

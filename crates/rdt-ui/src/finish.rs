@@ -5,16 +5,18 @@
 //! SHA-256, so the URL is the only way in besides the token-protected `/api/finish` routes.
 
 use std::path::{Path as FsPath, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use rdt_agent::util::{same_secret, sha256};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+use crate::monitor::now;
 use crate::{ApiError, AppState};
 
 pub const MAX_RETENTION_DAYS: u64 = 14;
@@ -26,6 +28,8 @@ const MAX_SUMMARY: usize = 256 * 1024;
 const MAX_STORED: usize = 5000;
 /// `/api/finish` lists the newest this many, by folder time, so a refresh never reads every summary.
 const LIST_MAX: usize = 500;
+/// Links of repeated uploads of one run that stay valid, besides the first.
+const MAX_KEYS: usize = 20;
 const SUMMARY: &str = "summary.json";
 const LOG: &str = "deployment.log";
 
@@ -48,7 +52,20 @@ pub struct Upload {
 pub(crate) struct Stored {
     pub received: u64,
     key_hash: String,
+    /// Of the links in the answers to repeated uploads. The first link stays valid.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    more_keys: Vec<String>,
     pub summary: Value,
+}
+
+impl Stored {
+    fn opens(&self, key: &str) -> bool {
+        let given = sha256(key.as_bytes());
+        [&self.key_hash]
+            .into_iter()
+            .chain(&self.more_keys)
+            .any(|hash| same_secret(hash, &given))
+    }
 }
 
 #[derive(Deserialize)]
@@ -57,36 +74,25 @@ pub struct KeyQuery {
     k: String,
 }
 
-fn now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
-
 fn root(share: &FsPath) -> PathBuf {
     share.join("Logs").join("Deployments")
 }
 
 /// Only server-made ids name folders: 32 lowercase hex digits.
-fn valid_id(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+pub(crate) fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn hash(key: &str) -> String {
-    ring::digest::digest(&ring::digest::SHA256, key.as_bytes())
-        .as_ref()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-/// Constant-time string compare for keys and tokens via SHA-256 digests (avoids leaking length).
-pub(crate) fn same(a: &str, b: &str) -> bool {
-    let ha = ring::digest::digest(&ring::digest::SHA256, a.as_bytes());
-    let hb = ring::digest::digest(&ring::digest::SHA256, b.as_bytes());
-    ha.as_ref()
-        .iter()
-        .zip(hb.as_ref())
-        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
-        == 0
+/// The ID for the run of a PC that sends the same `SubmissionId` with every try. A hash: nobody can choose
+/// an ID, and a site or another deployment cannot reach the summary of this one. The field itself is taken
+/// out, because every PC can read the summaries.
+fn own_id(site: &str, summary: &mut Map<String, Value>) -> Option<String> {
+    let submission = summary.remove("SubmissionId")?;
+    let submission = submission.as_str().filter(|text| valid_id(text))?;
+    let deployment = summary.get("UniqueId").and_then(Value::as_str).unwrap_or_default();
+    let mut id = sha256(json!([site, deployment.trim(), submission]).to_string().as_bytes());
+    id.truncate(32);
+    Some(id)
 }
 
 /// The last `max` bytes of the log, cut at a character boundary.
@@ -123,23 +129,63 @@ fn modified(entry: &std::fs::DirEntry) -> Option<u64> {
     Some(modified.duration_since(UNIX_EPOCH).ok()?.as_secs())
 }
 
-/// Store one upload; returns its id and viewer key. A store holding `cap` summaries refuses: only the
-/// hourly purge deletes, so an upload never pays for a purge and never drops a summary inside retention.
-fn store(share: &FsPath, upload: Upload, received: u64, cap: usize) -> std::io::Result<(String, String)> {
-    if folders(share).len() >= cap {
-        return Err(std::io::ErrorKind::StorageFull.into());
-    }
-    let id = uuid::Uuid::new_v4().simple().to_string();
+/// Store one upload; returns its id and viewer key, and whether it is new. One that is there already
+/// (`own`, see [`own_id`]) stays as it is and gets another key. A store holding `cap` summaries refuses: only
+/// the hourly purge deletes, so an upload never pays for a purge and never drops a summary inside retention.
+fn store(
+    share: &FsPath,
+    own: Option<String>,
+    upload: Upload,
+    received: u64,
+    cap: usize,
+) -> std::io::Result<(String, String, bool)> {
+    let id = own.unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string());
     let key = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
     let dir = root(share).join(&id);
-    let stored = Stored {
-        received,
-        key_hash: hash(&key),
-        summary: Value::Object(upload.summary),
+    let known = read(share, &id);
+    let new = known.is_none();
+    let stored = match known {
+        Some(mut stored) => {
+            stored.more_keys.push(sha256(key.as_bytes()));
+            let extra = stored.more_keys.len().saturating_sub(MAX_KEYS);
+            stored.more_keys.drain(..extra);
+            stored
+        }
+        None if folders(share).len() >= cap => {
+            let text = format!("{cap} summaries are kept; the hourly purge makes room");
+            return Err(std::io::Error::new(std::io::ErrorKind::StorageFull, text));
+        }
+        None => {
+            crate::share::write_atomic(&dir.join(LOG), tail(&upload.log, MAX_LOG).as_bytes())?;
+            Stored {
+                received,
+                key_hash: sha256(key.as_bytes()),
+                more_keys: Vec::new(),
+                summary: Value::Object(upload.summary),
+            }
+        }
     };
-    crate::share::write_atomic(&dir.join(LOG), tail(&upload.log, MAX_LOG).as_bytes())?;
     crate::share::write_atomic(&dir.join(SUMMARY), &serde_json::to_vec_pretty(&stored)?)?;
-    Ok((id, key))
+    Ok((id, key, new))
+}
+
+fn too_large(summary: &Map<String, Value>) -> bool {
+    serde_json::to_vec(summary).map_or(true, |s| s.len() > MAX_SUMMARY)
+}
+
+/// Keep an upload and tell everybody who waits for it. Returns the answer for the PC. Blocks.
+fn keep(state: &AppState, site: &str, mut upload: Upload) -> std::io::Result<Value> {
+    let own = own_id(site, &mut upload.summary);
+    let summary = Value::Object(upload.summary.clone());
+    let (id, key, new) = {
+        let _lock = state.finish_lock.blocking_lock();
+        store(state.share.root(), own, upload, now(), MAX_STORED)?
+    };
+    if new {
+        crate::history::finished(state, site, &id, now(), &summary);
+        crate::labels::finished(state, &id);
+    }
+    Ok(json!({ "id": id, "url": format!("/finish/{id}?k={key}"), "days": state.finish_days }))
 }
 
 fn read(share: &FsPath, id: &str) -> Option<Stored> {
@@ -201,6 +247,7 @@ pub(crate) fn spawn_retention(state: AppState) {
         loop {
             tick.tick().await;
             purge_locked(&state).await;
+            crate::odj::purge(&state).await;
         }
     });
 }
@@ -217,11 +264,13 @@ pub(crate) async fn upload(State(state): State<AppState>, headers: HeaderMap, bo
     let Ok(bytes) = axum::body::to_bytes(body, UPLOAD_LIMIT).await else {
         return ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "upload too large").into_response();
     };
-    let upload: Upload = match serde_json::from_slice(&bytes) {
+    let mut upload: Upload = match serde_json::from_slice(&bytes) {
         Ok(upload) => upload,
         Err(error) => return ApiError::new(StatusCode::BAD_REQUEST, error.to_string()).into_response(),
     };
-    if serde_json::to_vec(&upload.summary).map_or(true, |s| s.len() > MAX_SUMMARY) {
+    // Only this server says which site a run belongs to.
+    upload.summary.remove("Site");
+    if too_large(&upload.summary) {
         return ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "summary too large").into_response();
     }
     let text = |name: &str| upload.summary.get(name).and_then(Value::as_str).unwrap_or_default();
@@ -229,39 +278,20 @@ pub(crate) async fn upload(State(state): State<AppState>, headers: HeaderMap, bo
     if let Err(status) = reporter.may_report(&state, &deployment) {
         return status.into_response();
     }
-    let lock = state.finish_lock.clone().lock_owned().await;
-    let share = state.share.root().to_path_buf();
-    let days = state.finish_days;
     let server = state.clone();
-    let stored = tokio::task::spawn_blocking(move || {
-        let summary = Value::Object(upload.summary.clone());
-        let stored = store(&share, upload, now(), MAX_STORED)?;
-        drop(lock);
-        crate::history::finished(&server, "", &stored.0, now(), &summary);
-        crate::labels::finished(&server, &stored.0);
-        std::io::Result::Ok(stored)
-    })
-    .await;
-    match stored {
-        Ok(Ok((id, key))) => {
+    match tokio::task::spawn_blocking(move || keep(&server, "", upload)).await {
+        Ok(Ok(answer)) => {
             crate::diagnostics::tokens::finished(&state, &deployment, &result);
-            (
-                StatusCode::CREATED,
-                Json(json!({ "id": id, "url": format!("/finish/{id}?k={key}"), "days": days })),
-            )
-                .into_response()
+            (StatusCode::CREATED, Json(answer)).into_response()
         }
-        Ok(Err(error)) if error.kind() == std::io::ErrorKind::StorageFull => ApiError::new(
-            StatusCode::INSUFFICIENT_STORAGE,
-            format!("{MAX_STORED} summaries are kept; the hourly purge makes room"),
-        )
-        .into_response(),
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::StorageFull => {
+            ApiError::new(StatusCode::INSUFFICIENT_STORAGE, error.to_string()).into_response()
+        }
         Ok(Err(error)) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
         Err(error) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()).into_response(),
     }
 }
 
-/// A kept summary and its log; with `key`, only when the key matches, checked before the log is read.
 /// A summary that came by way of a site agent. Blocks: not for the async runtime.
 pub(crate) fn take(state: &AppState, site: &str, body: Value) -> Result<Value, (u16, String)> {
     if state.read_only {
@@ -269,22 +299,15 @@ pub(crate) fn take(state: &AppState, site: &str, body: Value) -> Result<Value, (
     }
     let mut upload: Upload = serde_json::from_value(body).map_err(|e| (400, e.to_string()))?;
     upload.summary.insert("Site".into(), site.into());
-    if serde_json::to_vec(&upload.summary).map_or(true, |s| s.len() > MAX_SUMMARY) {
+    if too_large(&upload.summary) {
         return Err((413, "summary too large".into()));
     }
-    let summary = Value::Object(upload.summary.clone());
-    let stored = {
-        let _lock = state.finish_lock.blocking_lock();
-        store(state.share.root(), upload, now(), MAX_STORED)
-    };
-    match stored {
-        Ok((id, key)) => {
-            crate::history::finished(state, site, &id, now(), &summary);
-            crate::labels::finished(state, &id);
-            Ok(json!({ "id": id, "url": format!("/finish/{id}?k={key}"), "days": state.finish_days }))
-        }
-        Err(error) => Err((507, error.to_string())),
-    }
+    keep(state, site, upload).map_err(|error| match error.kind() {
+        // The agent repeats what fails with 500 and more before everything behind it. A full store can stay
+        // full for days, and must not hold up the reports of the site.
+        std::io::ErrorKind::StorageFull => (413, error.to_string()),
+        _ => (500, error.to_string()),
+    })
 }
 
 /// Every kept run with its ID, newest first. Blocks.
@@ -299,12 +322,13 @@ pub(crate) fn newest(state: &AppState) -> Vec<(String, Stored)> {
     runs
 }
 
+/// A kept summary and its log; with `key`, only when the key matches, checked before the log is read.
 pub(crate) async fn load(state: &AppState, id: String, key: Option<String>) -> Option<(Stored, String)> {
     let share = state.share.root().to_path_buf();
     let days = state.finish_days;
     tokio::task::spawn_blocking(move || {
         let stored = read(&share, &id).filter(|s| !expired(s.received, now(), days))?;
-        if key.is_some_and(|k| !same(&stored.key_hash, &hash(&k))) {
+        if key.is_some_and(|key| !stored.opens(&key)) {
             return None;
         }
         let log = std::fs::read(root(&share).join(&id).join(LOG)).unwrap_or_default();
@@ -344,16 +368,21 @@ pub(crate) fn summary(share: &FsPath, id: &str) -> Option<(u64, Value)> {
     read(share, id).map(|stored| (stored.received, stored.summary))
 }
 
-/// The newest kept summaries with the time they came, for reports over all deployments.
-pub(crate) fn summaries(share: &FsPath) -> Vec<(u64, Value)> {
+/// Time and ID of the newest [`LIST_MAX`] summary folders.
+fn newest_folders(share: &FsPath) -> Vec<(u64, String)> {
     let mut newest: Vec<(u64, String)> = folders(share)
         .into_iter()
         .map(|(id, entry)| (modified(&entry).unwrap_or(0), id))
         .collect();
     newest.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
     newest.truncate(LIST_MAX);
+    newest
+}
+
+/// The newest kept summaries with the time they came, for reports over all deployments.
+pub(crate) fn summaries(share: &FsPath) -> Vec<(u64, Value)> {
     let read = |(_, id): (u64, String)| read(share, &id).map(|stored| (stored.received, stored.summary));
-    newest.into_iter().filter_map(read).collect()
+    newest_folders(share).into_iter().filter_map(read).collect()
 }
 
 /// Behind the editor token: the same page for the monitoring view.
@@ -381,12 +410,7 @@ pub(crate) async fn list(State(state): State<AppState>) -> Json<Vec<Value>> {
     let cache = state.finish_cache.clone();
     let list = tokio::task::spawn_blocking(move || {
         let time = now();
-        let mut newest: Vec<(u64, String)> = folders(&share)
-            .into_iter()
-            .map(|(id, entry)| (modified(&entry).unwrap_or(0), id))
-            .collect();
-        newest.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
-        newest.truncate(LIST_MAX);
+        let newest = newest_folders(&share);
         let live: std::collections::HashSet<&str> = newest.iter().map(|(_, id)| id.as_str()).collect();
         let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
         guard.retain(|id, _| live.contains(id.as_str()));
@@ -607,6 +631,74 @@ mod tests {
         assert_eq!(response.status(), StatusCode::OK);
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_that_is_sent_twice_is_kept_once_and_both_links_work() {
+        let (share, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let server = crate::history::tests::serve(share.path(), folder.path());
+        let app = crate::router(server.clone());
+        let submission = "0123456789abcdef".repeat(2);
+        let body = |unique: &str, submission: &str| json!({ "summary": { "UniqueId": unique, "SubmissionId": submission, "Site": "Branch", "Result": "Success" }, "log": "x" });
+        let open = |link: &str| {
+            let request = Request::get(link).body(Body::empty()).unwrap();
+            let app = app.clone();
+            async move { app.oneshot(request).await.unwrap().status() }
+        };
+        let mut links = Vec::new();
+        for (unique, submission) in [
+            ("{1}", submission.as_str()),
+            ("{1}", &submission),
+            // Another deployment cannot reach that run, and what is no such ID counts as none.
+            ("{2}", &submission),
+            ("{3}", "../../x"),
+            ("{3}", "../../x"),
+        ] {
+            let (status, answer) = answer(&app, post("reporter", &body(unique, submission))).await;
+            assert_eq!(status, StatusCode::CREATED);
+            let answer: Value = serde_json::from_str(&answer).unwrap();
+            links.push(answer["url"].as_str().unwrap().to_owned());
+        }
+        assert!(links[0] != links[1] && links[0][..40] == links[1][..40]);
+        for link in &links {
+            assert_eq!(open(link).await, StatusCode::OK, "{link}");
+        }
+        // The same through a site is a run of that site, and once as well.
+        let (first, second) = tokio::task::spawn_blocking({
+            let (server, body) = (server.clone(), body("{1}", &submission));
+            move || {
+                let send = || take(&server, "Lab", body.clone()).unwrap();
+                (send(), send())
+            }
+        })
+        .await
+        .unwrap();
+        assert!(first["id"] == second["id"] && !links[0].contains(first["id"].as_str().unwrap()));
+        assert_eq!(folders(share.path()).len(), 5);
+        crate::history::stop(&server);
+        let runs = server.history.as_ref().unwrap().runs(0).unwrap();
+        assert_eq!(
+            runs.iter().filter(|run| run.deployment == "{1}").count(),
+            2,
+            "one of each site"
+        );
+        for (_, summary) in summaries(share.path()) {
+            assert!(summary.get("SubmissionId").is_none(), "every PC can read the summaries");
+            let site = summary.get("Site").and_then(Value::as_str).unwrap_or_default();
+            assert!(matches!(site, "" | "Lab"), "a PC cannot name a site: {site}");
+        }
+    }
+
+    #[test]
+    fn a_full_store_does_not_hold_up_the_reports_of_a_site() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = state(dir.path());
+        for _ in 0..MAX_STORED {
+            std::fs::create_dir_all(root(dir.path()).join(uuid::Uuid::new_v4().simple().to_string())).unwrap();
+        }
+        let (status, text) = take(&state, "Lab", json!({ "summary": {} })).unwrap_err();
+        // An agent drops what is refused with less than 500, and goes on with the next report.
+        assert!(status == 413 && text.contains("5000 summaries"), "{status} {text}");
+    }
+
     #[tokio::test]
     async fn the_log_is_capped_and_a_read_only_share_refuses_uploads() {
         let dir = tempfile::tempdir().unwrap();
@@ -640,8 +732,8 @@ mod tests {
         };
         let day = 86_400;
         let t = 100 * day;
-        let (old, _) = store(dir.path(), upload(), t - 15 * day, MAX_STORED).unwrap();
-        let (recent, _) = store(dir.path(), upload(), t - 13 * day, MAX_STORED).unwrap();
+        let (old, ..) = store(dir.path(), None, upload(), t - 15 * day, MAX_STORED).unwrap();
+        let (recent, ..) = store(dir.path(), None, upload(), t - 13 * day, MAX_STORED).unwrap();
         std::fs::create_dir_all(root(dir.path()).join("not-ours")).unwrap();
         assert_eq!(purge(dir.path(), t, MAX_RETENTION_DAYS), 1);
         assert!(!root(dir.path()).join(old).exists() && root(dir.path()).join(&recent).exists());
@@ -713,7 +805,7 @@ mod tests {
     async fn an_expired_summary_is_gone_before_it_is_purged() {
         let dir = tempfile::tempdir().unwrap();
         let app = crate::router(state(dir.path()));
-        let (id, key) = store(dir.path(), empty(), now() - 15 * 86_400, MAX_STORED).unwrap();
+        let (id, key, _) = store(dir.path(), None, empty(), now() - 15 * 86_400, MAX_STORED).unwrap();
         let get = |path: String| {
             Request::get(path)
                 .header("Authorization", "Bearer editor")
@@ -739,13 +831,13 @@ mod tests {
     fn a_full_store_refuses_and_never_drops_a_kept_summary() {
         let dir = tempfile::tempdir().unwrap();
         let t = 100 * 86_400;
-        let (old, _) = store(dir.path(), empty(), t - 15 * 86_400, 2).unwrap();
-        let (kept, _) = store(dir.path(), empty(), t, 2).unwrap();
-        let full = store(dir.path(), empty(), t, 2).unwrap_err();
+        let (old, ..) = store(dir.path(), None, empty(), t - 15 * 86_400, 2).unwrap();
+        let (kept, ..) = store(dir.path(), None, empty(), t, 2).unwrap();
+        let full = store(dir.path(), None, empty(), t, 2).unwrap_err();
         assert_eq!(full.kind(), std::io::ErrorKind::StorageFull);
         assert!(root(dir.path()).join(&old).exists() && root(dir.path()).join(&kept).exists());
         assert_eq!(purge(dir.path(), t, 14), 1, "the hourly purge makes room");
-        store(dir.path(), empty(), t, 2).expect("room after the purge");
+        store(dir.path(), None, empty(), t, 2).expect("room after the purge");
         assert!(root(dir.path()).join(kept).exists());
     }
 
@@ -768,7 +860,7 @@ mod tests {
         );
 
         let t = 100 * day;
-        let (future, _) = store(dir.path(), empty(), t + 30 * day, MAX_STORED).unwrap();
+        let (future, ..) = store(dir.path(), None, empty(), t + 30 * day, MAX_STORED).unwrap();
         assert_eq!(purge(dir.path(), t, 14), 0);
         assert_eq!(
             read(dir.path(), &future).unwrap().received,

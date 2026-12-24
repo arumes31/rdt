@@ -29,7 +29,7 @@ const SHOWN: [&str; 9] = [
     "RDT_READ_ONLY",
     "RDT_ISO_DIR",
     "RDT_SHARES",
-    history::FOLDER,
+    diagnostics::store::FOLDER,
     "RDT_VERSIONS_DIR",
     "RDT_VERSIONS_KEEP",
     "RDT_VERSIONS_DAYS",

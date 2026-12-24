@@ -344,6 +344,11 @@ pub fn filter(path: &str, bytes: Vec<u8>) -> io::Result<(Vec<u8>, Vec<Secret>)> 
 
 /// The files of a share that can hold passwords.
 pub fn files(share: &Path) -> io::Result<Vec<String>> {
+    control_files(share, is_filtered)
+}
+
+/// The files of the rules and the task sequences that are `wanted`, by their path below the share.
+pub fn control_files(share: &Path, wanted: impl Fn(&str) -> bool) -> io::Result<Vec<String>> {
     let mut names = Vec::new();
     for top in ["Control", "Task Sequences"] {
         let mut folders = vec![top.to_string()];
@@ -359,7 +364,7 @@ pub fn files(share: &Path) -> io::Result<Vec<String>> {
                 let kind = entry.file_type()?;
                 if kind.is_dir() {
                     folders.push(path);
-                } else if kind.is_file() && is_filtered(&path) {
+                } else if kind.is_file() && wanted(&path) {
                     names.push(path);
                 }
             }

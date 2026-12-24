@@ -70,6 +70,7 @@ use axum::Json;
 
 pub use api::SettingsDoc;
 pub use axum::Router;
+use rdt_agent::util::same_secret;
 use serde_json::json;
 
 use crate::api::*;
@@ -494,11 +495,7 @@ fn event_authorized(state: &AppState, headers: &axum::http::HeaderMap) -> Result
     let Some(token) = state.event_token.as_deref() else {
         return Err(StatusCode::NOT_FOUND);
     };
-    let provided = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.strip_prefix("Bearer "));
-    if !provided.is_some_and(|p| finish::same(p, token)) {
+    if !diagnostics::tokens::bearer(headers).is_some_and(|given| same_secret(given, token)) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     Ok(())
@@ -571,20 +568,12 @@ fn is_loopback_host(host: &str) -> bool {
 
 async fn require_token(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
     let mut role = if state.token.is_some() || state.tech_token.is_some() {
-        let provided = request
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .map(str::trim);
-        if let Some(p) = provided {
-            if state.token.as_deref().is_some_and(|exp| finish::same(p, exp)) {
-                audit::Role::Admin
-            } else if state.tech_token.as_deref().is_some_and(|exp| finish::same(p, exp)) {
-                audit::Role::Technician
-            } else {
-                return ApiError::new(StatusCode::UNAUTHORIZED, "authentication required").into_response();
-            }
+        let given = diagnostics::tokens::bearer(request.headers()).unwrap_or_default();
+        let is = |token: &Option<String>| token.as_deref().is_some_and(|token| same_secret(given, token));
+        if is(&state.token) {
+            audit::Role::Admin
+        } else if is(&state.tech_token) {
+            audit::Role::Technician
         } else {
             return ApiError::new(StatusCode::UNAUTHORIZED, "authentication required").into_response();
         }

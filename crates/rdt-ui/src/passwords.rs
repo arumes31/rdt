@@ -17,6 +17,7 @@ use rdt_share::passwords::{list, outside_shares, Changes, Listed, Store, MARKER}
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::diagnostics::tokens::bearer;
 use crate::share::{self, Share};
 use crate::{blocking, model, shares, sites, undo, ApiError, AppState};
 
@@ -166,7 +167,7 @@ pub(crate) async fn switch(State(state): State<AppState>, Json(input): Json<Swit
                     ));
                 }
                 plain(&Store::abandon(share.root())).map_err(io)?;
-                sites::note(&state, "", "gave up the lost store of the passwords");
+                sites::admin_note(&state, "", "gave up the lost store of the passwords");
                 return Ok(Json(describe(&state)?));
             }
             store => store?,
@@ -190,7 +191,7 @@ pub(crate) async fn switch(State(state): State<AppState>, Json(input): Json<Swit
                 };
                 let changes = store.collect().map_err(io)?;
                 store.publish(|| plain(&changes)).map_err(io)?;
-                sites::note(
+                sites::admin_note(
                     &state,
                     "",
                     "moved the passwords of the share into the store of the server",
@@ -199,7 +200,7 @@ pub(crate) async fn switch(State(state): State<AppState>, Json(input): Json<Swit
             (false, Some(store)) => {
                 plain(&store.give_back().map_err(io)?).map_err(io)?;
                 store.delete().map_err(io)?;
-                sites::note(&state, "", "put the passwords back into the files of the share");
+                sites::admin_note(&state, "", "put the passwords back into the files of the share");
             }
             (false, None) => {}
         }
@@ -258,11 +259,7 @@ pub(crate) async fn replace(State(state): State<AppState>, Json(input): Json<Rep
 /// the event token that it belongs to this share, for this purpose only.
 pub(crate) fn proven(state: &AppState, headers: &HeaderMap, purpose: &str, deployment: &str) -> Result<(), StatusCode> {
     let key = state.event_token.as_deref().ok_or(StatusCode::NOT_FOUND)?;
-    let given = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .unwrap_or_default();
+    let given = bearer(headers).unwrap_or_default();
     let proven = match state.diagnostics.tokens.speaks_for(deployment, given) {
         Some(own) => own,
         None => same_secret(given, &deployment_token(key, purpose, deployment)),
@@ -551,7 +548,7 @@ mod tests {
                 .0,
             410
         );
-        let audit = lab.read("Logs/audit.jsonl");
+        let audit = lab.read("Logs/audit-pcs.jsonl");
         assert!(audit.contains("read the passwords of the rules for deployment {1}") && !audit.contains("Example-1"));
 
         let (status, back, _) = lab
