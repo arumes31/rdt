@@ -31,6 +31,8 @@ if (-not ('RdtForeground' -as [type])) {
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string className, string title);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int w, int h, uint flags);
 [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
 [DllImport("kernel32.dll")] public static extern uint SetThreadExecutionState(uint flags);
 '@
@@ -559,10 +561,13 @@ foreach ($box in $left, $right) {
 $script:stamp = $null; $script:screenStarted = $false; $script:screenAllowed = $null
 $timer = [System.Windows.Forms.Timer]@{ Interval = 500 }
 $script:ticks = 0; $script:startKills = 0
-# This screen covers everything: a dialog of the engine that opened before it, or beside which somebody clicked, would wait for ever.
+# This screen covers everything, also a dialog of the engine that opened before it and has the keyboard: whoever
+# sits there sees an empty screen, and the engine waits for ever. So it goes behind the dialog.
 $giveWay = {
     $dialog = [RdtForeground]::FindWindow([NullString]::Value, 'RDT Setup')
-    if ($dialog -ne [IntPtr]::Zero -and [RdtForeground]::GetForegroundWindow() -eq $form.Handle) { [void][RdtForeground]::SetForegroundWindow($dialog) }
+    if ($dialog -eq [IntPtr]::Zero -or -not [RdtForeground]::IsWindowVisible($dialog)) { return }
+    [void][RdtForeground]::SetWindowPos($form.Handle, $dialog, 0, 0, 0, 0, 0x13)  # SWP_NOSIZE, SWP_NOMOVE, SWP_NOACTIVATE
+    if ([RdtForeground]::GetForegroundWindow() -eq $form.Handle) { [void][RdtForeground]::SetForegroundWindow($dialog) }
 }
 $timer.Add_Tick({
         & $giveWay
