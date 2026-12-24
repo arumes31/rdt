@@ -16,6 +16,7 @@
         'Get-RdtApplication', 'New-RdtApplication', 'Set-RdtApplication', 'Remove-RdtApplication', 'Add-RdtApplication'
         'Get-RdtDeployment', 'Remove-RdtDeployment', 'Get-RdtDeploymentHistory', 'Get-RdtDeploymentLog'
         'Get-RdtSite', 'New-RdtSite', 'Set-RdtSite', 'Approve-RdtSite', 'Block-RdtSite', 'Unblock-RdtSite', 'Remove-RdtSite'
+        'Set-RdtAvailability'
         'Get-RdtRule', 'Set-RdtRule', 'Remove-RdtRule', 'Test-RdtRule'
     )
     CmdletsToExport      = @()

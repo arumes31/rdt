@@ -237,8 +237,8 @@ impl Agent {
         'again: loop {
             let (mut files, mut removed) = (Vec::new(), Vec::new());
             let mut after: Option<String> = None;
-            let mut generation = 0;
-            let index = loop {
+            let (mut generation, mut index) = (0, String::new());
+            loop {
                 let cursor = after
                     .as_deref()
                     .map(|a| format!("&after={}", crate::https::percent_encode(a)))
@@ -261,17 +261,17 @@ impl Agent {
                     since = 0;
                     continue 'again;
                 }
-                if after.is_some() && page.generation != generation {
+                if after.is_some() && (page.generation != generation || page.index != index) {
                     continue 'again;
                 }
-                generation = page.generation;
+                (generation, index) = (page.generation, page.index);
                 files.extend(page.files);
                 removed.extend(page.removed);
                 after = page.next;
                 if after.is_none() {
-                    break page.index;
+                    break;
                 }
-            };
+            }
             if generation != since {
                 self.store.apply(generation, &files, &removed, since == 0)?;
                 self.store.set_meta("index", &index)?;

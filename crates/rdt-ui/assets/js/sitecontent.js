@@ -59,7 +59,8 @@ const gapSubject = (gap) => (gap.kind === 'rules' ? t('The rules') : gap.name);
 const gapRows = (gaps) => `<table class="g boxed"><thead><tr><th>Used by</th><th>Missing application</th><th>Site</th></tr></thead><tbody translate="no">${gaps
   .map((gap) => `<tr><td>${escapeHtml(gapSubject(gap))}</td><td>${escapeHtml(gap.applications.map((app) => app.name).join(', '))}</td><td>${escapeHtml(gapSites(gap))}</td></tr>`).join('')}</tbody></table>`;
 
-/** Give each missing application to the sites that miss it, and keep the sites it has. */
+/** Give each missing application to the sites that miss it, and keep the sites it has. A gap names everything that is
+ * missing, also what the missing applications need themselves. */
 async function closeGaps(gaps) {
   const wanted = new Map();
   for (const gap of gaps) {
@@ -71,11 +72,9 @@ async function closeGaps(gaps) {
     const key = [...sites].sort().join(',');
     calls.set(key, [...(calls.get(key) || []), guid]);
   }
-  let left = [];
   for (const [sites, applications] of calls) {
-    left = (await api('/api/site-content', { method: 'POST', body: { applications, sites: sites.split(','), add: true } })).gaps;
+    await api('/api/site-content', { method: 'POST', body: { applications, sites: sites.split(','), add: true } });
   }
-  return left;
 }
 
 /** After saving: name what a site misses, and offer to release it. */
@@ -86,9 +85,7 @@ function showGaps(gaps) {
     <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Leave it</button><button class="btn btn-primary" type="button" id="gaps-close" data-need="admin">Release these applications too</button></div>`, true);
   $('#gaps-close').onclick = (event) => withBusy(event.currentTarget, async () => {
     try {
-      // An application that is released now can need another one.
-      let left = gaps;
-      for (let round = 0; left.length && round < 5; round++) left = await closeGaps(left);
+      await closeGaps(gaps);
       closeModal();
       toast('The applications are released');
       render();
@@ -142,8 +139,7 @@ function siteReceives(site) {
 async function closeSiteGaps(id, button) {
   await withBusy(button, async () => {
     try {
-      const own = () => siteContent.gaps.filter((gap) => gap.sites.includes(id)).map((gap) => ({ ...gap, sites: [id] }));
-      for (let round = 0; own().length && round < 5; round++) siteContent.gaps = await closeGaps(own());
+      await closeGaps(siteContent.gaps.filter((gap) => gap.sites.includes(id)).map((gap) => ({ ...gap, sites: [id] })));
       toast('The applications are released');
       render();
     } catch (error) {

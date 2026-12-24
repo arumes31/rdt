@@ -21,6 +21,8 @@ Exit codes: 0 fine, 1 errors found or failed, 2 wrong usage, 130 interrupted. `c
 `rdt check` needs only the `Control` folder, no Windows and no network, so it also runs in a build pipeline. It finds
 damaged XML, mistakes in the rule files, references that point at nothing (images, applications, task sequences,
 profiles, driver folders, machine records) and a risky order of steps. Warnings do not change the exit code.
+With [other sites](sites.md#choose-what-a-site-gets) it also names applications that a site does not get although something
+there needs them, and rules and machine records with a sequence that not every site gets.
 
 With `--cases <file>` it also runs test cases against the rules: what a PC is, and what the rules must make of it.
 
