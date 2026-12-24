@@ -21,6 +21,8 @@ function Get-RdtMonitorFields {
         taskSequence = Get-RdtVariable $Variables 'TaskSequenceID' (Get-RdtVariable $Variables 'TaskSequenceName')
         model        = Get-RdtVariable $Variables 'Model'
     }
+    # The end of a run that a technician can finish later in the installed Windows. Its token stays valid for that.
+    if ($MessageId -in 41014, 41015 -and (Test-RdtYes $Variables 'RdtCanFinish')) { $query.canFinish = 'YES' }
     return $query
 }
 

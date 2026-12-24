@@ -7,7 +7,8 @@ the PC then chooses:
 
 - **Retry this step** runs it again and goes on with the sequence.
 - **Skip this step** goes on without it. Log, finish summary and monitoring keep it as skipped after an error.
-- **Stop** ends the deployment. Nothing continues it afterwards, and the automatic sign-in of the new Windows is turned off.
+- **Stop** ends the deployment. Nothing continues it by itself, and the automatic sign-in of the new Windows is turned
+  off. In the installed Windows the button is called **Stop, finish later**: see the next section.
 
 Skip is only offered where the PC still works without the step: never for disk, image, boot, answer file, user data and
 validation steps. A step that erases data asks once more before it runs again.
@@ -27,9 +28,44 @@ The choice needs the progress screen (`RDT_PROGRESSUI=NO` turns it off, and the 
 *Waiting for a decision*, and the failure webhook is sent when the wait begins. An administrator can answer with
 **View screen**.
 
+## Finish a deployment later
+
+When Windows is installed and works, a deployment that failed, was stopped, or passed over failed steps can be finished
+at the PC, also days later. Correct the cause on the share first, then open **Finish RDT deployment** on the desktop or
+in the start menu. It asks for administrator rights.
+
+The window lists all steps. Failed steps and steps that did not run are ticked.
+
+- **Run selected steps** runs the ticked ones, in the order of the sequence. In an application step, single applications
+  can be ticked. While other steps are open the deployment stays *Failed*, and the list stays on the PC.
+- **Finish the sequence** runs everything that is not done yet, failed steps included, and cleans up at the end.
+- **Remove from this PC** gives up: the list, its shortcuts and the files of the deployment go.
+
+Some rules of the list:
+
+- A step runs in its current version from the share when a step of the same name, in groups of the same names, is there.
+  The list says when it changed, or when the saved version runs. Applications always come from the share. Steps that are
+  new on the share are not added.
+- Steps of Windows PE, steps that erase data or apply an image, and Sysprep and capture are grey and never run here.
+- A step whose condition is not met runs only after a confirmation.
+
+The run is an ordinary one: progress screen, log, time limits, Retry/Skip/Stop, and restarts after which it goes on. In
+monitoring and in the history it continues the same deployment. The automatic sign-in is not turned on again: after a
+restart the run goes on without anyone signed in.
+
+Passwords are not kept on the PC. They come from the rules or, with passwords on request, from the server. If the share
+does not open with the account of the administrator, the window asks for one, and it asks for passwords that were typed
+at the start of the deployment. The PC keeps the token of its deployment, which is valid for 48 hours. Later it asks for
+a new one for its reports, and passwords on request may be refused.
+
+Without the shortcut, for example after a failure with an older engine, start `Engine\Finish-Rdt.cmd` from the share. It
+needs the PowerShell that the deployment left in `C:\RDT` or `C:\Program Files\RDT Deployment`, or an installed
+PowerShell 7.
+
 ## Interrupted and stopped deployments
 
-- **After a failure**, the next start is a new deployment with the answers given then.
+- **After a failure**, the next start in Windows PE is a new deployment with the answers given then. To keep the
+  installed Windows, [finish the deployment later](#finish-a-deployment-later).
 - **A refresh that is interrupted** goes on when the PC starts Windows PE again, also when the old Windows is already
   deleted. Then the PC no longer starts from its disk: start it from the network or a boot stick.
 - **A refresh that stopped with the user's files on the disk** (`UserDataLocation=AUTO` or a local path) blocks a new

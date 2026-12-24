@@ -211,6 +211,7 @@ function Send-RdtFinishSummary {
         }
         $skippedAfterError = @((Get-RdtVariable $v 'RdtSkippedAfterError') -split "`n" | Where-Object { $_ })
         if ($skippedAfterError) { $summary.SkippedAfterError = $skippedAfterError }
+        if (Test-RdtYes $v 'RdtCanFinish') { $summary.CanFinish = $true }
         $hardware = Get-RdtHardwareInventory -Variables $v -LogPath $Context.LogPath
         if ($hardware) { $summary.Hardware = $hardware }
         if ($summary.TimingBreakdown) {

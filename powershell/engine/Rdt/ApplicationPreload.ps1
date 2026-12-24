@@ -56,7 +56,7 @@ function Get-RdtPreloadPlan {
     $root = (Get-RdtVariable $Context.Variables 'DEPLOYROOT').TrimEnd('\')
     $nodes = @{}
     foreach ($node in $Catalog.SelectNodes('//application')) { $nodes[$node.GetAttribute('guid')] = $node }
-    $installed = @(Get-RdtListVariable $Context.Variables 'InstalledApplications')
+    $installed = @(Get-RdtListVariable $Context.Variables 'InstalledApplications') + (Get-RdtVariable $Context.Variables 'RdtHeldApplications').Split(' ', [StringSplitOptions]::RemoveEmptyEntries)
     $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $steps = if ($Context['SequenceDoc']) { $Context.SequenceDoc.SelectNodes('//step') } else { @() }
     foreach ($step in $steps) {

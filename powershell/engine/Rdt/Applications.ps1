@@ -244,7 +244,10 @@ function Invoke-RdtInstallApplication {
     # XPath compares case-sensitively; GUIDs from rules or the wizard may differ in case from the catalog. @{} keys do not.
     $nodeOf = @{}
     foreach ($n in $catalog.SelectNodes('//application')) { $g = $n.GetAttribute('guid'); if (-not $nodeOf.ContainsKey($g)) { $nodeOf[$g] = $n } }
+    # Not chosen in "Finish RDT deployment": what is known about them stays as it is.
+    $held = @((Get-RdtVariable $Context.Variables 'RdtHeldApplications').Split(' ', [StringSplitOptions]::RemoveEmptyEntries))
     $items = @(foreach ($guid in $plan.Queue) {
+            if ($guid -in $held) { continue }
             $node = $nodeOf[$guid]
             if ($node -and -not $node.SelectSingleNode('CommandLine')?.InnerText -and $node.SelectNodes('Dependency').Count) { continue }
             $itemOf[$guid] = [ordered]@{ Name = if ($node) { [string]$node.SelectSingleNode('Name')?.InnerText } else { $guid }
@@ -253,6 +256,10 @@ function Invoke-RdtInstallApplication {
         })
     for ($i = 0; $i -lt $plan.Queue.Count; $i++) {
         $guid = $plan.Queue[$i]
+        if ($guid -in $held) {
+            Write-RdtLog -Message "install application: $guid was not chosen, skipped" -Path $Context.LogPath
+            continue
+        }
         if ($installed -contains $guid) {
             Write-RdtLog -Message "install application: $guid is already installed, skipped" -Path $Context.LogPath
             continue
@@ -305,7 +312,8 @@ function Complete-RdtOptionalApplications {
     param([hashtable]$Context)
 
     $vars = $Context.Variables
-    $failed = @(Get-RdtListVariable $vars 'RdtOptionalApplicationFailures')
+    $held = @((Get-RdtVariable $vars 'RdtHeldApplications').Split(' ', [StringSplitOptions]::RemoveEmptyEntries))
+    $failed = @(Get-RdtListVariable $vars 'RdtOptionalApplicationFailures' | Where-Object { $_ -notin $held })
     if (-not $failed.Count -or $Context.Simulate) { return }
     $appsPath = Join-Path (Get-RdtVariable $vars 'DeployRoot') 'Control\Applications.xml'
     $names = @{}
@@ -354,7 +362,7 @@ function Complete-RdtOptionalApplications {
     })
     if ($restarting -and $remaining.Count) { $vars['RdtOptionalApplicationsOffered'] = '' }
     Set-RdtListVariable -Variables $vars -Name 'InstalledApplications' -Values $installed
-    Set-RdtListVariable -Variables $vars -Name 'RdtOptionalApplicationFailures' -Values $remaining
+    Set-RdtListVariable -Variables $vars -Name 'RdtOptionalApplicationFailures' -Values @($remaining + @(Get-RdtListVariable $vars 'RdtOptionalApplicationFailures' | Where-Object { $_ -in $held }))
     if ($remaining.Count) { Write-RdtLog -Message "optional applications still failing after retry: $($remaining -join ', ')" -Level WARN -Path $Context.LogPath }
 }
 

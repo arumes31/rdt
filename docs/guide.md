@@ -499,13 +499,21 @@ option, which is on by default for new sequences.
 
 ### What stays on the PC
 
-Nothing from the deployment. When the task sequence has finished, the engine removes `MININT`, the secrets and
+Nothing from the deployment, when every step succeeded. When the task sequence has finished, the engine removes `MININT`, the secrets and
 the automatic sign-in, and a one-time task then deletes the `RDT` folder (engine, PowerShell, state),
 `SetupComplete.cmd`, `LTIBootstrap.vbs`, Setup's copy of the answer file and the RDT scheduled tasks, and finally itself. A PC
 that finishes before anyone has signed in keeps the answer file (no secrets left in it) and the task until the next
 start after the first sign-in. The logs go too; set
 `KeepDeploymentLogs=YES` to keep them in `%WINDIR%\Temp\DeploymentLogs`. The finish page opens InPrivate in Edge, so
 its address stays out of the history; a PC without Edge keeps it in the default browser's history. A failed deployment retains diagnostics and removes the state key.
+
+When a deployment ends in the installed Windows with failed or open steps, `C:\Program Files\RDT Deployment` stays, with
+the shortcut **Finish RDT deployment** on the desktop and in the start menu. It can be read by administrators only and
+holds the steps with their results, a copy of the sequence, the variables without passwords, and the token of this
+deployment, encrypted for this PC. After a deployment that succeeded apart from passed-over steps, the engine and its
+PowerShell move there too. The folder goes when every step is done, or with **Remove from this PC** in its window. See
+[Finish a deployment later](recovery.md#finish-a-deployment-later).
+
 At completion, cleanup verifies scheduled tasks and files. If artifacts remain, it reports a warning
 on the Windows console and in the Application log (RDT event 125) and retries at startup.
 

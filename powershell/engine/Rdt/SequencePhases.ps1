@@ -25,6 +25,7 @@ function Enter-RdtResumedPhase {
         $Variables['BootPE'] = ''
         # The Windows that comes next is a new one.
         $Variables['RdtSignedIn'] = ''
+        $Variables['RdtInstalledWindows'] = ''; $Variables['RdtWinPESteps'] = ''
     } elseif ($Variables['OSVersion'] -eq 'WinPE') {
         $Variables['OSVersion'] = [Environment]::OSVersion.Version.ToString()
     }

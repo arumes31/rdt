@@ -114,7 +114,7 @@ function ConvertTo-RdtProgressView {
     $phase = switch ($Data.Phase) { 'WinPE' { 'WinPE' } 'FullOS' { Get-RdtText 'Windows setup / State Restore' } default { [string]$Data.Phase } }
     $title = switch ($Data.State) {
         'failed'    { Get-RdtText 'Deployment failed' }
-        'succeeded' { Get-RdtText 'Deployment complete' }
+        'succeeded' { Get-RdtText $(if ($Data.PSObject.Properties['OpenSteps']?.Value) { 'The chosen steps are done' } else { 'Deployment complete' }) }
         'rebooting' { Get-RdtText 'Restarting to continue' }
         default     { Get-RdtText 'Deploying Windows' }
     }
@@ -279,6 +279,19 @@ function Copy-RdtLogToRemovableMedia {
     } catch {
         return [pscustomobject]@{ Ok = $false; Message = Get-RdtText 'Copy failed: {0}' $_.Exception.Message }
     }
+}
+
+function Get-RdtProgressOffset {
+    <# How far the checklist is scrolled: the running step, or after a failure the one that failed, stands in the upper third. #>
+    param([object[]]$Rows, [int]$RowHeight, [int]$SubHeight, [int]$ViewHeight, [switch]$Failed)
+    $at = @{ running = $null; failed = $null }; $total = 0
+    foreach ($row in $Rows) {
+        if (-not $row.Sub -and $row.Status -in 'running', 'failed') { $at[[string]$row.Status] = $total }
+        $total += $(if ($row.Sub) { $SubHeight } else { $RowHeight })
+    }
+    # A step that was passed over can have failed before: the last one is where the deployment stopped.
+    $focus = $(if ($Failed) { $at.failed ?? $at.running } else { $at.running }) ?? 0
+    [Math]::Max(0, [Math]::Min($focus - $ViewHeight / 3, $total - $ViewHeight))
 }
 
 function Get-RdtProgressDisplayRows {

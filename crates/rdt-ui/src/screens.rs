@@ -182,7 +182,7 @@ pub(crate) async fn pc(
 
 /// The last report of a deployment closes the way to its PC.
 pub(crate) fn heard(state: &AppState, site: &str, event: &monitor::PostEvent) {
-    if event.message_id.trim() == "41015" {
+    if event.message_id.trim() == "41015" && !event.can_finish() {
         state.screens.close(site, event.unique_id.trim());
         if let Ok(history) = &state.history {
             history.closed(site, event.unique_id.trim());

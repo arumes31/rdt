@@ -46,8 +46,11 @@ function Get-RdtFailureChoiceView {
     }
     $left = if ($choice) { [Math]::Max(0, [long]$choice.Until - $Now.ToUnixTimeSeconds()) } else { 0 }
     $open = [bool]$choice -and -not $EngineGone -and $Data.State -eq 'failed'
+    $later = [bool]$(if ($choice) { $choice.PSObject.Properties['Later']?.Value } elseif ($Data) { $Data.PSObject.Properties['Later']?.Value })
+    if ($later) { $why = (@($why, (Get-RdtText 'Windows works. What is missing can be done later: "Finish RDT deployment" on the desktop.')) | Where-Object { $_ }) -join "`r`n" }
     [pscustomobject]@{
         Open     = $open
+        Later    = $later
         Id       = if ($choice) { [string]$choice.Id } else { '' }
         CanSkip  = $open -and [bool]$choice.CanSkip
         Erases   = $open -and [bool]$choice.Erases

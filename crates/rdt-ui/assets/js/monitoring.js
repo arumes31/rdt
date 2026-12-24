@@ -17,7 +17,7 @@ function setFinishSummaries(list) {
 }
 
 function deploymentStatus(d, now = Date.now() / 1000) {
-  if (d.status === 'Success') return ['Success', 'ok'];
+  if (d.status === 'Success') return d.canFinish ? ['Success, steps failed', 'warn'] : ['Success', 'ok'];
   if (d.status === 'Failed') return ['Failed', 'error'];
   if (d.failure?.waiting) return ['Waiting for a decision', 'error'];
   const limit = monitorOptions.minutes * 60;
@@ -150,6 +150,7 @@ function liveRecord(d) {
     ...(canViewScreen(d) && isAdmin() ? [['Screen', `<button type="button" class="btn" data-action="screen-view" data-id="${escapeHtml(d.id)}">View screen</button>`]] : []),
     ['Current step', escapeHtml(d.stepName)],
     ...(d.failure ? [['Error', failureHtml(d.failure)]] : []),
+    ...(d.canFinish ? [['Can be finished', '<span translate="yes">At the PC: "Finish RDT deployment" on its desktop repeats failed steps or runs the rest.</span>']] : []),
     ['In this step', d.stepName && `<span class="mono">${stepDuration(inStep(d))}</span>${isSlow(d) ? ` ${badge('Slower than usual', 'warn')}` : ''}`],
     ...(d.usual ? [['Usually', `<span class="mono">${stepDuration(d.usual.seconds)}</span> <span class="muted">${plural(d.usual.runs, 'run')} on this model, slow after ${stepDuration(d.usual.limit)}</span>`]] : []),
     ['Task sequence', escapeHtml(d.taskSequence)],
@@ -270,6 +271,7 @@ async function viewHistory() {
     menu: (s) => [
       { label: 'Open run and log', href: `#/run/${s.id}` },
       { label: 'Open finish summary', run: () => openFinishSummary(s.id) },
+      ...(s.earlier || []).map((id, i, all) => ({ label: `Open earlier part ${all.length - i}`, href: `#/run/${id}` })),
       { label: 'Print label', need: 'any', run: () => printLabel(s) },
       { label: 'Copy row', run: () => copyRow(historyColumns, s) },
       '-',

@@ -50,9 +50,16 @@ pub struct PostEvent {
     pub error_code: String,
     #[serde(rename = "errorSource")]
     pub error_source: String,
+    /// With 41014 and 41015: `YES` when a technician can finish the deployment later at the PC.
+    #[serde(rename = "canFinish")]
+    pub can_finish: String,
 }
 
 impl PostEvent {
+    pub(crate) fn can_finish(&self) -> bool {
+        self.can_finish.eq_ignore_ascii_case("YES")
+    }
+
     /// The deployment it speaks for: the one the monitor files it under.
     pub(crate) fn id(&self) -> &str {
         match self.unique_id.trim() {
@@ -97,6 +104,8 @@ pub struct Deployment {
     pub site: String,
     /// Set while a failed step waits for a decision, and after the deployment failed.
     pub failure: Option<crate::errors::Failure>,
+    /// It ended with failed or open steps, and a technician can go on at the PC.
+    pub can_finish: bool,
     /// The change of the list that touched it last.
     #[serde(skip)]
     pub(crate) revision: u64,
@@ -186,6 +195,7 @@ impl Monitor {
             events: VecDeque::new(),
             site: String::new(),
             failure: None,
+            can_finish: false,
             revision,
         });
         entry.revision = revision;
@@ -196,6 +206,13 @@ impl Monitor {
         }
         if !event.mac_address.trim().is_empty() {
             entry.mac_address = clip(event.mac_address.trim());
+        }
+        // Resumed. After its end that is a technician who finishes it later: the same deployment goes on.
+        if message_id == 41018 {
+            entry.status = "Running".into();
+        }
+        if matches!(message_id, 41001 | 41014 | 41015 | 41018) {
+            entry.can_finish = event.can_finish();
         }
         // A re-imaged PC reusing its uniqueID/computerName starts a new deployment on 41001.
         if message_id == 41001 && entry.status != "Running" {
@@ -404,6 +421,25 @@ mod tests {
             total_steps: total.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_deployment_finished_later_is_the_same_one() {
+        let m = Monitor::default();
+        let mut stopped = event("a", "41014", "34", "48");
+        stopped.can_finish = "YES".into();
+        assert!(m.post(&event("a", "41001", "33", "48")) && m.post(&stopped));
+        m.deployments.lock().unwrap().get_mut("a").unwrap().started = 5;
+        let d = &m.list()[0];
+        assert_eq!((d.status.as_str(), d.can_finish), ("Failed", true));
+        assert!(m.post(&event("a", "41018", "0", "48")) && m.post(&event("a", "41001", "34", "48")));
+        let d = &m.list()[0];
+        assert_eq!((d.status.as_str(), d.can_finish, d.started), ("Running", false, 5));
+        assert!(m.post(&event("a", "41015", "", "")));
+        assert_eq!(m.list()[0].status, "Success");
+        // Without the resume it is another deployment with the same ID.
+        assert!(m.post(&event("a", "41001", "1", "48")));
+        assert_ne!(m.list()[0].started, 5);
     }
 
     #[test]

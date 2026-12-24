@@ -111,6 +111,20 @@ function Protect-RdtFolder {
     if ($LASTEXITCODE) { Write-RdtLog -Level WARN -Path $LogPath -Message "cannot restrict the rights of $Path (icacls exit $LASTEXITCODE)" }
 }
 
+function Test-RdtTrustedFolder {
+    <# Whether only administrators can have put something into this folder. Every user may create one in the root of the drive. #>
+    param([Parameter(Mandatory)][string]$Path)
+    $trusted = 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464', 'S-1-3-0', [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $change = 0x500D0156  # write, append, delete, change the rights or the owner, and the general rights to write
+    if ((Get-Item -LiteralPath $Path -Force).LinkType) { return $false }
+    $rights = Get-Acl -LiteralPath $Path
+    if ($rights.GetOwner([Security.Principal.SecurityIdentifier]).Value -notin $trusted) { return $false }
+    foreach ($rule in $rights.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])) {
+        if ($rule.AccessControlType -eq 'Allow' -and ([int]$rule.FileSystemRights -band $change) -and $rule.IdentityReference.Value -notin $trusted) { return $false }
+    }
+    $true
+}
+
 function Test-RdtSignedIn {
     <# Whether somebody has signed in to the new Windows, so that the first-logon command of the answer file has run. #>
     param($Variables)
@@ -367,12 +381,12 @@ function Register-RdtResumeTask {
         written here with this boot's paths, never WinPE's %SystemDrive% copy. Complete-RdtPhase removes
         the task when the deployment finishes or fails. Best effort: without it the deployment still runs.
     #>
-    param([Parameter(Mandatory)][string]$TargetRoot, [Parameter(Mandatory)][string]$StatePath, [string]$DeployRoot, [string]$LogPath)
+    param([Parameter(Mandatory)][string]$TargetRoot, [Parameter(Mandatory)][string]$StatePath, [string]$DeployRoot, [string]$LogPath, [string]$Launcher = (Get-Process -Id $PID).Path)
 
     $paths = Get-RdtHandoffPaths -TargetRoot $TargetRoot
     try {
         $xml = New-RdtResumeTaskXml -EngineRoot "$($paths.TargetRoot)\RDT\Engine" -ShareRoot $DeployRoot `
-            -StateFile $StatePath -Phase FullOS -Launcher (Get-Process -Id $PID).Path
+            -StateFile $StatePath -Phase FullOS -Launcher $Launcher
         Set-Content -LiteralPath $paths.ResumeTaskFile -Value $xml -Encoding unicode -ErrorAction Stop
         & schtasks.exe /Create /XML $paths.ResumeTaskFile /TN 'RDT\Resume' /F *> $null
         if ($LASTEXITCODE -ne 0) { throw "schtasks exit $LASTEXITCODE" }

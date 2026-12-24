@@ -340,7 +340,8 @@ $left.Add_Paint({
             $leftSec = [Math]::Max(0, [int]$v.RebootSeconds - [int][Math]::Floor($(if ($script:rebootClock) { $script:rebootClock.Elapsed.TotalSeconds } else { 0 })))
             Get-RdtText "Restarting in {0}s$([char]0x2026)" $leftSec
         }
-        elseif ($v.Succeeded -or $v.Percent -ge 100) { Get-RdtText 'Deployment complete' }
+        elseif ($v.Succeeded) { $v.Title }
+        elseif ($v.Percent -ge 100) { Get-RdtText 'Deployment complete' }
         else { $v.Current }
         [System.Windows.Forms.TextRenderer]::DrawText($g, [string]$current, (& $font 24 'Bold'),
             [System.Drawing.Rectangle]::new($x, [int](266 * $k), $w, [int](58 * $k)), $fg,
@@ -465,9 +466,7 @@ $right.Add_Paint({
         $innerBottom = $cardY + $cardH - [int](18 * $k)
         $viewH = [Math]::Max(60, $innerBottom - $innerTop)
         $rh = [int](56 * $k); $sh = [int](36 * $k)
-        $at = 0; $totalH = 0
-        foreach ($r in $rows) { if ($r.Status -eq 'running' -and -not $r.Sub) { $at = $totalH }; $totalH += $(if ($r.Sub) { $sh } else { $rh }) }
-        $y = $innerTop - [Math]::Max(0, [Math]::Min($at - $viewH / 3, $totalH - $viewH))
+        $y = $innerTop - (Get-RdtProgressOffset -Rows $rows -RowHeight $rh -SubHeight $sh -ViewHeight $viewH -Failed:$v.Failed)
 
         foreach ($r in $rows) {
             $h = if ($r.Sub) { $sh } else { $rh }
@@ -647,6 +646,7 @@ $timer.Add_Tick({
                     foreach ($b in $choiceButtons.Values) { $b.Enabled = $true }
                 }
                 $choiceButtons['skip'].Visible = $ask.CanSkip
+                $choiceButtons['stop'].Text = Get-RdtText $(if ($ask.Later) { 'Stop, finish later' } else { 'Stop' })
                 $choiceBar.Visible = $ask.Open
                 $failPanel.Height = if ($ask.Open) { 290 } else { 220 }
                 $choiceHint.Text = if ($ask.Open -and $script:choiceSent -eq $ask.Id) { Get-RdtText 'Sent. One moment.' } else { Get-RdtText $ask.Hint }

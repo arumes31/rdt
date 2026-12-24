@@ -1528,6 +1528,10 @@
 
   ", slower than usual": ", langsamer als üblich",
   "Open run and log": "Lauf und Protokoll öffnen",
+  "Open earlier part {0}": "Früheren Teil {0} öffnen",
+  "Success, steps failed": "Erfolg, Schritte fehlgeschlagen",
+  "Can be finished": "Kann fertiggestellt werden",
+  "At the PC: \"Finish RDT deployment\" on its desktop repeats failed steps or runs the rest.": "Am PC: „RDT-Bereitstellung fertigstellen“ auf dem Desktop wiederholt fehlgeschlagene Schritte oder führt den Rest aus.",
   "Run and log": "Lauf und Protokoll",
   "Slow step": "Langsamer Schritt",
   "Slower than usual": "Langsamer als üblich",

@@ -418,7 +418,12 @@ function Complete-RdtPhase {
         if (-not $Simulate) {
             # Finished or failed, no later boot re-enters this deployment.
             $handoffPaths = Get-RdtHandoffPaths -TargetRoot $TargetRoot
-            if ($Phase -ne 'WinPE' -and $isHostOs) { & schtasks.exe /Delete /TN 'RDT\Resume' /F *> $null }
+            if ($Phase -ne 'WinPE' -and $isHostOs) {
+                & schtasks.exe /Delete /TN 'RDT\Resume' /F *> $null
+                if (Test-RdtCanFinish -Variables $vars -Phase $Phase -Succeeded:($Result.ExitCode -eq 0)) {
+                    Save-RdtFinishRecord -TaskSequence $TaskSequence -Variables $vars -Completed $Result.Completed -DeployRoot $DeployRoot -LogPath $LogPath
+                } elseif ($Result.ExitCode -eq 0) { Remove-RdtFinishRecord -LogPath $LogPath }
+            }
             if ($Result.ExitCode -ne 0) {
                 [void](Stop-RdtHandoff $handoffPaths.StateFile)
                 if ($Phase -ne 'WinPE' -and $isHostOs) { Clear-RdtAutoLogon $vars }
@@ -524,6 +529,8 @@ function Get-RdtCleanupScript {
         answer file's first-logon command has run (a user has signed in).
         Setup's copies of the answer file go once LTIBootstrap.vbs is gone;
         before the first sign-in the task stays for the next start.
+        With a record to finish the deployment later, PowerShell and the engine
+        move to it: the PC has no other. Without one its folder goes too.
         A handoff of another deployment (not -DeploymentId, its LTIGUID) makes
         the task remove only itself: the RDT folder and tasks are then not ours.
     #>
@@ -543,12 +550,22 @@ function Get-RdtCleanupScript {
     $restoreBlock = if ($restoreLines.Count) { ($restoreLines -join "`r`n") + "`r`n" } else { '' }
     @"
 `$ErrorActionPreference = 'SilentlyContinue'
+`$later = '$((Get-RdtFinishFolder) -replace "'", "''")'
 `$owner = (Get-Content -LiteralPath '$root\RDT\state\handoff.json' -Raw | ConvertFrom-Json).Variables.LTIGUID
 if ((Test-Path -LiteralPath '$root\RDT\state\handoff.json') -and `$owner -ne '$($DeploymentId -replace "'", "''")') {
     Unregister-ScheduledTask -TaskPath '\' -TaskName 'RDT Cleanup' -Confirm:`$false
     exit 0
 }
 ${restoreBlock}foreach (`$try in 1..12) {
+    if (Test-Path -LiteralPath "`$later\record.json") {
+        foreach (`$part in 'PowerShell', 'Engine') {
+            if (-not (Test-Path -LiteralPath "$root\RDT\`$part")) { continue }
+            Remove-Item -LiteralPath "`$later\`$part" -Recurse -Force
+            Move-Item -LiteralPath "$root\RDT\`$part" -Destination `$later
+        }
+        # In use: the next start of Windows tries again.
+        if (Test-Path -LiteralPath '$root\RDT\PowerShell') { Start-Sleep -Seconds 5; continue }
+    } else { Remove-Item -LiteralPath `$later -Recurse -Force }
     Remove-Item -LiteralPath '$root\RDT' -Recurse -Force
     if (-not (Test-Path -LiteralPath '$root\RDT')) { break }
     Start-Sleep -Seconds 5
@@ -707,6 +724,11 @@ function Resume-RdtDeployment {
     }
     # SetupComplete.cmd says that the answer file's first-logon command started this.
     if ($env:RDT_SIGNED_IN -eq '1') { $overrides['RdtSignedIn'] = 'YES' }
+    if ($resolvedPhase -eq 'FullOS' -and $state.PSObject.Properties['Phase']?.Value -eq 'WinPE' -and -not $state.Variables.PSObject.Properties['RdtInstalledWindows']?.Value) {
+        # From here on the rest can also be done later (FinishLater.ps1), but not what Windows PE did.
+        $overrides['RdtInstalledWindows'] = 'YES'
+        $overrides['RdtWinPESteps'] = @($state.Completed) -join ' '
+    }
 
     $explicitLog = [bool]$LogPath
     if (-not $LogPath) {
@@ -782,6 +804,12 @@ function Resume-RdtDeployment {
                 Restore-RdtPowerPlan -Variables $cleanupVars -LogPath $LogPath
                 & schtasks.exe /Delete /TN 'RDT\Resume' /F *> $null
                 Clear-RdtAutoLogon $cleanupVars
+                $last = try { Read-RdtCheckpoint $StatePath } catch { $null }
+                if ($last) {
+                    $lastVars = New-RdtVariableTable
+                    foreach ($prop in $last.Variables.PSObject.Properties) { $lastVars[$prop.Name] = [string]$prop.Value }
+                    if (Test-RdtCanFinish -Variables $lastVars -Phase $resolvedPhase) { Save-RdtFinishRecord -TaskSequence $state.TaskSequence -Variables $lastVars -Completed $last.Completed -DeployRoot $deployRoot -LogPath $LogPath }
+                }
             }
             if (-not $Simulate) { [void](Stop-RdtHandoff $StatePath) }
         }

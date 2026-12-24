@@ -269,6 +269,10 @@ inside the retention window; uploads never purge, the hourly purge makes room.
 upload whose answer got lost: the run is kept once, and the links of both answers work. The server does not keep that value.
 Without it every upload is a run of its own. `summary.Site` is ignored: the server sets it for PCs at a site.
 
+`summary.CanFinish` (`true`) says that a technician can [finish the deployment later](recovery.md#finish-a-deployment-later),
+like `canFinish=YES` in event 41014 or 41015. The token of the deployment then stays valid for the rest of its 48 hours.
+Each part sends a summary; the list shows one row for the deployment, with the IDs of the other parts in `earlier`.
+
 - `GET /finish/{id}?k={key}` is the finish page. It needs no API token, only the key; the server keeps just the
   key's SHA-256. A wrong key, an unknown id and an expired summary all answer 404. The page is read-only, sent with
   `Cache-Control: no-store`, and escapes every value from the client.
