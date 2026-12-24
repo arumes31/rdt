@@ -672,7 +672,11 @@ function Resume-RdtDeployment {
         throw "This deployment goes on in Windows PE, but the installed Windows started. Start this PC from the network or a boot stick, or delete $StatePath to give the deployment up."
     }
     $state = Read-RdtPhaseState -Path $StatePath -ReadOnly:$Simulate
-    if (-not $state) { throw "no readable handoff state at $StatePath" }
+    if (-not $state) {
+        # Somebody gave the deployment up by deleting its state: no later start has anything to resume.
+        if (-not $Simulate -and (Split-Path -Parent $StatePath) -ieq "$env:SystemDrive\RDT\state") { & schtasks.exe /Delete /TN 'RDT\Resume' /F *> $null }
+        throw "no readable handoff state at $StatePath"
+    }
     if (-not $state.TaskSequence) { throw "handoff state at $StatePath has no TaskSequence" }
     # The handoff carries its copy of the sequence; this phase can see its volume under another drive letter.
     $sequenceCopy = Join-Path (Split-Path -Parent $StatePath) 'TS.xml'

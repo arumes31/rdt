@@ -432,7 +432,7 @@ mod tests {
         assert_eq!(ids(&maybe), []);
         // A condition the engine does not know, on the step or its group.
         let odd = format!(
-            r#"<group name="G"><condition><expression type="SMS_TaskSequence_WMIConditionExpression"><variable name="Query">q</variable></expression></condition>{}</group><step name="Not"><condition><operator type="not"/></condition><action>a.exe</action></step><step name="Exists"><condition><expression variable="A" operator="exists"/></condition><action>a.exe</action></step>"#,
+            r#"<group name="G"><condition><expression type="SMS_TaskSequence_WMIConditionExpression"><variable name="Query">q</variable></expression></condition>{}</group><step name="Not"><condition><operator type="not"><expression variable="Make" operator="equals" value="X"/></operator></condition><action>a.exe</action></step><step name="Exists"><condition><expression variable="A" operator="exists"/></condition><action>a.exe</action></step>"#,
             run("app")
         );
         assert_eq!(ids(&odd), [1, 2, 3].map(|n| ("unknown-condition", n)));

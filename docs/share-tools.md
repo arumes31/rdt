@@ -41,9 +41,9 @@ regard to case. UserExit scripts and the default gateway of a real network are n
 `rdt check rules` lists the rules with their IDs: drivers or offline updates before the image, a disk erased after it,
 no answer file, no restart before a step that needs Windows, a step in the wrong phase or one that never runs, domain
 join before the network settings, BitLocker before a firmware update, applications after the cleanup, own update
-commands without a restart, capture without Sysprep, ignored errors of a critical step, conditions (such as WMI queries) and scripts the engine does not
-replace. They read the sequence as a new computer runs it and stay quiet when a condition decides that only the PC can
-answer. The Windows Update step restarts by itself, so it never counts as an update without a restart.
+commands without a restart, capture without Sysprep, ignored errors of a critical step, conditions the engine does not
+know (such as WMI queries), and scripts it does not replace. They read the sequence as a new computer runs it and stay
+quiet when a condition decides that only the PC can answer. The Windows Update step restarts by itself, so it never counts as an update without a restart.
 
 The page of a task sequence shows the same notes. **Ignore here** turns one rule off for that sequence. It is kept as
 `<LintIgnore>` in its entry in `Control\TaskSequences.xml`.
