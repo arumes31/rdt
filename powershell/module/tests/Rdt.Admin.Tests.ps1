@@ -60,6 +60,8 @@ $start.EnvironmentVariables['RDT_TOKEN'] = 'test-admin-token'
 $start.EnvironmentVariables['RDT_TECH_TOKEN'] = 'test-tech-token'
 $start.EnvironmentVariables['RDT_SITES_BIND'] = "127.0.0.1:$(Get-FreePort)"
 $start.EnvironmentVariables['RDT_SITES_STATE'] = Join-Path $root 'sites'
+# Without these, each run leaves files in the program data folder of the PC.
+foreach ($name in 'STATE', 'VERSIONS', 'PASSWORDS') { $start.EnvironmentVariables["RDT_${name}_DIR"] = Join-Path $root "server-$name" }
 foreach ($name in 'RDT_ENV_FILE', 'RDT_READ_ONLY', 'RDT_SHARES', 'RDT_WEBHOOK_URL') { $start.EnvironmentVariables.Remove($name) }
 $server = [System.Diagnostics.Process]::Start($start)
 # Nobody reads the pipes otherwise, and a full one would stop the server.
