@@ -751,6 +751,7 @@ GoodKey=1
     $capture = Get-RdtCaptureImagePlan -Variables $captureVars
     $captureArgs = $capture.Commands[0].Arguments -join ' '
     Assert-Equal (Join-Path $temp 'LAB-PC.wim') $capture.ImageFile 'BackupFile resolves against BackupShare'
+    Assert-Contains $captureArgs "/ImageFile:$($capture.ImageFile).new " 'DISM writes beside an image that is there'
     $captureVars['BackupDir'] = 'Captures'
     Assert-Equal (Join-Path $temp 'Captures\LAB-PC.wim') (Get-RdtCaptureImagePlan -Variables $captureVars).ImageFile 'the wizard''s BackupDir is the folder on BackupShare'
     $captureVars.Remove('BackupDir')
@@ -1309,27 +1310,18 @@ Set-Content -LiteralPath '$postApplyMarker' -Value 'ran'
     Write-Host "`n-- Handoff orchestration (Start-RdtPhaseHandoff) --"
     $targetRoot = Join-Path $temp 'target-os'
     New-Item -ItemType Directory -Path $targetRoot -Force | Out-Null
-    $unattend = Join-Path $temp 'unattend.xml'
-    '<unattend xmlns="urn:schemas-microsoft-com:unattend"><settings pass="oobeSystem" /></unattend>' |
-        Set-Content -LiteralPath $unattend -Encoding utf8
-
     $labSequence = Join-Path $temp 'Lab-Deploy.xml'
     Write-TestFile $labSequence '<sequence name="Lab-Deploy" />'
     $plan = Start-RdtPhaseHandoff -TargetRoot $targetRoot -TaskSequence $labSequence `
         -DeployRoot '\\srv\deploy$\Deploy' -EngineRoot 'D:\RDT\Engine' -Phase 'WinPE' `
-        -Variables @{ OSDComputerName = 'LAB-01' } -Completed @('Apply') -UnattendPath $unattend
-    Assert-Equal 6 $plan.Written.Count 'handoff writes the sequence copy, state, SetupComplete, LTIBootstrap, resume task and patched unattend'
+        -Variables @{ OSDComputerName = 'LAB-01' } -Completed @('Apply')
+    Assert-Equal 5 $plan.Written.Count 'handoff writes the sequence copy, state, SetupComplete, LTIBootstrap and resume task'
     Assert-Equal (Get-FileHash -LiteralPath $labSequence).Hash (Get-FileHash -LiteralPath (Join-Path $targetRoot 'RDT\state\TS.xml')).Hash 'handoff carries a copy of the sequence'
     Assert-True (Test-Path -LiteralPath $plan.StateFile) 'handoff state file exists on target'
     Assert-True (Test-Path -LiteralPath $plan.SetupCompleteFile) 'SetupComplete.cmd exists on target'
     Assert-Contains (Get-Content -LiteralPath $plan.BootstrapFile -Raw) 'SetupComplete.cmd' 'LTIBootstrap.vbs hands first logon to the resume hook'
     Assert-Contains (Get-Content -LiteralPath $plan.BootstrapFile -Raw) 'SetupComplete.cmd"" logon' 'LTIBootstrap.vbs runs the hook in logon mode'
     Assert-True (Test-Path -LiteralPath $plan.ResumeTaskFile) 'resume task XML exists on target'
-    Assert-True $plan.UnattendPatched 'unattend patched with FirstLogonCommands'
-    $unattendRaw = Get-Content -LiteralPath $unattend -Raw
-    $patched = [xml]$unattendRaw
-    Assert-Contains $unattendRaw 'FirstLogonCommands' 'unattend contains FirstLogonCommands'
-    Assert-Equal 1 @($patched.unattend.settings.component.FirstLogonCommands.SynchronousCommand).Count 'one resume command injected'
 
     $simulated = Start-RdtPhaseHandoff -TargetRoot (Join-Path $temp 'nowhere') -Simulate
     Assert-True $simulated.Simulated 'simulate mode flagged'
@@ -1764,27 +1756,6 @@ Set-Content -LiteralPath '$postApplyMarker' -Value 'ran'
         OSRoleIndex = '14'; OSCurrentVersion = '6.1.7601'; IsServerOS = 'TRUE'; OSFeatures = 'NetFx3'
     } -Mode Install -ServerManagerXml $smXml
     Assert-Equal 'PS' $osrServer61.Method 'Server 2008 R2 uses PowerShell'
-
-    $osrServer60 = Get-RdtOSRolePlan -Variables @{
-        OSRoleIndex = '14'; OSCurrentVersion = '6.0.6002'; IsServerOS = 'TRUE'; OSFeatures = 'NetFx3'
-    } -Mode Install -ServerManagerXml $smXml
-    Assert-Equal 'LHRoles' $osrServer60.Method 'Server 2008 uses ServerManagerCmd'
-
-    $osrCore60 = Get-RdtOSRolePlan -Variables @{
-        OSRoleIndex = '14'; OSCurrentVersion = '6.0.6002'; IsServerCoreOS = 'TRUE'; UninstallOSFeatures = 'NetFx3'
-    } -Mode Uninstall -ServerManagerXml $smXml
-    Assert-Equal 'CORE' $osrCore60.Method 'Server Core uses OCSetup'
-    Assert-Contains ($osrCore60.Items[0].ArgumentList -join ' ') '/uninstall' 'core uninstall passes /uninstall'
-
-    $osrServer2003 = Get-RdtOSRolePlan -Variables @{
-        OSRoleIndex = '14'; OSCurrentVersion = '5.2.3790'; OSFeatures = 'NetFx3'
-    } -Mode Install -ServerManagerXml $smXml
-    Assert-Equal 'SERVER2003' $osrServer2003.Method 'Server 2003 uses sysocmgr'
-
-    $osrVista = Get-RdtOSRolePlan -Variables @{
-        OSRoleIndex = '14'; OSCurrentVersion = '6.0.6002'; IsServerOS = 'FALSE'; OSFeatures = 'NetFx3'
-    } -Mode Install -ServerManagerXml $smXml
-    Assert-Equal 'UNSUPPORTED' $osrVista.Method 'Vista is unsupported but not fatal'
 
     $osrAdds = Get-RdtOSRolePlan -Variables @{
         OSRoleIndex = '14'; OSCurrentVersion = '10.0.19045'; IsServerOS = 'TRUE'; OSRoles = 'ADDS'

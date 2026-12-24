@@ -41,7 +41,7 @@ regard to case. UserExit scripts and the default gateway of a real network are n
 `rdt check rules` lists the rules with their IDs: drivers or offline updates before the image, a disk erased after it,
 no answer file, no restart before a step that needs Windows, a step in the wrong phase or one that never runs, domain
 join before the network settings, BitLocker before a firmware update, applications after the cleanup, own update
-commands without a restart, capture without Sysprep, ignored errors of a critical step, and scripts the engine does not
+commands without a restart, capture without Sysprep, ignored errors of a critical step, conditions (such as WMI queries) and scripts the engine does not
 replace. They read the sequence as a new computer runs it and stay quiet when a condition decides that only the PC can
 answer. The Windows Update step restarts by itself, so it never counts as an update without a restart.
 

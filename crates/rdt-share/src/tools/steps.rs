@@ -123,6 +123,8 @@ pub struct Step {
     pub run_in: String,
     /// False when a condition decides that only the PC can answer.
     pub certain: bool,
+    /// A condition of the step or its groups is of a kind the engine does not know, so it counts as not met.
+    pub unknown_condition: bool,
     pub continue_on_error: bool,
 }
 
@@ -168,8 +170,11 @@ pub fn steps(doc: &Document<'_>) -> Vec<Step> {
         let mut never = false;
         let mut run_in = String::new();
         let mut continue_on_error = false;
+        let mut unknown_condition = false;
         for part in node.ancestors().filter(|n| named(*n, "step") || named(*n, "group")) {
-            match part.children().find(|n| named(*n, "condition")).map(|c| all(c)) {
+            let condition = part.children().find(|n| named(*n, "condition"));
+            unknown_condition |= condition.is_some_and(|c| c.descendants().skip(1).any(unknown));
+            match condition.map(|c| all(c)) {
                 Some(Some(false)) => never = true,
                 Some(None) => certain = false,
                 _ => {}
@@ -191,6 +196,7 @@ pub fn steps(doc: &Document<'_>) -> Vec<Step> {
             action,
             run_in,
             certain,
+            unknown_condition,
             continue_on_error,
         });
     }
@@ -228,6 +234,37 @@ pub fn commands(doc: &Document<'_>) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Whether the engine does not know this part of a condition (`Get-RdtUnknownConditions`).
+fn unknown(node: Node<'_, '_>) -> bool {
+    let kind = node.attribute("type").unwrap_or_default().to_ascii_lowercase();
+    if named(node, "operator") {
+        return !matches!(kind.as_str(), "and" | "or");
+    }
+    if !named(node, "expression") {
+        return false;
+    }
+    let operator = read(node, "Operator").to_ascii_lowercase();
+    !matches!(
+        kind.as_str(),
+        "" | "sms_tasksequence_variableconditionexpression" | "sms_tasksequence_registryconditionexpression"
+    ) || !matches!(
+        operator.as_str(),
+        "equals" | "notequals" | "greaterthan" | "lessthan" | "greaterthanorequals" | "lessthanorequals"
+    )
+}
+
+/// A field of an expression: an attribute, or a `<variable>` below it.
+fn read(node: Node<'_, '_>, name: &str) -> String {
+    node.attribute(name.to_ascii_lowercase().as_str())
+        .map(String::from)
+        .or_else(|| {
+            node.children()
+                .find(|n| n.attribute("name").is_some_and(|v| v.eq_ignore_ascii_case(name)))
+                .map(|n| n.text().unwrap_or_default().trim().to_string())
+        })
+        .unwrap_or_default()
+}
+
 /// Whether every child is true. `None`: only the PC knows.
 fn all(node: Node<'_, '_>) -> Option<bool> {
     let answers: Vec<_> = node.children().filter(Node::is_element).map(judge).collect();
@@ -257,16 +294,7 @@ fn judge(node: Node<'_, '_>) -> Option<bool> {
             }
         };
     }
-    let read = |name: &str| {
-        node.attribute(name.to_ascii_lowercase().as_str())
-            .map(String::from)
-            .or_else(|| {
-                node.children()
-                    .find(|n| n.attribute("name").is_some_and(|v| v.eq_ignore_ascii_case(name)))
-                    .map(|n| n.text().unwrap_or_default().trim().to_string())
-            })
-            .unwrap_or_default()
-    };
+    let read = |name: &str| read(node, name);
     let actual = match read("Variable").to_ascii_lowercase().as_str() {
         // The groups of MDT templates follow the phases in the order of the file.
         "phase" => return Some(true),

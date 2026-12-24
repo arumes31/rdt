@@ -131,6 +131,11 @@ try {
             Write-Host 'RDT: another launcher is already resuming this deployment.'
             exit 0
         }
+        catch [UnauthorizedAccessException] {
+            # The first sign-in of a user without administrator rights. The boot task goes on as SYSTEM.
+            Write-Host 'RDT: this account cannot resume the deployment, its boot task does.'
+            exit 0
+        }
     }
     Start-RdtProgressUI
     # Only the Windows that is running is cleaned up: a handoff on another volume belongs to another installation.

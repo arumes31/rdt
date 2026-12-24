@@ -30,9 +30,9 @@ $script:RdtSecretValues = [System.Collections.Generic.HashSet[string]]::new()
 $script:RdtSecretPrefix = 'rdt:aes256:'
 
 function Test-RdtSecretName {
-    <# Variables stored encrypted: ZTIUtility's sensitive list plus any *Password*, *Pin and product key; not mode flags (SkipAdminPassword, ...CreateRecoveryPassword). #>
+    <# Variables stored encrypted: ZTIUtility's sensitive list plus any *Password*, *Pin and product key; not mode flags (SkipAdminPassword, ...CreateRecoveryPassword). The server knows the same names (is_secret_name, crates/rdt-share/src/passwords.rs). #>
     param([string]$Name)
-    $Name -match '(?i)password|secret|token$|pin$|productkey$|^UserDataKey$' -and $Name -notmatch '(?i)^skip|^OSDBitLockerCreateRecoveryPassword$'
+    $Name -match '(?i)password|secret|token|productkey|userdatakey|api_key|private_key|pin\s*$' -and $Name -notmatch '(?i)^\s*(skip|OSDBitLockerCreateRecoveryPassword\s*$)'
 }
 
 function Register-RdtSecrets {

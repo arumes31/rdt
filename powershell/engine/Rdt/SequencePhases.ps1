@@ -23,6 +23,8 @@ function Enter-RdtResumedPhase {
     if ($Phase -eq 'WinPE') {
         $Variables['OSVersion'] = 'WinPE'
         $Variables['BootPE'] = ''
+        # The Windows that comes next is a new one.
+        $Variables['RdtSignedIn'] = ''
     } elseif ($Variables['OSVersion'] -eq 'WinPE') {
         $Variables['OSVersion'] = [Environment]::OSVersion.Version.ToString()
     }
@@ -51,6 +53,8 @@ function Request-RdtPhaseReboot {
         foreach ($k in @($Context.StepStarted.Keys)) { Update-RdtFinishRecord -Context $Context -Key $k -Status rebooting }
     }
     if (-not $Context.Simulate) {
+        # At the end nobody may be signed in any more.
+        if ($Context.Phase -eq 'FullOS' -and (Test-RdtSignedIn $vars)) { $vars['RdtSignedIn'] = 'YES' }
         # A retry may open this checkpoint before the launcher has installed the handoff.
         if ($Context.MarkRestart) { Set-RdtRestartPending }
         Save-RdtState -Path $Context.StatePath -TaskSequence $Context.TaskSequence -Completed $Context.Completed -Variables $vars

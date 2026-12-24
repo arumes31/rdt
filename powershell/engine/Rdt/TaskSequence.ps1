@@ -220,19 +220,10 @@ function Invoke-RdtNodes {
                 continue
             }
 
-            # Check runIn attribute for phase gating
-            $runIn = $node.GetAttribute('runIn')
-            if ($runIn) {
-                $currentPhase = $Context.Phase
-                $normalizedRunIn = $runIn.Trim()
-                $normalizedCurrent = $currentPhase.Trim()
-
-                # WinPEandFullOS matches any phase
-                if ($normalizedRunIn -ne 'WinPEandFullOS' -and $normalizedRunIn -ne $normalizedCurrent) {
-                    Write-RdtLog -Message "skip (phase mismatch): $name (requires $normalizedRunIn, current $normalizedCurrent)" -Path $Context.LogPath
-                    Write-RdtProgress -Context $Context -Key $key -Status skipped
-                    continue
-                }
+            if (-not (Test-RdtStepPhase -Step $node -CurrentPhase $Context.Phase)) {
+                Write-RdtLog -Message "skip (phase mismatch): $name (requires $($node.GetAttribute('runIn')), current $($Context.Phase))" -Path $Context.LogPath
+                Write-RdtProgress -Context $Context -Key $key -Status skipped
+                continue
             }
 
             $condition = $node.SelectSingleNode('condition')
@@ -298,6 +289,7 @@ function Invoke-RdtTaskSequence {
     if ($resumed) {
         $nextNumber = $state.PSObject.Properties['NextPhaseNumber']?.Value
         Enter-RdtResumedPhase -Variables $vars -Phase $Phase -NextNumber $nextNumber
+        if ($Phase -eq 'FullOS' -and -not $Simulate) { Update-RdtWindowsFacts $vars }
     }
     foreach ($key in $Overrides.Keys) { $vars[[string]$key] = [string]$Overrides[$key] }
     # Completed steps are saved by position: resuming against an edited sequence would skip or repeat work.
@@ -336,6 +328,11 @@ function Invoke-RdtTaskSequence {
     Register-RdtSecrets $vars
     Set-RdtCaptureMode $doc $vars
     Write-RdtLog -Message "task sequence: $Path" -Path $LogPath
+    if (-not $resumed) {
+        foreach ($unknown in Get-RdtUnknownConditions $doc) {
+            Write-RdtLog -Level WARN -Path $LogPath -Message "the condition of `"$($unknown.Name)`" uses $($unknown.Types -join ', '), which RDT does not know. It counts as not met"
+        }
+    }
 
     $context = @{
         Variables      = $vars
@@ -397,6 +394,7 @@ function Invoke-RdtTaskSequence {
             }
             catch { Write-RdtLog -Message "cannot remove the state key: $($_.Exception.Message)" -Level WARN -Path $LogPath }
             if (-not $context.RebootRequired) {
+                Remove-RdtStartFiles $vars
                 Remove-RdtDefenderStagingExclusions -Variables $vars -LogPath $LogPath
                 Restore-RdtPowerPlan -Variables $vars -LogPath $LogPath
             }

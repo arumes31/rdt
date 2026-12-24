@@ -96,10 +96,15 @@ function Backup-RdtRecoveryKey {
         Write-RdtLog -Level WARN -Path $Context.LogPath -Message "bitlocker: no recovery key was created: BdeRecoveryKey=$($recovery.Unknown -join ',') is not known. Use AD, ENTRA or AUTO."
         return $true
     }
-    $new = @{ MountPoint = $Plan.Drive; RecoveryPasswordProtector = $true; ErrorAction = 'Stop'; WarningAction = 'SilentlyContinue' }
-    if ($Plan.RecoveryPassword) { $new['RecoveryPassword'] = $Plan.RecoveryPassword }
-    $volume = Add-BitLockerKeyProtector @new
-    $protector = @($volume.KeyProtector | Where-Object KeyProtectorType -EQ 'RecoveryPassword')[-1]
+    # A repeat of the step backs up the key it made the first time.
+    $keys = { param($volume) @($volume.KeyProtector | Where-Object { $_ -and "$($_.KeyProtectorType)" -eq 'RecoveryPassword' -and (-not $Plan.RecoveryPassword -or $_.RecoveryPassword -eq $Plan.RecoveryPassword) }) }
+    $found = @(& $keys (Get-BitLockerVolume -MountPoint $Plan.Drive -ErrorAction Stop))
+    if (-not $found.Count) {
+        $new = @{ MountPoint = $Plan.Drive; RecoveryPasswordProtector = $true; ErrorAction = 'Stop'; WarningAction = 'SilentlyContinue' }
+        if ($Plan.RecoveryPassword) { $new['RecoveryPassword'] = $Plan.RecoveryPassword }
+        $found = @(& $keys (Add-BitLockerKeyProtector @new))
+    }
+    $protector = $found[-1]
     Add-RdtSecret ([string]$protector.RecoveryPassword)
     $results = @(foreach ($target in $recovery.Targets) {
             $since = (Get-Date).AddSeconds(-2)

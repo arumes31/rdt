@@ -121,7 +121,7 @@ function Save-RdtFailureHandoff {
         Copy-Item -LiteralPath $Context.TaskSequence -Destination "$($paths.StateDir)\TS.xml" -Force -ErrorAction Stop
         Write-RdtCheckpoint $paths.StateFile ([ordered]@{
                 Phase = 'WinPE'; NextPhase = 'WinPE'
-                # The same phase goes on: a higher number would tell the cleanup that the first sign-in is over.
+                # The same phase goes on.
                 PhaseNumber = Get-RdtPhaseNumber $v; NextPhaseNumber = Get-RdtPhaseNumber $v
                 TaskSequence = "$($paths.StateDir)\TS.xml"; DeployRoot = Get-RdtVariable $v 'DEPLOYROOT'; EngineRoot = ''
                 Completed = @($Context.Completed); Variables = ConvertTo-RdtStateVariables -Variables $v -Dir $paths.StateDir -PlainKey
@@ -224,8 +224,8 @@ function Clear-RdtFailureState {
     if (-not $asked) { return }
     if (-not $Stop) {
         Save-RdtState -Path $Context.StatePath -TaskSequence $Context.TaskSequence -Completed $Context.Completed -Variables $Context.Variables
-    } elseif ($Context.Phase -eq 'WinPE' -and $Context.StatePath -match '\\RDT\\state\\handoff\.json\z' -and (Test-Path -LiteralPath $Context.StatePath -PathType Leaf)) {
-        # The next start of Windows PE is a new deployment. (The full OS moves its file away itself: Complete-RdtPhase.)
-        Move-Item -LiteralPath $Context.StatePath -Destination (Join-Path (Split-Path -Parent $Context.StatePath) 'handoff.failed.json') -Force -ErrorAction SilentlyContinue
+    } elseif ($Context.Phase -eq 'WinPE' -and $Context.StatePath -match '\\RDT\\state\\handoff\.json\z') {
+        # The next start of Windows PE does not go on with it. (The full OS moves its file away itself: Complete-RdtPhase.)
+        [void](Stop-RdtHandoff $Context.StatePath)
     }
 }

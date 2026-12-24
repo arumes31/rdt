@@ -411,23 +411,17 @@ function Complete-RdtPhase {
     # The resume task belongs to the running OS, so only touch it for that volume.
     $isHostOs = ([string]$TargetRoot).TrimEnd('\') -eq $sysDrive.TrimEnd('\')
     if (-not $Result.RebootRequired) {
-        $startFiles = [string](Get-RdtVariable $vars 'RdtStartFiles')
-        if ($Result.ExitCode -eq 0 -and -not $Simulate -and $startFiles) {
-            # Finished, here or after restarts: the next start with the start's log folder is a new deployment
-            # of the share's sequence, not a resume of this one's state and copy. Only paths: WinPE's X: is gone after it.
-            Remove-Item -LiteralPath ($startFiles -split '\|') -Force -ErrorAction SilentlyContinue
-        }
+        if (-not $Simulate) { Remove-RdtStartFiles $vars }
         if (-not $TargetRoot) { return $null }
-        if ($Phase -ne 'WinPE' -and -not $Simulate) {
+        if (-not $Simulate) {
             # Finished or failed, no later boot re-enters this deployment.
-            if ($isHostOs) { & schtasks.exe /Delete /TN 'RDT\Resume' /F *> $null }
             $handoffPaths = Get-RdtHandoffPaths -TargetRoot $TargetRoot
-            if ($Result.ExitCode -eq 0) {
+            if ($Phase -ne 'WinPE' -and $isHostOs) { & schtasks.exe /Delete /TN 'RDT\Resume' /F *> $null }
+            if ($Result.ExitCode -ne 0) {
+                [void](Stop-RdtHandoff $handoffPaths.StateFile)
+                if ($Phase -ne 'WinPE' -and $isHostOs) { Clear-RdtAutoLogon $vars }
+            } elseif ($Phase -ne 'WinPE') {
                 Remove-Item -LiteralPath $handoffPaths.StateDir -Recurse -Force -ErrorAction SilentlyContinue
-            } elseif (Test-Path -LiteralPath $handoffPaths.StateFile -PathType Leaf) {
-                # Kept for troubleshooting under another name: a manual start, the setup hooks or a WinPE boot
-                # would otherwise resume it without its secrets (or send the PC back to this Windows).
-                Move-Item -LiteralPath $handoffPaths.StateFile -Destination "$($handoffPaths.StateDir)\handoff.failed.json" -Force -ErrorAction SilentlyContinue
             }
         }
         if (-not $Simulate -and (Get-RdtVariable $vars 'RdtAnswerHash')) {
@@ -471,6 +465,25 @@ function Complete-RdtPhase {
         }
     }
     return $handoff
+}
+
+function Remove-RdtStartFiles {
+    <#
+        Finished or failed, here or after restarts: the next start with the start's log folder is a new deployment of the
+        share's sequence, with the answers given then, not a resume of this one's state and copy. Only paths: WinPE's X: is gone after it.
+    #>
+    param($Variables)
+    $files = Get-RdtVariable $Variables 'RdtStartFiles'
+    if ($files) { Remove-Item -LiteralPath ($files -split '\|') -Force -ErrorAction SilentlyContinue }
+}
+
+function Clear-RdtAutoLogon {
+    <# LTICleanup: the deployment's autologon and its plain-text password end with it. With $Variables only when an answer file of this deployment set it up: a PC whose refresh failed at the start keeps its own. #>
+    param($Variables)
+    if ($null -ne $Variables -and -not (Get-RdtVariable $Variables 'RdtAnswerHash')) { return }
+    $winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+    Set-ItemProperty -Path $winlogon -Name AutoAdminLogon -Value '0' -ErrorAction SilentlyContinue
+    Remove-ItemProperty -Path $winlogon -Name DefaultPassword, AutoLogonCount -ErrorAction SilentlyContinue
 }
 
 function Find-RdtMediaRoot {
@@ -576,9 +589,7 @@ function Register-RdtCleanup {
     param([Parameter(Mandatory)][string]$TargetRoot, [string]$DeploymentId, [switch]$RemoveBootstrap,
         [string[]]$DefenderExclusions = @(), [string]$PowerScheme = '')
     try {
-        # A desktop exists once a user has signed in: then the first-logon command is done.
-        $signedIn = $RemoveBootstrap -or [bool](Get-Process -Name explorer -ErrorAction SilentlyContinue)
-        $script = Get-RdtCleanupScript -TargetRoot $TargetRoot -RemoveBootstrap:$signedIn -DeploymentId $DeploymentId `
+        $script = Get-RdtCleanupScript -TargetRoot $TargetRoot -RemoveBootstrap:$RemoveBootstrap -DeploymentId $DeploymentId `
             -DefenderExclusions $DefenderExclusions -PowerScheme $PowerScheme
         $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
         $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand $encoded"
@@ -617,18 +628,11 @@ function Complete-RdtDeployment {
     Remove-RdtStateSecrets -Dirs @($logDir, (Get-RdtHandoffPaths -TargetRoot $TargetRoot).StateDir)
     Remove-Item -LiteralPath "$($TargetRoot.TrimEnd('\'))\MININT" -Recurse -Force -ErrorAction SilentlyContinue
     Clear-RdtUnattendSecrets -TargetRoot $TargetRoot
-    # LTICleanup: the deployment's autologon (and its plain-text password) ends here (host OS only).
-    if ($isHostOs) {
-        $winlogon = 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
-        Set-ItemProperty -Path $winlogon -Name AutoAdminLogon -Value '0' -ErrorAction SilentlyContinue
-        Remove-ItemProperty -Path $winlogon -Name DefaultPassword, AutoLogonCount -ErrorAction SilentlyContinue
-    }
-    # Finishing during setup before first logon leaves a self-deleting LTIBootstrap.vbs;
-    # past phase 2 (multi-reboot FullOS) first logon already ran, so remove it now.
-    $pastFirstBoot = (Get-RdtPhaseNumber $Variables) -gt 2
+    if ($isHostOs) { Clear-RdtAutoLogon }
+    # Finishing during setup before first logon leaves a self-deleting LTIBootstrap.vbs.
     $bootstrap = "$($TargetRoot.TrimEnd('\'))\LTIBootstrap.vbs"
     $unattend = "$($TargetRoot.TrimEnd('\'))\Windows\Panther\Unattend.xml"
-    if (-not $pastFirstBoot -and (Test-Path -LiteralPath $unattend) -and (Select-String -LiteralPath $unattend -Pattern '<(\w+:)?CommandLine>[^<]*LTIBootstrap' -Quiet)) {
+    if (-not (Test-RdtSignedIn $Variables) -and (Test-Path -LiteralPath $unattend) -and (Select-String -LiteralPath $unattend -Pattern '<(\w+:)?CommandLine>[^<]*LTIBootstrap' -Quiet)) {
         Set-Content -LiteralPath $bootstrap -Encoding ascii -Value 'CreateObject("Scripting.FileSystemObject").DeleteFile WScript.ScriptFullName' -ErrorAction SilentlyContinue
     } else { Remove-Item -LiteralPath $bootstrap -Force -ErrorAction SilentlyContinue }
     # -Deferred: the caller sends the finish summary first, then calls Start-RdtFinalCleanup.
@@ -642,7 +646,7 @@ function Start-RdtFinalCleanup {
     $finish = Get-RdtFinishCommand -FinishAction ([string](Get-RdtVariable $Variables 'FinishAction'))
     $excl = @(([string](Get-RdtVariable $Variables 'RdtDefenderAddedExclusions')) -split '\|' | Where-Object { $_ })
     $scheme = [string](Get-RdtVariable $Variables 'RdtPreviousPowerScheme')
-    Register-RdtCleanup -TargetRoot $TargetRoot -DeploymentId (Get-RdtVariable $Variables 'LTIGUID') -RemoveBootstrap:((Get-RdtPhaseNumber $Variables) -gt 2) `
+    Register-RdtCleanup -TargetRoot $TargetRoot -DeploymentId (Get-RdtVariable $Variables 'LTIGUID') -RemoveBootstrap:(Test-RdtSignedIn $Variables) `
         -DefenderExclusions $excl -PowerScheme $scheme
     if ($finish) { & shutdown.exe @finish }
 }
@@ -663,13 +667,16 @@ function Resume-RdtDeployment {
     )
 
     $StatePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($StatePath)
+    # The environment we actually booted into decides, not the planted NextPhase. Before the state is read: that would wrap its key for this Windows.
+    if (-not $Simulate -and $Phase -eq 'WinPE' -and $StatePath -match '\\RDT\\state\\' -and (Get-RdtCurrentPhase) -eq 'FullOS') {
+        throw "This deployment goes on in Windows PE, but the installed Windows started. Start this PC from the network or a boot stick, or delete $StatePath to give the deployment up."
+    }
     $state = Read-RdtPhaseState -Path $StatePath -ReadOnly:$Simulate
     if (-not $state) { throw "no readable handoff state at $StatePath" }
     if (-not $state.TaskSequence) { throw "handoff state at $StatePath has no TaskSequence" }
     # The handoff carries its copy of the sequence; this phase can see its volume under another drive letter.
     $sequenceCopy = Join-Path (Split-Path -Parent $StatePath) 'TS.xml'
     if (Test-Path -LiteralPath $sequenceCopy) { $state.TaskSequence = [IO.Path]::GetFullPath($sequenceCopy) }
-    # The environment we actually booted into decides, not the planted NextPhase.
     $resolvedPhase = if ($Phase) { $Phase } else { Get-RdtCurrentPhase }
 
     # <root>\RDT\state\handoff.json: <root> is the volume the handoff lives on.
@@ -686,7 +693,13 @@ function Resume-RdtDeployment {
         throw 'Cannot resume another Windows installation in the running OS.'
     }
     # Refresh WinPE half: the handoff volume is the old OS volume, whatever letter PE gave it.
-    if ($resolvedPhase -eq 'WinPE' -and $stateFull -match '\\RDT\\state\\') { $overrides['OSDisk'] = Split-Path -Qualifier $stateFull }
+    if ($resolvedPhase -eq 'WinPE' -and $stateFull -match '\\RDT\\state\\') {
+        $overrides['OSDisk'] = Split-Path -Qualifier $stateFull
+        # Its letter in the old Windows, which OSDStateStorePath still names (Clear-RdtTargetDrive).
+        if ([string]$state.PSObject.Properties['EngineRoot']?.Value -match '^[A-Za-z]:') { $overrides['RdtOldSystemDrive'] = $Matches[0] }
+    }
+    # SetupComplete.cmd says that the answer file's first-logon command started this.
+    if ($env:RDT_SIGNED_IN -eq '1') { $overrides['RdtSignedIn'] = 'YES' }
 
     $explicitLog = [bool]$LogPath
     if (-not $LogPath) {
@@ -694,7 +707,15 @@ function Resume-RdtDeployment {
         $LogPath = "$($targetRoot.TrimEnd('\'))\MININT\SMSOSD\OSDLOGS\RDT.log"
     }
     if ((Test-RdtHandoffWaitsForWindows -State $state -Phase $resolvedPhase) -and -not $Simulate) {
-        # Its steps need the installed Windows (msiexec, WoW64): start that once instead of running them here.
+        # Windows Setup restarts by itself before the engine runs, so an unchanged state is normal for a few starts. After that this Windows does not start.
+        if ((Add-RdtWindowsReturn $StatePath) -gt 5) {
+            $name = Stop-RdtHandoff $StatePath
+            Remove-RdtStateSecrets -Dirs @(Split-Path -Parent $StatePath)
+            $next = if ($name -eq 'handoff.stopped.json') { "The user's files may only be on this disk: copy them, then delete $(Split-Path -Parent $StatePath)\$name before the next start." }
+                else { 'The next start of this PC in Windows PE begins a new deployment.' }
+            throw "Windows PE sent this PC back to its installed Windows 5 times, but that Windows did not go on with the deployment. It probably does not start (a missing storage driver, for example). $next"
+        }
+        # Its steps need the installed Windows (msiexec, WoW64): start that instead of running them here.
         Write-RdtLog -Message 'the handoff waits for the installed Windows: restarting into its boot manager' -Path $LogPath
         & bcdedit.exe /set '{fwbootmgr}' bootsequence '{bootmgr}' | Out-Null
         if ($LASTEXITCODE) { throw "this PC booted Windows PE again, but its installed Windows waits for the deployment: start the PC from its disk (bcdedit exit $LASTEXITCODE)" }
@@ -753,10 +774,9 @@ function Resume-RdtDeployment {
                 Remove-RdtDefenderStagingExclusions -Variables $cleanupVars -LogPath $LogPath
                 Restore-RdtPowerPlan -Variables $cleanupVars -LogPath $LogPath
                 & schtasks.exe /Delete /TN 'RDT\Resume' /F *> $null
+                Clear-RdtAutoLogon $cleanupVars
             }
-            if (-not $Simulate -and (Test-Path -LiteralPath $StatePath -PathType Leaf)) {
-                Move-Item -LiteralPath $StatePath -Destination (Join-Path (Split-Path -Parent $StatePath) 'handoff.failed.json') -Force -ErrorAction SilentlyContinue
-            }
+            if (-not $Simulate) { [void](Stop-RdtHandoff $StatePath) }
         }
         throw
     }

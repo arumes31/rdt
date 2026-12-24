@@ -4,7 +4,7 @@ function Get-RdtOSRolePlan {
     <#
         Pure ZTIOSRole logic. Parses ServerManager.xml and expands Parent
         attributes recursively for installs, skips ADDS on install, skips
-        processed roles, selects PS/DISM/CORE/LHRoles/SERVER2003 from the
+        processed roles, selects PS or DISM from the
         running OS version, and builds per-item ArgumentLists. ErrorCode
         carries the 9001/9002/9003 failure codes.
     #>
@@ -102,36 +102,14 @@ function Get-RdtOSRolePlan {
     $major = $ver.Major
     $minor = $ver.Minor
     $isServer = ([string](Get-RdtVariable $Variables 'IsServerOS')) -ieq 'TRUE'
-    $isCore = ([string](Get-RdtVariable $Variables 'IsServerCoreOS')) -ieq 'TRUE'
-    $method = ''
-    if ($major -eq 10) {
-        $method = if ($isServer) { 'PS' } else { 'DISM' }
-    }
-    else {
-        $prefix = if ($osVersionRaw.Length -ge 3) { $osVersionRaw.Substring(0, 3) } else { $osVersionRaw }
-        switch -CaseSensitive ($prefix) {
-            '5.2' { $method = 'SERVER2003' }
-            '6.0' {
-                if ($isCore) { $method = 'CORE' }
-                elseif ($isServer) { $method = 'LHRoles' }
-                else { $method = 'UNSUPPORTED' }
-            }
-            '6.1' {
-                if ($isCore) { $method = 'CORE' }
-                elseif ($isServer) { $method = 'PS' }
-                else { $method = 'DISM' }
-            }
-            '6.2' { $method = if ($isServer) { 'PS' } else { 'DISM' } }
-            '6.3' { $method = if ($isServer) { 'PS' } else { 'DISM' } }
-            default {
-                return [pscustomobject]@{
-                    ErrorCode = 9003
-                    Message = "Unknown OS current version value, unable to install roles. (OSCurrentVersion = $osVersionRaw)"
-                    Method = ''; Items = @(); Notes = @($notes); Source = ''
-                }
-            }
+    if ($major -ne 10 -and $osVersionRaw -notmatch '^6\.[123]') {
+        return [pscustomobject]@{
+            ErrorCode = 9003
+            Message = "Unknown OS current version value, unable to install roles. (OSCurrentVersion = $osVersionRaw)"
+            Method = ''; Items = @(); Notes = @($notes); Source = ''
         }
     }
+    $method = if ($isServer) { 'PS' } else { 'DISM' }
 
     $processedVariable = if ($isUninstall) { 'UninstalledRoles' } else { 'InstalledRoles' }
     $processed = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
@@ -219,12 +197,6 @@ function Get-RdtOSRolePlan {
                     $arguments.Add($Source)
                 }
             }
-            'CORE' {
-                $arguments.Add($id)
-                $arguments.Add('/norestart')
-                $arguments.Add('/quiet')
-                if ($isUninstall) { $arguments.Add('/uninstall') }
-            }
         }
         $planItems.Add([pscustomobject]@{
             Id = $id
@@ -277,10 +249,6 @@ function Invoke-RdtOSRole {
         Write-RdtLog -Message 'osrole: nothing to process' -Path $Context.LogPath
         return 0
     }
-    if ($plan.Method -eq 'UNSUPPORTED') {
-        Write-RdtLog -Message 'osrole: Windows Vista is not presently supported.' -Path $Context.LogPath
-        return 0
-    }
 
     if ($Context.Simulate) {
         foreach ($item in $plan.Items) {
@@ -307,91 +275,6 @@ function Invoke-RdtOSRole {
     if (-not (Test-Path -LiteralPath $dism -PathType Leaf)) { $dism = Join-Path $systemRoot 'system32\DISM.exe' }
     if (-not (Test-Path -LiteralPath $dism -PathType Leaf)) { $dism = 'dism.exe' }
 
-    if ($plan.Method -eq 'LHRoles') {
-        $answerPath = Join-Path ([System.IO.Path]::GetTempPath()) ('rdt-roles-' + [guid]::NewGuid().ToString('N') + '.xml')
-        $action = if ($Mode -eq 'Uninstall') { 'Remove' } else { 'Install' }
-        $entries = foreach ($item in $plan.Items) {
-            "<$($item.Type) Id=""$([System.Security.SecurityElement]::Escape($item.Id))"" />"
-        }
-        $xml = "<?xml version=""1.0"" encoding=""utf-8"" ?><ServerManagerConfiguration Action=""$action"" xmlns=""http://schemas.microsoft.com/sdm/Windows/ServerManager/Configuration/2007/1"">$($entries -join '')</ServerManagerConfiguration>"
-        Set-Content -LiteralPath $answerPath -Value $xml -Encoding utf8
-        $tool = Join-Path $systemRoot 'sysnative\ServerManagerCmd.exe'
-        if (-not (Test-Path -LiteralPath $tool -PathType Leaf)) { $tool = Join-Path $systemRoot 'system32\ServerManagerCmd.exe' }
-        if (-not (Test-Path -LiteralPath $tool -PathType Leaf)) { $tool = 'ServerManagerCmd.exe' }
-        $logPath = if ($logDir) { Join-Path $logDir 'ServerMgr.log' } else { 'ServerMgr.log' }
-        try {
-            $output = & $tool -inputpath $answerPath -LogPath $logPath 2>&1
-            $exit = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
-        }
-        catch {
-            Write-RdtLog -Message "osrole: ServerManagerCmd failed: $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
-            return 1
-        }
-        finally { Remove-Item -LiteralPath $answerPath -Force -ErrorAction SilentlyContinue }
-        foreach ($line in @($output)) { if ("$line") { Write-RdtLog -Message "[osrole] $line" -Path $Context.LogPath } }
-        if ($exit -eq 1003) { Write-RdtLog -Message 'osrole: ServerManagerCmd returned 1003 (no change)' -Path $Context.LogPath; return 0 }
-        if ($exit -eq 0 -or $exit -eq 3010) {
-            if ($exit -eq 3010) { $variables['SMSTSRebootRequested'] = 'true' }
-            return 0
-        }
-        if ($exit -eq 1001) {
-            $variables['SMSTSRebootRequested'] = 'true'
-            return 3010
-        }
-        Write-RdtLog -Message "osrole: ServerManagerCmd failed with $exit" -Level ERROR -Path $Context.LogPath
-        return $exit
-    }
-
-    if ($plan.Method -eq 'SERVER2003') {
-        if ($Mode -eq 'Uninstall') {
-            Write-RdtLog -Message 'osrole: Uninstalling roles for Windows Server 2003 is not supported.' -Level WARN -Path $Context.LogPath
-            return 0
-        }
-        $sourceKey = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Setup'
-        $source = ''
-        try { $source = [string](Get-ItemProperty -LiteralPath $sourceKey -ErrorAction Stop).SourcePath } catch {
-        Write-RdtLog -Level WARN -Path $Context.LogPath -Message "cannot read setup source: $($_.Exception.Message)"
-    }
-        $inf = Join-Path $systemRoot 'Inf\Sysoc.inf'
-        if (-not $source -or -not (Test-Path -LiteralPath $inf -PathType Leaf)) {
-            Write-RdtLog -Message 'osrole: unable to prepare SYSOCMGR (missing SourcePath or Sysoc.inf)' -Level ERROR -Path $Context.LogPath
-            return 1
-        }
-        $ids = @($plan.Items | ForEach-Object { $_.Id })
-        $lines = [System.Collections.Generic.List[string]]::new()
-        $lines.Add('[Components]')
-        $network = ($ids -contains 'DNS') -or ($ids -contains 'DHCP') -or ($ids -contains 'WINS-Server')
-        if ($network) { $lines.Add('netoc = On') }
-        if ($ids -contains 'Web-Server') {
-            $lines.Add('iis_asp = on'); $lines.Add('iis_common = on'); $lines.Add('iis_inetmgr = on')
-            $lines.Add('iis_www = on'); $lines.Add('complusnetwork = on'); $lines.Add('aspnet = on')
-        }
-        if ($ids -contains 'Terminal-Services') { $lines.Add('TerminalServer = on'); $lines.Add('LicenseServer = on') }
-        if ($ids -contains 'WDS') { $lines.Add('reminst = on') }
-        if ($network) { $lines.Add('[NetOptionalComponents]') }
-        if ($ids -contains 'DNS') { $lines.Add('DNS = 1') }
-        if ($ids -contains 'DHCP') { $lines.Add('DHCPServer = 1') }
-        if ($ids -contains 'WINS-Server') { $lines.Add('WINS = 1') }
-        $answerPath = Join-Path ([System.IO.Path]::GetTempPath()) 'OCAns.txt'
-        Set-Content -LiteralPath $answerPath -Value ($lines -join "`r`n") -Encoding ascii
-        try {
-            $output = & Sysocmgr.exe "/i:$inf" "/u:$answerPath" /r 2>&1
-            $exit = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
-        }
-        catch {
-            Write-RdtLog -Message "osrole: sysocmgr failed: $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
-            return 1
-        }
-        foreach ($line in @($output)) { if ("$line") { Write-RdtLog -Message "[osrole] $line" -Path $Context.LogPath } }
-        if ($exit -eq 0) { return 0 }
-        if ($exit -eq 3010) { $variables['SMSTSRebootRequested'] = 'true'; return 0 }
-        Write-RdtLog -Message "osrole: sysocmgr failed with $exit" -Level ERROR -Path $Context.LogPath
-        return $exit
-    }
-
-    $coreSetup = Join-Path $systemRoot 'sysnative\OCSetup.exe'
-    if (-not (Test-Path -LiteralPath $coreSetup -PathType Leaf)) { $coreSetup = Join-Path $systemRoot 'system32\OCSetup.exe' }
-    if (-not (Test-Path -LiteralPath $coreSetup -PathType Leaf)) { $coreSetup = 'OCSetup.exe' }
     $powerShellExe = try { (Get-Process -Id $PID).Path } catch { 'pwsh' }
 
     foreach ($item in $plan.Items) {
@@ -437,10 +320,6 @@ exit 0
                         $output = & $powerShellExe -NoProfile -Command $command 2>&1
                         $exit = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
                     }
-                }
-                'CORE' {
-                    $output = & $coreSetup @($item.ArgumentList) 2>&1
-                    $exit = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
                 }
                 default {
                     Write-RdtLog -Message "osrole: unsupported method '$($item.Method)'" -Level ERROR -Path $Context.LogPath

@@ -175,7 +175,7 @@ function Get-RdtApplyImagePlan {
             if ((Get-RdtVariable $Variables 'DeploymentType') -ine 'REFRESH') {
                 throw 'WinPE requires an explicitly assigned EFI system partition drive.'
             }
-            if ($ResolveRefreshBoot) { $boot = Resolve-RdtRefreshBootDrive -Variables $Variables -WindowsDrive $drive }
+            if ($ResolveRefreshBoot) { $boot = Resolve-RdtRefreshBootDrive -WindowsDrive $drive }
         }
         if (-not $boot -and -not $isUefi) {
             # A refresh keeps its BIOS system partition, which can be System Reserved rather than Windows.
@@ -300,7 +300,8 @@ function Get-RdtCaptureImagePlan {
     }
 
     $arguments = [System.Collections.Generic.List[string]]::new()
-    foreach ($arg in @('/Capture-Image', "/CaptureDir:$drive\", "/ImageFile:$file",
+    # Beside the final file, which the step replaces at its end: DISM writes no image over one that is there, and the old one stays good until the new one is done.
+    foreach ($arg in @('/Capture-Image', "/CaptureDir:$drive\", "/ImageFile:$file.new",
             "/Name:$name", '/Compress:max')) {
         [void]$arguments.Add($arg)
     }
@@ -319,6 +320,7 @@ function Get-RdtCaptureImagePlan {
 
     [pscustomobject]@{
         ImageFile = $file
+        NewFile   = "$file.new"
         CaptureDir = "$drive\"
         Commands  = @([pscustomobject]@{
             Program     = 'dism.exe'
@@ -590,31 +592,6 @@ function Invoke-RdtSysprep {
         Write-RdtLog -Message "sysprep: unexpected ImageState '$state'" -Level ERROR -Path $Context.LogPath
         return 6192
     }
-    return 0
-}
-
-function Invoke-RdtCopyScripts {
-    <#
-        LTICopyScripts.wsf copied the VBScript runtime to LocalRootPath\Scripts so
-        the deployment survives losing the share; RDT copies its engine instead.
-    #>
-    param([Parameter(Mandatory)][hashtable]$Context)
-
-    $vars = $Context.Variables
-    $engine = Get-RdtVariable $vars 'ENGINEROOT' (Join-Path (Get-RdtVariable $vars 'DEPLOYROOT') 'Engine')
-    # In WinPE the work folder lives on the applied OS volume, which survives the reboot.
-    $base = if ((Get-RdtVariable $vars 'OSVersion') -eq 'WinPE') { Get-RdtVariable $vars 'OSDisk' 'C:' } else { if ($env:SystemDrive) { $env:SystemDrive } else { 'C:' } }
-    $localRoot = Get-RdtVariable $vars 'LocalRootPath' "$($base.TrimEnd('\'))\MININT"
-    $dest = "$localRoot\Engine"
-    Write-RdtLog -Message "copy scripts: $engine -> $dest" -Path $Context.LogPath
-    if ($Context.Simulate -or -not (Test-Path -LiteralPath $engine)) { return 0 }
-    New-Item -ItemType Directory -Path $dest -Force | Out-Null
-    foreach ($file in Get-ChildItem -LiteralPath $engine -Recurse -File) {
-        $target = Join-Path $dest $file.FullName.Substring($engine.TrimEnd('\', '/').Length + 1)
-        New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
-        Copy-Item -LiteralPath $file.FullName -Destination $target -Force
-    }
-    # Always succeeds, like LTICopyScripts.wsf.
     return 0
 }
 

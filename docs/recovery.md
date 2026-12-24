@@ -7,7 +7,7 @@ the PC then chooses:
 
 - **Retry this step** runs it again and goes on with the sequence.
 - **Skip this step** goes on without it. Log, finish summary and monitoring keep it as skipped after an error.
-- **Stop** ends the deployment. Nothing continues it afterwards.
+- **Stop** ends the deployment. Nothing continues it afterwards, and the automatic sign-in of the new Windows is turned off.
 
 Skip is only offered where the PC still works without the step: never for disk, image, boot, answer file, user data and
 validation steps. A step that erases data asks once more before it runs again.
@@ -26,6 +26,19 @@ the PC starts again, its disk holds the state and the key, as with any interrupt
 The choice needs the progress screen (`RDT_PROGRESSUI=NO` turns it off, and the choice with it). Monitoring shows
 *Waiting for a decision*, and the failure webhook is sent when the wait begins. An administrator can answer with
 **View screen**.
+
+## Interrupted and stopped deployments
+
+- **After a failure**, the next start is a new deployment with the answers given then.
+- **A refresh that is interrupted** goes on when the PC starts Windows PE again, also when the old Windows is already
+  deleted. Then the PC no longer starts from its disk: start it from the network or a boot stick.
+- **A refresh that stopped with the user's files on the disk** (`UserDataLocation=AUTO` or a local path) blocks a new
+  deployment, because that could erase the only copy. The PC names the folder and a file `RDT\state\handoff.stopped.json`
+  on its disk. Copy the user's files, delete that file, and start again.
+- **When the new Windows does not start** and the PC comes back to Windows PE, RDT sends it to its disk again, up to five
+  times. A few times are normal for a PC that starts from the network first. After that the deployment is given up with
+  a message, and the next start of Windows PE begins a new one. With `SkipWizard=YES` that one asks nothing.
+- **When the old Windows starts instead of Windows PE**, nothing runs there. Start the PC from the network or a boot stick.
 
 ## Repeats and time limit of a step
 

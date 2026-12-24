@@ -51,7 +51,7 @@ try {
     $content = & $siteModule { param($s, $v) Get-RdtSiteContent -Sequence ([xml]$s) -Variables (New-RdtVariableTable -Initial $v) } $sequence $vars
     Assert-Equal 'Operating Systems\W\install.wim' (($content.Required -replace '/', '\') -join '|') 'only the image is required: a missing application folder fails as on the main share'
     $optional = @($content.Optional -replace '/', '\')
-    foreach ($path in 'Applications\A', 'Applications\A work', 'Applications\D', 'Extra\Fonts', 'Applications\Shared Tools', 'DriverPacks\Lenovo\21AB', 'Operating Systems\W\$OEM$', 'Operating Systems\W\install.wim.pieces.json', 'Applications\Old') {
+    foreach ($path in 'Applications\A', 'Applications\A work', 'Applications\D', 'Extra\Fonts', 'Applications\Shared Tools', 'DriverPacks\Lenovo\21AB', 'Operating Systems\W\$OEM$', 'Operating Systems\W\install.wim.hash.json', 'Operating Systems\W\install.wim.pieces.json', 'Applications\Old') {
         Assert-True ($path -in $optional) "the build data includes $path"
     }
     Assert-True ('Applications\Certificates' -in $optional) 'content that a script of a step reads is included'

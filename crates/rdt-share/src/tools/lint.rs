@@ -26,7 +26,7 @@ const fn rule(id: &'static str, severity: Severity, title: &'static str, explana
     }
 }
 
-pub const RULES: [Rule; 15] = [
+pub const RULES: [Rule; 16] = [
     rule("drivers-before-image", Severity::Error, "Drivers before the image",
         "The driver step runs before the operating system is on the disk, so it adds nothing. Move it behind the step that installs the operating system, or add a second one there."),
     rule("updates-before-image", Severity::Error, "Offline updates before the image",
@@ -57,6 +57,8 @@ pub const RULES: [Rule; 15] = [
         "The engine runs this script with cscript but does not provide the objects of the MDT scripts (ZTIUtility.vbs). A script that uses them fails. Rewrite it in PowerShell."),
     rule("no-image", Severity::Warn, "Disk erased without an image",
         "The sequence erases the disk but never installs an operating system."),
+    rule("unknown-condition", Severity::Warn, "Condition the engine does not know",
+        "A condition of the step or its group is a WMI query, a file, a folder, \"none of\" or another kind the engine does not know. It counts as not met, so the step may never run. Use a task sequence variable or a registry value instead."),
 ];
 
 /// Where a rule applies.
@@ -199,6 +201,9 @@ fn inspect(steps: &[Step]) -> Vec<Hit> {
     let mut encrypted: Option<&Step> = None;
     let mut cleaned = false;
     for (index, step) in steps.iter().enumerate() {
+        if step.unknown_condition {
+            hit("unknown-condition", step);
+        }
         if !step.run_in.is_empty() {
             let here = match phase {
                 Phase::WinPe => "WinPE",
@@ -425,6 +430,12 @@ mod tests {
             run("app")
         );
         assert_eq!(ids(&maybe), []);
+        // A condition the engine does not know, on the step or its group.
+        let odd = format!(
+            r#"<group name="G"><condition><expression type="SMS_TaskSequence_WMIConditionExpression"><variable name="Query">q</variable></expression></condition>{}</group><step name="Not"><condition><operator type="not"/></condition><action>a.exe</action></step><step name="Exists"><condition><expression variable="A" operator="exists"/></condition><action>a.exe</action></step>"#,
+            run("app")
+        );
+        assert_eq!(ids(&odd), [1, 2, 3].map(|n| ("unknown-condition", n)));
         assert!(lint("<sequence", &[]).is_err());
     }
 

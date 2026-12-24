@@ -153,6 +153,29 @@ function Test-RdtExpression {
     }
 }
 
+function Get-RdtUnknownConditions {
+    <# Enabled steps and groups whose condition uses something Test-RdtExpression and Test-RdtConditionItem do not know (a WMI query, a file, "none of"). It counts as not met there. #>
+    param([Parameter(Mandatory)][xml]$Sequence)
+    $operators = 'equals', 'notequals', 'greaterthan', 'lessthan', 'greaterthanorequals', 'lessthanorequals'
+    foreach ($node in $Sequence.SelectNodes("//*[(self::group or self::step) and condition]$script:RdtEnabledStep")) {
+        $types = @(foreach ($item in $node.SelectNodes('condition//*[not(self::variable)]')) {
+                $type = $item.GetAttribute('type')
+                switch ($item.LocalName) {
+                    'expression' {
+                        if ($type -and $type -notin 'SMS_TaskSequence_VariableConditionExpression', 'SMS_TaskSequence_RegistryConditionExpression') { $type; break }
+                        $operator = $item.GetAttribute('operator')
+                        if (-not $operator) { $operator = [string](Get-RdtConditionFields $item)['operator'] }
+                        if ($operator -notin $operators) { "the operator '$operator'" }
+                    }
+                    'operator' { if ($type -notin 'and', 'or') { "the group '$type'" } }
+                    { $_ -in 'and', 'or' } { }
+                    default { "<$_>" }
+                }
+            })
+        if ($types) { [pscustomobject]@{ Name = $node.GetAttribute('name'); Types = @($types | Select-Object -Unique) } }
+    }
+}
+
 function Test-RdtConditionItem {
     param($Item, $Variables)
 
