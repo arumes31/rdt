@@ -28,7 +28,7 @@ function Get-RdtWizardDiskTargets {
     $choices = @(foreach ($disk in $Disks | Where-Object { $null -ne $_.Index }) {
             $preview = @(Get-RdtDiskPreview $disk | ForEach-Object { Get-RdtText $_ })
             $reason = Test-RdtPartitionTarget -DiskIndex $disk.Index -Disks $Disks -DeployRoot $root -ResourceRoot $media -AllowUsb:$allowUsb
-            [pscustomobject]@{ Value = [string]$disk.Index; Label = $preview[0]; Note = @($preview | Select-Object -Skip 1 | ForEach-Object { $_.Trim() }) -join "  $([char]0x00B7)  "; Details = $preview; DisabledReason = $reason
+            [pscustomobject]@{ Value = [string]$disk.Index; Label = $preview[0]; Note = @($preview | Select-Object -Skip 1 | ForEach-Object { $_.Trim() } | Where-Object { -not $_.StartsWith('\\?\') }) -join "  $([char]0x00B7)  "; Details = $preview; DisabledReason = $reason
                 Default = [string]$disk.Index -eq $requested; Identity = $disk.PSObject.Properties['Identity']?.Value }
         })
     if ($requested) { $choices = @($choices | Sort-Object -Stable { $_.Value -ne $requested }) }
@@ -196,8 +196,8 @@ function Add-RdtWizardChoiceList {
             if ($item.Disabled -and $item.Reason -and -not ($lines | Where-Object { $_ -like "*$($item.Reason)*" })) {
                 $lines.Insert(0, "$([char]0x2717) $($item.Reason)")
             }
-            # The row of a disk names its volumes already, as long as there are few.
-            $details.Text = if ($Field.Name -eq 'OSDTargetDiskIndex' -and -not $item.Disabled -and $item.Details.Count -le 3) { '' } else { $lines -join "`r`n" }
+            # The row of a disk names its volumes already, as long as there are few. One without a letter stands only here.
+            $details.Text = if ($Field.Name -eq 'OSDTargetDiskIndex' -and -not $item.Disabled -and $item.Details.Count -le 3 -and -not ($item.Details -like '*\\[?]\*')) { '' } else { $lines -join "`r`n" }
             $details.Visible = [bool]$details.Text
             & $syncEditions $item
         }.GetNewClosure())

@@ -102,17 +102,18 @@ function Show-RdtStartMenu {
     $device = @("$(Get-RdtVariable $Variables 'Make') $(Get-RdtVariable $Variables 'Model')".Trim(), (Get-RdtVariable $Variables 'SerialNumber') | Where-Object { $_ }) -join "  $([char]0x00B7)  "
     $tell = { $foot.Text = (@($device) + @((& $network) -join "  $([char]0x00B7)  ") | Where-Object { $_ }) -join "`r`n" }.GetNewClosure()
     $form.Controls.AddRange(@($head, $frame, $aboutFrame, $back, $foot))
+    $state = @{ Picked = ''; Prompt = $null; About = $false }
     $place = {
         $w = [Math]::Min(660, $form.ClientSize.Width - 40); $x = [int](($form.ClientSize.Width - $w) / 2)
-        $h = [Math]::Min($entries.Count * 62 + 2, $form.ClientSize.Height - 190)
+        # The page about the PC needs more room than the menu.
+        $h = [Math]::Min($(if ($state.About) { 452 } else { $entries.Count * 62 + 2 }), $form.ClientSize.Height - 190)
         $y = [Math]::Max(10, [int](($form.ClientSize.Height - $h - 160) / 2))
         $head.SetBounds($x, $y, $w, 84); $frame.SetBounds($x, $y + 98, $w, $h); $aboutFrame.SetBounds($x, $y + 98, $w, [Math]::Max(120, $h - 52))
         $back.SetBounds($x + $w - 120, $y + 98 + $h - 40, 120, 40); $foot.SetBounds($x, $y + 98 + $h + 14, $w, 44) }.GetNewClosure()
     $form.Add_SizeChanged($place)
 
-    $state = @{ Picked = ''; Prompt = $null }
     $factsOf = ${function:Get-RdtPcFacts}; $disksOf = ${function:Get-RdtDiskFacts}; $say = ${function:Get-RdtText}
-    $page = { param([bool]$on) $frame.Visible = -not $on; $aboutFrame.Visible = $on; $back.Visible = $on; if ($on) { [void]$back.Focus() } else { [void]$list.Focus() } }.GetNewClosure()
+    $page = { param([bool]$on) $state.About = $on; & $place; $frame.Visible = -not $on; $aboutFrame.Visible = $on; $back.Visible = $on; if ($on) { [void]$back.Focus() } else { [void]$list.Focus() } }.GetNewClosure()
     $line = { param($label, $value)
         $row = [Windows.Forms.TableLayoutPanel]@{ ColumnCount = 2; RowCount = 1; AutoSize = $true; Margin = '0,3,0,3' }
         [void]$row.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Absolute', 150)); [void]$row.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('AutoSize'))
