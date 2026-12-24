@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
-      - run: rustup toolchain install 1.99.1 --profile minimal && cargo +1.99.1 build --locked --bin rdt
+      - run: rustup toolchain install 1.100.1 --profile minimal && cargo +1.100.1 build --locked --bin rdt
       - run: npm ci --prefix scripts && node scripts/node_modules/playwright/cli.js install chromium --only-shell --with-deps
       - run: node scripts/test-technician.mjs ./target/debug/rdt
       - run: node scripts/art.mjs && node scripts/demo.mjs

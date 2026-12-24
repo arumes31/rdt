@@ -20,8 +20,8 @@ jobs:
       - name: Install check tools
         shell: pwsh
         run: |
-          rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
-          rustup override set 1.99.1
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup override set 1.100.1
           Install-PSResource PSScriptAnalyzer -Version 1.25.0 -Scope CurrentUser -TrustRepository
       - run: ./scripts/check.ps1
         shell: pwsh
@@ -37,9 +37,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.99.1 --profile minimal
+      - run: rustup toolchain install 1.100.1 --profile minimal
       # The Windows job runs the target engine with PowerShell 7.
-      - run: cargo +1.99.1 test --locked --workspace -- --skip powershell_engine_tests_pass
+      - run: cargo +1.100.1 test --locked --workspace -- --skip powershell_engine_tests_pass
 
   anywhere:
     runs-on: ubuntu-24.04
@@ -48,8 +48,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.99.1 --profile minimal
-      - run: cargo +1.99.1 build --locked -p rdt
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: cargo +1.100.1 build --locked -p rdt
       - name: Install what an agent needs
         run: |
           sudo apt-get update

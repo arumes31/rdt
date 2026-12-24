@@ -3,8 +3,6 @@ node_modules/
 .env
 .env.*
 !.env.example
-rdt.db
-*.db-journal
 /vendor/
 graphify-out/
 *.wim

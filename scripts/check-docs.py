@@ -41,5 +41,11 @@ if len(readme.splitlines()) > 250:
     errors.append("README exceeds 250 lines")
 if Path("docker-compose.yml").read_text(encoding="utf-8").strip() not in readme:
     errors.append("README Compose example differs from docker-compose.yml")
+# Dependabot raises the image only. A release must come from the compiler the tests ran with.
+image = re.search(r"^FROM rust:(\d+\.\d+\.\d+)", Path("Dockerfile").read_text(encoding="utf-8"), re.M).group(1)
+for path in [*sorted(Path(".github/workflows").glob("*.yml")), Path("CONTRIBUTING.md")]:
+    pattern = r"(?:toolchain install |override set |cargo \+|Use Rust )(\d+\.\d+\.\d+)"
+    for version in sorted(set(re.findall(pattern, path.read_text(encoding="utf-8"))) - {image}):
+        errors.append(f"{path.as_posix()} uses Rust {version}, the Dockerfile {image}")
 if errors:
     raise SystemExit("\n".join(errors))
