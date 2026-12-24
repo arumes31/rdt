@@ -193,7 +193,7 @@ try {
     Assert-Equal '1|{b}|{a},{c}' $orderRes 'app order moves up cleanly and profile switch drops duplicates'
     # The row of a disk names its volumes, but not one that only has a path of 50 characters.
     $volume = { param($name) [pscustomobject]@{ Name = $name; Label = ''; Size = 100GB; Used = 40GB; Locked = $false; LockStatusKnown = $true } }
-    $rowDisk = [pscustomobject]@{ Index = 0; Model = 'Demo'; Bus = 'NVMe'; Size = 512GB; Volumes = @((& $volume 'C:'), (& $volume '\\?\Volume{0}\')) }
+    $rowDisk = [pscustomobject]@{ Index = 0; Model = 'Demo'; Bus = 'NVMe'; Size = 512GB; Letters = @('C:'); Volumes = @((& $volume 'C:'), (& $volume '\\?\Volume{0}\')) }
     $rowNote = (& $wizardModule { param($d) Get-RdtWizardDiskTargets -Variables @{} -Disks @($d) } $rowDisk).Choices[0]
     Assert-Equal 'C:, 100 GiB total, 40 GiB used|3' "$($rowNote.Note)|$($rowNote.Details.Count)" 'the row of a disk leaves out volumes without a letter, its details do not'
 
