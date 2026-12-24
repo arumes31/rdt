@@ -113,6 +113,8 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Applications and command steps that use `powershell.exe` find their own modules again: they got the module folders of
+  PowerShell 7, so signatures, certificates and module installs failed in them.
 - `rdt os update` finds updates for Windows 11 23H2 and older, whose release pages no longer link files.
 - Driver packs with very long paths no longer fail to unpack. Files that DISM and pnputil cannot read are reported.
 - Network boot recovers from a lost first TFTP block at once instead of after the timeout, and slows down for clients

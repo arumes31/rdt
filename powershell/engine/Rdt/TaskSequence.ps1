@@ -112,12 +112,14 @@ function Invoke-RdtStep {
                 } else {
                     $startIn = Expand-RdtVariables -Text $Step.GetAttribute('startIn') -Variables $variables
                     $pushed = $false
+                    $ownModules = $env:PSModulePath
                     try {
                         if ($startIn) {
                             Push-Location -LiteralPath $startIn -ErrorAction Stop
                             $pushed = $true
                         }
                         $comspec = if ($env:ComSpec) { $env:ComSpec } else { 'cmd.exe' }
+                        if ($modules = Get-RdtSystemModulePath) { $env:PSModulePath = $modules }
                         & $comspec /d /c $command 2>&1 | ForEach-Object {
                             Write-RdtLog -Message "[$name] $_" -Path $Context.LogPath
                         }
@@ -127,6 +129,7 @@ function Invoke-RdtStep {
                         Write-RdtLog -Message "[$name] $($_.Exception.Message)" -Level ERROR -Path $Context.LogPath
                         $exitCode = 1
                     } finally {
+                        $env:PSModulePath = $ownModules
                         if ($pushed) { Pop-Location }
                     }
                 }
