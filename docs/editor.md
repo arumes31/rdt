@@ -21,6 +21,9 @@ imported ones.
   redo, `Ctrl S` saves.
 - **Add step** offers the kinds of step the engine knows, with fields for what they need. Every step has a name, a
   description, the phase it runs in, success codes, **Enabled**, **Continue after an error**, conditions and variables.
+- The step that formats the disk shows its partitions as a table, with the types, file systems and units the engine
+  takes. **Add partition** puts the new one before a partition that takes the rest of the disk. RDT warns when a
+  partition no longer fits. The variables behind the table are under **Advanced**, **Show all**.
 - The first line of the tree is the sequence itself: its name, description and variables.
 - Attributes, elements and comments that RDT does not know stay where they are, also when a step moves. They are listed
   under **Kept as it is**. **Edit this step as XML** changes them.

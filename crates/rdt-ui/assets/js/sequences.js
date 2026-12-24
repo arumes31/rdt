@@ -121,6 +121,7 @@ function checkbox(name, value, checked, label, detail = '') {
     <span>${escapeHtml(label)}${detail ? `<small>${escapeHtml(detail)}</small>` : ''}</span></label>`;
 }
 
+const appDetail = (app) => app.version || (app.shortName === app.name ? '' : app.shortName);
 const catalogKey = id => id.replace(/[{}]/g, '').toUpperCase();
 
 function applicationChoices(apps, saved, inputName = 'applications') {
@@ -138,11 +139,11 @@ function applicationChoices(apps, saved, inputName = 'applications') {
     const app = byId.get(catalogKey(id));
     byId.delete(catalogKey(id));
     return app
-      ? row(id, true, app.name, app.version || app.shortName)
+      ? row(id, true, app.name, appDetail(app))
       : row(id, true, 'Unavailable · ' + id, 'Uncheck to remove this assignment');
   });
   for (const app of byId.values()) {
-    choices.push(row(app.guid, false, app.name, app.version || app.shortName));
+    choices.push(row(app.guid, false, app.name, appDetail(app)));
   }
   return choices.join('') || '<p class="muted">No applications are registered yet.</p>';
 }
@@ -272,60 +273,40 @@ async function viewSequenceForm(id) {
     .join('');
 
   const appChecks = applicationChoices(applications, request.applications);
+  const option = (name, label, hint) => sheetRow(label, onOff(name, label, request[name]), { hint });
   setView(`<div class="editor ${isNew ? 'single' : ''}">
     <section class="pane">
       <header><h2>${isNew ? 'Build a task sequence' : 'Sequence settings'}</h2><span class="grow"></span>${isNew ? '' : badge(detail.id)}</header>
-      <div class="pane-body pad">
+      <div class="pane-body">
         ${systems.length ? '' : banner('warn', 'Register an operating system before creating a task sequence.')}
-        <form id="sequence-form" data-edit="admin">
-          <div class="form-grid">
-            <div class="field"><label for="ts-name">Name</label>
-              <input id="ts-name" name="name" type="text" required maxlength="120" value="${escapeHtml(request.name)}" placeholder="Windows 11 Standard">
-            </div>
-            <div class="field"><label for="ts-id">Task sequence ID</label>
-              <input id="ts-id" name="id" type="text" ${isNew ? '' : 'disabled'} value="${escapeHtml(detail ? detail.id : request.id)}" placeholder="Generated from the name">
-              <span class="hint">Folder name under Control\\.${isNew ? ' Leave blank to generate.' : ''}</span>
-            </div>
-            <div class="field span-2"><label for="ts-description">Description</label>
-              <input id="ts-description" name="description" type="text" maxlength="300" value="${escapeHtml(request.description)}">
-            </div>
-            <div class="field span-2"><label for="ts-os">Operating system</label>
-              <select id="ts-os" name="osGuid" required>${osOptions}${missingOption(request.osGuid, systems.map(os => os.guid))}</select>
-              <span class="hint">The image is resolved from Control\\OperatingSystems.xml at deployment time.</span>
-            </div>
-          </div>
+        <form id="sequence-form" class="sheet" data-edit="admin">
+          ${sheetRow('Name', `<input id="ts-name" name="name" type="text" required maxlength="120" value="${escapeHtml(request.name)}" placeholder="Windows 11 Standard">`, { id: 'ts-name' })}
+          ${sheetRow('Task sequence ID', `<input id="ts-id" name="id" type="text" ${isNew ? '' : 'disabled'} value="${escapeHtml(detail ? detail.id : request.id)}" placeholder="Generated from the name">`, { id: 'ts-id', hint: 'Folder name under Control\\.' })}
+          ${sheetRow('Description', `<input id="ts-description" name="description" type="text" maxlength="300" value="${escapeHtml(request.description)}" placeholder="Optional">`, { id: 'ts-description' })}
+          ${sheetRow('Operating system', `<select id="ts-os" name="osGuid" required>${osOptions}${missingOption(request.osGuid, systems.map(os => os.guid))}</select>`, { id: 'ts-os' })}
+          ${siteField(detail?.sites, 'ts', true)}
 
-          ${siteField(detail?.sites, 'ts')}
-
-          <fieldset><legend>Driver injection</legend>
-            <div class="field"><label for="ts-tpm">Minimum TPM version</label>
-              <select id="ts-tpm" name="minimumTpmVersion">
+          ${sheetHead('Drivers')}
+          <p class="lead">The driver pack of the PC's vendor and model is always installed. A selection profile adds the registered drivers that match the PC's devices; All Drivers offers every registered driver.</p>
+          ${sheetRow('Driver selection profile', `<select id="ts-driver" name="driverProfile">${profileOptions}${missingOption(request.driverProfile, profiles)}</select>`, { id: 'ts-driver' })}
+          ${sheetRow('Minimum TPM version', `<select id="ts-tpm" name="minimumTpmVersion">
                 <option value="">Use deployment rules</option>
                 <option ${request.minimumTpmVersion === '1.2' ? 'selected' : ''}>1.2</option>
                 <option ${request.minimumTpmVersion === '2.0' ? 'selected' : ''}>2.0</option>
-              </select>
-            </div>
-            <div class="field"><label for="ts-driver">Driver selection profile</label>
-              <select id="ts-driver" name="driverProfile">${profileOptions}${missingOption(request.driverProfile, profiles)}</select>
-              <span class="hint">The driver pack of the PC's vendor and model is always installed. A selection profile adds the registered drivers that match the PC's devices; All Drivers offers every registered driver.</span>
-            </div>
-          </fieldset>
+              </select>`, { id: 'ts-tpm' })}
 
-          <fieldset><legend>Updates</legend>
-            ${checkbox('offlineUpdates', '1', request.offlineUpdates, 'Apply offline update packages', 'Installs packages registered under Packages')}
-            ${checkbox('onlineUpdates', '1', request.onlineUpdates, 'Install updates from Windows Update', 'Runs after the first reboot in the installed OS')}
-            ${checkbox('firmwareUpdate', '1', request.firmwareUpdate, 'Update BIOS and firmware', 'With the tool of Lenovo, Dell or HP, on mains power only. BitLocker is suspended and the PC restarts')}
-          </fieldset>
+          ${sheetHead('Updates')}
+          ${option('offlineUpdates', 'Apply offline update packages', 'Installs packages registered under Packages')}
+          ${option('onlineUpdates', 'Install updates from Windows Update', 'Runs after the first reboot in the installed OS')}
+          ${option('firmwareUpdate', 'Update BIOS and firmware', 'With the tool of Lenovo, Dell or HP, on mains power only. BitLocker is suspended and the PC restarts')}
 
-          <fieldset><legend>Applications</legend>
-            <div class="app-order-list" id="ts-apps">${appChecks}</div>
-          </fieldset>
+          ${sheetHead('Applications')}
+          <div class="app-order-list" id="ts-apps">${appChecks}</div>
 
-          <fieldset><legend>After deployment</legend>
-            ${checkbox('removeApps', '1', request.removeApps, 'Remove built-in apps', 'The apps chosen for this image on the page Built-in apps')}
-            ${checkbox('compliance', '1', request.compliance, 'Check compliance', 'Last step: compares the PC with the Compliance rules and reports the result')}
-            ${checkbox('capture', '1', request.capture, 'Sysprep and capture an image', 'Adds sysprep, WinPE staging, reboot and capture steps')}
-          </fieldset>
+          ${sheetHead('After deployment')}
+          ${option('removeApps', 'Remove built-in apps', 'The apps chosen for this image on the page Built-in apps')}
+          ${option('compliance', 'Check compliance', 'Last step: compares the PC with the Compliance rules and reports the result')}
+          ${option('capture', 'Sysprep and capture an image', 'Adds sysprep, WinPE staging, reboot and capture steps')}
         </form>
       </div>
     </section>
@@ -351,12 +332,7 @@ async function viewSequenceForm(id) {
       applications: $$('input[name="applications"]:checked', form).map((input) => input.value),
       driverProfile: form.driverProfile.value || null,
       minimumTpmVersion: form.minimumTpmVersion.value || null,
-      offlineUpdates: form.offlineUpdates ? form.offlineUpdates.checked : false,
-      onlineUpdates: form.onlineUpdates ? form.onlineUpdates.checked : false,
-      firmwareUpdate: form.firmwareUpdate ? form.firmwareUpdate.checked : false,
-      capture: form.capture ? form.capture.checked : false,
-      removeApps: form.removeApps.checked,
-      compliance: form.compliance.checked,
+      ...Object.fromEntries(['offlineUpdates', 'onlineUpdates', 'firmwareUpdate', 'capture', 'removeApps', 'compliance'].map((name) => [name, Boolean(form[name].value)])),
       sites,
       revision: detail?.revision,
     };

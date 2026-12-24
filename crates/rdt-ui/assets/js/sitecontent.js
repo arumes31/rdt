@@ -19,29 +19,31 @@ const availableColumn = { key: 'sites', label: 'Available at', width: 140, value
   html: (entry) => (entry.sites?.length ? `<span class="truncate" title="${escapeHtml(availableText(entry))}">${escapeHtml(availableText(entry))}</span>` : `<span class="muted">${escapeHtml(availableText(entry))}</span>`) };
 const availableChip = { id: 'at-sites', label: 'Available at sites', test: (entry) => entry.sites?.length > 0 };
 
-/** The field "Available at" of a form. `chosen` is what the entry has. */
-function siteField(chosen, prefix) {
+/** The field "Available at" of a form, or of a property sheet (`sheet`). `chosen` is what the entry has. */
+function siteField(chosen, prefix, sheet = false) {
   const sites = chosen || [];
   const mode = !sites.length ? 'master' : sites.includes('all') ? 'all' : 'some';
   if (!siteContent.sites.length && mode === 'master') {
-    return `<p class="hint">Available at: this matters only with other sites (rdt-anywhere), and there are none yet.</p>`;
+    if (sheet) return sheetRow('Available at', '<span class="hint">Master only: there are no other sites (rdt-anywhere) yet.</span>');
+    return '<p class="hint">Available at: this matters only with other sites (rdt-anywhere), and there are none yet.</p>';
   }
   // A site the entry names and nobody knows stays, or saving would drop it.
   const known = [...siteContent.sites, ...sites.filter((id) => id !== 'all' && !siteContent.sites.some((site) => site.id === id)).map((id) => ({ id, name: t('Unknown site'), approved: true }))];
-  const option = (value, label) => `<option value="${value}" ${mode === value ? 'selected' : ''}>${label}</option>`;
+  const modes = [['master', 'Master only'], ['all', 'All sites'], ['some', 'Selected sites']];
+  const list = `<div class="options" ${mode === 'some' ? '' : 'hidden'}>${known.map((site) => `<label class="check"><input type="checkbox" name="site" value="${escapeHtml(site.id)}" ${sites.includes(site.id) ? 'checked' : ''}><span translate="no">${escapeHtml(site.name)}</span>${site.approved ? '' : ` ${badge('Waiting for approval', 'warn')}`}</label>`).join('') || `<span class="hint">${t('No sites yet')}</span>`}</div>`;
+  const hint = 'PCs of the main share can always use it.';
+  if (sheet) return sheetRow('Available at', `<div class="site-field">${switchField('available', 'Available at', modes, mode)}${list}</div>`, { hint });
   return `<div class="field site-field"><label for="${prefix}-available">Available at</label>
-    <select id="${prefix}-available" name="available">${option('master', 'Master only')}${option('all', 'All sites')}${option('some', 'Selected sites')}</select>
-    <div class="options" ${mode === 'some' ? '' : 'hidden'}>${known.map((site) => `<label class="check"><input type="checkbox" name="site" value="${escapeHtml(site.id)}" ${sites.includes(site.id) ? 'checked' : ''}><span translate="no">${escapeHtml(site.name)}</span>${site.approved ? '' : ` ${badge('Waiting for approval', 'warn')}`}</label>`).join('') || `<span class="hint">${t('No sites yet')}</span>`}</div>
-    <span class="hint">PCs of the main share can always use it.</span></div>`;
+    <select id="${prefix}-available" name="available">${modes.map(([value, label]) => `<option value="${value}" ${mode === value ? 'selected' : ''}>${label}</option>`).join('')}</select>
+    ${list}<span class="hint">${hint}</span></div>`;
 }
-
 document.addEventListener('change', (event) => {
   if (event.target.name === 'available') event.target.closest('.site-field').querySelector('.options').hidden = event.target.value !== 'some';
 });
 
 /** What the field says, or undefined when the form has none: the server then keeps the sites. Null after a message. */
 function readSites(form) {
-  const select = $('select[name="available"]', form);
+  const select = $('select[name="available"], input[name="available"]:checked', form);
   if (!select) return undefined;
   if (select.value === 'master') return [];
   if (select.value === 'all') return ['all'];

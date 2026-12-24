@@ -13,6 +13,9 @@ and uses [Semantic Versioning](https://semver.org/).
 - Applications and task sequences say which sites get them: only the main share (the default), all sites, or selected
   ones. The server never sends a site anything else. **After this update a site gets no application, sequence or image
   until you release it there.** The console names what a site would miss and releases it with one click.
+- The console shows the settings of a task sequence and of its steps as a property sheet, like the page **Settings**. The
+  partitions of a disk step are a table with choices instead of a list of variables. Fields, dropdowns and check boxes
+  look the same on every page.
 - Finish a deployment later: when Windows works but steps failed or did not run, **Finish RDT deployment** on the PC
   repeats single steps or applications, or runs the rest of the sequence. See `docs/recovery.md`.
 - Monitoring and History show which deployments can be finished later, and keep them as one deployment.
