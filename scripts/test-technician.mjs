@@ -343,6 +343,146 @@ try {
   }
   assert.equal(asked, 0);
   await context.close();
+  // Escape, or a click beside a dialog, must not throw away what somebody typed there.
+  const answer = async (accept, act) => {
+    const question = page.waitForEvent('dialog').then(async dialog => {
+      const text = dialog.message();
+      await (accept ? dialog.accept() : dialog.dismiss());
+      return text;
+    });
+    await act();
+    return question;
+  };
+  await page.goto(url + '/#/applications');
+  await page.click('[data-action="app-new"]');
+  const typed = page.locator('#app-form [name="name"]');
+  await typed.fill('Typed');
+  assert.match(await answer(false, () => page.keyboard.press('Escape')), /discard what you entered/);
+  assert.match(await answer(false, () => page.mouse.click(5, 300)), /discard what you entered/);
+  assert.equal(await typed.inputValue(), 'Typed');
+  // Text that is marked up to a place beside the dialog is no click there.
+  const box = await typed.boundingBox();
+  await page.mouse.move(box.x + 40, box.y + 8);
+  await page.mouse.down();
+  await page.mouse.move(5, 300);
+  await page.mouse.up();
+  assert.equal(await typed.inputValue(), 'Typed');
+  await answer(true, () => page.keyboard.press('Escape'));
+  await page.locator('#app-form').waitFor({ state: 'detached' });
+  // The frame follows what somebody else changed.
+  const count = () => page.locator('#tree [data-nav="applications"] .mono').textContent().then(Number);
+  const known = await count();
+  await post('/api/applications', {name: 'Elsewhere', commandLine: 'setup.exe'});
+  await page.evaluate(() => pollStatus());
+  assert.equal(await count(), known + 1);
+  // The good lines of a CSV file are in the list, although another line has to be corrected.
+  await page.goto(url + '/#/machines');
+  await page.click('[data-action="machine-import"]');
+  await page.fill('#imp-csv', 'ComputerName,SerialNumber\nPC-GOOD,SN-GOOD\nPC-BAD,\n');
+  await page.click('#machine-import-form button[type="submit"]');
+  await page.locator('#imp-result .banner.warn').waitFor();
+  await page.locator('#machine-list tbody tr', { hasText: 'PC-GOOD' }).waitFor();
+  assert.match(await page.inputValue('#imp-csv'), /PC-BAD/);
+  await page.keyboard.press('Escape');
+  // A redraw does not go back to the row and the filters of the address.
+  await page.goto(url + '/#/monitoring/a');
+  await page.locator('.record').waitFor();
+  await page.click('[data-chip="errors"]');
+  await page.click('.record [data-g="close"]');
+  await page.evaluate(() => render());
+  assert.equal(await page.getAttribute('[data-chip="errors"]', 'aria-pressed'), 'true');
+  assert.equal(await page.locator('.record').count(), 0);
+  // A table leaves the console with times that a spreadsheet reads.
+  await page.goto(url + '/#/history');
+  await cell('PC-HIST').waitFor();
+  assert.match(await page.evaluate(() => plainValue(historyColumns.find((col) => col.key === 'received'), finishSummaries[0])), /^20\d\d-\d\d-\d\d \d\d:\d\d$/);
+  // The build uses saved settings only, and typing goes on while a save runs.
+  await page.goto(url + '/#/boot-images');
+  await page.check('#boot-form [name="slim"]');
+  await page.click('[data-action="boot-build"]');
+  await toast('Save the settings first').waitFor();
+  await page.route('**/api/boot', async route => {
+    if (route.request().method() === 'PUT') await page.uncheck('#boot-form [name="prompt"]');
+    await route.continue();
+  });
+  await page.click('#boot-form [type="submit"]');
+  await toast('The next build uses it').waitFor();
+  assert.ok(!(await page.isChecked('#boot-form [name="prompt"]')), 'typed during the save');
+  await page.unroute('**/api/boot');
+  assert.match(await answer(true, () => page.click('#tree a[href="#/machines"]')), /Discard the changes/);
+  // A short break of the connection does not end the view of a job.
+  let broken = true;
+  await page.route('**/api/tools/jobs/doctor', route => {
+    if (!broken) return route.continue();
+    broken = false;
+    return route.abort();
+  });
+  await page.goto(url + '/#/check');
+  await page.getByText('Not checked yet').waitFor({ timeout: 15000 });
+  await page.unroute('**/api/tools/jobs/doctor');
+  // A PC chooses what it reports. Nothing of it may become a part of a page, or keep a page from opening.
+  const evil = '<img src=x onerror=alert(1)>';
+  await post('/events', { uniqueID: 'evil', computerName: evil, messageID: '41014', severity: '3', stepName: evil, message: evil, model: evil,
+    taskSequence: evil, macAddress: evil, errorSource: evil, errorCode: '5' }, reporter);
+  const report = (id) => post('/events/summary', {
+    summary: {
+      UniqueId: id, ComputerName: evil, TaskSequence: evil, OperatingSystem: evil, Site: evil, Model: evil, Result: evil, Message: evil, ExitCode: 5,
+      Started: evil, TimingBreakdown: evil, Warnings: evil, Errors: evil, ActiveSeconds: 60, ErrorSource: evil, ErrorCode: evil,
+      Steps: [{ Name: evil, Group: evil, Status: 'failed', Seconds: 60, ExitCode: 5 }],
+      Applications: [{ Name: evil, Status: 'failed' }],
+      Compliance: [{ Check: evil, Result: 'failed', Wanted: evil, Found: evil }],
+      Hardware: { Manufacturer: evil, Model: evil, SerialNumber: evil, SecureBoot: evil, Disks: [{ Model: evil, SizeGB: 1 }], Network: [{ Name: evil, Mac: evil }] },
+    },
+    log: `2026-12-24 10:00:00 [INFO] step: ${evil}\n2026-12-24 10:00:01 [ERROR] ${evil}\n`,
+  }, reporter);
+  const run = (await report('evil')).id;
+  await report('evil2');
+  await post('/events/summary', { summary: { UniqueId: 'odd', ComputerName: 'PC-ODD', Result: 'Success', Hardware: { Model: 'Odd', Disks: 'none', Network: [null] } }, log: '' }, reporter);
+  for (let tries = 0; ; tries += 1) {
+    if ((await (await fetch(url + '/api/statistics', {headers})).json()).failures.length > 1) break;
+    assert.ok(tries < 50, 'the failures never reached the statistics');
+    await delay(100);
+  }
+  // Every page of the console, in both roles and languages.
+  const others = [`run/${run}`, 'monitoring/verified%3Aevil', 'task-sequences/new', 'task-sequences/new/steps', `applications/${encodeURIComponent(b.guid)}`];
+  for (const key of [token, techToken]) {
+    for (const language of ['en', 'de']) {
+      const place = await browser.newContext();
+      const visitor = await place.newPage();
+      visitor.on('pageerror', e => errors.push(e.message));
+      visitor.setDefaultTimeout(7500);
+      await visitor.addInitScript(([key, language]) => {
+        sessionStorage.setItem('rdt-token', key);
+        localStorage.setItem('rdt-language', language);
+      }, [key, language]);
+      await visitor.goto(url);
+      await visitor.locator('#share-menu span').waitFor();
+      const pages = await visitor.evaluate(() => [...treeItems.filter((item) => item.page && allowed(item)).map((item) => item.page), ...(isAdmin() ? ['new-task-sequence', 'mdt-import'] : [])]);
+      assert.ok(pages.length > 15);
+      for (const path of [...pages, ...others]) {
+        const name = `${key === token ? 'admin' : 'technician'} ${language} #/${path}`;
+        await visitor.evaluate((hash) => { location.hash = hash; }, `#/${path}`);
+        // The address of a drawn page is noted in the same moment as the old page goes.
+        await visitor.waitForFunction((hash) => renderedHash.startsWith(hash) && document.querySelector('#view:not(:has(.skeleton))')?.textContent.trim(), `#/${path}`)
+          .catch(() => { throw Error(`${name} stays empty`); });
+        const found = await visitor.evaluate(() => ({ images: document.querySelectorAll('img[src="x"]').length, failed: document.querySelector('#view [data-action="retry"]')?.parentElement.textContent || '' }));
+        assert.deepEqual({ ...found, errors }, { images: 0, failed: '', errors: [] }, name);
+      }
+      await visitor.evaluate(() => { location.hash = '#/hardware'; });
+      await visitor.locator('#hardware-list', { hasText: 'PC-ODD' }).waitFor();
+      await visitor.evaluate(() => { location.hash = '#/compliance'; });
+      await visitor.locator('#compliance-list [data-g="open"]').first().click();
+      await visitor.locator('#modal td', { hasText: evil }).first().waitFor();
+      assert.equal(await visitor.locator('img[src="x"]').count(), 0);
+      await visitor.keyboard.press('Escape');
+      // Two kinds of failure together show both.
+      await visitor.evaluate(() => { location.hash = '#/statistics'; });
+      await visitor.click('[data-chip="step"]');
+      await visitor.click('[data-chip="application"]');
+      await visitor.locator('#failure-list tr[data-key]').first().waitFor();
+      await place.close();
+    }
+  }
   // Malformed URL hash must not throw URIError.
   await page.goto(url + '/#/task-sequences/%E0%A4%A');
   await page.getByText('Task sequence', { exact: false }).first().waitFor();
@@ -353,7 +493,7 @@ try {
   assert.ok(!(await page.textContent('body')).includes('PC1'));
   assert.equal(await page.evaluate(() => sessionStorage.getItem('rdt-token')), null);
   assert.deepEqual(errors, []);
-  console.log('Selection order, delete guards, modal focus, TPM, nested conditions, monitoring, grids, undo, settings, roles and authentication passed.');
+  console.log('Selection order, delete guards, dialogs, modal focus, TPM, nested conditions, monitoring, grids, undo, settings, roles, hostile reports, every page and authentication passed.');
 } finally {
   await browser?.close();
   if (server?.pid && server.exitCode === null) {

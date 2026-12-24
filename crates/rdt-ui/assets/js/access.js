@@ -13,6 +13,9 @@ const permissions = [
   ['Queue models in Models.txt', '/api/ops/models', 1, 1, 0],
   ['Dismiss monitoring rows', 'DELETE /api/monitoring', 1, 1, 0],
   ['Undo an own change', 'POST /api/undo', 1, 1, 0],
+  ['Print labels', 'POST /api/labels/print', 1, 1, 0],
+  ['Set up label printers and templates', '/api/labels', 1, 0, 0],
+  ['Build and publish boot images', '/api/boot', 1, 0, 0],
   ['View and control a PC during its deployment', '/api/monitoring/{id}/screen, /control', 1, 0, 0],
   ['Edit rules and simulate them', '/api/settings', 1, 0, 0],
   ['Update and remove driver packs', '/api/driver-packs', 1, 0, 0],
@@ -43,7 +46,7 @@ function integrationsPane(winget) {
   const off = '<span class="muted">Off</span>';
   const rows = [
     ['Event service', service || 'EventService is not set', service ? badge('On', 'ok') : off, 'EventService in CustomSettings.ini'],
-    ['winget catalog', winget ? `${winget.packages.toLocaleString()} packages, ${formatDate(winget.downloaded)}` : 'Not downloaded yet', '<button type="button" class="btn" data-need="admin" data-action="winget-refresh">Refresh</button>', 'Control\\Winget'],
+    ['winget catalog', winget ? `${formatCount(winget.packages)} packages, ${formatDate(winget.downloaded)}` : 'Not downloaded yet', '<button type="button" class="btn" data-need="admin" data-action="winget-refresh">Refresh</button>', 'Control\\Winget'],
     ['Intune Autopilot', `${plural(state.ops?.autopilotCount ?? 0, 'hash file')} ready`, '<a class="btn" href="#/autopilot">Open</a>', 'GET /api/autopilot/all.csv'],
     ['MCP server', `rdt mcp ${quoted(share())}`, '<button type="button" class="btn" data-action="copy-mcp">Copy</button>', 'Standard input and output, for local clients'],
     ['Failure webhook', hook.set ? hook.value : 'RDT_WEBHOOK_URL is not set', hook.pending ? badge('After a restart', 'warn') : hook.set ? '<button type="button" class="btn" data-action="webhook-test">Send test</button>' : off, 'Posts when a deployment fails or goes quiet'],
@@ -107,7 +110,7 @@ async function runSimulation() {
   const draft = settingsDraft.ini.customsettings;
   await withBusy($('[form="sim-form"]'), async () => {
     try {
-      const { variables = [], trace = [] } = await api('/api/settings/simulate', { method: 'POST', body: { content: draft.text, facts: simFacts } });
+      const { variables = [], trace = [] } = await api('/api/settings/simulate', { method: 'POST', quiet: true, body: { content: draft.text, facts: simFacts } });
       if (!$('#sim-result')) return;
       suppliers = new Set(trace.map((line) => line.match(/^SET: \[(.+?)\] (.+?) = /)).filter(Boolean).map(([, section, key]) => iniId({ section, key })));
       $('#sim-result').innerHTML = `${draft.text === draft.saved ? '' : banner('info', 'Resolved with the unsaved draft.')}
@@ -115,7 +118,7 @@ async function runSimulation() {
         <details><summary>Resolution trace, ${plural(trace.length, 'line')}</summary><pre class="code">${escapeHtml(trace.join('\n'))}</pre></details>`;
       drawSettings();
     } catch (error) {
-      if (error.name !== 'AbortError') toast(error.message, 'error');
+      showError(error);
     }
   });
 }

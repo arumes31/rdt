@@ -186,6 +186,7 @@ async function uploadForm(app = null) {
     event.preventDefault();
     const controller = new AbortController();
     uploadRunning = controller;
+    form.dataset.busy = '';
     submit.disabled = true;
     drop.hidden = true;
     $('.banner', form)?.remove();
@@ -217,6 +218,7 @@ async function uploadForm(app = null) {
     } catch (error) {
       if (controller.signal.aborted) return;
       uploadRunning = null;
+      delete form.dataset.busy;
       if (session && error.status === 409 && error.message.includes('already there')) {
         $('#upload-conflict').innerHTML = `${banner('warn', `${error.message[0].toUpperCase()}${error.message.slice(1)}.`)}<div class="inline-actions"><button type="button" class="btn btn-err" id="upload-replace">Replace these files</button></div>`;
         $('#upload-replace').onclick = (click) => withBusy(click.target, async () => {
@@ -271,6 +273,6 @@ async function suggestCommand(app) {
     if (installers.length) commandForm(app, installers);
     else toast('There is no installer in the folder of this application.', 'error');
   } catch (error) {
-    if (error.name !== 'AbortError') toast(error.message, 'error');
+    showError(error);
   }
 }

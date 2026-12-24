@@ -21,7 +21,7 @@ function weeksChart(weeks) {
   const peak = Math.max(0, ...weeks.map(total));
   if (!peak) return emptyState('No run in this time', 'Deployments with EventToken appear here when they end.');
   const count = weeks.length;
-  const date = (week, options) => new Date(week.start * 1000).toLocaleDateString(undefined, { ...options, timeZone: 'UTC' });
+  const date = (week, options) => new Date(week.start * 1000).toLocaleDateString(dateLocale, { ...options, timeZone: 'UTC' });
   const name = (week) => `Week of ${date(week, { day: 'numeric', month: 'short', year: 'numeric' })}`;
   const top = weeks.findLastIndex((week) => total(week) === peak);
   const step = Math.ceil(count / 8);
@@ -40,7 +40,7 @@ const failureColumns = [
   { key: 'computers', label: 'PCs', width: 50, num: true, filter: false, value: (f) => f.computers },
   { key: 'codes', label: 'Error codes', width: 110, value: (f) => f.codes.join(', '), html: (f) => `<span class="mono">${f.codes.join(', ')}</span>` },
   { key: 'models', label: 'Models', width: 160, value: (f) => f.models.join(', '), html: (f) => `<span class="truncate" title="${escapeHtml(f.models.join(', '))}">${escapeHtml(f.models.join(', '))}</span>` },
-  { key: 'last', label: 'Last', width: 150, filter: false, value: (f) => f.last, html: (f) => `<span class="mono">${escapeHtml(formatDate(f.last))}</span>` },
+  { key: 'last', label: 'Last', width: 150, filter: false, time: true, value: (f) => f.last },
 ];
 
 const failureRecord = (f) => `${f.failures > f.examples.length ? `<p class="pad muted">The newest ${f.examples.length} of ${f.failures} runs</p>` : ''}
@@ -60,7 +60,7 @@ const exportStatistics = (file) => reported(downloadText(`/api/statistics/${file
 
 async function viewStatistics([kind, name]) {
   // A link from the dashboard names one failure of the last days.
-  if (name) {
+  if (routeMoved && name) {
     rememberOpen('statistics', `${kind}/${name}`);
     const memory = gridMemory.get('statistics');
     // The first visit begins with this row: the most frequent failures first, and room for the list above the record.
@@ -100,7 +100,7 @@ async function viewStatistics([kind, name]) {
     sort: 'failures',
     dir: -1,
     bar: $('#page-filters'),
-    chips: Object.entries(failureKinds).map(([id, label]) => ({ id, label: `${label}s`, test: (f) => f.kind === id })),
+    chips: Object.entries(failureKinds).map(([id, label]) => ({ id, label: `${label}s`, group: 'kind', test: (f) => f.kind === id })),
     record: { title: (f) => f.name, note: (f) => failureKinds[f.kind], html: failureRecord },
     empty: { title: 'Nothing failed twice', text: 'An application, a step or a model that fails more than once in this time appears here.' },
   });

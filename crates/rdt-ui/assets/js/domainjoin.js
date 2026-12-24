@@ -9,7 +9,7 @@ const joinColumns = [
   { key: 'computer', label: 'Computer', width: 170, value: (j) => j.computer, html: (j) => `<strong>${escapeHtml(j.computer)}</strong>` },
   { key: 'domain', label: 'Domain', width: 220, value: (j) => j.domain },
   { key: 'state', label: 'State', width: 200, value: (j) => (j.taken ? 'Taken, not confirmed' : 'Waits for the PC'), html: (j) => (j.taken ? badge('Taken, not confirmed', 'warn') : badge('Waits for the PC', 'info')) },
-  { key: 'created', label: 'Prepared', width: 170, filter: false, value: (j) => j.created, html: (j) => `<span class="mono">${escapeHtml(formatDate(j.created))}</span>` },
+  { key: 'created', label: 'Prepared', width: 170, filter: false, time: true, value: (j) => j.created },
 ];
 
 async function viewDomainJoin([computer]) {

@@ -76,7 +76,7 @@ async function viewVersions(rest) {
           versionList = { ...older, changes: [...versionList.changes, ...older.changes] };
           draw();
         } catch (error) {
-          if (error.name !== 'AbortError') toast(error.message, 'error');
+          showError(error);
         }
       });
     }
@@ -129,7 +129,7 @@ async function restoreVersion(entry, side) {
   try {
     ({ files } = await api(`/api/versions/${entry.id}?restore=${side}`));
   } catch (error) {
-    if (error.name !== 'AbortError') toast(error.message, 'error');
+    showError(error);
     return;
   }
   const different = files.filter((file) => file.note !== 'same');

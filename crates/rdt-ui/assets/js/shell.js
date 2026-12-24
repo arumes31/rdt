@@ -115,8 +115,9 @@ function menuKey(event, pop, parent) {
     ArrowRight: () => (rows[at]?.getAttribute('aria-haspopup') ? rows[at].click() : bar && next(1)),
     ArrowLeft: () => {
       if (!parent) return bar && next(-1);
+      const opener = $('[aria-expanded="true"]', parent);
       closeBelow(parent);
-      $$('[aria-haspopup]', parent)[0]?.focus();
+      opener?.focus();
     },
     Escape: () => closeMenus(true),
     Tab: () => closeMenus(true),
@@ -336,6 +337,9 @@ function updateShell(data) {
 }
 
 let writing = false; // A read during a write is outdated at once: look again soon.
+let statusMark = ''; // Tells whether something ended, failed or was changed, also by somebody else.
+let polls = 0;
+const FRAME_EVERY = 20; // Files that PCs add, and a technician's console, get no word of a change.
 
 function updateStatus(status) {
   writing = status.locked || status.journalPending;
@@ -343,6 +347,7 @@ function updateStatus(status) {
   $('#sb-lock').textContent = status.locked ? 'write.lock held' : 'write.lock free';
   $('#sb-journal').innerHTML = status.journalPending ? badge('Journal pending', 'warn') : 'Journal clean';
   const last = status.lastChange;
+  statusMark = [status.running, status.failed, last?.time, last?.path].join();
   $('#sb-change').textContent = last ? `Last change ${ageInDays(last.time) ? formatDate(last.time) : formatTime(last.time)}, ${last.role}` : '';
   $('#sb-change').title = last ? `${last.method} ${last.path}` : '';
   $('#sb-running').textContent = `${status.running} running`;
@@ -373,12 +378,15 @@ function pollLater() {
 
 async function pollStatus() {
   if (!document.hidden) {
+    const before = statusMark;
     try {
       updateStatus(await (await request('/api/status', { signal: AbortSignal.timeout(10000) })).json());
     } catch (error) {
       if (error.status === 401) return;
       $('#sb-write').innerHTML = badge('No answer from the server', 'error');
+      return pollLater();
     }
+    if (!state.ui || statusMark !== before || ++polls % FRAME_EVERY === 0) return refreshShell();
   }
   pollLater();
 }

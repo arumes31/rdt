@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 /// Part of the texts that must be translated for a normal test run to pass. New texts may come first
 /// and their translation after them, but a language must not wither.
-const ENOUGH: f64 = 0.6;
+const ENOUGH: f64 = 0.95;
 
 fn assets() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("assets")

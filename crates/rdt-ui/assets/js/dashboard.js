@@ -108,10 +108,11 @@ const auditRow = (e) => `<tr><td class="mono" title="${escapeHtml(formatDate(e.t
 
 async function viewDashboard() {
   const part = (path) => optional(path, (error) => ({ error: error.message }));
-  const [data, ops, apps, versions] = await Promise.all([api('/api/state'), part('/api/ops/status'), part('/api/applications'), part('/api/winget/versions')]);
+  const [data, ops] = await Promise.all([api('/api/state'), part('/api/ops/status')]);
   updateShell(data);
-  const audit = isAdmin() ? await part('/api/audit') : null;
-  if (!ops.error) state.ops = ops;
+  state.ops = ops.error ? null : ops;
+  const load = () => Promise.all([part('/api/applications'), part('/api/winget/versions'), isAdmin() ? part('/api/audit') : null]);
+  let [apps, versions, audit] = await load();
   setPage('Dashboard', '', [
     tool('', 'plus', 'New task sequence', { main: true, need: 'admin', href: '#/new-task-sequence' }),
     tool('machine-new', 'laptop', 'New machine', { need: 'any' }),
@@ -120,6 +121,7 @@ async function viewDashboard() {
     tool('grid-export', 'download', 'Export grid'),
   ].join(''));
   const failed = (result) => banner('error', result.error);
+  const auditRows = () => (audit.error ? failed(audit) : table([['Time'], ['Role'], ['Call'], ['Status', 1]], audit.slice(0, 25).map(auditRow), 'No changes recorded yet.'));
   setView(`<div class="dash">
     <div id="kpis"></div>
     <div id="monitor-error" role="status"></div>
@@ -128,10 +130,10 @@ async function viewDashboard() {
       ${pane('Work queue', '<span class="muted">most urgent first</span>', '<div id="work-queue"></div>')}
     </div>
     <div class="dash-low">
-      ${pane('Driver packs', '<button type="button" class="btn" data-need="any" data-action="model-queue">Queue model</button>', ops.error ? failed(ops) : table([['Make'], ['Key'], ['State']], packRows(ops), 'No vendor driver packs in DriverPacks\\ yet.'))}
-      ${pane('Operating system images', `<span class="muted">${ops.error ? '' : plural(ops.previousBackups, 'backup')}</span>`, ops.error ? failed(ops) : table([['Name'], ['Size', 1], ['Age', 1]], imageRows(ops), 'No operating system images registered.'))}
+      ${pane('Driver packs', '<button type="button" class="btn" data-need="any" data-action="model-queue">Queue model</button>', '<div id="pack-rows"></div>')}
+      ${pane('Operating system images', '<span class="muted" id="image-backups"></span>', '<div id="image-rows"></div>')}
       ${pane('Runs per day', '<span class="muted">14 days</span>', '<div id="runs-chart"></div>', 'data-kind="chart"')}
-      ${audit ? pane('Audit trail', '<a href="#/audit">audit.jsonl</a>', audit.error ? failed(audit) : table([['Time'], ['Role'], ['Call'], ['Status', 1]], audit.slice(0, 25).map(auditRow), 'No changes recorded yet.')) : ''}
+      ${audit ? pane('Audit trail', '<a href="#/audit">audit.jsonl</a>', '<div id="audit-rows"></div>') : ''}
     </div></div>`);
   const grid = createGrid($('#monitor-list'), {
     id: 'dashboard',
@@ -145,32 +147,41 @@ async function viewDashboard() {
     empty: { title: 'No deployments reporting', text: 'PCs appear here once EventService in CustomSettings.ini points at this server.' },
   });
   exportGrid = () => grid.export('rdt-deployments.csv');
-  let queue = '', figures = '';
+  const shown = {};
+  const fill = (id, html) => { if (shown[id] !== html) $(`#${id}`).innerHTML = shown[id] = html; };
   let repeated = [];
+  let frame = state.ui;
   await watchDeployments((runsChanged) => {
     grid.update(state.live);
+    // The frame was read again because something changed on the share: so may have the rest of this page.
+    if (state.ui !== frame) {
+      frame = state.ui;
+      load().then((next) => { [apps, versions, audit] = next; }, () => {});
+    }
     $('#live-note').textContent = `${state.live.length} reporting, contact limit ${monitorOptions.minutes} min, ${liveNote()}`;
     // Shown with the next draw, a moment later.
     if (runsChanged) api('/api/statistics/repeated').then((list) => { repeated = list; }, () => {});
     const overdue = state.live.filter((d) => deploymentStatus(d)[0] === 'Contact overdue').length;
     const complete = packs().filter((p) => p.complete).length;
-    const current = kpis([
+    fill('kpis', kpis([
       ...runKpis(finishSummaries),
       ['Overdue', overdue, overdue && 'warn', 'monitoring'],
       ['Packs', packs().length ? `${complete}/${packs().length}` : 0, complete < packs().length && 'warn', 'driver-packs'],
       ['Queued', pendingModels().length, '', 'driver-packs/queue'],
       ['Autopilot', state.ops?.autopilotCount ?? 0, '', 'autopilot'],
       ['Image backups', state.ops?.previousBackups ?? 0],
-    ]);
-    if (current !== figures) $('#kpis').innerHTML = figures = current;
-    const next = queueHtml(workQueue({ live: state.live, checks: data.checks, ops: state.ops, apps: apps.error ? [] : apps, versions: versions.error ? [] : versions, repeated }));
-    if (next !== queue) $('#work-queue').innerHTML = queue = next;
+    ]));
+    fill('work-queue', queueHtml(workQueue({ live: state.live, checks: state.ui.checks, ops: state.ops, apps: apps.error ? [] : apps, versions: versions.error ? [] : versions, repeated })));
+    fill('pack-rows', state.ops ? table([['Make'], ['Key'], ['State']], packRows(state.ops), 'No vendor driver packs in DriverPacks\\ yet.') : failed(ops));
+    fill('image-rows', state.ops ? table([['Name'], ['Size', 1], ['Age', 1]], imageRows(state.ops), 'No operating system images registered.') : failed(ops));
+    fill('image-backups', state.ops ? plural(state.ops.previousBackups, 'backup') : '');
+    if (audit && $('#audit-rows')) fill('audit-rows', auditRows());
     if (runsChanged) $('#runs-chart').innerHTML = runsChart(finishSummaries);
   }, showPollError);
 }
 
 const auditColumns = [
-  { key: 'time', label: 'Time', width: 150, filter: false, value: (e) => e.time, html: (e) => `<span class="mono">${escapeHtml(formatDate(e.time))}</span>` },
+  { key: 'time', label: 'Time', width: 150, filter: false, time: true, value: (e) => e.time },
   { key: 'role', label: 'Role', width: 90, value: (e) => e.role },
   { key: 'method', label: 'Method', width: 80, value: (e) => e.method, html: (e) => `<span class="mono">${escapeHtml(e.method)}</span>` },
   { key: 'path', label: 'Path', value: plainPath, html: (e) => `<span class="mono">${escapeHtml(plainPath(e))}</span>` },

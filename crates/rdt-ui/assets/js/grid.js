@@ -13,8 +13,9 @@ const compareValues = (a, b) => (typeof a === 'number' && typeof b === 'number' 
   : String(a ?? '').localeCompare(String(b ?? ''), undefined, { numeric: true }));
 
 // options: id, label, rows, key(row), cols, sort, dir, chips, filters, select, bulk(rows), menu(row),
-//   open(row) or record { title, html, wire, dirty }, empty { title, text, action }, bar (element for chips)
-// col: key, label, value(row), html(row), width, num, filter (default true)
+//   open(row) or record { title, html, wire, live, dirty }, empty { title, text, action }, bar (element for chips)
+// col: key, label, value(row), html(row), width, num, filter (default true), time (the value is a Unix time)
+// chip: id, label, test(row), group (of chips that exclude each other: one of them is enough)
 function createGrid(host, options) {
   const { id, cols, key } = options;
   const memory = gridMemory.get(id) || { sort: options.sort || cols[0].key, dir: options.dir || 1, filters: {}, chips: new Set(), open: null, split: 236, top: 0 };
@@ -29,13 +30,15 @@ function createGrid(host, options) {
   const bar = options.bar;
 
   const colOf = (name) => cols.find((col) => col.key === name);
-  const cell = (col, row) => (col.html ? col.html(row) : escapeHtml(col.value(row) ?? '')) || '<span class="muted">—</span>';
+  const timeCell = (value) => value && `<span class="mono">${escapeHtml(formatDate(value))}</span>`;
+  const cell = (col, row) => (col.html ? col.html(row) : col.time ? timeCell(col.value(row)) : escapeHtml(col.value(row) ?? '')) || '<span class="muted">—</span>';
   const visible = () => {
     const wanted = Object.entries(memory.filters).filter(([name, text]) => text && colOf(name));
     const active = chips.filter((chip) => memory.chips.has(chip.id));
+    const fits = (chip, row) => (chip.group ? active.some((other) => other.group === chip.group && other.test(row)) : chip.test(row));
     const sort = colOf(memory.sort) || cols[0];
     return rows
-      .filter((row) => active.every((chip) => chip.test(row)) &&
+      .filter((row) => active.every((chip) => fits(chip, row)) &&
         wanted.every(([name, text]) => {
           // The cell may show the value in another language: both are found.
           const value = String(colOf(name).value(row) ?? '');
@@ -63,7 +66,7 @@ function createGrid(host, options) {
       ${options.menu ? `<td class="more"><button type="button" class="icon-btn" data-g="menu" aria-haspopup="menu" title="Actions for ${escapeHtml(cols[0].value(row))}" aria-label="Actions for ${escapeHtml(cols[0].value(row))}">${icon('more', 14, 2.6)}</button></td>` : ''}</tr>`;
   }
 
-  function draw() {
+  function draw(keepRows = false) {
     const shown = visible();
     const filtered = memory.chips.size || Object.values(memory.filters).some(Boolean);
     const width = cols.length + (options.select ? 1 : 0) + (options.menu ? 1 : 0);
@@ -71,7 +74,7 @@ function createGrid(host, options) {
       ? 'No row matches. <button type="button" class="link" data-g="clear">Clear the filters</button>'
       : emptyState(options.empty.title, options.empty.text, options.empty.action)}</td></tr>`;
     // An open row menu gives the focus back to its row: leave that one alone until the next draw.
-    if (html !== drawn && !body.contains(menuAnchor)) {
+    if (html !== drawn && !keepRows && !body.contains(menuAnchor)) {
       const focus = body.contains(document.activeElement) && document.activeElement;
       const at = focus && [focus.closest('tr').dataset.key, focus.dataset.g];
       body.innerHTML = html;
@@ -249,18 +252,27 @@ function createGrid(host, options) {
       rows = next;
       const known = new Set(rows.map(key));
       [...selected].forEach((name) => known.has(name) || selected.delete(name));
-      draw();
+      draw(marksText(body)); // Somebody marks text to copy it: the next update draws it.
     },
-    // After a save the record shows what the server stored.
-    reload(next) { recordKey = null; grid.update(next); },
     export(name, chosen = visible()) {
-      saveCsv(name, [cols.map((col) => col.label), ...chosen.map((row) => cols.map((col) => col.value(row)))]);
+      saveCsv(name, [cols.map((col) => col.label), ...chosen.map((row) => cols.map((col) => plainValue(col, row)))]);
     },
   };
   if (options.select) selectionGrid = grid;
   draw();
   scroll.scrollTop = memory.top;
   return grid;
+}
+
+const marksText = (root) => !getSelection().isCollapsed && root.contains(getSelection().anchorNode);
+
+// Draw the body of an open record again, but not under the hands of somebody who works in it.
+function redrawRecord(body, html) {
+  const focus = body.contains(document.activeElement) && document.activeElement;
+  if (body.dataset.html === html || marksText(body) || (focus && !focus.dataset.action)) return;
+  body.innerHTML = html;
+  body.dataset.html = html;
+  if (focus) $(`[data-action="${focus.dataset.action}"]`, body)?.focus({ preventScroll: true });
 }
 
 // Open one row of a grid from elsewhere, for example `#/machines/<guid>`.
@@ -280,4 +292,6 @@ function resetSelection() {
   $('#page-actions').hidden = false;
 }
 
-const copyRow = (cols, row) => copyText(cols.map((col) => col.value(row) ?? '').join('\t'), 'Row copied');
+// What leaves the console: a time that a spreadsheet understands, not the number the grid sorts by.
+const plainValue = (col, row) => (col.time ? sheetTime(col.value(row)) : col.value(row) ?? '');
+const copyRow = (cols, row) => copyText(cols.map((col) => plainValue(col, row)).join('\t'), 'Row copied');

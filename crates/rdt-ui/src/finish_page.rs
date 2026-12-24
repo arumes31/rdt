@@ -90,8 +90,8 @@ pub(crate) fn failure(summary: &Value) -> Option<crate::errors::Failure> {
     }
 }
 
-/// The finish page of one deployment; `days` is how long the server keeps it.
-pub fn render(summary: &Value, log: &str, days: u64) -> String {
+/// The finish page of one deployment; `days` is how long the server keeps it, `link` the share of this server.
+pub fn render(summary: &Value, log: &str, days: u64, link: &str) -> String {
     let field = |name: &str| text(summary, name);
     let ok = field("Result") == "Success";
     let computer = field("ComputerName");
@@ -100,8 +100,14 @@ pub fn render(summary: &Value, log: &str, days: u64) -> String {
         html,
         r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>{title} · {computer} · RDT</title><style>{STYLE}</style></head><body><main>
-<header><img src="/logo.png" alt="RDT"><div><h1>{title}</h1><div class="sub">{computer} · {sequence}</div></div>
+<header><img src="{logo}" alt="RDT"><div><h1>{title}</h1><div class="sub">{computer} · {sequence}</div></div>
 <span class="badge {kind}">{result}</span></header>"#,
+        // The console opens this page in a window without an address of its own: the path must be a whole one.
+        logo = if link.is_empty() {
+            "/logo.png".into()
+        } else {
+            format!("/s/{}/logo.png", esc(link))
+        },
         title = if ok { "Deployment complete" } else { "Deployment failed" },
         computer = esc(&computer),
         sequence = esc(&field("TaskSequence")),
@@ -255,8 +261,10 @@ mod tests {
     fn a_failure_is_explained_and_skipped_steps_are_named() {
         let failed = json!({ "Result": "Failed", "ExitCode": 1, "Message": "Apply exited 1", "ErrorSource": "dism", "ErrorCode": "112",
             "SkippedAfterError": ["Scanner <driver>"] });
-        let html = render(&failed, "", 14);
+        let html = render(&failed, "", 14, "");
         assert!(html.contains("DISM 112: The disk is full."), "{html}");
+        assert!(html.contains(r#"src="/logo.png""#));
+        assert!(render(&failed, "", 14, "lab").contains(r#"src="/s/lab/logo.png""#));
         assert!(html.contains("Scanner &lt;driver&gt;"));
         // An older engine sends no more than the exit code.
         let old = failure(&json!({ "Result": "Failed", "ExitCode": 1603 })).unwrap();

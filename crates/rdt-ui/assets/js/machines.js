@@ -40,7 +40,7 @@ async function withMachines(open) {
     await loadMachines();
     open();
   } catch (error) {
-    toast(error.message, 'error');
+    showError(error);
   }
 }
 
@@ -99,7 +99,7 @@ async function viewMachines([guid]) {
 const autopilotColumns = [
   { key: 'name', label: 'File', width: 260, value: (f) => f.name, html: (f) => `<strong class="mono">${escapeHtml(f.name)}</strong>` },
   { key: 'size', label: 'Size', width: 90, num: true, filter: false, value: (f) => f.sizeBytes, html: (f) => formatBytes(f.sizeBytes) },
-  { key: 'modified', label: 'Captured', width: 170, filter: false, value: (f) => f.modified, html: (f) => `<span class="mono">${escapeHtml(formatDate(f.modified))}</span>` },
+  { key: 'modified', label: 'Captured', width: 170, filter: false, time: true, value: (f) => f.modified },
 ];
 
 async function viewAutopilot() {
@@ -153,14 +153,18 @@ function machineImportModal() {
         const errs = (res.errors || []).length
           ? `<ul class="checks mt">${res.errors.map((e) => `<li>${badge('Error', 'error')}<span>${escapeHtml(e)}</span></li>`).join('')}</ul>`
           : '';
-        $('#imp-result').innerHTML = banner(
+        const result = banner(
           errs ? 'warn' : 'info',
           `Created ${res.created}, updated ${res.updated}, skipped ${res.skipped}.`,
         ) + errs;
         if (res.created || res.updated) {
           toast(`Imported ${res.created} created, ${res.updated} updated`);
-          if (!errs) render();
+          await render(); // The list shows what came in, also when other lines have to be corrected.
+          if (!errs) return;
+          machineImportModal();
+          $('#imp-csv').value = csv;
         }
+        $('#imp-result').innerHTML = result;
       } catch (error) {
         toast(error.message, 'error');
       }
@@ -213,7 +217,7 @@ function machineForm(machine) {
         </div>
       </fieldset>
       <fieldset><legend>Applications</legend>
-        <input type="text" id="m-app-filter" aria-label="Filter applications" placeholder="Filter applications">
+        <input type="text" id="m-app-filter" data-free aria-label="Filter applications" placeholder="Filter applications">
         <div class="app-order-list" id="m-apps">${appChecks}</div>
       </fieldset>
       <fieldset><legend>Other variables</legend>

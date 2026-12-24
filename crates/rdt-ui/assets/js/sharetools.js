@@ -31,8 +31,10 @@ async function startJob(kind, body = {}) {
     await api(`/api/tools/jobs/${kind}`, { method: 'POST', body });
     closeModal();
     await render();
+    return true;
   } catch (error) {
     toast(error.message, 'error');
+    return false;
   }
 }
 
@@ -49,11 +51,19 @@ function jobProgress(kind, { progress }) {
 async function followJob(kind, host, show) {
   try {
     for (;;) {
-      const job = await api(`/api/tools/jobs/${kind}`);
+      const job = await api(`/api/tools/jobs/${kind}`).catch((error) => {
+        if (error.name === 'AbortError' || error.status < 500) throw error;
+        return null; // The connection broke or the server is busy. The job goes on.
+      });
       if (!host.isConnected) return;
+      if (!job) {
+        host.innerHTML = `<div class="pad">${banner('warn', 'No answer from the server')}</div>`;
+        await pause(5000);
+        continue;
+      }
       if (job.state !== 'running') return void show(job);
       host.innerHTML = jobProgress(kind, job);
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await pause(1000);
     }
   } catch (error) {
     if (error.name !== 'AbortError' && host.isConnected) host.innerHTML = `<div class="pad">${banner('error', error.message)}</div>`;
@@ -88,7 +98,7 @@ async function viewCheck() {
     host.innerHTML = jobProblem(job, 'Not checked yet', 'The check reads rules, task sequences, scripts and permissions, and looks for missing files. It changes nothing.', jobButton('check-run', 'Check now'));
     if (job.state !== 'done') return;
     const { findings, files, account } = job.result;
-    $('#page-sub').textContent = `${formatDate(job.finished)}, ${files.toLocaleString()} files${account ? `, permissions of ${account}` : ''}`;
+    $('#page-sub').textContent = `${formatDate(job.finished)}, ${formatCount(files)} files${account ? `, permissions of ${account}` : ''}`;
     const grid = createGrid(host, {
       id: 'check',
       label: 'Findings',
@@ -97,8 +107,8 @@ async function viewCheck() {
       cols: checkColumns,
       bar: $('#page-filters'),
       chips: [
-        { id: 'errors', label: 'Errors', test: (f) => f.severity === 'error' },
-        { id: 'warnings', label: 'Warnings', test: (f) => f.severity === 'warn' },
+        { id: 'errors', label: 'Errors', group: 'severity', test: (f) => f.severity === 'error' },
+        { id: 'warnings', label: 'Warnings', group: 'severity', test: (f) => f.severity === 'warn' },
       ],
       record: {
         title: (f) => f.place,
@@ -127,9 +137,8 @@ function checkForm() {
 // ----- storage and cleanup -------------------------------------------------
 
 const sizeCell = (bytes) => `<td class="num">${formatBytes(bytes)}</td>`;
-const toolTable = (head, rows, none) => `<table class="g"><thead><tr>${head.map((label) => `<th class="${label === 'Size' || label === 'Files' ? 'num' : ''}">${escapeHtml(label)}</th>`).join('')}</tr></thead>
-  <tbody>${rows.join('') || `<tr class="none"><td colspan="${head.length}">${escapeHtml(none)}</td></tr>`}</tbody></table>`;
-const folderRows = (folders) => folders.map((f) => `<tr><td class="wrap">${escapeHtml(f.path)}</td>${sizeCell(f.bytes)}<td class="num">${f.files.toLocaleString()}</td></tr>`);
+const toolTable = (head, rows, none) => table(head.map((label) => [label, label === 'Size' || label === 'Files']), rows, none);
+const folderRows = (folders) => folders.map((f) => `<tr><td class="wrap">${escapeHtml(f.path)}</td>${sizeCell(f.bytes)}<td class="num">${formatCount(f.files)}</td></tr>`);
 
 async function viewStorage() {
   setPage('Storage & cleanup', '', tool('storage-run', 'refresh', 'Look now', { main: true }));
@@ -158,7 +167,7 @@ function storageHtml({ report, plan }) {
   const unused = plan.take.reduce((sum, item) => sum + item.bytes, 0);
   const item = (u) => `<tr><td class="tick"><input type="checkbox" name="unused" value="${escapeHtml(u.path)}" aria-label="Select ${escapeHtml(u.path)}"></td><td class="wrap">${escapeHtml(u.path)}</td>${sizeCell(u.bytes)}<td class="wrap">${escapeHtml(u.why)}</td></tr>`;
   const kept = (u) => `<tr><td></td><td class="wrap">${escapeHtml(u.path)}</td>${sizeCell(u.bytes)}<td class="wrap">${badge('Stays for now', 'warn')} ${escapeHtml(u.why)}</td></tr>`;
-  return `<dl class="kpis"><div><dt>In the share</dt><dd>${formatBytes(report.bytes)}</dd></div><div><dt>Files</dt><dd>${report.files.toLocaleString()}</dd></div><div><dt>Unused</dt><dd>${formatBytes(unused)}</dd></div></dl>
+  return `<dl class="kpis"><div><dt>In the share</dt><dd>${formatBytes(report.bytes)}</dd></div><div><dt>Files</dt><dd>${formatCount(report.files)}</dd></div><div><dt>Unused</dt><dd>${formatBytes(unused)}</dd></div></dl>
     ${pane('Unused content', '<button type="button" class="btn" data-need="admin" data-action="storage-archive">Move selected to the archive</button>',
     `${toolTable(['', 'Folder', 'Size', 'Why'], [...plan.take.map(item), ...plan.kept.map(kept)], 'Everything is in use, or may be.')}
       ${plan.notes.map((note) => `<p class="hint pad wrap">${escapeHtml(note)}</p>`).join('')}`)}
@@ -211,7 +220,7 @@ function purgeForm() {
     <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Cancel</button><button class="btn btn-err" type="submit">Delete for good</button></div></form>`, false, true);
   $('#purge-form').onsubmit = async (event) => {
     event.preventDefault();
-    await startJob('purge', { days: Number($('#purge-days').value) });
+    if (!await startJob('purge', { days: Number($('#purge-days').value) })) return;
     const host = $('#archive-list');
     if (host) {
       followJob('purge', host, (job) => {
@@ -241,7 +250,7 @@ async function viewBackups() {
   };
   followJob('backup', host, (job) => {
     host.innerHTML = job.state === 'done'
-      ? `<div class="pad">${banner('ok', `Backed up ${job.result.files.toLocaleString()} files, ${formatBytes(job.result.bytes)}, on ${formatDate(job.finished)}. The file was read back and compared.`)}${job.result.skipped.length ? banner('warn', `Not in the backup, because they are links to other places: ${job.result.skipped.join(', ')}`) : ''}</div>`
+      ? `<div class="pad">${banner('ok', `Backed up ${formatCount(job.result.files)} files, ${formatBytes(job.result.bytes)}, on ${formatDate(job.finished)}. The file was read back and compared.`)}${job.result.skipped.length ? banner('warn', `Not in the backup, because they are links to other places: ${job.result.skipped.join(', ')}`) : ''}</div>`
       : job.state === 'none' ? '' : jobProblem(job, '', '', '');
     reported(show());
   });

@@ -16,7 +16,8 @@ const liveNote = () => (livePushed ? 'live' : 'refreshed every 3 seconds');
 const inStep = (d) => (d.status === 'Running' && !d.rebootPending ? Date.now() / 1000 : d.lastSeen) - (d.stepStarted || d.started);
 // `usual` is there when enough runs of this sequence, model and step are known. The server sets the limit.
 const isSlow = (d) => Boolean(d.usual) && d.status === 'Running' && !d.rebootPending && inStep(d) > d.usual.limit;
-const slowText = (d) => `Runs for ${stepDuration(inStep(d))}, usually ${stepDuration(d.usual.seconds)} (${plural(d.usual.runs, 'run')} on this model)`;
+// Whole minutes: the work queue must not be drawn again every few seconds.
+const slowText = (d) => `Runs for ${stepDuration(inStep(d) - (inStep(d) % 60))}, usually ${stepDuration(d.usual.seconds)} (${plural(d.usual.runs, 'run')} on this model)`;
 
 // Hands each server-sent event to `message` until the stream ends. EventSource could not send the token.
 async function readStream(path, signal, message) {

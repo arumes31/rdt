@@ -107,7 +107,7 @@ function mdtImportSelected() {
 
 function mdtDone(result) {
   const done = Object.entries(result.done).map(([kind, names]) => [mdtKinds[kind] || kind, escapeHtml(names.join(', '))]);
-  return pane('Last import', '<a class="btn" href="#/check">Check the share</a>', `<div class="pad">${banner('ok', `${plural(result.copiedFiles, 'file')} copied, ${formatBytes(result.copiedBytes)}. ${result.reusedFiles.toLocaleString()} were there already.`)}</div>
+  return pane('Last import', '<a class="btn" href="#/check">Check the share</a>', `<div class="pad">${banner('ok', `${plural(result.copiedFiles, 'file')} copied, ${formatBytes(result.copiedBytes)}. ${formatCount(result.reusedFiles)} were there already.`)}</div>
     ${done.length ? facts(done) : ''}
     ${result.added.length ? `<p class="pad wrap">Also imported: ${escapeHtml(result.added.join(', '))}.</p>` : ''}
     ${result.skipped.map((text) => `<p class="pad wrap">${badge('Left out', 'warn')} ${escapeHtml(text)}</p>`).join('')}

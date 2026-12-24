@@ -12,7 +12,7 @@ const wipeColumns = [
   { key: 'disks', label: 'Disks', width: 220, value: (w) => w.disks.map((d) => d.serial).join(', '), html: (w) => `<span class="mono truncate">${escapeHtml(w.disks.map((d) => d.serial || 'unknown').join(', '))}</span>` },
   { key: 'technician', label: 'Technician', width: 140, value: (w) => w.technician },
   { key: 'site', label: 'Site', width: 110, value: (w) => w.site },
-  { key: 'received', label: 'Reported', width: 170, filter: false, value: (w) => w.received, html: (w) => `<span class="mono">${escapeHtml(formatDate(w.received))}</span>` },
+  { key: 'received', label: 'Reported', width: 170, filter: false, time: true, value: (w) => w.received },
 ];
 
 async function viewWipes() {
@@ -23,7 +23,7 @@ async function viewWipes() {
     tool('grid-export', 'download', 'Export grid'),
   ].join(''));
   setView('<div id="wipe-list" class="fill"></div>');
-  const open = (w) => openWipe(w.id);
+  const open = (w) => openPage(`/api/wipes/${enc(w.id)}`);
   const grid = createGrid($('#wipe-list'), {
     id: 'wipes',
     label: 'Wipe certificates',
@@ -38,25 +38,6 @@ async function viewWipes() {
       : 'Offer the secure wipe first. PCs then ask at the start whether to install Windows or to erase them for good.' },
   });
   exportGrid = () => grid.export('rdt-wipe-certificates.csv');
-}
-
-// The page needs the token, which a plain link cannot send. The window opens first, or the browser blocks it.
-async function openWipe(id) {
-  const page = window.open('', '_blank');
-  if (!page) {
-    toast('Allow pop-ups for this site to open the certificate.', 'error');
-    return;
-  }
-  page.opener = null;
-  try {
-    const html = await (await request(`/api/wipes/${enc(id)}`)).text();
-    page.document.open();
-    page.document.write(html);
-    page.document.close();
-  } catch (error) {
-    page.close();
-    if (error.status !== 401) toast(error.message, 'error');
-  }
 }
 
 function offerWipe() {

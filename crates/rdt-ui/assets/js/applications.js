@@ -98,13 +98,13 @@ async function loadApps() {
 
 // Something else was saved while the open record holds unsaved text: the rows follow, the text stays.
 async function refreshRows() {
-  if ($('#site-form')) return refreshSites().catch(() => {});
+  if ($('#site-form')) return refreshSites().catch(showError);
   if (!$('#app-record')) return;
   try {
     await loadApps();
     appGrid.update(state.apps);
   } catch (error) {
-    if (error.name !== 'AbortError') toast(error.message, 'error');
+    showError(error);
   }
 }
 
@@ -191,7 +191,6 @@ async function viewApplications([part]) {
 const formText = (form) => new URLSearchParams(new FormData(form)).toString();
 // A form that is for reading only has its fields disabled, which FormData leaves out.
 const recordChanged = () => {
-  if (siteChanged()) return true;
   if (stepsDirty() || changedInputs().length) return true;
   const form = $('#app-record');
   return Boolean(form) && allowed({ need: 'admin' }) && formText(form) !== form.dataset.saved;
@@ -206,9 +205,9 @@ function leaveRecord() {
     inputs.forEach(([root]) => guardInput(root));
     return () => inputs.forEach(([root, was]) => { root.dataset.saved = was; });
   }
-  const form = $('#site-form') || $('#app-record');
+  const form = $('#app-record');
   const { saved } = form.dataset;
-  form.dataset.saved = form.id === 'site-form' ? siteFormText(form) : formText(form); // Given up: the next redraw need not keep it.
+  form.dataset.saved = formText(form); // Given up: the next redraw need not keep it.
   return () => { form.dataset.saved = saved; };
 }
 const newApp = { guid: '', name: '', shortName: '', version: '', publisher: '', language: '', commandLine: '', workingDirectory: '', uninstallKey: '', comments: '', reboot: false, platforms: ['x86', 'x64'], dependencies: [], contentPaths: [], uninstallCommand: '', runFromShare: false };
@@ -365,7 +364,7 @@ async function withApps(open) {
     state.apps = await api('/api/applications');
     open();
   } catch (error) {
-    toast(error.message, 'error');
+    showError(error);
   }
 }
 
