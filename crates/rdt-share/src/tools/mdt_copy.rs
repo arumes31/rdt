@@ -104,7 +104,7 @@ fn choose(analysis: &Analysis, selection: &Selection, added: &mut Vec<String>) -
 }
 
 pub fn import(source: &Path, target: &Path, selection: &Selection, watch: &Watch) -> io::Result<Imported> {
-    let shares = mdt::open(source, target, &selection.address, watch)?;
+    let mut shares = mdt::open(source, target, &selection.address, watch)?;
     let analysis = mdt::inspect(&shares);
     let mut result = Imported {
         source: analysis.source.clone(),
@@ -115,7 +115,12 @@ pub fn import(source: &Path, target: &Path, selection: &Selection, watch: &Watch
     let folders = driver_folders(&shares.old);
     // Which items of the old catalogs come over.
     let mut taken: BTreeMap<Kind, Vec<&Item>> = BTreeMap::new();
+    // A share has thousands of drivers: one line for each reason is enough.
     let mut drivers: BTreeMap<String, usize> = BTreeMap::new();
+    let mut leave = |kind: Kind, item: &Item, why: String, skipped: &mut Vec<String>| match kind {
+        Kind::Driver => *drivers.entry(why).or_default() += 1,
+        _ => skipped.push(format!("{} '{}': {why}", kind.word(), item.name)),
+    };
     let mut differing = BTreeMap::new();
     for kind in Kind::ALL {
         for item in shares.old.items(kind) {
@@ -134,26 +139,34 @@ pub fn import(source: &Path, target: &Path, selection: &Selection, watch: &Watch
                 why => why,
             };
             if let Some(why) = why {
-                // A share has thousands of drivers: one line for each reason is enough.
-                match kind {
-                    Kind::Driver => *drivers.entry(why).or_default() += 1,
-                    _ => result.skipped.push(format!("{} '{}': {why}", kind.word(), item.name)),
-                }
+                leave(kind, item, why, &mut result.skipped);
                 continue;
             }
             taken.entry(kind).or_default().push(item);
         }
+    }
+    copy_content(&shares, &taken, &chosen, selection, watch, &mut result)?;
+
+    watch.begin("Writing the catalogs", 0);
+    watch.check()?;
+    let _lock = ShareLock::acquire(&shares.target)?;
+    // The copy can take hours. What somebody made in that time stays, as if it had been there before.
+    shares.new = Catalog::load(&shares.target)?;
+    for (kind, items) in &mut taken {
+        items.retain(|item| {
+            let why = conflict(&shares, *kind, item, selection.replace);
+            let stays = why.is_none();
+            if let Some(why) = why {
+                leave(*kind, item, why, &mut result.skipped);
+            }
+            stays
+        });
     }
     result.skipped.extend(
         drivers
             .into_iter()
             .map(|(why, count)| format!("{count} driver(s): {why}")),
     );
-    copy_content(&shares, &taken, &chosen, selection, watch, &mut result)?;
-
-    watch.begin("Writing the catalogs", 0);
-    watch.check()?;
-    let _lock = ShareLock::acquire(&shares.target)?;
     let passwords = selection.passwords.clone().unwrap_or_else(folder_from_env);
     let store = Store::open(&shares.target, &passwords)?;
     let mut writes: BTreeMap<PathBuf, Vec<u8>> = BTreeMap::new();
@@ -422,8 +435,12 @@ fn copy_file(from: &Path, to: &Path, watch: &Watch) -> io::Result<()> {
 
 /// The control file with this name, in the letter case it has.
 fn control(share: &Path, name: &str) -> io::Result<PathBuf> {
-    let folder = share.join("Control");
-    Ok(crate::media_catalog::find_entry_ci(&folder, name)?.unwrap_or_else(|| folder.join(name)))
+    spelled(&share.join("Control"), name)
+}
+
+/// The file or folder with this name as it is there, whatever its letter case: Linux would keep two.
+fn spelled(folder: &Path, name: &str) -> io::Result<PathBuf> {
+    Ok(crate::media_catalog::find_entry_ci(folder, name)?.unwrap_or_else(|| folder.join(name)))
 }
 
 /// An insertion before the end of an element, also when it is written as `<name/>`.
@@ -582,7 +599,7 @@ fn sequence_files(
     result: &mut Imported,
 ) -> io::Result<()> {
     for item in items {
-        let folder = shares.target.join("Control").join(&item.id);
+        let folder = control(&shares.target, &item.id)?;
         if let Some(sequence) = shares
             .old
             .sequences
@@ -592,7 +609,10 @@ fn sequence_files(
             if let Some(xml) = &sequence.xml {
                 let text = mdt::converted_sequence(shares, xml);
                 // Written as UTF-8, whatever it was.
-                writes.insert(folder.join("TS.xml"), rewrite_ranges(&text, Vec::new()).into_bytes());
+                writes.insert(
+                    spelled(&folder, "TS.xml")?,
+                    rewrite_ranges(&text, Vec::new()).into_bytes(),
+                );
             }
         }
         for entry in shares
@@ -612,7 +632,7 @@ fn sequence_files(
                 ));
                 continue;
             }
-            writes.insert(folder.join(inside), bytes);
+            writes.insert(spelled(&folder, inside)?, bytes);
         }
     }
     Ok(())
@@ -664,16 +684,15 @@ fn rules(
             continue;
         }
         let (text, changes) = convert(&old, &shares.roots, &shares.address);
-        let folder = shares.target.join("Control");
         if new.trim().is_empty() || replace {
-            writes.insert(folder.join(name), text.into_bytes());
+            writes.insert(control(&shares.target, name)?, text.into_bytes());
             result.done.entry("rules".into()).or_default().push(name.to_string());
         } else {
             // Rules decide about every PC: they are never replaced without a word.
             let beside = name.replace(".ini", ".from-mdt.ini");
             // Nothing reads this file, so nothing would protect the passwords in it.
             let (text, _) = filter(&format!("Control/{name}"), text.into_bytes())?;
-            writes.insert(folder.join(&beside), text);
+            writes.insert(control(&shares.target, &beside)?, text);
             result.skipped.push(format!(
                 "{name}: the new share has its own. The converted rules are in Control\\{beside}, without their passwords"
             ));
@@ -803,6 +822,66 @@ mod tests {
                 io::ErrorKind::InvalidInput
             );
         }
+    }
+
+    /// The catalogs are written long after they were read.
+    #[test]
+    fn what_somebody_makes_during_the_copy_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = shares(dir.path());
+        let big = File::create(old.join("Applications/Tool/big.bin")).unwrap();
+        big.set_len(256 << 20).unwrap();
+        drop(big);
+        let watch = Watch::default();
+        let done = std::thread::scope(|scope| {
+            let done = scope.spawn(|| import(&old, &new, &Selection::default(), &watch));
+            while watch.progress().step != "Copying" {
+                std::thread::yield_now();
+            }
+            seed(
+                &new,
+                &[
+                    ("Control/W11/TS.xml", "<sequence name=\"mine\"/>"),
+                    (
+                        "Control/TaskSequences.xml",
+                        r#"<tss><ts guid="{mine}"><Name>Mine</Name><ID>w11</ID></ts></tss>"#,
+                    ),
+                    ("Control/CustomSettings.ini", "[Default]\nMine=1\n"),
+                ],
+            );
+            assert_eq!(watch.progress().step, "Copying", "still in time");
+            done.join().unwrap().unwrap()
+        });
+        assert!(read(new.join("Control/W11/TS.xml")).contains("mine"));
+        assert!(read(new.join("Control/CustomSettings.ini")).contains("Mine=1"));
+        assert!(!read(new.join("Control/TaskSequences.xml")).contains("{4}"));
+        assert!(
+            done.skipped.iter().any(|s| s.contains("another task sequence")),
+            "{:?}",
+            done.skipped
+        );
+    }
+
+    /// Two files that differ only in case make a share on Linux unusable.
+    #[test]
+    fn a_replaced_file_keeps_its_letter_case() {
+        let dir = tempfile::tempdir().unwrap();
+        let (old, new) = shares(dir.path());
+        seed(
+            &new,
+            &[
+                ("Control/customsettings.ini", "[Default]\n"),
+                ("Control/w11/ts.xml", "<sequence/>"),
+            ],
+        );
+        let replace = Selection {
+            replace: true,
+            ..Selection::default()
+        };
+        import(&old, &new, &replace, &Watch::default()).unwrap();
+        assert!(read(new.join("Control/customsettings.ini")).contains("TaskSequenceID=W11"));
+        assert!(read(new.join("Control/w11/ts.xml")).contains("%DEPLOYROOT%"));
+        assert!(Catalog::load(&new).unwrap().broken.is_empty());
     }
 
     #[test]
