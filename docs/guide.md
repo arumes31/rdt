@@ -289,7 +289,7 @@ and verify the displayed image path before registration.
 It runs on Windows from an elevated prompt (DISM mounts the images; the ADK's DISM is used when installed). Each
 WIM file is serviced once, with all its editions: copied into the work folder (default `%TEMP%\rdt-os-update`,
 it needs about three times the image size), given the release's update (DISM adds the checkpoint updates the image still needs from the same folder),
-cleaned up with `/ResetBase` and exported. Only a result whose editions all report the new build replaces the
+cleaned up with `/ResetBase` and exported. Downloaded updates stay in the work folder for 40 days. Only a result whose editions all report the new build replaces the
 share's file, under the share's write lock; the replaced file stays in `Servicing\Previous`. An image that is
 already current is skipped, so the command can run on a schedule, for example monthly after Patch Tuesday:
 

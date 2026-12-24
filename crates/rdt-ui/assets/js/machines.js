@@ -258,6 +258,7 @@ function machineForm(machine) {
       macAddresses: form.macAddresses.value.split(/[\s,;]+/).filter(Boolean),
       variables,
       applications: $$('input[name="applications"]:checked', form).map((input) => input.value),
+      revision: value.revision,
     };
     if (!payload.serialNumber && !payload.uuid && !payload.macAddresses.length) return toast('Provide a serial number, UUID or MAC address.', 'error');
     if (payload.macAddresses.some(mac => /^(0{12}|f{12})$/i.test(mac.replace(/[.:-]/g, '')))) return toast('Provide a usable MAC address.', 'error');

@@ -379,6 +379,17 @@ fn new_guid() -> String {
     format!("{{{}}}", Uuid::new_v4().to_string().to_uppercase())
 }
 
+/// Tells two versions of a catalog entry apart.
+fn revision(element: &Element) -> String {
+    rdt_agent::util::sha256(element.write().as_bytes())[..16].to_string()
+}
+
+pub(crate) fn changed_since(what: &str) -> Error {
+    Error::Conflict(format!(
+        "somebody else changed this {what} since you opened it; copy what you need and open it again"
+    ))
+}
+
 pub(crate) fn guid_key(value: &str) -> String {
     value.trim().trim_matches(['{', '}']).to_ascii_uppercase()
 }

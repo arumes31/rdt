@@ -378,7 +378,7 @@ fn stays(path: &str, place: &Place) -> bool {
 }
 
 /// Text in the encoding the file had: the Deployment Workbench writes UTF-16, and says so in the XML.
-fn encoded(original: &[u8], text: &str) -> Vec<u8> {
+pub(crate) fn encoded(original: &[u8], text: &str) -> Vec<u8> {
     let units = || text.trim_start_matches('\u{feff}').encode_utf16();
     match original {
         [0xFF, 0xFE, ..] => [0xFF, 0xFE]

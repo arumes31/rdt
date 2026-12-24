@@ -371,9 +371,20 @@ fn update(
         filehash::save(&file, &record).map_err(failed(&file))?;
         bytes += size;
     }
-    // From here on PCs use the new version.
     let _lock = rdt_share::mutation::ShareLock::acquire_within(share.root(), rdt_share::mutation::BUSY_TIMEOUT)
         .map_err(|e| e.to_string())?;
+    // The downloads can take hours. What an admin set meanwhile counts, not what this run began with.
+    let now = share.applications().map_err(|e| e.to_string())?;
+    let now = now.iter().find(|a| guid_key(&a.guid) == guid_key(&app.guid));
+    let kept = now.filter(|a| !a.winget_cache.is_empty());
+    if !kept.is_some_and(|a| a.command_line == app.command_line) {
+        if kept.is_none() && !folder.join(INDEX).exists() {
+            let _ = std::fs::remove_dir_all(&folder);
+        }
+        let text = "somebody changed it during the download: it stays as it is set now, and the next run follows that";
+        return Ok((text.into(), false));
+    }
+    // From here on PCs use the new version.
     let index = folder.join(INDEX);
     let text = serde_json::to_vec_pretty(&cache).map_err(|e| e.to_string())?;
     crate::share::write_atomic(&index, &text).map_err(failed(&index))?;
@@ -432,7 +443,8 @@ pub(crate) fn run(run: &Run) -> Result<String, String> {
             manifest: &fetch_manifest,
             installer: &|url, out, sha256| fetch_installer(run, &app.name, url, out, sha256),
         };
-        match update(&share, app, &architectures, &source, &|line| run.log(line)) {
+        let own = || update(&share, app, &architectures, &source, &|line| run.log(line));
+        match crate::undo::recording(&run.state, "job winget-cache", own) {
             Ok((text, changed)) => {
                 *(if changed { &mut new } else { &mut current }) += 1;
                 run.log(&format!("{}: {text}", app.name));
@@ -700,6 +712,31 @@ mod tests {
             .filter(|e| e.path().is_dir())
             .count();
         assert_eq!(folders, 3, "the needed package, 4.0 and 3.0; 2.0 is gone");
+        // An admin pins a version while the next one is on its way.
+        list_versions(dir.path(), "5.0");
+        let app = share.applications().unwrap().remove(0);
+        let pinned = format!("{} --version 4.0", app.command_line);
+        let slow = Source {
+            manifest: &manifest,
+            installer: &|url, out, _| {
+                let input =
+                    json!({ "name": "Tool", "commandLine": pinned, "comments": app.comments, "version": "4.0" });
+                let input = serde_json::from_value(input).unwrap();
+                share.update_application(&app.guid, &input).unwrap();
+                out.write_all(url.as_bytes()).map_err(|e| e.to_string())?;
+                Ok(url.len() as u64)
+            },
+        };
+        let (text, changed) = update(&share, &app, &["x64"], &slow, &|_| {}).unwrap();
+        assert!(!changed && text.contains("somebody changed it"), "{text}");
+        let now = share.applications().unwrap().remove(0);
+        assert_eq!((now.command_line, now.version), (pinned.clone(), "4.0".to_string()));
+        assert_eq!(load(&folder).unwrap().version, "4.0");
+        share
+            .update_application(&app.guid, &serde_json::from_value(json!({ "name": "Tool", "commandLine": app.command_line, "comments": app.comments, "version": "4.0" })).unwrap())
+            .unwrap();
+        list_versions(dir.path(), "4.0");
+
         let kept = folder.join(native(&load(&folder).unwrap().architectures["x64"][1].file));
         std::fs::write(&kept, b"damaged").unwrap();
         assert!(go().1, "a changed file is fetched again");

@@ -129,37 +129,33 @@ impl AppState {
 /// Called with every change that went through. The change is made by then: a history that cannot be
 /// written is a warning in the log, not an error for whoever saved.
 pub(crate) async fn remember(state: &AppState, role: Role, action: String, changes: &[Change]) {
-    let Ok(versions) = state.versions.clone() else { return };
-    let root = state.share.root();
-    let files: Vec<Stored> = changes
+    let (state, changes) = (state.clone(), changes.to_vec());
+    let written = tokio::task::spawn_blocking(move || keep(&state, role.as_str(), &action, &changes));
+    if let Err(error) = written.await {
+        eprintln!("WARN version history: {error}");
+    }
+}
+
+/// [`remember`] for a thread that may block.
+pub(crate) fn keep(state: &AppState, role: &str, action: &str, changes: &[Change]) {
+    let Ok(versions) = &state.versions else { return };
+    let path = |change: &Change| {
+        let path = change.path.strip_prefix(state.share.root()).ok()?;
+        Some(path.to_string_lossy().replace('\\', "/"))
+    };
+    let paths: Vec<Option<String>> = changes.iter().map(path).collect();
+    let files: Vec<FileChange> = paths
         .iter()
-        .filter_map(|change| {
-            let path = change
-                .path
-                .strip_prefix(root)
-                .ok()?
-                .to_string_lossy()
-                .replace('\\', "/");
-            Some(Stored {
-                path,
-                before: change.before.clone(),
-                after: change.after.clone(),
+        .zip(changes)
+        .filter_map(|(path, change)| {
+            Some(FileChange {
+                path: path.as_deref()?,
+                before: change.before.as_deref(),
+                after: change.after.as_deref(),
             })
         })
         .collect();
-    let written = tokio::task::spawn_blocking(move || {
-        let files: Vec<FileChange> = files
-            .iter()
-            .map(|file| FileChange {
-                path: &file.path,
-                before: file.before.as_deref(),
-                after: file.after.as_deref(),
-            })
-            .collect();
-        versions.record(role.as_str(), &action, rdt_agent::util::now(), &files)
-    })
-    .await;
-    if let Err(error) = written.map_err(io::Error::other).and_then(|result| result) {
+    if let Err(error) = versions.record(role, action, rdt_agent::util::now(), &files) {
         eprintln!("WARN {error}");
     }
 }

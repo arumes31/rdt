@@ -298,8 +298,11 @@ async fn start(
                 address: input.address,
                 passwords: Some(state.share.password_folder().to_path_buf()),
             };
+            let own = state.clone();
             state.tools.start(kind, move |watch| {
-                value(&mdt_copy::import(&source, &root, &selection, watch)?)
+                value(&crate::undo::recording(&own, "job mdt-import", || {
+                    mdt_copy::import_with(&source, &root, &selection, watch, crate::passwords::apply)
+                })?)
             })?;
         }
     }

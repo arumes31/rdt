@@ -19,6 +19,9 @@ use crate::osimport::{wim_images, WimImage};
 use crate::update_catalog::{self, Release};
 use crate::update_products::{self, Product};
 
+/// How long downloaded updates stay in the work folder.
+const PACKAGES_KEPT: std::time::Duration = std::time::Duration::from_secs(40 * 86400);
+
 /// One WIM file of the share and the images in it.
 #[derive(Debug, Clone)]
 pub struct Target {
@@ -313,6 +316,17 @@ fn load(
     rdt_share::mutation::write_atomic(&done, names.join("\n").as_bytes())
         .map_err(|e| format!("{}: {e}", done.display()))?;
     Ok(names.iter().map(|n| dir.join(n)).collect())
+}
+
+/// `KB5143899-x64` or `KB5143899-x64-server`, as [`package_folder`] names them, and their `.complete`.
+fn is_package(name: &str) -> bool {
+    let name = name.strip_suffix(".complete").unwrap_or(name);
+    let parts: Vec<&str> = name.split('-').collect();
+    let kb = |part: &str| {
+        part.strip_prefix("KB")
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    };
+    matches!(parts.as_slice(), [first, "x64" | "x86" | "arm64"] | [first, "x64" | "x86" | "arm64", "server"] if kb(first))
 }
 
 /// The file of `kb` itself among its files. The others are checkpoint updates.
@@ -621,6 +635,9 @@ pub fn update(
             }
         }
     }
+    if let Ok(share) = crate::share::Share::new(share) {
+        crate::osimport::clear_leftovers(&share);
+    }
     let (targets, mut report) = targets(share);
     let targets = chosen(targets, share, &choice.images).map_err(|e| format!("{e}\n{}", report.join("\n")))?;
     if !choice.images.is_empty() {
@@ -666,6 +683,11 @@ pub fn update(
                 report.push(format!("{shown}: failed: {e}"));
             }
         }
+    }
+    // Several GB each month. The next release brings its own files.
+    let before = std::time::SystemTime::now() - PACKAGES_KEPT;
+    for old in rdt_share::leftovers::sweep(&work.join("packages"), is_package, before) {
+        println!("  removed {}", old.display());
     }
     if failed {
         Err(report.join("\n"))
@@ -848,7 +870,7 @@ fn service(
         // Stage onto the target's volume before taking ShareLock so publication is a rename.
         let dest_parent = target.wim.parent().ok_or("missing image parent directory")?;
         let staging = tempfile::Builder::new()
-            .prefix(".rdt-wim-")
+            .prefix(crate::osimport::STAGED_IMAGE)
             .tempdir_in(dest_parent)
             .map_err(|e| io(dest_parent, e))?;
         let staged = staging.path().join("serviced.wim");

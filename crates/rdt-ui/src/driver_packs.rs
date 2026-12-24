@@ -89,7 +89,7 @@ pub(crate) fn sync(run: &Run) -> Result<String, String> {
     let share = run.state.share.root();
     let options = options(&run.state)?;
     let models: Vec<(Vendor, String)> = if run.items.is_empty() {
-        drivers::sync_models(share)
+        drivers::sync_models(share).map_err(|e| e.to_string())?
     } else {
         run.items.iter().filter_map(|item| model(item)).collect()
     };
@@ -202,7 +202,7 @@ async fn list(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
         let share = state.share.root();
         let runs = state.jobs.runs(share, SYNC);
         let packs = ops::scan_driver_packs(share);
-        let queue = ops::read_model_queue(share, &packs);
+        let queue = ops::read_model_queue(share, &packs)?;
         // The last word on a model, unless its pack was replaced since.
         let trouble = |name: &str, modified: u64| {
             let (run, item) = runs.iter().find_map(|(run, _)| {
@@ -391,7 +391,7 @@ fn from_record(machine: &MachineDto) -> Sighting {
 pub fn report(share: &FsPath, kept: &FsPath, options: &Options) -> Result<Vec<Row>, String> {
     let share = Share::new(share).map_err(|e| e.to_string())?;
     let seen = sightings(&share)?;
-    Ok(coverage(share.root(), &seen, &Catalogs::kept(kept), options))
+    coverage(share.root(), &seen, &Catalogs::kept(kept), options).map_err(|e| e.to_string())
 }
 
 fn rows(state: &AppState) -> Result<Vec<Row>, String> {
@@ -406,7 +406,7 @@ fn rows(state: &AppState) -> Result<Vec<Row>, String> {
         pack: String::new(),
         time: d.last_seen,
     }));
-    Ok(coverage(share, &seen, &Catalogs::kept(&kept(share)?), &options(state)?))
+    coverage(share, &seen, &Catalogs::kept(&kept(share)?), &options(state)?).map_err(|e| e.to_string())
 }
 
 fn failed(error: String) -> ApiError {

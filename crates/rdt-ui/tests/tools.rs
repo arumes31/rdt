@@ -196,7 +196,8 @@ async fn backup_and_import_work_from_the_console() {
         &new,
         &[("Control/CustomSettings.ini", "[Settings]\nPriority=Default\n")],
     );
-    let (app, _) = app(&new, false);
+    let (_, state) = app(&new, false);
+    let app = router(state.with_versions(&dir.path().join("versions")).unwrap());
     // Refused before the folder gets the permissions of a private one.
     std::env::set_var("RDT_BACKUP_DIR", new.join("Backups"));
     let refused = run(&app, "backup", json!({})).await;
@@ -237,6 +238,19 @@ async fn backup_and_import_work_from_the_console() {
     let (_, sequences) = admin(&app, "GET", "/api/task-sequences", Value::Null).await;
     assert_eq!(sequences[0]["id"], "W11");
     assert!(new.join("Operating Systems/W/install.wim").is_file());
+    // The history has it, and it can go back.
+    let (_, versions) = admin(&app, "GET", "/api/versions", Value::Null).await;
+    let change = &versions["changes"][0];
+    assert_eq!(
+        (&change["role"], &change["action"]),
+        (&json!("job"), &json!("job mdt-import")),
+        "{versions}"
+    );
+    let path = format!("/api/versions/{}/restore", change["id"]);
+    let (status, answer) = admin(&app, "POST", &path, json!({ "state": "before" })).await;
+    assert_eq!(status, 200, "{answer}");
+    let (_, sequences) = admin(&app, "GET", "/api/task-sequences", Value::Null).await;
+    assert_eq!(sequences, json!([]));
 }
 
 #[tokio::test]

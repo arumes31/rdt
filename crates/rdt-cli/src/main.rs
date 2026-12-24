@@ -442,24 +442,6 @@ fn main() -> ExitCode {
     }
     status
 }
-fn is_secret_key(key: &str) -> bool {
-    let k = key.to_ascii_lowercase();
-    if k.starts_with("skip") || k == "osdbitlockercreaterecoverypassword" {
-        return false;
-    }
-    [
-        "password",
-        "secret",
-        "token",
-        "productkey",
-        "userdatakey",
-        "api_key",
-        "private_key",
-    ]
-    .iter()
-    .any(|part| k.contains(part))
-        || k.ends_with("pin")
-}
 
 fn is_redactable_value(value: &str) -> bool {
     value.len() >= 4
@@ -490,7 +472,7 @@ fn resolve(path: &str) -> ExitCode {
     let mut secrets: Vec<_> = result
         .env
         .iter()
-        .filter(|(k, _)| is_secret_key(k))
+        .filter(|(k, _)| rdt_share::passwords::is_secret_name(k))
         .flat_map(|(_, v)| [v.clone(), engine.substitute(v, &mut Vec::new())])
         .filter(|value| is_redactable_value(value))
         .collect();
@@ -499,7 +481,9 @@ fn resolve(path: &str) -> ExitCode {
 
     for event in &result.trace {
         match event {
-            rdt_core::settings::engine::TraceEvent::KeySet { section, key, .. } if is_secret_key(key) => {
+            rdt_core::settings::engine::TraceEvent::KeySet { section, key, .. }
+                if rdt_share::passwords::is_secret_name(key) =>
+            {
                 println!("SET: [{section}] {key} = [redacted]");
             }
             _ => println!("{}", redact(event.to_string())),
@@ -510,7 +494,7 @@ fn resolve(path: &str) -> ExitCode {
     println!("; --- resolved variables ---");
     for (key, value) in vars {
         if inherited.get(key) != Some(value.as_str()) {
-            if is_secret_key(key) {
+            if rdt_share::passwords::is_secret_name(key) {
                 println!("{key}=[redacted]");
             } else {
                 println!("{}", redact(format!("{key}={value}")));

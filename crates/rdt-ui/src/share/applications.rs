@@ -52,6 +52,7 @@ impl Share {
             winget_cache: element.child_text("WingetCache"),
             run_from_share: parse_bool(&element.child_text("RunFromShare")),
             folder_exists,
+            revision: revision(element),
         }
     }
 
@@ -189,6 +190,9 @@ impl Share {
                 _ => None,
             })
             .ok_or_else(|| Error::NotFound(format!("application {guid} not found")))?;
+        if input.revision.as_ref().is_some_and(|r| *r != revision(element)) {
+            return Err(changed_since("application"));
+        }
 
         // The short name is the payload folder that <Source> points at, so it stays as created.
         let short = element.child_text("ShortName");

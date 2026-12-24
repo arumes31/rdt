@@ -14,7 +14,7 @@ use super::walk::is_below;
 use super::{display, invalid, named, now, pump, shown, stamp, write_files, Watch};
 use crate::media_catalog::{control_xml, field, named as element, parse, rewrite_ranges};
 use crate::mutation::{ensure_plain, write_atomic, write_control, ShareLock};
-use crate::passwords::{filter, folder_from_env, is_filtered, Store};
+use crate::passwords::{filter, folder_from_env, is_filtered, Changes, Store};
 use crate::settings::decode_text;
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -104,6 +104,20 @@ fn choose(analysis: &Analysis, selection: &Selection, added: &mut Vec<String>) -
 }
 
 pub fn import(source: &Path, target: &Path, selection: &Selection, watch: &Watch) -> io::Result<Imported> {
+    import_with(source, target, selection, watch, |root, changes| {
+        let changes: Vec<_> = changes.iter().map(|(p, d)| (p.as_path(), d.as_deref())).collect();
+        write_control(root, &changes)
+    })
+}
+
+/// The same with a function that writes the control files, all at once.
+pub fn import_with(
+    source: &Path,
+    target: &Path,
+    selection: &Selection,
+    watch: &Watch,
+    write: impl FnOnce(&Path, &Changes) -> io::Result<()>,
+) -> io::Result<Imported> {
     let mut shares = mdt::open(source, target, &selection.address, watch)?;
     let analysis = mdt::inspect(&shares);
     let mut result = Imported {
@@ -202,10 +216,7 @@ pub fn import(source: &Path, target: &Path, selection: &Selection, watch: &Watch
     rules(&shares, &chosen, selection.replace, &mut writes, &mut result)?;
     if !writes.is_empty() {
         let changes = writes.into_iter().map(|(path, bytes)| (path, Some(bytes))).collect();
-        write_files(&shares.target, store, changes, |changes| {
-            let changes: Vec<_> = changes.iter().map(|(p, d)| (p.as_path(), d.as_deref())).collect();
-            write_control(&shares.target, &changes)
-        })?;
+        write_files(&shares.target, store, changes, |changes| write(&shares.target, changes))?;
     }
     if chosen.contains("scripts:own") {
         result

@@ -43,7 +43,7 @@ A deployment that is running notices a changed sequence at its next restart and 
 - The files wait in a hidden folder beside the applications until all have arrived. Only then they move into the folder of
   the application, all or none. PCs, other shares, media and sites never see half an upload.
 - After a broken connection the browser tries again by itself. After closing the page, choose the same files again: the
-  upload goes on where it stopped. An upload that nobody continues is removed after seven days, when the next one starts.
+  upload goes on where it stopped. An upload in which nothing arrived for seven days is removed when the next one starts.
 - RDT asks before it replaces files, and keeps the old ones when a move fails. An upload has no undo.
 - The volume of the share must have space for the whole upload and 512 MB more. `RDT_UPLOAD_LIMIT_GB` sets the largest
   upload, default 30. A path in the folder can have 200 characters.
@@ -73,6 +73,7 @@ files, and machine records. **Version history** in the share tree lists the chan
 - **Restore** puts back the state before or after a change. It first shows what that does to the files as they are now.
   A restore is a new change, so it can be undone and has a version of its own. It is refused when a sequence or
   machine would then use an application or image that is gone.
+- Changes that the winget job or an import from MDT makes are listed as those of a job.
 - An edit made in another program appears as "Outside RDT" as soon as RDT changes the same file again. Only the last
   state before the change by RDT is known.
 

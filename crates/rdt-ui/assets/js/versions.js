@@ -3,7 +3,7 @@
 // Version history of the control files: who changed what, the difference, and the way back.
 // Classic scripts loaded in order by index.html: they share one global scope.
 
-const versionRoles = { admin: 'Admin', technician: 'Technician', outside: 'Outside RDT' };
+const versionRoles = { admin: 'Admin', technician: 'Technician', outside: 'Outside RDT', job: 'Job' };
 
 // What a call did, in words. An unknown one shows its method and path.
 const versionActions = [
@@ -27,6 +27,8 @@ const versionActions = [
   [/^(POST|PUT|DELETE) \/api\/operating-systems/, 'Operating systems changed'],
   [/^(POST|PUT|DELETE) \/api\/drivers/, 'Drivers changed'],
   [/^(POST|PUT|DELETE) \/api\/packages/, 'Packages changed'],
+  [/^job winget-cache$/, 'winget installers on the share'],
+  [/^job mdt-import$/, 'Import from MDT'],
 ];
 const versionAction = (entry) => versionActions.find(([test]) => test.test(entry.action))?.[1] || entry.action;
 const versionKinds = { added: 'New', removed: 'Deleted', changed: '' };

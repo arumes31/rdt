@@ -39,6 +39,8 @@ pub struct Inventory {
     by_key: HashMap<String, usize>,
     /// Folders and files that could not be looked at, and why.
     pub unreadable: Vec<(String, String)>,
+    /// Hidden copies of content, unfinished or left by work that was cut off.
+    pub unfinished: Vec<String>,
 }
 
 /// Asked for every file and folder: its full path, and whether it is a folder.
@@ -144,6 +146,7 @@ pub fn walk(root: &Path, watch: &Watch, probe: Option<Probe<'_>>) -> io::Result<
             if let Ok(part) = worker.join() {
                 all.entries.extend(part.entries);
                 all.unreadable.extend(part.unreadable);
+                all.unfinished.extend(part.unfinished);
             }
         }
     });
@@ -160,6 +163,7 @@ pub fn walk(root: &Path, watch: &Watch, probe: Option<Probe<'_>>) -> io::Result<
         .map(|(at, e)| (e.path.to_lowercase(), at))
         .collect();
     all.unreadable.sort();
+    all.unfinished.sort();
     Ok(all)
 }
 
@@ -184,6 +188,11 @@ fn list(root: &Path, folder: &Path, probe: Option<Probe<'_>>, found: &mut Invent
         let name = entry.file_name();
         // Staging, the driver pool and the lock belong to the tools.
         if name.to_string_lossy().starts_with(".rdt-") {
+            const COPIES: [&str; 4] = [".rdt-wim-", crate::media::IMPORT_PREFIX, ".rdt-copy-", ".rdt-rollback-"];
+            if COPIES.iter().any(|prefix| name.to_string_lossy().starts_with(prefix)) {
+                let path = folder.join(&name).to_string_lossy().replace('\\', "/");
+                found.unfinished.push(path);
+            }
             continue;
         }
         let meta = match entry.metadata() {

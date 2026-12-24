@@ -116,7 +116,7 @@ pub const TOOLS: &[Tool] = &[
     tool!(Change; "create_machine", None,
         [
             ("description", TEXT_, ""),
-            ("serialNumber", TEXT_, "At least one of serial number, UUID, asset tag and MAC address finds the PC"),
+            ("serialNumber", TEXT_, "At least one of serial number, UUID and MAC address is needed: it finds the PC"),
             ("uuid", TEXT_, ""), ("assetTag", TEXT_, ""), ("macAddresses", LIST_, ""),
             ("variables", "object?", "Rules for this PC by name, such as {\"OSDComputerName\": \"PC-1\", \"TaskSequenceID\": \"W11\"}"),
             ("applications", LIST_, "GUIDs of applications to install in addition"),

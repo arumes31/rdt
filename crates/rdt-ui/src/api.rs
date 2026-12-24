@@ -69,7 +69,7 @@ pub(crate) async fn save_task_sequence_xml(
     Ok(Json(
         blocking(move || {
             let _lock = lock;
-            Ok(share.save_task_sequence_xml(&id, &input.xml)?)
+            Ok(share.save_task_sequence_xml(&id, &input.xml, input.revision.as_deref())?)
         })
         .await?,
     ))
@@ -393,6 +393,7 @@ pub(crate) async fn winget_add(
             content_paths: None,
             uninstall_command: None,
             run_from_share: None,
+            revision: None,
         })
         .collect();
     let lock = state.writable().await?;

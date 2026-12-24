@@ -38,7 +38,10 @@ pub(super) fn drivers_sync(share: &str, options: Result<Options, String>, work: 
         Ok(d) => d,
         Err(code) => return code,
     };
-    let report = rdt_share::drivers::sync(Path::new(share), scratch_dir.path(), &options, &machine());
+    let report = match rdt_share::drivers::sync(Path::new(share), scratch_dir.path(), &options, &machine()) {
+        Ok(report) => report,
+        Err(error) => return fail(&error.to_string()),
+    };
     if report.is_empty() {
         println!("no models: add packs with rdt drivers lenovo|dell|hp, or list them in DriverPacks\\Models.txt");
     }

@@ -27,7 +27,7 @@ Only admins see it. Every job is off until you give it a schedule; **Run now** w
 - **Make up for a missed run** starts a job with the server when the server was off at its time. Without it the run is
   listed as missed. Several missed runs are made up for once.
 
-A job never runs twice at the same time. Jobs that download driver packs also wait for each other, over all shares of the
+A job never runs twice at the same time. A schedule that comes while you run the same job by hand is left out. Jobs that download driver packs also wait for each other, over all shares of the
 server. A job goes on when you close the page. When the server ends, the run ends too and is listed as interrupted.
 
 ## Administrator rights
@@ -36,8 +36,10 @@ DISM needs them. The page says so when the server does not have them. `rdt servi
 administrator, starts the server with Windows under the system account, which has them. Then use a local path or a share
 that the computer account can write.
 
-Cancel ends the job with everything it started. An image that was being updated stays as it was; the next run of
-`rdt os update` takes the half finished work folder away.
+Cancel ends the job with everything it started. An image that was being updated stays as it was. The next run of
+`rdt os update` takes the half finished work folder away. A half finished copy in the share (`.rdt-wim-...` beside the image,
+`.rdt-import-...` after a cut off ISO import) is removed by the server or the next run once nothing in it changed for two
+days. Until then **Storage & cleanup** lists it.
 
 ## Where it is kept
 

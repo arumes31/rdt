@@ -321,11 +321,48 @@ impl SyncOutcome {
     }
 }
 
+/// `DriverPacks\Models.txt` as text. Without a mark for UTF-16 each byte is one character: makes and
+/// keys are ASCII, and an edit gives every other sign back as it was, whatever the encoding.
+fn models_text(bytes: &[u8]) -> io::Result<String> {
+    match bytes {
+        [0xFF, 0xFE, ..] | [0xFE, 0xFF, ..] => crate::settings::decode_text(bytes.to_vec()),
+        _ => Ok(bytes.iter().copied().map(char::from).collect()),
+    }
+}
+
+/// The mark some editors put before UTF-8, and what follows it.
+fn models_bytes(share: &Path) -> io::Result<(Vec<u8>, Vec<u8>)> {
+    let named = |e: io::Error| io::Error::new(e.kind(), format!("DriverPacks\\Models.txt: {e}"));
+    let mut bytes = match fs::read(share.join("DriverPacks").join("Models.txt")) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        read => read.map_err(named)?,
+    };
+    let mark = if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) { 3 } else { 0 };
+    let rest = bytes.split_off(mark);
+    Ok((bytes, rest))
+}
+
+/// The queue of models, empty when there is none. For makes and keys only: see [`models_text`].
+pub fn read_models(share: &Path) -> io::Result<String> {
+    models_text(&models_bytes(share)?.1)
+}
+
+/// Change the queue of models and keep its encoding. The caller holds the share lock.
+pub fn edit_models(share: &Path, edit: impl FnOnce(&str) -> String) -> io::Result<()> {
+    let (mark, old) = models_bytes(share)?;
+    let new = edit(&models_text(&old)?);
+    let new = match old.as_slice() {
+        [0xFF, 0xFE, ..] | [0xFE, 0xFF, ..] => crate::passwords::encoded(&old, &new),
+        _ => mark.into_iter().chain(new.chars().map(|c| c as u8)).collect(),
+    };
+    crate::mutation::write_atomic(&share.join("DriverPacks").join("Models.txt"), &new)
+}
+
 /// Models to keep current: every `DriverPacks\<Make>\<Key>` folder plus the
 /// `<Make> <Key>` lines of `DriverPacks\Models.txt` (new models, also
 /// reported there by the engine when it meets a model without a pack).
 /// Keys are not checked here: [`sync`] reports an invalid one as failed.
-pub fn sync_models(share: &Path) -> Vec<(Vendor, String)> {
+pub fn sync_models(share: &Path) -> io::Result<Vec<(Vendor, String)>> {
     let root = share.join("DriverPacks");
     let mut models: Vec<(Vendor, String)> = Vec::new();
     let mut add = |vendor: Vendor, key: &str| {
@@ -346,7 +383,7 @@ pub fn sync_models(share: &Path) -> Vec<(Vendor, String)> {
             }
         }
     }
-    for line in fs::read_to_string(root.join("Models.txt")).unwrap_or_default().lines() {
+    for line in read_models(share)?.lines() {
         let mut words = line.split_whitespace();
         let (Some(make), Some(key)) = (words.next(), words.next()) else {
             continue;
@@ -358,7 +395,7 @@ pub fn sync_models(share: &Path) -> Vec<(Vendor, String)> {
             add(vendor, key);
         }
     }
-    models
+    Ok(models)
 }
 
 /// The values of `name` in a model's `DriverPack.txt`, which has `Key=Value` lines.
@@ -414,20 +451,25 @@ pub fn record(dir: &Path) -> Option<Record> {
 }
 
 /// Bring every model of [`sync_models`] up to the newest pack in its vendor's catalog.
-pub fn sync(share: &Path, work_dir: &Path, options: &Options, host: &dyn Host) -> Vec<(Vendor, String, SyncOutcome)> {
+pub fn sync(
+    share: &Path,
+    work_dir: &Path,
+    options: &Options,
+    host: &dyn Host,
+) -> io::Result<Vec<(Vendor, String, SyncOutcome)>> {
     let models = {
         let _lock = share
             .join(".rdt-state/write.lock")
             .exists()
             .then(|| crate::mutation::ShareLock::acquire_source(share).ok())
             .flatten();
-        sync_models(share)
+        sync_models(share)?
     };
     let mut report = Vec::new();
     update(share, work_dir, &models, options, host, &mut |vendor, key, outcome| {
         report.push((vendor, key.to_string(), outcome));
     });
-    report
+    Ok(report)
 }
 
 /// Bring `models` up to the newest pack; each catalog is read once. A model already on the catalog's

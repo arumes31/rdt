@@ -30,6 +30,14 @@ impl Share {
         if keys.is_empty() {
             return Err(Error::Invalid("select at least one application".into()));
         }
+        // Which PCs a rule is for is the author's own logic, and a mandatory application that is gone stops them all.
+        let rules = rules_naming(&self.settings(SettingFile::CustomSettings)?, &keys);
+        if !rules.is_empty() {
+            return Err(Error::Conflict(format!(
+                "CustomSettings.ini names the application in line {}: change the rules first",
+                rules.join(", ")
+            )));
+        }
 
         let mut removed = Removed::default();
         let mut files: Vec<(PathBuf, String)> = Vec::new();
@@ -43,9 +51,7 @@ impl Share {
                 files.push((self.control_path(MACHINES), xml));
             }
         } else {
-            for guid in guids {
-                self.ensure_unreferenced(guid, true)?;
-            }
+            self.ensure_unreferenced(guids, true)?;
         }
 
         doc.children
@@ -133,11 +139,23 @@ pub(super) fn drop_dependencies(doc: &mut Element, keys: &HashSet<String>) {
     }
 }
 
-fn names_any(text: &str, keys: &HashSet<String>) -> bool {
+pub(super) fn names_any(text: &str, keys: &HashSet<String>) -> bool {
     text.split([',', ';']).any(|part| keys.contains(&guid_key(part)))
 }
 
-fn mentions(xml: &str, keys: &HashSet<String>) -> std::result::Result<bool, String> {
+/// Numbers of the lines, in any section, that set one of `keys` for a PC.
+fn rules_naming(rules: &str, keys: &HashSet<String>) -> Vec<String> {
+    let names = |line: &str| {
+        line.split_once('=').is_some_and(|(name, value)| {
+            let name = name.trim().to_ascii_lowercase();
+            !name.starts_with([';', '#', '[']) && name.contains("application") && names_any(value, keys)
+        })
+    };
+    let lines = rules.lines().enumerate().filter(|(_, line)| names(line));
+    lines.map(|(at, _)| (at + 1).to_string()).collect()
+}
+
+pub(super) fn mentions(xml: &str, keys: &HashSet<String>) -> std::result::Result<bool, String> {
     let options = roxmltree::ParsingOptions {
         allow_dtd: true,
         ..Default::default()

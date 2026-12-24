@@ -1,8 +1,9 @@
 //! Changes one value of a rule file and leaves every other line as it is.
 
+/// The bracket ends the line, as for the PC: `[LENOVO] ; text` begins no section.
 fn section_name(line: &str) -> Option<&str> {
     let line = line.trim();
-    line.strip_prefix('[')?.split_once(']').map(|(name, _)| name.trim())
+    line.strip_prefix('[')?.strip_suffix(']').map(str::trim)
 }
 
 fn rule_name(line: &str) -> Option<&str> {
@@ -97,6 +98,10 @@ mod tests {
             "{removed}"
         );
         assert_eq!(change("", "Default", "X", Some("1")).unwrap(), "[Default]\r\nX=1\r\n");
+        // A PC reads no section there, so the rule gets one that counts.
+        let text = "[Lenovo] ; laptops\r\nX=1\r\n";
+        let added = change(text, "Lenovo", "X", Some("2")).unwrap();
+        assert_eq!(added, format!("{text}\r\n[Lenovo]\r\nX=2\r\n"));
     }
 
     #[test]

@@ -16,6 +16,9 @@ whether the share is writable, whether another process holds `write.lock`, a pen
   arrow keys, to resize it. **Used by** lists the sequences with the position of the application, the customer
   profiles and the machine records.
 - **Remove** also takes an application out of the sequences and machine records that still use it, once you confirm that.
+  An application that a rule in `CustomSettings.ini` names is not removed: the message has the line, change that first.
+- A machine record, an application or a sequence that somebody else changed since you opened it is not overwritten. The
+  message says so, and what you typed stays in the form.
 - **Undo** in the message after a change puts the files of the share back, as long as nobody changed them since. The
   message closes after twelve seconds, or later while the pointer or the focus is on it. Changes to the `.env` file have no undo.
   Later, the [version history](editor.md#version-history) brings files back.
@@ -80,12 +83,15 @@ Review it and use **Save XML**. Custom conditions may move the sequence into XML
 - `PUT /api/task-sequences/{id}` - Update task sequence
 - `DELETE /api/task-sequences/{id}` - Delete task sequence
 
+`GET` of a sequence, an application or a machine record has a `revision`. Send it back with a `PUT`, and the answer is 409
+when somebody else saved since. Without it the `PUT` replaces what is there.
+
 ## Applications
 - `GET /api/applications` - List all applications
 - `POST /api/applications` - Create new application
 - `PUT /api/applications/{guid}` - Update application
 - `GET /api/applications/{guid}/xml` - Its element in `Control\Applications.xml`
-- `DELETE /api/applications/{guid}` - Delete application; 409 while a sequence or machine uses it
+- `DELETE /api/applications/{guid}` - Delete application; 409 while a sequence, machine or rule uses it
 - `POST /api/applications/sequences` - Append to guided sequences: `{"guids": ["{...}"], "sequences": ["ID"]}`
 - `POST /api/applications/remove` - Delete several: `{"guids": ["{...}"], "detach": true}`. With `detach` the sequences
   and machine records lose them in the same transaction.
@@ -272,7 +278,7 @@ Summaries are deleted after `RDT_FINISH_RETENTION_DAYS` days (default and maximu
 - `GET /api/ops/status` — Driver pack completeness (`DriverPacks\<Make>\<Key>\DriverPack.txt`), `DriverPacks\Models.txt` queue, OS image timestamps and `Servicing\Previous` backup count, `Boot\*.wim`/`*.iso` files, and Autopilot CSV count.
 - `POST /api/ops/models` and `POST /api/ops/models/remove` — Add or remove a `<make> <key>` entry in `DriverPacks\Models.txt`.
 - `POST /api/settings/simulate` — Evaluate candidate `CustomSettings.ini` content against submitted hardware facts (never reading host env); secrets are redacted from resolved values and trace output.
-- `GET /api/machines/export.csv` and `POST /api/machines/import` — Bulk RFC 4180 CSV export/import for `Control\Machines.xml` (optional `updateExisting` matches by serial number, UUID, or MAC).
+- `GET /api/machines/export.csv` and `POST /api/machines/import` — Bulk RFC 4180 CSV export/import for `Control\Machines.xml` (optional `updateExisting` matches by serial number, UUID, or MAC). A column that is not in the file changes nothing; an empty cell empties the field. Semicolons work as well as commas. All rows are saved at once, and rows with errors are listed.
 - `GET /api/autopilot`, `GET /api/autopilot/{file}`, and `GET /api/autopilot/all.csv` — List and download captured Autopilot hash CSV files (single or merged Intune import CSV).
 
 ## Share check, storage, backups and MDT import

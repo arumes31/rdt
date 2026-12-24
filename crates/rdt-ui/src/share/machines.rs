@@ -2,9 +2,84 @@
 
 use super::*;
 
+/// The catalog while records change. Nothing is written before [`Share::save_machines`].
+pub(crate) struct MachineEdit {
+    doc: Element,
+    applications: Element,
+    /// The records of `doc`.
+    known: Vec<MachineDto>,
+}
+
+impl MachineEdit {
+    pub(crate) fn known(&self) -> &[MachineDto] {
+        &self.known
+    }
+
+    /// Validate `input` and insert it (guid `None`) or replace the record `guid`. Returns its GUID.
+    pub(crate) fn put(&mut self, guid: Option<&str>, input: &MachineDto) -> Result<String> {
+        let mut record = normalize_machine(input)?;
+        for app in &mut record.applications {
+            *app = self
+                .applications
+                .children_named("application")
+                .find_map(|a| {
+                    let g = a.attr("guid").unwrap_or_default();
+                    (guid_key(g) == guid_key(app)).then(|| g.to_string())
+                })
+                .ok_or_else(|| Error::Invalid(format!("application {app} does not exist")))?;
+        }
+        let key = guid.map(guid_key);
+        let own = |m: &MachineDto| Some(guid_key(&m.guid)) == key;
+        let at = match guid {
+            Some(g) => {
+                let at = self.known.iter().position(own);
+                Some(at.ok_or_else(|| Error::NotFound(format!("machine {g} not found")))?)
+            }
+            None => None,
+        };
+        if let Some(now) = at.map(|at| &self.known[at]) {
+            if !input.revision.is_empty() && input.revision != now.revision {
+                return Err(changed_since("machine"));
+            }
+        }
+        for other in self.known.iter().filter(|m| !own(m)) {
+            if let Some(id) = shared_identifier(&record, other) {
+                return Err(Error::Conflict(format!(
+                    "identifier {id} is already used by machine {}",
+                    other.guid
+                )));
+            }
+        }
+        record.guid = guid.map_or_else(new_guid, |guid| format!("{{{}}}", guid_key(guid)));
+        let element = machine_element(&record);
+        crate::xml::validate_element(&element).map_err(Error::Invalid)?;
+        match at {
+            Some(at) => {
+                let mut records = self.doc.children.iter_mut().filter_map(|node| match node {
+                    Node::Element(e) if e.name == "machine" => Some(e),
+                    _ => None,
+                });
+                let old = records.nth(at).expect("known has the records of the document in order");
+                old.children.retain(|n| {
+                    !matches!(n,Node::Element(e) if matches!(e.name.as_str(),
+                    "Description"|"SerialNumber"|"UUID"|"AssetTag"|"MACAddress"|"variables"|"applications"))
+                });
+                old.children.extend(element.children);
+                self.known[at] = Share::machine_dto(old);
+            }
+            None => {
+                self.known.push(Share::machine_dto(&element));
+                self.doc.children.push(Node::Element(element));
+            }
+        }
+        Ok(record.guid)
+    }
+}
+
 impl Share {
     fn machine_dto(element: &Element) -> MachineDto {
         MachineDto {
+            revision: revision(element),
             guid: element.attr("guid").unwrap_or_default().to_string(),
             description: element.child_text("Description"),
             serial_number: element.child_text("SerialNumber"),
@@ -56,70 +131,28 @@ impl Share {
         self.save_machine(None, input)
     }
 
+    pub(crate) fn edit_machines(&self) -> Result<MachineEdit> {
+        let doc = self.load_doc(MACHINES, "machines")?;
+        Ok(MachineEdit {
+            known: doc.children_named("machine").map(Self::machine_dto).collect(),
+            applications: self.load_doc("Applications.xml", "applications")?,
+            doc,
+        })
+    }
+
+    pub(crate) fn save_machines(&self, edit: &MachineEdit) -> Result<()> {
+        self.save_doc(MACHINES, &edit.doc)
+    }
+
     pub fn update_machine(&self, guid: &str, input: &MachineDto) -> Result<MachineDto> {
         self.save_machine(Some(guid), input)
     }
 
-    /// Validate `input` and insert it (guid `None`) or replace the record `guid`.
     fn save_machine(&self, guid: Option<&str>, input: &MachineDto) -> Result<MachineDto> {
-        let mut record = normalize_machine(input)?;
-        let apps = self.load_doc("Applications.xml", "applications")?;
-        for app in &mut record.applications {
-            *app = apps
-                .children_named("application")
-                .find_map(|a| {
-                    let g = a.attr("guid").unwrap_or_default();
-                    (guid_key(g) == guid_key(app)).then(|| g.to_string())
-                })
-                .ok_or_else(|| Error::Invalid(format!("application {app} does not exist")))?;
-        }
-        let mut doc = self.load_doc(MACHINES, "machines")?;
-        let key = guid.map(guid_key);
-        let others: Vec<MachineDto> = doc
-            .children_named("machine")
-            .map(Self::machine_dto)
-            .filter(|m| Some(guid_key(&m.guid)) != key)
-            .collect();
-        if let Some(g) = guid {
-            if others.len() == doc.children_named("machine").count() {
-                return Err(Error::NotFound(format!("machine {g} not found")));
-            }
-        }
-        for other in &others {
-            if let Some(id) = shared_identifier(&record, other) {
-                return Err(Error::Conflict(format!(
-                    "identifier {id} is already used by machine {}",
-                    other.guid
-                )));
-            }
-        }
-        record.guid = match guid {
-            Some(g) => format!("{{{}}}", guid_key(g)),
-            None => new_guid(),
-        };
-        let element = machine_element(&record);
-        match guid {
-            Some(g) => {
-                let slot = doc
-                    .children
-                    .iter_mut()
-                    .find(|n| {
-                        matches!(n, Node::Element(e)
-                        if e.name == "machine" && guid_key(e.attr("guid").unwrap_or_default()) == guid_key(g))
-                    })
-                    .expect("record checked above");
-                if let Node::Element(old) = slot {
-                    old.children.retain(|n| {
-                        !matches!(n,Node::Element(e) if matches!(e.name.as_str(),
-                        "Description"|"SerialNumber"|"UUID"|"AssetTag"|"MACAddress"|"variables"|"applications"))
-                    });
-                    old.children.extend(element.children);
-                }
-            }
-            None => doc.children.push(Node::Element(element)),
-        }
-        self.save_doc(MACHINES, &doc)?;
-        self.machine(&record.guid)
+        let mut edit = self.edit_machines()?;
+        let guid = edit.put(guid, input)?;
+        self.save_machines(&edit)?;
+        self.machine(&guid)
     }
 
     pub fn delete_machine(&self, guid: &str) -> Result<()> {
@@ -198,6 +231,7 @@ fn normalize_machine(input: &MachineDto) -> Result<MachineDto> {
         variables,
         applications,
         stored: Vec::new(),
+        revision: String::new(),
     };
     if record.serial_number.is_empty() && record.uuid.is_empty() && record.mac_addresses.is_empty() {
         return Err(Error::Invalid(
