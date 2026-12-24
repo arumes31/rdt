@@ -305,6 +305,8 @@ function Get-RdtWizardChoices {
                 $sequence = Import-RdtTaskSequence -Path $tsFile
                 $os = Get-RdtTaskSequenceOs -DeployRoot $DeployRoot -Id $id -Sequence $sequence -OsCatalog $osDoc
                 $label = if ($os.Name) { "$($os.Name)  -  $tsName ($id)" } else { "$id  $tsName" }
+                $about = [string]$node.SelectSingleNode('Comments')?.InnerText
+                $row = @{ Title = if ($tsName) { $tsName } else { $id }; Note = @($os.Name, ($about -replace '\s+', ' ').Trim() | Where-Object { $_ -and $_ -ne $tsName }) -join "  $([char]0x00B7)  "; Tag = $id }
                 $capture = $false
                 foreach ($step in $sequence.SelectNodes("//step$script:RdtEnabledStep")) {
                     if ((Get-RdtNativeHandler $step.GetAttribute('type') ([string]$step.SelectSingleNode('action')?.InnerText)) -eq 'capture') {
@@ -319,15 +321,15 @@ function Get-RdtWizardChoices {
                 } else { @() }
                 if ($isDisabled -or $isHidden) {
                     $why = if ($isDisabled) { 'Disabled in TaskSequences.xml' } else { 'Hidden in TaskSequences.xml' }
-                    $disabledTs.Add([pscustomobject]@{ Value = $id; Label = $label; Capture = $capture; DisabledReason = $why
+                    $disabledTs.Add([pscustomobject]@{ Value = $id; Label = $label; Title = $row.Title; Note = $row.Note; Tag = $id; Capture = $capture; DisabledReason = $why
                             Languages = $os.Languages; Checks = $status.Checks; Details = $details
                             ImageFile = $os.ImageFile; ImageIndex = $os.ImageIndex; Editions = $editions })
                 } elseif ($status.ArchitectureMismatch) {
-                    $disabledTs.Add([pscustomobject]@{ Value = $id; Label = $label; Capture = $capture; DisabledReason = ($status.Reasons -join ' ')
+                    $disabledTs.Add([pscustomobject]@{ Value = $id; Label = $label; Title = $row.Title; Note = $row.Note; Tag = $id; Capture = $capture; DisabledReason = ($status.Reasons -join ' ')
                             Languages = $os.Languages; Checks = $status.Checks; Details = $details
                             ImageFile = $os.ImageFile; ImageIndex = $os.ImageIndex; Editions = $editions })
                 } else {
-                    $ts.Add([pscustomobject]@{ Value = $id; Label = $label; Capture = $capture; DisabledReason = ($status.Reasons -join ' ')
+                    $ts.Add([pscustomobject]@{ Value = $id; Label = $label; Title = $row.Title; Note = $row.Note; Tag = $id; Capture = $capture; DisabledReason = ($status.Reasons -join ' ')
                             Languages = $os.Languages; Checks = $status.Checks; Details = $details
                             ImageFile = $os.ImageFile; ImageIndex = $os.ImageIndex; Editions = $editions })
                 }

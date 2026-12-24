@@ -3,12 +3,21 @@
 $script:RdtUiColors = @{
     Back = '#1C1C20'; Paper = '#26272C'; Field = '#303137'; Line = '#3D3E45'; Ink = '#FFFFFF'; Muted = '#9A9CA5'
     Accent = '#4CB8FF'; AccentHover = '#6CC6FF'; AccentDown = '#3AA0E0'; FieldHover = '#3A3B42'; Selected = '#375369'
-    Danger = '#E5484D'; DangerHover = '#F0646A'; Warn = '#FFB454'
+    Danger = '#E5484D'; DangerHover = '#F0646A'; Warn = '#FFB454'; Ok = '#5FC97E'
+    Edge = '#474952'; Thumb = '#656772'; Soft = '#C5C7CE'; Off = '#7D7F88'
 }
 
 function Get-RdtUiColor {
     param([Parameter(Mandatory)][string]$Name)
     [Drawing.ColorTranslator]::FromHtml($script:RdtUiColors[$Name])
+}
+
+function Get-RdtUiLogo {
+    <# The logo of the branding, else the one of RDT, as an image to dispose of; $null without either. #>
+    $own = $script:RdtUiBrand.Logo
+    if ($own) { try { return [Drawing.Image]::FromStream([IO.MemoryStream]::new([IO.File]::ReadAllBytes($own))) } catch { Write-Verbose "logo unavailable: $_" } }
+    $file = Join-Path $PSScriptRoot 'logo.png'
+    if (Test-Path -LiteralPath $file) { [Drawing.Image]::FromStream([IO.MemoryStream]::new([IO.File]::ReadAllBytes($file))) }
 }
 
 function Get-RdtUiFontFamily {
@@ -66,13 +75,13 @@ function Set-RdtUiCombo {
         TextAlign = 'MiddleCenter'; BackColor = Get-RdtUiColor Field; ForeColor = Get-RdtUiColor Muted; Cursor = 'Hand' }
     $arrow.Add_Click({ [void]$Box.Focus(); $Box.DroppedDown = -not $Box.DroppedDown }.GetNewClosure())
     $Box.Controls.Add($arrow)
-    # The flat style still draws a light system frame: a region one pixel in from each edge clips it off.
+    # The flat style still draws a light system frame: a region one pixel in from each edge clips it off. New-RdtUiFrame draws one that fits.
     $clip = { if ($Box.Width -gt 2 -and $Box.Height -gt 2) { $old = $Box.Region; $Box.Region = [Drawing.Region]::new([Drawing.Rectangle]::new(1, 1, $Box.Width - 2, $Box.Height - 2)); if ($old) { $old.Dispose() } } }.GetNewClosure()
     $Box.Add_SizeChanged($clip); & $clip
 }
 
 function Set-RdtUiButton {
-    <# A flat wizard button: Primary (accent), Secondary (field) or Danger, each with hover and pressed colors. #>
+    <# A flat wizard button: Primary (accent), Secondary (field) or Danger, each with hover and pressed colors. Off, it is an outline with grey text. #>
     param([Parameter(Mandatory)][Windows.Forms.Button]$Button, [ValidateSet('Primary', 'Secondary', 'Danger')][string]$Kind = 'Secondary')
     $look = switch ($Kind) {
         'Primary' { 'Accent', 'AccentHover', 'AccentDown', 'Back' }
@@ -82,6 +91,17 @@ function Set-RdtUiButton {
     $Button.FlatStyle = 'Flat'; $Button.FlatAppearance.BorderSize = 0; $Button.Cursor = 'Hand'
     $Button.BackColor = Get-RdtUiColor $look[0]; $Button.ForeColor = Get-RdtUiColor $look[3]
     $Button.FlatAppearance.MouseOverBackColor = Get-RdtUiColor $look[1]; $Button.FlatAppearance.MouseDownBackColor = Get-RdtUiColor $look[2]
+    if ($Button.PSObject.Properties['RdtUi']) { return }
+    $Button | Add-Member -NotePropertyName RdtUi -NotePropertyValue $true
+    # Windows writes the text of a disabled button almost black, which nobody can read on a dark page.
+    $back = Get-RdtUiColor Back; $line = Get-RdtUiColor Line; $off = Get-RdtUiColor Off
+    $Button.Add_Paint({
+            param($s, $e)
+            if ($s.Enabled) { return }
+            $e.Graphics.Clear($back)
+            $pen = [Drawing.Pen]::new($line); try { $e.Graphics.DrawRectangle($pen, 0, 0, $s.Width - 1, $s.Height - 1) } finally { $pen.Dispose() }
+            [Windows.Forms.TextRenderer]::DrawText($e.Graphics, $s.Text, $s.Font, $s.ClientRectangle, $off, [Windows.Forms.TextFormatFlags]'HorizontalCenter, VerticalCenter, NoPrefix')
+        }.GetNewClosure())
 }
 
 function New-RdtUiTitleBar {

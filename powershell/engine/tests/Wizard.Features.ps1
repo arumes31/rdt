@@ -221,7 +221,7 @@ try {
             & $page.Render @([pscustomobject]@{ Label = 'A'; Value = 'short'; Kind = 'Normal' }, [pscustomobject]@{ Label = 'B'; Value = 'a long value ' * 30; Kind = 'Danger' })
             $form.Controls.Add($page.Panel); $page.Panel.Visible = $true; $form.PerformLayout()
             $page.Panel.Size = '900,600'
-            $page.Panel.Controls | ForEach-Object { $_.Width; $_.Height }
+            $page.Rows.Controls | ForEach-Object { $_.Width; $_.Height }
         } finally { $form.Dispose() }
     }
     Assert-True ($reviewSizes[0] -gt 800 -and $reviewSizes[0] -eq $reviewSizes[2]) 'Review rows are as wide as the page'

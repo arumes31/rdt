@@ -11,14 +11,15 @@ function New-RdtFinishPrompt {
     <# A few fields below a text. $Fields are Name, Label and Secret. The answers are in State.Values once OK was pressed. #>
     param([Parameter(Mandatory)][string]$Title, [string]$Text, [Parameter(Mandatory)][object[]]$Fields)
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-    $form = New-RdtFinishForm -Title $Title -Width 620 -Height ([Math]::Min(760, 240 + 66 * $Fields.Count))
+    $form = New-RdtFinishForm -Title $Title -Width 620 -Height ([Math]::Min(760, 240 + 80 * $Fields.Count))
     $page = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Fill'; FlowDirection = 'TopDown'; WrapContents = $false; AutoScroll = $true; Padding = '20,4,20,4' }
     $page.Controls.Add([Windows.Forms.Label]@{ Text = $Text; AutoSize = $true; MaximumSize = [Drawing.Size]::new(560, 0); Margin = '0,0,0,12' })
     $boxes = [ordered]@{}
     foreach ($field in $Fields) {
         $page.Controls.Add([Windows.Forms.Label]@{ Text = $field.Label; AutoSize = $true; ForeColor = Get-RdtUiColor Muted })
-        $boxes[$field.Name] = [Windows.Forms.TextBox]@{ Width = 520; BackColor = Get-RdtUiColor Field; ForeColor = Get-RdtUiColor Ink; BorderStyle = 'FixedSingle'; Margin = '0,2,0,10'; UseSystemPasswordChar = [bool]$field.Secret }
-        $page.Controls.Add($boxes[$field.Name])
+        $boxes[$field.Name] = [Windows.Forms.TextBox]@{ Font = [Drawing.Font]::new((Get-RdtUiFontFamily), 11); UseSystemPasswordChar = [bool]$field.Secret }
+        $frame = New-RdtUiFrame -Inner $boxes[$field.Name]; $frame.Width = 520; $frame.Margin = '0,4,0,12'
+        $page.Controls.Add($frame)
     }
     $foot = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Bottom'; Height = 60; FlowDirection = 'RightToLeft'; Padding = '0,8,20,0' }
     $ok = [Windows.Forms.Button]@{ Text = Get-RdtText 'Continue'; Width = 150; Height = 38 }; Set-RdtUiButton -Button $ok -Kind Primary

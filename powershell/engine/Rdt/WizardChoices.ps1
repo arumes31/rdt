@@ -28,7 +28,7 @@ function Get-RdtWizardDiskTargets {
     $choices = @(foreach ($disk in $Disks | Where-Object { $null -ne $_.Index }) {
             $preview = @(Get-RdtDiskPreview $disk | ForEach-Object { Get-RdtText $_ })
             $reason = Test-RdtPartitionTarget -DiskIndex $disk.Index -Disks $Disks -DeployRoot $root -ResourceRoot $media -AllowUsb:$allowUsb
-            [pscustomobject]@{ Value = [string]$disk.Index; Label = $preview[0]; Details = $preview; DisabledReason = $reason
+            [pscustomobject]@{ Value = [string]$disk.Index; Label = $preview[0]; Note = @($preview | Select-Object -Skip 1 | ForEach-Object { $_.Trim() }) -join "  $([char]0x00B7)  "; Details = $preview; DisabledReason = $reason
                 Default = [string]$disk.Index -eq $requested; Identity = $disk.PSObject.Properties['Identity']?.Value }
         })
     if ($requested) { $choices = @($choices | Sort-Object -Stable { $_.Value -ne $requested }) }
@@ -73,6 +73,10 @@ function Add-RdtWizardChoiceList {
             Value      = [string]$c.Value
             Name       = [string]$c.Label
             Text       = Get-RdtWizardChoiceText $c
+            # What the row shows: a disabled one says why instead of what it is.
+            Title      = [string]($c.PSObject.Properties['Title']?.Value ?? $c.Label)
+            Note       = if ($reason) { Get-RdtText $reason } else { [string]$c.PSObject.Properties['Note']?.Value }
+            Tag        = [string]$c.PSObject.Properties['Tag']?.Value
             Disabled   = ($forceDisabled -or [bool]$reason)
             Reason     = Get-RdtText $reason
             Details    = $details
@@ -84,8 +88,13 @@ function Add-RdtWizardChoiceList {
     $items = @($Field.Choices | ForEach-Object { & $toItem $_ $false })
     $disabledItems = @($Field.PSObject.Properties['DisabledChoices']?.Value | Where-Object { $_ } | ForEach-Object { & $toItem $_ $true })
 
-    $filter = [Windows.Forms.TextBox]@{ Width = 640; PlaceholderText = Get-RdtText 'Type to filter...'; Name = "filter-$($Field.Name)" }
-    $Flow.Controls.Add($filter)
+    $filter = [Windows.Forms.TextBox]@{ PlaceholderText = Get-RdtText $(if ($Field.Name -eq 'TaskSequenceID') { 'Search task sequences' } else { 'Type to filter...' }); Name = "filter-$($Field.Name)"; Font = [Drawing.Font]::new((Get-RdtUiFontFamily), 11) }
+    # A PC has few disks: a search would only be in the way there.
+    if ($Field.Name -ne 'OSDTargetDiskIndex') {
+        $filterFrame = New-RdtUiFrame -Inner $filter -Icon ([string][char]0xE721)
+        $filterFrame.Margin = '0,0,0,10'
+        $Flow.Controls.Add($filterFrame)
+    }
 
     $showDisabledBox = $null
     if ($disabledItems.Count) {
@@ -93,26 +102,27 @@ function Add-RdtWizardChoiceList {
             Text      = Get-RdtText 'Show disabled ({0})' $disabledItems.Count
             AutoSize  = $true
             ForeColor = Get-RdtUiColor Muted
-            Margin    = '3,4,3,4'
+            Margin    = '0,0,0,8'
         }
         $Flow.Controls.Add($showDisabledBox)
     }
 
-    # The wizard draws the list (Set-RdtUiList): disabled choices grey, the selection as a tinted row.
-    $list = [Windows.Forms.ListBox]@{ Width = 640; Height = 160; IntegralHeight = $false; DisplayMember = 'Text' }
-    $details = [Windows.Forms.Label]@{ Width = 640; AutoSize = $false; Padding = '12,8,12,8'; Margin = '3,8,3,3'; Visible = $false }
-    # The details grow with their text, so nothing is cut off and no scroll bar shows.
-    $fitDetails = { $details.Height = [Windows.Forms.TextRenderer]::MeasureText($details.Text, $details.Font, [Drawing.Size]::new([Math]::Max(80, $details.Width - 24), 0), [Windows.Forms.TextFormatFlags]::WordBreak).Height + 18 }.GetNewClosure()
-    $details.Add_TextChanged($fitDetails); $details.Add_SizeChanged({ if ($details.Visible) { & $fitDetails } }.GetNewClosure())
+    # Disabled choices are grey, the selection is a tinted row. As high as its rows, up to eight of them.
+    $list = [Windows.Forms.ListBox]@{ DisplayMember = 'Text'; Font = [Drawing.Font]::new((Get-RdtUiFontFamily), 10.5) }
+    Set-RdtUiChoiceList -List $list
+    $listFrame = New-RdtUiListScroll -List $list
+    $listFrame.Height = $list.ItemHeight * [Math]::Max(1, [Math]::Min(8, $items.Count + $disabledItems.Count)) + 2
+    $details = if ($Field.Name -eq 'TaskSequenceID') { New-RdtUiFacts -Good (Get-RdtText 'This PC fits') -Bad (Get-RdtText 'This PC does not fit') } else { New-RdtUiFacts }
 
     $editionLabel = $null
     $editionBox = $null
     $editionValues = @{ List = @(); Selected = ''; Active = $false; ByTs = @{}; LastTs = ''; Syncing = $false }
     $getVar = ${function:Get-RdtVariable}
     if ($Field.Name -eq 'TaskSequenceID') {
-        $editionLabel = [Windows.Forms.Label]@{ Name = 'edition-label'; Text = (Get-RdtText 'Image edition').ToUpperInvariant(); AutoSize = $true; ForeColor = Get-RdtUiColor Muted; Margin = '0,10,0,4'; Visible = $false }
-        $editionBox = [Windows.Forms.ComboBox]@{ Width = 640; DropDownStyle = 'DropDownList'; Visible = $false }
+        $editionBox = [Windows.Forms.ComboBox]@{ DropDownStyle = 'DropDownList'; Font = [Drawing.Font]::new((Get-RdtUiFontFamily), 11) }
         Set-RdtUiCombo -Box $editionBox
+        $editionLabel = New-RdtUiCell -Caption (Get-RdtText 'Image edition') -Frame (New-RdtUiFrame -Inner $editionBox)
+        $editionLabel.Name = 'edition'; $editionLabel.Margin = '0,14,0,0'; $editionLabel.Visible = $false
         $editionBox.Add_SelectedIndexChanged({
                 if ($editionBox.SelectedIndex -ge 0 -and $editionBox.SelectedIndex -lt $editionValues.List.Count) {
                     $editionValues.Selected = [string]$editionValues.List[$editionBox.SelectedIndex]
@@ -156,11 +166,9 @@ function Add-RdtWizardChoiceList {
                 $editionValues.Selected = [string]$editionValues.List[$hit]
                 $editionBox.EndUpdate()
                 $editionLabel.Visible = $true
-                $editionBox.Visible = $true
             } else {
                 $editionValues.Active = $false
                 $editionLabel.Visible = $false
-                $editionBox.Visible = $false
                 $editionValues.List = @()
                 $editionValues.Selected = if ($item) { [string]$item.ImageIndex } else { '' }
             }
@@ -188,7 +196,8 @@ function Add-RdtWizardChoiceList {
             if ($item.Disabled -and $item.Reason -and -not ($lines | Where-Object { $_ -like "*$($item.Reason)*" })) {
                 $lines.Insert(0, "$([char]0x2717) $($item.Reason)")
             }
-            $details.Text = $lines -join "`r`n"
+            # The row of a disk names its volumes already, as long as there are few.
+            $details.Text = if ($Field.Name -eq 'OSDTargetDiskIndex' -and -not $item.Disabled -and $item.Details.Count -le 3) { '' } else { $lines -join "`r`n" }
             $details.Visible = [bool]$details.Text
             & $syncEditions $item
         }.GetNewClosure())
@@ -227,12 +236,11 @@ function Add-RdtWizardChoiceList {
         $showDisabledBox.Add_CheckedChanged({ & $fill $filter.Text }.GetNewClosure())
     }
 
-    $Flow.Controls.Add($list)
+    $Flow.Controls.Add($listFrame)
+    # The keyboard starts in the list; what is typed there goes to the search.
+    if ($Field.Name -ne 'OSDTargetDiskIndex') { $filterFrame.TabIndex = 999 }
     $Flow.Controls.Add($details)
-    if ($editionLabel) {
-        $Flow.Controls.Add($editionLabel)
-        $Flow.Controls.Add($editionBox)
-    }
+    if ($editionLabel) { $Flow.Controls.Add($editionLabel) }
     & $fill ''
     return { if ($list.SelectedItem -and $list.SelectedItem.Disabled) { $list.SelectedItem.Value } else { $selected.Value } }.GetNewClosure()
 }

@@ -31,25 +31,6 @@ function Format-RdtWipePlan {
     }
 }
 
-function Read-RdtWipeChoice {
-    <# Two buttons before the wizard: deploy, or wipe. Only a share with a wipe sequence shows them. #>
-    param([Parameter(Mandatory)][object[]]$Sequences)
-    Add-Type -AssemblyName System.Windows.Forms, System.Drawing
-    $form = New-RdtWipeForm -Title 'What is this PC for?' -Height 330
-    $list = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Fill'; FlowDirection = 'TopDown'; WrapContents = $false; Padding = '24,20,24,20' }
-    $state = @{ Picked = '' }
-    foreach ($entry in @(@{ Text = 'Install Windows'; Value = ''; Kind = 'Primary' }) + @($Sequences | ForEach-Object { @{ Text = "Erase this PC for good: $($_.Value)"; Value = $_.Value; Kind = 'Danger' } })) {
-        $button = [Windows.Forms.Button]@{ Text = $entry.Text; Width = 560; Height = 48; Margin = '0,0,0,12' }
-        Set-RdtUiButton -Button $button -Kind $entry.Kind
-        $value = $entry.Value
-        $button.Add_Click({ $state.Picked = $value; $form.DialogResult = 'OK'; $form.Close() }.GetNewClosure())
-        $list.Controls.Add($button)
-    }
-    $form.Controls.Add($list); $list.BringToFront()
-    try { if ($form.ShowDialog() -ne 'OK') { throw 'deployment cancelled in the wizard' } } finally { $form.Dispose() }
-    $state.Picked
-}
-
 function New-RdtWipeForm {
     param([string]$Title, [int]$Height = 560)
     $form = [Windows.Forms.Form]@{ Text = 'RDT Setup'; BackColor = Get-RdtUiColor Back; ForeColor = Get-RdtUiColor Ink; Font = [Drawing.Font]::new((Get-RdtUiFontFamily), 10.5)
@@ -67,14 +48,15 @@ function Read-RdtWipeApproval {
     $form = New-RdtWipeForm -Title 'Erase this PC for good'
     $page = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Fill'; FlowDirection = 'TopDown'; WrapContents = $false; AutoScroll = $true; Padding = '20,12,20,12' }
     $label = { param($text, $color = 'Ink') [Windows.Forms.Label]@{ Text = $text; AutoSize = $true; MaximumSize = [Drawing.Size]::new(760, 0); ForeColor = Get-RdtUiColor $color; Margin = '0,0,0,10' } }
-    $box = { param($name) [Windows.Forms.TextBox]@{ Name = $name; Width = 420; BackColor = Get-RdtUiColor Field; ForeColor = Get-RdtUiColor Ink; BorderStyle = 'FixedSingle'; Margin = '0,0,0,14' } }
+    $box = { param($name) [Windows.Forms.TextBox]@{ Name = $name; Font = [Drawing.Font]::new((Get-RdtUiFontFamily), 11) } }
+    $framed = { param($field) $frame = New-RdtUiFrame -Inner $field; $frame.Width = 420; $frame.Margin = '0,0,0,14'; $frame }
     $typed = & $box 'typed'; $name = & $box 'technician'
     $problem = & $label '' 'Danger'
     $page.Controls.AddRange(@(
             (& $label 'Every byte on these disks is destroyed. Nobody can bring it back, and this PC does not start afterwards.' 'Warn')
             (& $label ((Format-RdtWipePlan $Plan) -join "`n"))
-            (& $label 'Type the serial number of this PC, as on its label, or its computer name:' 'Muted'); $typed
-            (& $label 'Your name, for the certificate:' 'Muted'); $name; $problem))
+            (& $label 'Type the serial number of this PC, as on its label, or its computer name:' 'Muted'); (& $framed $typed)
+            (& $label 'Your name, for the certificate:' 'Muted'); (& $framed $name); $problem))
     $foot = [Windows.Forms.FlowLayoutPanel]@{ Dock = 'Bottom'; Height = 64; FlowDirection = 'RightToLeft'; Padding = '0,10,20,0' }
     $go = [Windows.Forms.Button]@{ Name = 'go'; Text = 'Erase for good'; Width = 170; Height = 40 }; Set-RdtUiButton -Button $go -Kind Danger
     $back = [Windows.Forms.Button]@{ Name = 'back'; Text = 'Cancel'; Width = 120; Height = 40; DialogResult = 'Cancel' }; Set-RdtUiButton -Button $back
@@ -94,12 +76,14 @@ function Read-RdtWipeApproval {
 }
 
 function Select-RdtSecureWipe {
-    <# Before the deployment wizard, in WinPE: '' to go on with it, or the ID of the wipe sequence after somebody approved it. #>
+    <# The start menu before the deployment wizard, in WinPE: '' to go on with the wizard, or the ID of the wipe sequence after somebody approved it. #>
     param([Parameter(Mandatory)]$Choices, [Parameter(Mandatory)][string]$DeployRoot, [Parameter(Mandatory)]$Variables, [string]$Phase)
     $wipes = @(Split-RdtWipeChoices -Choices $Choices -DeployRoot $DeployRoot)
-    if (-not $wipes.Count -or $Phase -ne 'WinPE' -or (Get-RdtCurrentPhase) -ne 'WinPE') { return '' }
-    $id = Read-RdtWipeChoice -Sequences $wipes
-    if (-not $id) { return '' }
+    if (-not (Test-RdtStartMenu -Variables $Variables -Wipes $wipes -Phase $Phase)) { return '' }
+    $picked = Show-RdtStartMenu -Variables $Variables -Wipes $wipes
+    if ($picked -eq 'restart') { Restart-RdtFromMenu }
+    if ($picked -notlike 'wipe:*') { return '' }
+    $id = $picked.Substring(5)
     $plan = @(Get-RdtWipePlan -Disks @(Get-RdtWipeDisks -Variables $Variables))
     if (-not @($plan | Where-Object { -not $_.Skip }).Count) { throw "This PC has no disk to erase: $((Format-RdtWipePlan $plan) -join '; ')" }
     $words = @(Get-RdtWipeWords -Variables $Variables -Disks @($plan | ForEach-Object Disk))
