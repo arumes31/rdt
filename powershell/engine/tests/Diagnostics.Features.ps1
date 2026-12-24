@@ -57,7 +57,7 @@ try {
         Assert-Equal 1 @(& $report (& $newContext) @(, 'no route')).Count 'without an answer the report is not tried as well'
         $context = & $newContext; $context.Simulate = $true
         Assert-True (& $diagModule { param($c) $script:diagCalls.Clear(); (Request-RdtReportToken -Context $c) -and $script:diagCalls.Count -eq 0 } $context) 'a simulation asks nobody'
-    } finally { & $diagModule { Remove-Item function:script:Invoke-WebRequest; Remove-Variable -Scope Script diagCalls, diagAnswers } }
+    } finally { & $diagModule { Remove-Item function:Invoke-WebRequest; Remove-Variable -Scope Script diagCalls, diagAnswers } }
 
     # ----- hardware -----
     $facts = @{
