@@ -192,6 +192,8 @@ pub struct Work {
 pub struct Step {
     pub call: Invocation,
     pub optional: bool,
+    /// Adds a .NET update.
+    pub dotnet: bool,
 }
 
 /// The DISM steps that service the images of `wim` into `out`. DISM finds the checkpoint updates an image still
@@ -202,6 +204,7 @@ pub fn plan(dism: &Path, wim: &Path, mount: &Path, out: &Path, work: &[Work], al
     let step = |args: Vec<String>, optional: bool| Step {
         call: dism_call(dism, mount, args),
         optional,
+        dotnet: false,
     };
     let image = format!("/Image:{}", mount.display());
     let add = |package: &Package| {
@@ -237,7 +240,10 @@ pub fn plan(dism: &Path, wim: &Path, mount: &Path, out: &Path, work: &[Work], al
                 false,
             ));
         }
-        steps.extend(dotnet.iter().map(add));
+        steps.extend(dotnet.iter().map(|package| Step {
+            dotnet: true,
+            ..add(package)
+        }));
         steps.push(step(
             vec![
                 "/Unmount-Image".into(),
@@ -627,7 +633,7 @@ pub fn update(
             report.join("\n")
         ));
     }
-    let mut histories: Vec<(&str, Vec<Release>)> = Vec::new();
+    let mut histories: Vec<(&str, Result<Vec<Release>, String>)> = Vec::new();
     let mut failed = false;
     for (n, target) in targets.iter().enumerate() {
         let shown = target
@@ -638,14 +644,22 @@ pub fn update(
             .to_string();
         let url = target.product.history;
         if !histories.iter().any(|(known, _)| *known == url) {
-            let releases = update_catalog::releases(&(source.page)(url)?, url);
-            if releases.is_empty() {
-                return Err(format!("no release found on {url}"));
-            }
-            histories.push((url, releases));
+            let releases = (source.page)(url).map(|page| update_catalog::releases(&page, url));
+            histories.push((
+                url,
+                releases.and_then(|list| match list.is_empty() {
+                    true => Err(format!("no release found on {url}")),
+                    false => Ok(list),
+                }),
+            ));
         }
         let releases = &histories.iter().find(|(known, _)| *known == url).expect("just read").1;
-        match look(share, work, dism, runner, source, n, target, releases, choice.dotnet) {
+        // A page that cannot be read concerns the images of this product only.
+        let done = releases
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|releases| look(share, work, dism, runner, source, n, target, releases, choice.dotnet));
+        match done {
             Ok(done) => report.push(format!("{shown}: {done}")),
             Err(e) => {
                 failed = true;
@@ -738,16 +752,36 @@ fn look(
             dotnet: dotnet.clone(),
         })
         .collect();
-    let hash = service(share, work, dism, runner, n, target, &steps, wanted)?;
-    if let Some((kb, _)) = &net {
-        if let Err(error) = note_dotnet(share, &hash, kb) {
+    let done = service(share, work, dism, runner, n, target, &steps, wanted)?;
+    let missed = net.as_ref().filter(|_| !done.as_ref().is_some_and(|done| done.dotnet));
+    let missed = missed.map_or(String::new(), |(kb, _)| {
+        format!("; the .NET update {kb} does not fit this image")
+    });
+    let Some(done) = done else {
+        return Ok(format!("current ({}.{}){missed}", target.build, target.revision));
+    };
+    let mut kbs: Vec<&str> = release.map(|r| r.kb.as_str()).into_iter().collect();
+    if let Some((kb, _)) = net.as_ref().filter(|_| done.dotnet) {
+        kbs.push(kb);
+        if let Err(error) = note_dotnet(share, &done.sha256, kb) {
             println!("  the .NET update is in, but not noted: {error}");
         }
     }
-    Ok(format!("updated to {}.{wanted} ({kbs})", target.build))
+    Ok(format!(
+        "updated to {}.{wanted} ({}){missed}",
+        target.build,
+        kbs.join(", ")
+    ))
 }
 
-/// Service a copy of the WIM and publish it. Returns the hash of the new file.
+/// A WIM that was serviced and published.
+struct Serviced {
+    sha256: String,
+    /// A .NET update went into at least one edition.
+    dotnet: bool,
+}
+
+/// Service a copy of the WIM and publish it. `None` when nothing fitted: the share keeps its file then.
 #[allow(clippy::too_many_arguments)]
 fn service(
     share: &Path,
@@ -758,7 +792,7 @@ fn service(
     target: &Target,
     steps: &[Work],
     wanted: u32,
-) -> Result<String, String> {
+) -> Result<Option<Serviced>, String> {
     let io = |p: &Path, e: std::io::Error| format!("{}: {e}", p.display());
     let dir = work.join(format!("image{n}"));
     let (copy, mount, out) = (dir.join("install.wim"), dir.join("mount"), dir.join("serviced.wim"));
@@ -777,7 +811,12 @@ fn service(
         rdt_share::share::copy_file(&target.wim, &copy).map_err(|e| io(&copy, e))?;
         let _ = rdt_share::share::make_writable(&copy);
         let all: Vec<u32> = target.images.iter().map(|i| i.index).collect();
+        let mut dotnet = false;
         for step in plan(dism, &copy, &mount, &out, steps, &all) {
+            let exports = step.call.args.iter().any(|a| a == "/Export-Image");
+            if exports && !dotnet && steps.iter().all(|work| work.updates.is_empty()) {
+                return Ok(None);
+            }
             if let Err(e) = runner.run(&step.call) {
                 let error = e.to_string();
                 if step.optional && not_applicable(&error) {
@@ -791,6 +830,7 @@ fn service(
                 let _ = runner.run_cleanup(&discard(dism, &mount));
                 return Err(error);
             }
+            dotnet |= step.dotnet;
         }
         let serviced = wim_images(&out)?;
         let short = serviced.len() != target.images.len() || serviced.iter().any(|i| i.revision < wanted);
@@ -822,7 +862,7 @@ fn service(
             return Err("the share's image changed while it was serviced; the share keeps it, run again".into());
         }
         let sha256 = hash.sha256.clone();
-        swap_recorded(&target.wim, &staged, &share.join(previous), hash).map(|()| sha256)
+        swap_recorded(&target.wim, &staged, &share.join(previous), hash).map(|()| Some(Serviced { sha256, dotnet }))
     })();
     let _ = fs::remove_dir_all(&dir);
     result

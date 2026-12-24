@@ -9,7 +9,8 @@ use std::fs;
 use std::io::{self, Write};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -229,6 +230,7 @@ pub(crate) struct Tuning {
     /// PCs that have their boot manager and asked for nothing since.
     waiting: Mutex<HashMap<IpAddr, (String, Instant)>>,
     log: Mutex<()>,
+    neighbour: fn(IpAddr) -> Option<String>,
 }
 
 impl Tuning {
@@ -238,6 +240,7 @@ impl Tuning {
             learned: Mutex::default(),
             waiting: Mutex::default(),
             log: Mutex::default(),
+            neighbour,
         }
     }
 
@@ -251,7 +254,7 @@ impl Tuning {
     /// The sizes for a PC. `None` leaves everything as the boot files and the PC have it.
     pub fn sizes(&self, address: IpAddr) -> Option<Sizes> {
         let rules = self.rules();
-        let sizes = rules.sizes(address, || neighbour(address));
+        let sizes = rules.sizes(address, || (self.neighbour)(address));
         let most = locked(&self.learned).get(&address).copied().filter(|_| rules.adapt);
         match (sizes, most) {
             (Some(sizes), Some(most)) => Some(Sizes {
@@ -269,7 +272,7 @@ impl Tuning {
     /// The boot settings for this PC, when a rule changes them.
     pub fn boot_settings(&self, address: IpAddr, original: &[u8]) -> io::Result<Option<Vec<u8>>> {
         let rules = self.rules();
-        match rules.sizes(address, || neighbour(address)) {
+        match rules.sizes(address, || (self.neighbour)(address)) {
             Some(sizes) => {
                 crate::pxe_bcd::patch_tftp_options(original, u64::from(sizes.block), u64::from(sizes.window))
             }
@@ -307,8 +310,9 @@ impl Tuning {
         self.write(address, transfer);
     }
 
-    /// Note the PCs that loaded a boot manager and then went silent.
-    pub fn look(&self, now: Instant) {
+    /// Note the PCs that loaded a boot manager and then went silent. The thread that accepts requests calls this:
+    /// asking for a MAC address can take seconds, so that and the writing happen on a thread of their own.
+    pub fn look(self: &Arc<Self>, now: Instant) -> Option<JoinHandle<()>> {
         let silent: Vec<(IpAddr, String)> = {
             let mut waiting = locked(&self.waiting);
             let over = |since: &Instant| now.saturating_duration_since(*since) > GOES_ON;
@@ -320,6 +324,14 @@ impl Tuning {
             waiting.retain(|_, (_, since)| !over(since));
             silent
         };
+        if silent.is_empty() {
+            return None;
+        }
+        let tuning = Arc::clone(self);
+        Some(std::thread::spawn(move || tuning.note_silent(silent)))
+    }
+
+    fn note_silent(&self, silent: Vec<(IpAddr, String)>) {
         for (address, file) in silent {
             let (has, other) = if file == LOADER_2023 {
                 ("2023", "2011")
@@ -343,7 +355,7 @@ impl Tuning {
     fn write(&self, address: IpAddr, mut transfer: Transfer) {
         transfer.time = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         transfer.address = address.to_string();
-        transfer.mac = neighbour(address).unwrap_or_default();
+        transfer.mac = (self.neighbour)(address).unwrap_or_default();
         let _one = locked(&self.log);
         let path = self.root.join(LOG);
         if fs::symlink_metadata(&path).is_ok_and(|m| crate::mutation::is_link(&m)) {
@@ -466,7 +478,15 @@ mod tests {
     #[test]
     fn a_pc_that_stops_after_its_boot_manager_is_noted() {
         let dir = tempfile::tempdir().unwrap();
-        let tuning = Tuning::new(dir.path());
+        // A PC that is off does not answer the question for its MAC address, which takes seconds.
+        fn slow(_: IpAddr) -> Option<String> {
+            std::thread::sleep(Duration::from_secs(2));
+            None
+        }
+        let tuning = Arc::new(Tuning {
+            neighbour: slow,
+            ..Tuning::new(dir.path())
+        });
         let loaded = |address: &str| {
             let transfer = Transfer {
                 file: LOADER.into(),
@@ -478,11 +498,14 @@ mod tests {
         loaded("10.20.0.8");
         loaded("10.20.0.9");
         tuning.asked("10.20.0.9".parse().unwrap(), "boot/bcd");
-        tuning.look(Instant::now());
+        assert!(tuning.look(Instant::now()).is_none());
         assert!(recent(dir.path(), 9).is_empty());
         let later = Instant::now() + GOES_ON + Duration::from_secs(1);
-        tuning.look(later);
-        tuning.look(later);
+        let started = Instant::now();
+        let writing = tuning.look(later).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1), "other PCs wait meanwhile");
+        writing.join().unwrap();
+        assert!(tuning.look(later).is_none());
         let list = recent(dir.path(), 9);
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].address, "10.20.0.8");

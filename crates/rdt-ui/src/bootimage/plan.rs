@@ -63,6 +63,8 @@ pub(crate) struct Facts {
     pub powershell: Option<PathBuf>,
     pub engine: bool,
     pub publish: Option<PathBuf>,
+    /// The variable that names that folder for this share.
+    pub publish_variable: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,7 +160,11 @@ pub(crate) fn steps(facts: &Facts, settings: &Settings, new_base: bool) -> Resul
     if settings.publish {
         steps.push(Step::Publish);
         if facts.publish.is_none() {
-            missing.push("There is no folder to publish to. Set RDT_PXE_ROOT to the folder of rdt pxe serve, or RDT_SITES_BOOT for other sites, and restart the server. Or turn publishing off.".into());
+            missing.push(if facts.publish_variable == "RDT_PXE_ROOT" {
+                "There is no folder to publish to. Set RDT_PXE_ROOT to the folder of rdt pxe serve, or RDT_SITES_BOOT for other sites, and restart the server. Or turn publishing off.".into()
+            } else {
+                format!("This share has no folder of its own to publish to, and that of the main share stays as it is. Set {} and restart the server, or turn publishing off.", facts.publish_variable)
+            });
         }
     }
     if missing.is_empty() {
@@ -235,7 +241,11 @@ mod tests {
             iso: true,
             ..Settings::default()
         };
-        let missing = steps(&Facts::default(), &settings, false).unwrap_err();
+        let nothing = Facts {
+            publish_variable: "RDT_PXE_ROOT".into(),
+            ..Facts::default()
+        };
+        let missing = steps(&nothing, &settings, false).unwrap_err();
         for word in [
             "Engine",
             "PowerShell 7",

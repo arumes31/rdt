@@ -15,9 +15,12 @@ use decode::{lzx, xpress, Container, CHUNK};
 const HEADER: usize = 208;
 const TABLE_ENTRY: usize = 50;
 const DENTRY: usize = 102;
+const STREAM: usize = 38;
 /// Metadata of a boot image has a few megabytes, a boot loader three.
 const MAX_READ: u64 = 512 * 1024 * 1024;
 const MAX_DEPTH: usize = 64;
+/// The list of files alone. An installation image with all editions stays far below.
+const MAX_LIST: u64 = 128 * 1024 * 1024;
 
 const COMPRESSED: u8 = 4;
 const METADATA: u8 = 2;
@@ -93,6 +96,23 @@ pub struct Entry {
     /// Bytes in the WIM file. The same content counts once, at the first file that has it.
     pub stored: u64,
     hash: Hash,
+}
+
+/// The way through the folders of an image. Lists of a damaged file can overlap, so that a few bytes describe
+/// millions of files: what comes out is bounded by what the list has.
+struct Walk {
+    seen: HashSet<u64>,
+    room: usize,
+}
+
+impl Walk {
+    fn take(&mut self, bytes: usize) -> io::Result<()> {
+        self.room = self
+            .room
+            .checked_sub(bytes)
+            .ok_or_else(|| damaged("its folders are damaged"))?;
+        Ok(())
+    }
 }
 
 pub struct Wim {
@@ -198,13 +218,20 @@ impl Wim {
     pub fn files(&mut self, index: usize) -> io::Result<Vec<Entry>> {
         let image = index.checked_sub(1).and_then(|at| self.images.get(at)).copied();
         let image = image.ok_or_else(|| damaged(&format!("it has no image {index}")))?;
+        if image.size > MAX_LIST {
+            return Err(damaged("its list of files is unusually large"));
+        }
         let data = self.load(image)?;
         // Before the tree come the access rights.
         let rights = u32_at(&data, 0)?.max(8) as usize;
         let mut found = Vec::new();
-        let mut seen = HashSet::new();
+        let mut walk = Walk {
+            seen: HashSet::new(),
+            // A file takes about as much room in the list as its path does here.
+            room: data.len() * 4,
+        };
         let root = u64_at(&data, rights.next_multiple_of(8) + 16)?;
-        self.folder(&data, root, "", 0, &mut seen, &mut found)?;
+        self.folder(&data, root, "", 0, &mut walk, &mut found)?;
         found.sort_by(|a: &Entry, b| a.path.cmp(&b.path));
         let mut counted = HashSet::new();
         for entry in &mut found {
@@ -224,14 +251,14 @@ impl Wim {
         start: u64,
         parent: &str,
         depth: usize,
-        seen: &mut HashSet<u64>,
+        walk: &mut Walk,
         found: &mut Vec<Entry>,
     ) -> io::Result<()> {
         if start == 0 {
             return Ok(());
         }
         // A damaged file must not lead around in circles.
-        if depth > MAX_DEPTH || !seen.insert(start) {
+        if depth > MAX_DEPTH || !walk.seen.insert(start) {
             return Err(damaged("its folders are damaged"));
         }
         let mut at = usize::try_from(start).map_err(|_| damaged("cut off"))?;
@@ -256,14 +283,16 @@ impl Wim {
             } else {
                 format!("{parent}/{name}")
             };
+            walk.take(DENTRY + path.len())?;
             let folder = u32_at(data, at + 8)? & FOLDER != 0;
             let below = u64_at(data, at + 16)?;
             let mut hash: Hash = number(data, at + 64)?;
             let streams = u16_at(data, at + 96)?;
             at += length.next_multiple_of(8);
             for _ in 0..streams {
+                walk.take(STREAM)?;
                 let length = u64_at(data, at)? as usize;
-                if length < 38 || length > data.len() {
+                if length < STREAM || length > data.len() {
                     return Err(damaged("its streams are damaged"));
                 }
                 // The content itself has no name. Others are named streams of the file.
@@ -273,7 +302,7 @@ impl Wim {
                 at += length.next_multiple_of(8);
             }
             if folder {
-                self.folder(data, below, &path, depth + 1, seen, found)?;
+                self.folder(data, below, &path, depth + 1, walk, found)?;
             } else {
                 found.push(Entry {
                     path,
@@ -461,6 +490,39 @@ pub(crate) mod test {
             bytes[at] ^= 0xFF;
             let _ = open(&bytes);
         }
+    }
+
+    #[test]
+    fn overlapping_lists_end_instead_of_filling_the_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("boot.wim");
+        // Folders whose lists begin one entry further each in the same long list of files.
+        const FOLDERS: usize = 50;
+        const FILES: usize = 2000;
+        let folder = |below: usize| dentry("x", true, below as u64, &[0; 20], false);
+        let start = 8 + dentry("", true, 0, &[0; 20], false).len();
+        let entry = folder(0).len();
+        let files = start + FOLDERS * entry + 8;
+        let mut metadata = vec![8, 0, 0, 0, 0, 0, 0, 0];
+        metadata.extend(dentry("", true, start as u64, &[0; 20], false));
+        (0..FOLDERS).for_each(|i| metadata.extend(folder(files + i * entry)));
+        metadata.extend_from_slice(&[0; 8]);
+        (0..FILES).for_each(|_| metadata.extend(dentry("x", false, 0, &[0; 20], false)));
+        metadata.extend_from_slice(&[0; 8]);
+        let mut wim = {
+            std::fs::write(&path, self::wim(&[])).unwrap();
+            Wim::open(&path).unwrap()
+        };
+        std::fs::write(&path, &metadata).unwrap();
+        wim.file = File::open(&path).unwrap();
+        wim.images[0] = Resource {
+            stored: metadata.len() as u64,
+            flags: METADATA,
+            offset: 0,
+            size: metadata.len() as u64,
+        };
+        let error = wim.files(1).unwrap_err();
+        assert!(error.to_string().contains("folders are damaged"), "{error}");
     }
 
     #[test]

@@ -150,6 +150,35 @@ fn a_failure_after_the_mount_discards_the_mounted_image() {
     assert!(!plan.boot_wim.exists());
 }
 
+/// A cancel that ends DISM while it mounts.
+struct CancelMount(std::cell::RefCell<Vec<Invocation>>);
+
+impl Runner for CancelMount {
+    fn run(&self, invocation: &Invocation) -> io::Result<()> {
+        assert_eq!(invocation.args[0], "/Mount-Wim", "nothing goes on after the cancel");
+        Err(io::Error::new(io::ErrorKind::Interrupted, "cancelled"))
+    }
+    fn run_cleanup(&self, invocation: &Invocation) -> io::Result<()> {
+        self.0.borrow_mut().push(invocation.clone());
+        Err(io::Error::other("nothing is mounted"))
+    }
+}
+
+#[test]
+fn a_cancel_during_the_mount_discards_it_too() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let adk = Adk::from_root(&dir.join("adk"), Platform::X64);
+    fs::create_dir_all(adk.winpe_wim().parent().unwrap()).unwrap();
+    fs::write(adk.winpe_wim(), b"winpe").unwrap();
+    let plan = plan_litertouch_wim(&adk, &dir.join("work"), &dir.join("out.wim"), &[], None);
+    let runner = CancelMount(std::cell::RefCell::new(Vec::new()));
+    let error = execute_plan(&plan, None, &runner).unwrap_err();
+    assert_eq!(error.to_string(), "cancelled", "what failed first is what counts");
+    assert_eq!(runner.0.borrow()[0].args[2], "/Discard");
+    assert!(!plan.boot_wim.exists());
+}
+
 #[test]
 fn an_interrupted_docker_build_keeps_the_published_image() {
     let tmp = tempfile::tempdir().unwrap();

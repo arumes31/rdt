@@ -109,6 +109,39 @@ async fn a_read_only_server_changes_nothing() {
 }
 
 #[test]
+fn a_further_share_never_publishes_over_the_main_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (main, lab) = (dir.path().join("pxe"), dir.path().join("lab"));
+    fs::create_dir_all(&main).unwrap();
+    let build = |link: &str, own: Option<PathBuf>| {
+        Files::named(link, |name| match name {
+            "RDT_BOOT_DIR" => Some(dir.path().join("boot")),
+            "RDT_SITES_BOOT" => Some(main.clone()),
+            "RDT_PXE_ROOT_OFFLINE_MEDIA" => own.clone(),
+            _ => None,
+        })
+    };
+    assert_eq!(build("", None).publish, Some(main.clone()));
+    let further = build("offline-media", None);
+    assert_eq!(further.publish, None);
+    assert_eq!(further.folder, dir.path().join("boot/shares/offline-media"));
+    let facts = Facts {
+        publish_variable: further.variable,
+        ..Facts::default()
+    };
+    let missing = plan::steps(&facts, &Settings::default(), false).unwrap_err();
+    assert!(
+        missing.last().unwrap().contains("RDT_PXE_ROOT_OFFLINE_MEDIA"),
+        "{missing:?}"
+    );
+    assert_eq!(build("offline-media", Some(lab.clone())).publish, Some(lab));
+    assert_eq!(build("offline-media", Some(main.join("."))).publish, None);
+    // The folder of the main share holds those of the others.
+    fs::create_dir_all(further.folder).unwrap();
+    build("", None).own().unwrap();
+}
+
+#[test]
 fn what_was_built_is_staged_and_published() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -132,6 +165,7 @@ fn what_was_built_is_staged_and_published() {
         files: Files {
             folder: root.join("boot"),
             publish: Some(pxe.clone()),
+            variable: String::new(),
         },
         adk,
         powershell: root.join("pwsh"),
