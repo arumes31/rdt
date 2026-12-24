@@ -5,23 +5,25 @@
 //! * `[Settings]` supplies `Priority` (comma-separated rule list).
 //! * Only sections named in `Priority` are processed, in order.
 //! * Each rule resolves to section name(s):
-//!   1. `DEFAULTGATEWAY` → network probe (skipped offline),
-//!   2. numbered env slots (`Rule001`.. / `Rule1`..) → each item is a section,
-//!   3. else a non-empty scalar env var of that name → its unsplit value is the section,
-//!   4. else the rule itself is the section name.
+//!   1. numbered env slots (`Rule001`.. / `Rule1`..) → each item is a section,
+//!   2. else a non-empty scalar env var of that name → its unsplit value is the section,
+//!   3. else the rule itself is the section name.
+//! * `DefaultGateway` also names the section that `[DefaultGateway]` lists for the address.
 //! * Each numbered slot and scalar uses the first nonempty value by priority.
-//! * Values pass through `%VAR%` substitution (case-insensitive, nested,
-//!   recursion-guarded); unknown references stay literal.
+//! * Values pass through `%VAR%` substitution (case-insensitive, repeated until nothing changes);
+//!   unknown references stay literal.
 
 use super::ini::Ini;
 use super::variable::VariableStore;
 
-const MAX_SUBST_DEPTH: usize = 32;
+/// As `Expand-RdtVariables`: values that name each other never come to an end.
+const PASSES: usize = 10;
+/// The simulator takes rules from the browser, and values can multiply.
+const MAX_EXPANDED: usize = 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub enum TraceEvent {
     PriorityMissing,
-    DefaultGatewaySkipped,
     SectionMissing {
         section: String,
     },
@@ -50,9 +52,6 @@ impl std::fmt::Display for TraceEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             TraceEvent::PriorityMissing => write!(f, "ERROR: rule Priority key not set in section [Settings]"),
-            TraceEvent::DefaultGatewaySkipped => {
-                write!(f, "SKIP: DefaultGateway section (network probe unavailable offline)")
-            }
             TraceEvent::SectionMissing { section } => write!(f, "SKIP: section [{section}] not found"),
             TraceEvent::SectionEntered { section } => write!(f, "------ Processing the [{section}] section ------"),
             TraceEvent::SubsectionEntered { parent, subsection } => {
@@ -113,29 +112,25 @@ impl Engine {
             if rule.is_empty() {
                 continue;
             }
-            if rule == "DEFAULTGATEWAY" {
-                trace.push(TraceEvent::DefaultGatewaySkipped);
-                continue;
-            }
-
             // Numbered env slots take precedence; otherwise keep scalar values unsplit (e.g. "Dell, Inc.").
-            let numbered = self.env.numbered_items(&rule);
-            if !numbered.is_empty() {
-                for item in numbered {
-                    self.process_section(&ini, &item, &mut Vec::new(), &mut trace);
+            let mut names = self.env.numbered_items(&rule);
+            if names.is_empty() {
+                names.extend(self.env.get(&rule).filter(|v| !v.trim().is_empty()).map(str::to_string));
+            }
+            if names.is_empty() {
+                // Literal section name.
+                let section = self.substitute(&rule, &mut trace);
+                self.process_section(&ini, &section, &mut Vec::new(), &mut trace);
+            }
+            for name in names {
+                self.process_section(&ini, &name, &mut Vec::new(), &mut trace);
+                // The usual form for branches: `10.1.1.1=Berlin` in `[DefaultGateway]`.
+                let listed = ini.get(&rule, &name).filter(|_| rule == "DEFAULTGATEWAY");
+                if let Some(section) = listed.filter(|section| !section.is_empty()) {
+                    let section = self.substitute(section, &mut trace);
+                    self.process_section(&ini, &section, &mut Vec::new(), &mut trace);
                 }
-                continue;
             }
-
-            if let Some(v) = self.env.get(&rule).filter(|v| !v.trim().is_empty()) {
-                let v = v.to_string();
-                self.process_section(&ini, &v, &mut Vec::new(), &mut trace);
-                continue;
-            }
-
-            // Literal section name.
-            let section = self.substitute(&rule, &mut trace);
-            self.process_section(&ini, &section, &mut Vec::new(), &mut trace);
         }
         self.ini = ini;
 
@@ -215,50 +210,45 @@ impl Engine {
         }
     }
 
+    /// The same result as `Expand-RdtVariables` on the PC.
     pub fn substitute(&self, value: &str, trace: &mut Vec<TraceEvent>) -> String {
-        self.expand(value, &mut Vec::new(), 0, trace)
+        let mut current = value.to_string();
+        for _ in 0..PASSES {
+            let next = self.expand(&current);
+            if next == current {
+                return current;
+            }
+            current = next;
+            if current.len() > MAX_EXPANDED {
+                break;
+            }
+        }
+        trace.push(TraceEvent::SubstitutionCycle {
+            token: value.trim_matches('%').to_string(),
+        });
+        current
     }
 
-    fn expand(&self, value: &str, seen: &mut Vec<String>, depth: usize, trace: &mut Vec<TraceEvent>) -> String {
-        if depth > MAX_SUBST_DEPTH {
-            return value.to_string();
-        }
-        let bytes = value.as_bytes();
+    /// One pass. The `%` signs pair up from the left, also around a name that nothing knows.
+    fn expand(&self, value: &str) -> String {
         let mut out = String::with_capacity(value.len());
-        let mut i = 0;
-        while i < bytes.len() {
-            if bytes[i] == b'%' {
-                if let Some(rel) = value[i + 1..].find('%') {
-                    let inner = &value[i + 1..i + 1 + rel];
-                    let name = inner.to_lowercase();
-                    if !inner.is_empty() && !inner.chars().any(char::is_whitespace) {
-                        if seen.contains(&name) {
-                            trace.push(TraceEvent::SubstitutionCycle {
-                                token: inner.to_string(),
-                            });
-                            i += rel + 2;
-                            continue;
-                        }
-                        if let Some(replacement) = self.env.get(&name) {
-                            seen.push(name);
-                            let expanded = self.expand(replacement, seen, depth + 1, trace);
-                            seen.pop();
-                            out.push_str(&expanded);
-                            i += rel + 2;
-                            continue;
-                        }
-                    }
-                    // Unmatched token: advance by one byte so a lone '%' before %VAR% does not swallow it.
-                    out.push('%');
-                    i += 1;
-                    continue;
-                }
+        let mut rest = value;
+        while let Some(at) = rest.find('%') {
+            let (before, tail) = rest.split_at(at);
+            out.push_str(before);
+            let Some(length) = tail[1..].find('%').filter(|_| out.len() <= MAX_EXPANDED) else {
+                return out + tail;
+            };
+            if length == 0 {
+                out.push('%');
+                rest = &tail[1..];
+                continue;
             }
-            let ch = value[i..].chars().next().unwrap_or('\0');
-            out.push(ch);
-            i += ch.len_utf8();
+            let token = &tail[..length + 2];
+            out.push_str(self.env.get(&token[1..=length]).unwrap_or(token));
+            rest = &tail[token.len()..];
         }
-        out
+        out + rest
     }
 }
 
@@ -285,7 +275,23 @@ mod tests {
         let mut e = eng("[Default]\nX=1\n");
         e.env_mut().set("Model", "X1");
         assert_eq!(e.substitute("a%Nope%b", &mut vec![]), "a%Nope%b");
-        assert_eq!(e.substitute("100% %Model%", &mut vec![]), "100% X1");
+        // The first two signs are a pair, as on the PC.
+        assert_eq!(e.substitute("100% %Model%", &mut vec![]), "100% %Model%");
+        assert_eq!(e.substitute("%%Model%%", &mut vec![]), "%X1%");
+    }
+
+    #[test]
+    fn a_gateway_names_its_section_and_the_one_it_is_listed_for() {
+        let mut e = eng(
+            "[Settings]\nPriority=DefaultGateway,Default\n[DefaultGateway]\n10.1.1.1=Berlin\n10.1.2.1=Nowhere\n[10.1.1.1]\nA=own\n[Berlin]\nA=listed\nB=listed\n[Default]\nB=x\nC=x\n",
+        );
+        e.env_mut().set("DefaultGateway001", "10.1.1.1");
+        e.env_mut().set("DefaultGateway002", "10.1.2.1");
+        let env = e.resolve().env;
+        assert_eq!(
+            (env.get("A"), env.get("B"), env.get("C")),
+            (Some("own"), Some("listed"), Some("x"))
+        );
     }
 
     #[test]
@@ -313,7 +319,11 @@ mod tests {
         let mut e = eng("[Default]\nX=1\n");
         e.env_mut().set("a", "%b%");
         e.env_mut().set("b", "%a%");
-        let v = e.substitute("%a%", &mut vec![]);
-        assert!(v.len() < 1000);
+        let mut trace = Vec::new();
+        assert!(e.substitute("%a%", &mut trace).len() < 1000);
+        assert!(matches!(&trace[..], [TraceEvent::SubstitutionCycle { token }] if token == "a"));
+        // Values that multiply must not take the memory of the server.
+        e.env_mut().set("a", "%a%".repeat(10_000));
+        assert!(e.substitute("%a%", &mut vec![]).len() < 4 * MAX_EXPANDED);
     }
 }

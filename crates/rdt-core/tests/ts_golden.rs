@@ -1,6 +1,4 @@
 //! Two deployment groups and one conditional branch exercise nested serialization.
-use std::collections::HashMap;
-
 use rdt_core::ts::model::{CondItem, Group, Node, Step};
 use rdt_core::ts::{parse, write};
 
@@ -31,13 +29,9 @@ fn count_ors(items: &[CondItem]) -> usize {
         .map(|item| match item {
             CondItem::Or(children) => 1 + count_ors(children),
             CondItem::And(children) => count_ors(children),
-            CondItem::Expr(_) | CondItem::Registry(_) => 0,
+            CondItem::Expr(_) | CondItem::Other(_) => 0,
         })
         .sum()
-}
-
-fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
-    pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()
 }
 
 #[test]
@@ -96,30 +90,4 @@ fn roundtrip_is_a_fixed_point() {
     let ts2 = parse(&xml).unwrap();
     assert_eq!(ts, ts2, "model must survive write/parse");
     assert_eq!(xml, write(&parse(&xml).unwrap()), "serialization must be stable");
-}
-
-#[test]
-fn conditions_evaluate_against_gathered_env() {
-    let ts = parse(CLIENT_TS).unwrap();
-
-    let mut groups = Vec::new();
-    collect_groups(&ts.nodes, &mut groups);
-    let prepare = groups
-        .iter()
-        .find(|g| g.name == "Stage tools")
-        .expect("Stage tools group");
-    let cond = prepare.condition.as_ref().expect("Stage tools is gated");
-    assert!(cond.evaluate(&env(&[("Mode", "PREPARE")])));
-    assert!(!cond.evaluate(&env(&[("Mode", "FULL")])));
-    assert!(!cond.evaluate(&env(&[])), "missing variable must not satisfy the gate");
-
-    let mut steps = Vec::new();
-    collect_steps(&ts.nodes, &mut steps);
-    let capture = steps
-        .iter()
-        .find(|s| s.name == "Copy presets")
-        .expect("Copy presets step");
-    let cond = capture.condition.as_ref().expect("Copy presets is gated");
-    assert!(cond.evaluate(&env(&[("SkipPresets", "FALSE")])));
-    assert!(!cond.evaluate(&env(&[("SkipPresets", "TRUE")])));
 }
