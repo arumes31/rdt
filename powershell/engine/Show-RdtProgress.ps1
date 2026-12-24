@@ -161,9 +161,11 @@ $form.Add_Resize({
 
 $script:view = $null
 $script:data = $null
-$script:live = ''
+$script:live = @()
 $script:stepKey = $null; $script:stepStart = 0.0; $script:stepOffset = 0.0
 $script:dataClock = [Diagnostics.Stopwatch]::StartNew()
+# Since the last progress or log line: a long installer writes neither, and that is normal.
+$script:newsClock = [Diagnostics.Stopwatch]::StartNew()
 $script:clock = [Diagnostics.Stopwatch]::StartNew()
 $script:completeClock = $null
 $script:rebootClock = $null
@@ -363,6 +365,11 @@ $left.Add_Paint({
         $script:dotRect = $null
         if (-not $v.Failed -and -not $v.Succeeded -and $v.Percent -lt 100 -and $s.Height -ge 650) {
             $by = [int](646 * $k); $bh = [int](114 * $k); $pad = [int](16 * $k)
+            # The lines before the newest one fill the space down to the footer.
+            $lineH = [int](24 * $k); $room = [int][Math]::Floor(($s.Height - [int](188 * $k) - $by - $bh) / $lineH)
+            $now = $script:live | Select-Object -Last 1
+            $before = @($script:live | Select-Object -SkipLast 1 | Select-Object -Last ([Math]::Max(0, $room)))
+            if ($before.Count) { $bh += $before.Count * $lineH + [int](6 * $k) }
             $livePath = New-RdtRoundedPath $x $by $w $bh ([float](10 * $k))
             try { $g.FillPath((& $brush $well), $livePath) } finally { $livePath.Dispose() }
             $dot = [Math]::Max(8, [int](10 * $k))
@@ -373,12 +380,32 @@ $left.Add_Paint({
             $for = Get-RdtText 'this step {0}' (Format-RdtDuration $sec)
             $fw = [System.Windows.Forms.TextRenderer]::MeasureText($g, $for, (& $font 13 -Mono)).Width
             & $text $g $for (& $font 13 -Mono) $muted ($x + $w - $pad - $fw) ($by + $pad - 1)
-            $stall = Test-RdtProgressStall -State $v.State -SinceWriteSeconds $script:dataClock.Elapsed.TotalSeconds
-            $liveMsg = if ($stall) { $stall } else { [string]$script:live }
-            $liveColor = if ($stall) { $amber } else { $fg }
-            [System.Windows.Forms.TextRenderer]::DrawText($g, $liveMsg, (& $font 15),
-                [System.Drawing.Rectangle]::new($x + $pad, $by + [int](42 * $k), $w - 2 * $pad, $bh - [int](50 * $k)),
-                $liveColor, [System.Windows.Forms.TextFormatFlags]'WordBreak, EndEllipsis, NoPadding')
+            $stall = Test-RdtProgressStall -State $v.State -SinceWriteSeconds $script:newsClock.Elapsed.TotalSeconds
+            $lx = $x + $pad; $lw = $w - 2 * $pad; $ly = $by + [int](42 * $k)
+            $liveColor = if ($stall -or ${now}?.Warn) { $amber } else { $fg }
+            if ($null -ne ${now}?.Percent) {
+                $note = Format-RdtLivePercent -Percent $now.Percent -StepSeconds $sec
+                $noteW = [System.Windows.Forms.TextRenderer]::MeasureText($g, $note, (& $font 15 'Bold')).Width
+                & $text $g $note (& $font 15 'Bold') $fg ($lx + $lw - $noteW) $ly
+                [System.Windows.Forms.TextRenderer]::DrawText($g, $(if ($stall) { $stall } else { $now.Text }), (& $font 15),
+                    [System.Drawing.Rectangle]::new($lx, $ly, [Math]::Max(10, $lw - $noteW - $pad), [int](24 * $k)),
+                    $liveColor, [System.Windows.Forms.TextFormatFlags]'EndEllipsis, NoPadding, NoPrefix, SingleLine')
+                $barH = [Math]::Max(5, [int](10 * $k)); $barY = $ly + [int](34 * $k)
+                foreach ($part in @($track, $lw), @($accent, [Math]::Max($barH, $lw * $now.Percent / 100.0))) {
+                    $livePath = New-RdtRoundedPath $lx $barY $part[1] $barH ([float]($barH / 2.0))
+                    try { $g.FillPath((& $brush $part[0]), $livePath) } finally { $livePath.Dispose() }
+                }
+            } else {
+                [System.Windows.Forms.TextRenderer]::DrawText($g, (@($stall, ${now}?.Text | Where-Object { $_ }) -join "`r`n"), (& $font 15),
+                    [System.Drawing.Rectangle]::new($lx, $ly, $lw, [int](64 * $k)),
+                    $liveColor, [System.Windows.Forms.TextFormatFlags]'WordBreak, EndEllipsis, NoPadding, NoPrefix')
+            }
+            $ly = $by + [int](110 * $k)
+            foreach ($line in $before) {
+                [System.Windows.Forms.TextRenderer]::DrawText($g, $line.Text, (& $font 13), [System.Drawing.Rectangle]::new($lx, $ly, $lw, $lineH),
+                    $(if ($line.Warn) { $amber } else { $muted }), [System.Windows.Forms.TextFormatFlags]'EndEllipsis, NoPadding, NoPrefix, SingleLine')
+                $ly += $lineH
+            }
         }
 
         $keepY = $s.Height - [int](172 * $k)
@@ -561,7 +588,7 @@ $timer.Add_Tick({
             $data = $null
             if ($stamp -ne $script:stamp) {
                 $data = Get-Content -LiteralPath $ProgressPath -Raw | ConvertFrom-Json
-                $script:stamp = $stamp; $script:data = $data; $script:dataClock.Restart()
+                $script:stamp = $stamp; $script:data = $data; $script:dataClock.Restart(); $script:newsClock.Restart()
                 if ($data.PSObject.Properties['Look']?.Value) { Set-RdtProgressLook $data.Look }
                 # Not for a deployment that had failed before this screen opened: after a restart, the PC may be somebody's again.
                 # An engine that waits for an answer is still at work.
@@ -586,7 +613,10 @@ $timer.Add_Tick({
                 $script:networkDegraded = Test-RdtNetworkDegraded -Status $nicStatus
                 $left.Invalidate()
             }
-            if ($d -and $script:ticks % 2 -eq 0) { $script:live = Get-RdtProgressLogTail -Path ([string]$d.PSObject.Properties['LogPath']?.Value) }
+            if ($d -and $script:ticks % 2 -eq 0) {
+                $tail = @(Get-RdtProgressLogTail -Path ([string]$d.PSObject.Properties['LogPath']?.Value) -Count 6)
+                if (($tail | ConvertTo-Json -Compress) -ne ($script:live | ConvertTo-Json -Compress)) { $script:live = $tail; $script:newsClock.Restart() }
+            }
             $holdElapsed = if ($script:completeClock) { $script:completeClock.Elapsed.TotalSeconds } else { 0 }
             if (Test-RdtProgressClose -Data $d -EngineGone $engineGone -FileGone $false -HoldElapsedSeconds $holdElapsed) { $form.Close(); return }
             if (-not $d) { return }

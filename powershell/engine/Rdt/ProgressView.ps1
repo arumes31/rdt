@@ -82,17 +82,12 @@ function ConvertTo-RdtProgressView {
     $skippedCount = @($all | Where-Object { $_.Status -eq 'skipped' }).Count
     $runningStep = if ([int]$Data.Current -ge 0 -and [int]$Data.Current -lt $all.Count) { $all[[int]$Data.Current] } else { $null }
     $steps = @($all | Where-Object { $_.Status -ne 'skipped' })
-    $phaseSeconds = [ordered]@{}
     $rows = foreach ($s in $steps) {
         $style = Get-RdtProgressStatusStyle -Status $s.Status
         $rawSec = $s.PSObject.Properties['Seconds']?.Value
         $sec = if ($null -ne $rawSec -and "$rawSec" -match '^\d+$') { [int]$rawSec } else { $null }
         $rawPct = $s.PSObject.Properties['Percent']?.Value
         $pct = if ($null -ne $rawPct -and "$rawPct" -match '^\d+$') { [Math]::Clamp([int]$rawPct, 0, 100) } else { $null }
-        if ($null -ne $sec -and $s.Group) {
-            $grp = [string]$s.Group
-            $phaseSeconds[$grp] = [int]($(if ($phaseSeconds.Contains($grp)) { $phaseSeconds[$grp] } else { 0 }) + $sec)
-        }
         [pscustomobject]@{
             Name    = Get-RdtText $s.Name
             Group   = Get-RdtText $s.Group
@@ -159,7 +154,6 @@ function ConvertTo-RdtProgressView {
         Total           = $steps.Count
         Skipped         = $skippedCount
         DoneText        = $doneText
-        PhaseDurations  = $phaseSeconds
         Warnings        = $warnings
         Errors          = $errors
         ComputerName    = [string]$Data.ComputerName
@@ -193,20 +187,38 @@ function Test-RdtProgressStall {
     param([string]$State, [double]$SinceWriteSeconds, [int]$ThresholdSeconds = 300)
     if ($State -ne 'running' -or $SinceWriteSeconds -lt $ThresholdSeconds) { return '' }
     $mins = [Math]::Max(1, [int][Math]::Floor($SinceWriteSeconds / 60))
-    Get-RdtText "No update for {0} min $([char]0x2014) check network/share" $mins
+    Get-RdtText 'No news for {0} min, the step is still running' $mins
 }
 
 function Get-RdtProgressLogTail {
-    <# Newest INFO or WARN message of the engine log, '' when none. Reads only the last 4 KB. #>
-    param([string]$Path)
-    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return '' }
+    <# Newest INFO and WARN messages of the engine log, oldest first, as Text, Warn and Percent. A program such as
+       DISM draws a bar of characters: that becomes its Percent, and only the newest bar counts. #>
+    param([string]$Path, [int]$Count = 1)
+    if (-not $Path -or -not (Test-Path -LiteralPath $Path)) { return }
     $stream = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete')
     try {
-        [void]$stream.Seek([Math]::Max(0, $stream.Length - 4096), 'Begin')
+        [void]$stream.Seek([Math]::Max(0, $stream.Length - 16384), 'Begin')
         $tail = [IO.StreamReader]::new($stream).ReadToEnd()
     } finally { $stream.Dispose() }
-    $line = @($tail -split '\r?\n' | Where-Object { $_ -match '^\S+ \S+ \[(INFO|WARN)\] ' }) | Select-Object -Last 1
-    if ($line) { $line -replace '^\S+ \S+ \[\w+\] ', '' } else { '' }
+    $lines = @(foreach ($line in $tail -split '\r?\n') {
+            if ($line -notmatch '^\S+ \S+ \[(INFO|WARN)\] (.*)$') { continue }
+            $warn = $Matches[1] -eq 'WARN'; $message = $Matches[2]; $percent = $null
+            if ($message -match '^(?:\[([^\]=]+)\]\s*)?\[[=\s]*(\d+(?:\.\d+)?)\s*%[=\s]*\]\s*$') {
+                $message = [string]$Matches[1]
+                $percent = [Math]::Min(100, [double]::Parse($Matches[2], [Globalization.CultureInfo]::InvariantCulture))
+            }
+            [pscustomobject]@{ Text = $message; Warn = $warn; Percent = $percent }
+        })
+    $last = $lines.Count - 1
+    @(for ($i = 0; $i -le $last; $i++) { if ($i -eq $last -or $null -eq $lines[$i].Percent) { $lines[$i] } }) | Select-Object -Last $Count
+}
+
+function Format-RdtLivePercent {
+    <# '97%', with the time that is left once the step has run long enough to tell. #>
+    param([double]$Percent, [double]$StepSeconds)
+    $text = "$([int][Math]::Floor($Percent))%"
+    if ($Percent -lt 5 -or $Percent -ge 100 -or $StepSeconds -lt 20) { return $text }
+    "$text $([char]0x00B7) $(Get-RdtText 'about {0} left' (Format-RdtDuration ([int]($StepSeconds * (100 - $Percent) / $Percent))))"
 }
 
 function Get-RdtProgressLogErrors {

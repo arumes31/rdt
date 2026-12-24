@@ -120,9 +120,17 @@ try {
     $log = Join-Path $progressTemp 'secrets.log'
     foreach ($line in 'run setup.exe -p s3cret /quiet', 'run tool -pw s3cret', 'run tool --password s3cret', 'run tool /password:s3cret', 'run tool /p:s3cret') {
         & $progressModule { param($m, $p) Write-RdtLog -Message $m -Path $p 6>$null } $line $log
-        $shown = Get-RdtProgressLogTail -Path $log
+        $shown = (Get-RdtProgressLogTail -Path $log).Text
         Assert-True (-not $shown.Contains('s3cret') -and $shown.Contains('********')) "progress: the log line hides the password of '$line'"
     }
+    $dism = Join-Path $progressTemp 'dism.log'
+    Set-Content -LiteralPath $dism -Encoding utf8 -Value @(
+        '2026-12-24 10:00:00 [WARN] no driver pack', '2026-12-24 10:00:01 [INFO] [Apply image] [==                         3.0%                           ]'
+        '2026-12-24 10:00:02 [INFO] [Apply image] Applying image', '2026-12-24 10:00:03 [INFO] [Apply image] [==========================97.0%=============             ]')
+    $recent = @(Get-RdtProgressLogTail -Path $dism -Count 6)
+    Assert-Equal 'no driver pack|[Apply image] Applying image|Apply image' ($recent.Text -join '|') 'live box: only the newest bar of a program stays, without its characters'
+    Assert-Equal 'True||97' "$($recent[0].Warn)|$($recent[1].Percent)|$($recent[2].Percent)" 'live box: a warning is marked, and the bar becomes a percentage'
+    Assert-Equal "50% $([char]0x00B7) about 2:00 left,97%,100%" ((Format-RdtLivePercent 50 120), (Format-RdtLivePercent 97.4 5), (Format-RdtLivePercent 100 300) -join ',') 'live box: the time left comes from the pace of the step'
     foreach ($line in 'mkdir -path C:\Temp', 'msiexec /passive /qn', 'Install-Thing -PassThru') {
         Assert-Equal $line (& $progressModule { param($m) Hide-RdtSecrets $m } $line) "secrets: '$line' is left as it is"
     }
@@ -151,7 +159,7 @@ try {
             $left.Height = $sz[1]; $right.Size = [Drawing.Size]::new($sz[0] - $left.Width, $sz[1])
             $script:k = [Math]::Max(0.6, [Math]::Min(1.4, $sz[1] / 1080))
             $script:view = $first.View; $script:network = @('IP 10.0.0.5/24 · DHCP', '1 Gbit/s · gateway 10.0.0.1')
-            $script:loadRows = @(Format-RdtSystemLoad -Load $load)
+            $script:loadRows = @(Format-RdtSystemLoad -Load $load); $script:live = $recent
             $onPaint = [Windows.Forms.Control].GetMethod('OnPaint', [Reflection.BindingFlags]'NonPublic, Instance')
             $bitmap = [Drawing.Bitmap]::new($sz[0], $sz[1]); $g = [Drawing.Graphics]::FromImage($bitmap)
             try {

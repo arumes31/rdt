@@ -438,9 +438,9 @@ GoodKey=1
     Assert-True (@(Get-RdtNetworkStatus).Count -ge 0) 'network status reads the adapters without failing'
     $liveLog = Join-Path ([IO.Path]::GetTempPath()) "rdt-live-$PID.log"
     Set-Content -LiteralPath $liveLog -Value @(('x' * 5000), '2026-12-18 10:00:00 [INFO] Applying image 1 of install.wim', '2026-12-18 10:00:01 [DEBUG] noise', '') -Encoding utf8
-    Assert-Equal 'Applying image 1 of install.wim' (Get-RdtProgressLogTail -Path $liveLog) 'live box: newest INFO line of the log tail, without time, level or debug lines'
+    Assert-Equal 'Applying image 1 of install.wim' (Get-RdtProgressLogTail -Path $liveLog).Text 'live box: newest INFO line of the log tail, without time, level or debug lines'
     Remove-Item -LiteralPath $liveLog
-    Assert-Equal '' (Get-RdtProgressLogTail -Path $liveLog) 'live box: no log yet shows nothing'
+    Assert-Equal 0 @(Get-RdtProgressLogTail -Path $liveLog).Count 'live box: no log yet shows nothing'
     $display = @(Get-RdtProgressDisplayRows -Rows @([pscustomobject]@{ Name = 'Install applications'; Status = 'running'; Group = ''; Items = $apps }))
     Assert-Equal '5 of 10 done' $display[0].Note 'progress rows: the applications step counts its applications'
     Assert-Equal '5. App 5|6. App 6|7. App 7|8. App 8|9. App 9|10. App 10' (@($display | Where-Object Sub | ForEach-Object Name) -join '|') 'progress rows: six numbered applications from the one before the running one'

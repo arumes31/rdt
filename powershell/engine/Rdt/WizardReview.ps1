@@ -58,9 +58,15 @@ function Get-RdtWizardReviewLines {
         }
         if ($name -eq 'Applications') {
             $ids = @(@(if ($Answers.ContainsKey($name)) { $Answers[$name] } else { Get-RdtListVariable $Variables $name }) | Where-Object { $_ })
-            if ($ids.Count) {
-                $names = [System.Collections.Generic.List[string]]::new()
-                $totalSec = 0
+            $names = [System.Collections.Generic.List[string]]::new()
+            $totalSec = 0
+            # Installed whatever is chosen here, and first.
+            foreach ($meta in @($AppById.Values | Where-Object { $_.PSObject.Properties['Mandatory']?.Value })) {
+                $names.Add("$($meta.Label) ($(Get-RdtText 'required'))")
+                $totalSec += [int]$meta.EstimatedSeconds
+            }
+            $ids = @($ids | Where-Object { -not ($AppById.ContainsKey([string]$_) -and $AppById[[string]$_].PSObject.Properties['Mandatory']?.Value) })
+            if ($ids.Count + $names.Count) {
                 foreach ($id in $ids) {
                     $meta = if ($AppById -and $AppById.ContainsKey([string]$id)) { $AppById[[string]$id] } else { $null }
                     if ($meta) {
@@ -71,7 +77,7 @@ function Get-RdtWizardReviewLines {
                         $totalSec += 120
                     }
                 }
-                $est = Format-RdtAppEstimate -Seconds $totalSec -Count $ids.Count
+                $est = Format-RdtAppEstimate -Seconds $totalSec -Count $names.Count
                 & $add 'Applications' ("$est — " + ($names -join ', '))
             } else {
                 & $add 'Applications' '(none selected)'
