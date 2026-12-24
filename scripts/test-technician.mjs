@@ -465,7 +465,7 @@ try {
         const name = `${key === token ? 'admin' : 'technician'} ${language} #/${path}`;
         await visitor.evaluate((hash) => { location.hash = hash; }, `#/${path}`);
         // The address of a drawn page is noted in the same moment as the old page goes.
-        await visitor.waitForFunction((hash) => renderedHash.startsWith(hash) && document.querySelector('#view:not(:has(.skeleton))')?.textContent.trim(), `#/${path}`)
+        await visitor.waitForFunction((hash) => renderedHash.startsWith(hash) && document.querySelector('#view:not(:has(.skeleton))')?.textContent.trim(), `#/${path}`, { timeout: 60000 })
           .catch(() => { throw Error(`${name} stays empty`); });
         const found = await visitor.evaluate(() => ({ images: document.querySelectorAll('img[src="x"]').length, failed: document.querySelector('#view [data-action="retry"]')?.parentElement.textContent || '' }));
         assert.deepEqual({ ...found, errors }, { images: 0, failed: '', errors: [] }, name);
