@@ -107,6 +107,7 @@
   "write.lock free": "write.lock frei",
   "Journal pending": "Journal offen",
   "Journal clean": "Journal sauber",
+  "{0} always at every site, {1} on request": "{0} immer an jedem Standort, {1} auf Anfrage",
   "Last change {0}, {1}": "Letzte Änderung {0}, {1}",
   "Last change {0}, admin": "Letzte Änderung {0}, Administrator",
   "Last change {0}, technician":"Letzte Änderung {0}, Techniker",

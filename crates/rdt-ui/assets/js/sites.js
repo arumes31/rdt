@@ -251,7 +251,7 @@ function siteSteps(name, answer) {
 function siteIndexText({ index, address }) {
   if (index.error) return `The share could not be read: ${index.error}`;
   if (!index.generation) return 'Reading the share for the first time. Agents wait until this is done, which can take hours on a large share.';
-  return `${address} · ${formatBytes(index.alwaysBytes)} always at every site, ${formatBytes(index.demandBytes)} on request`;
+  return `${address} · ${t(`${formatBytes(index.alwaysBytes)} always at every site, ${formatBytes(index.demandBytes)} on request`)}`;
 }
 
 async function viewSites([id]) {
