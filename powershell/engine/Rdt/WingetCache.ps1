@@ -37,14 +37,16 @@ function Install-RdtWingetCache {
     <#
         Installs the kept installers of an application. Returns the exit code for the step (0, 1, 3010 or 1641), or $null
         when winget shall do it: a file is missing or damaged and the application allows the internet (prefer).
+        -Copy: $Folder is on this PC. When it is damaged the answer is 'copy', and the share can still be used.
     #>
-    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][Xml.XmlElement]$App, [Parameter(Mandatory)][string]$Folder, [string]$Mode, [int]$Minutes = 60)
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][Xml.XmlElement]$App, [Parameter(Mandatory)][string]$Folder, [string]$Mode, [int]$Minutes = 60, [switch]$Copy)
     $name = [string]$App.SelectSingleNode('Name')?.InnerText
     $plan = Get-RdtWingetCachePlan -Folder $Folder
     $problem = $plan.Problem
     # Always checked: these files came from the internet, and their hashes are known.
     if (-not $problem -and -not $Context.Simulate) { $problem = Get-RdtInstallerProblem -Folder $Folder -Files @($plan.Entries | ForEach-Object Path) -LogPath $Context.LogPath }
     if ($problem) {
+        if ($Copy) { Write-RdtLog -Message "install application: ${Name}: the copy on this PC is not used: $problem" -Level WARN -Path $Context.LogPath; return 'copy' }
         if ($Mode -ine 'only') {
             Write-RdtLog -Message "install application: ${Name}: $problem. winget downloads it from the internet." -Level WARN -Path $Context.LogPath
             return $null

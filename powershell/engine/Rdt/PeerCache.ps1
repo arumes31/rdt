@@ -73,6 +73,8 @@ function Read-RdtPeerContent {
     } catch { Write-Verbose "peer list ${list}: $($_.Exception.Message)"; $null }
 }
 
+function New-RdtPeerNode { param([int]$Port, [int]$Uploads, [long]$Rate) [RdtPeerNode]::new([Net.IPAddress]::Any, $Port, [Net.IPEndPoint[]]@(Get-RdtPeerTargets $Port), $Uploads, $Rate) }
+
 function Test-RdtPeerCache { param([Parameter(Mandatory)][hashtable]$Context) -not $Context['Simulate'] -and $IsWindows -and (Test-RdtYes $Context.Variables 'PeerCache') }
 
 function Get-RdtPeerNode {
@@ -85,12 +87,15 @@ function Get-RdtPeerNode {
         $port = Get-RdtWholeNumber $Context 'PeerCachePort' 47110 1024 65535
         $uploads = Get-RdtWholeNumber $Context 'PeerCacheUploads' 4 1 32
         $rate = Get-RdtWholeNumber $Context 'PeerCacheUploadMBps' 0 0 100000
-        # A rule of a deployment that was cut off goes first.
+        # A rule of a deployment that was cut off goes first. The new one comes before the listener, or Windows asks the user about it.
         Set-RdtPeerFirewall -Action Remove
-        $Context.PeerNode = [RdtPeerNode]::new([Net.IPAddress]::Any, $port, [Net.IPEndPoint[]]@(Get-RdtPeerTargets $port), $uploads, [long]$rate * 1MB)
         Set-RdtPeerFirewall -Action Add -Port $port -LogPath $Context.LogPath
+        $Context.PeerNode = New-RdtPeerNode -Port $port -Uploads $uploads -Rate ([long]$rate * 1MB)
         Write-RdtLog -Message "peer cache: listening on port $port, at most $uploads uploads$(if ($rate) { ", $rate MB/s" })" -Path $Context.LogPath
-    } catch { Write-RdtLog -Message "peer cache: off, everything comes from the share: $($_.Exception.Message)" -Level WARN -Path $Context.LogPath }
+    } catch {
+        Set-RdtPeerFirewall -Action Remove
+        Write-RdtLog -Message "peer cache: off, everything comes from the share: $($_.Exception.Message)" -Level WARN -Path $Context.LogPath
+    }
     $Context.PeerNode
 }
 
@@ -113,15 +118,19 @@ function Receive-RdtPeerContent {
     try {
         $content = Read-RdtPeerContent $Path
         if (-not $content) { Write-RdtLog -Message "peer cache: the server has no list of pieces for $leaf (job 'Hashes for peer caching'), it comes from the share" -Path $Context.LogPath; return '' }
+        $isFile = Test-Path -LiteralPath $Path -PathType Leaf
+        $folder = if ($isFile) { Split-Path -Parent $Path } else { $Path }
+        # An old list would leave out what was added since, such as the driver of the disk.
+        $changed = $content.Changed($folder, -not $isFile, -not (Get-RdtSiteAgent (Get-RdtVariable $Context.Variables 'DEPLOYROOT')))
+        if ($changed) { Write-RdtLog -Message "peer cache: $leaf comes from the share: $changed changed after the server listed it (job 'Hashes for peer caching')" -Level WARN -Path $Context.LogPath; return '' }
         $free = [IO.DriveInfo]::new($Drive).AvailableFreeSpace
         if ($free -lt $content.Size + $FreeAfter) { Write-RdtLog -Message "peer cache: not enough space on $Drive for a copy of $leaf, it comes from the share" -Path $Context.LogPath; return '' }
         $node = Get-RdtPeerNode $Context
         if (-not $node) { return '' }
-        $isFile = Test-Path -LiteralPath $Path -PathType Leaf
         $target = Join-Path (Get-RdtPeerStore $Drive) $content.Id
         $progress = [Action[long, long]] { param($done, $total) if ($OnProgress) { & $OnProgress ([int](100 * $done / $total)) } }
         $stop = [Func[bool]] { [bool]($script:RdtStepWatch -and $script:RdtStepWatch.Expired) }
-        $result = $node.Fetch($content, $(if ($isFile) { Split-Path -Parent $Path } else { $Path }), $target, 2, $progress, $stop)
+        $result = $node.Fetch($content, $folder, $target, 2, $progress, $stop)
         if ($result.Error) {
             Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue
             Assert-RdtStepTime
@@ -142,7 +151,7 @@ function Get-RdtPeerImage {
     $room = 4 * (Get-Item -LiteralPath $ImageFile).Length + 10GB
     $show = { param($percent) Write-RdtProgress -Context $Context -StepPercent $percent }
     $copy = Receive-RdtPeerContent -Context $Context -Path $ImageFile -Drive $Drive -FreeAfter $room -OnProgress $show
-    if ($copy -or -not (Test-RdtPeerImage $Context $ImageFile)) { return $copy }
+    if ($copy -or (Get-RdtVariable $Context.Variables 'RdtImageInPieces') -ne $ImageFile) { return $copy }
     # It comes from the share after all, and the check before the disk was erased relied on the pieces: do it now.
     $record = Get-RdtRecordedHash $ImageFile
     if ($record -and (Get-RdtVariable $Context.Variables 'VerifyImage') -ine 'NO' -and (Get-RdtFileHash -Path $ImageFile -OnProgress $show) -ne $record.Hash) {
@@ -153,9 +162,14 @@ function Get-RdtPeerImage {
 }
 
 function Test-RdtPeerImage {
-    <# Whether the image will be fetched in checked pieces, so that it need not be read as a whole before. #>
+    <# Whether the image will be fetched in checked pieces, so that it need not be read as a whole before: the list must be
+       of this version of the image, and of the one whose hash was recorded. The job renews the list of a replaced image, but not its record. #>
     param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][string]$Path)
-    (Test-RdtPeerCache $Context) -and (Get-RdtVariable $Context.Variables 'VerifyImage') -ine 'YES' -and (Test-Path -LiteralPath "$Path.pieces.json" -PathType Leaf)
+    if (-not (Test-RdtPeerCache $Context) -or (Get-RdtVariable $Context.Variables 'VerifyImage') -ieq 'YES') { return $false }
+    $content = Read-RdtPeerContent $Path
+    if (-not $content -or $content.Changed((Split-Path -Parent $Path), $false, $true)) { return $false }
+    $record = Get-RdtRecordedHash $Path
+    -not $record -or ($content.Size -eq $record.Size -and $content.Has($record.Hash))
 }
 
 function Resume-RdtPeerCache {

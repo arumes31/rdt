@@ -99,6 +99,30 @@ public sealed class RdtPeerContent {
         for (int i = 0; i < Paths.Length; i++) System.IO.File.SetLastWriteTimeUtc(File(i), DateTime.UnixEpoch.AddMilliseconds(Modified[i]));
     }
 
+    public bool Has(string sha256) { return Secret.AsSpan().SequenceEqual(Convert.FromHexString(sha256)); }
+
+    // The first file in `root` that is not as the server listed it, or "". whole: one that is not in the list counts too.
+    // times: false at a site, where the agent gives its files the time of the download.
+    // The server leaves its own files (.rdt-*) and the list itself out (apps/content.rs).
+    public string Changed(string root, bool whole, bool times) {
+        for (int i = 0; i < Paths.Length; i++) {
+            var file = new FileInfo(Path.Combine(root, Paths[i]));
+            // A file server can keep less exact times.
+            if (!file.Exists || file.Length != Starts[i + 1] - Starts[i] || times && Math.Abs((file.LastWriteTimeUtc - DateTime.UnixEpoch).TotalMilliseconds - Modified[i]) >= 2000) return Paths[i];
+        }
+        return whole ? Unlisted(new DirectoryInfo(root), "", new HashSet<string>(Paths, StringComparer.OrdinalIgnoreCase)) : "";
+    }
+
+    static string Unlisted(DirectoryInfo folder, string prefix, HashSet<string> listed) {
+        foreach (var entry in folder.EnumerateFileSystemInfos()) {
+            string path = prefix + entry.Name;
+            if (entry.Name.StartsWith(".rdt-", StringComparison.Ordinal) || path == "rdt-files.json") continue;
+            string found = entry is DirectoryInfo below ? Unlisted(below, path + "\\", listed) : listed.Contains(path) ? "" : path;
+            if (found != "") return found;
+        }
+        return "";
+    }
+
     // Content of an earlier boot. Only the sizes are looked at: whoever fetches a piece checks it anyway.
     public bool Reuse(string local) {
         Local = local;
@@ -120,10 +144,11 @@ public sealed class RdtPeerNode : IDisposable {
     const int RequestSize = 4 + 1 + 32 + 4 + 16 + 32;
     static readonly byte[] Magic = Encoding.ASCII.GetBytes("RDT1");
 
-    sealed class Peer { public IPEndPoint Address; public byte[] Have = Array.Empty<byte>(); public int Failures; public bool Working; }
+    sealed class Peer { public IPEndPoint Address; public byte[] Have = Array.Empty<byte>(); public int Failures; public bool Working; public TcpClient Client; public long Since; }
 
     readonly ConcurrentDictionary<string, RdtPeerContent> contents = new ConcurrentDictionary<string, RdtPeerContent>();
     readonly ConcurrentDictionary<string, ConcurrentDictionary<string, Peer>> peers = new ConcurrentDictionary<string, ConcurrentDictionary<string, Peer>>();
+    // Number of the content and address: a PC that cannot deliver one content may be fine for the others.
     readonly ConcurrentDictionary<string, bool> banned = new ConcurrentDictionary<string, bool>();
     readonly ConcurrentDictionary<TcpClient, bool> open = new ConcurrentDictionary<TcpClient, bool>();
     readonly byte[] self = RandomNumberGenerator.GetBytes(8);
@@ -137,6 +162,9 @@ public sealed class RdtPeerNode : IDisposable {
     volatile bool stopped;
     // Milliseconds before each piece from the share. The tests set it: there the share is a local folder, much faster than the network.
     internal static int ShareDelay = 0;
+    // The most time one request may take, in milliseconds, and what the others deliver in two seconds at least before the share helps.
+    internal static int RequestLimit = 30000;
+    const long SlowBytes = 20 * 1024 * 1024;
 
     public long Uploaded;
     public int Port { get { return ((IPEndPoint)listener.LocalEndpoint).Port; } }
@@ -199,7 +227,7 @@ public sealed class RdtPeerNode : IDisposable {
     void Meet(string id, IPEndPoint address) {
         var known = peers.GetOrAdd(id, _ => new ConcurrentDictionary<string, Peer>());
         string name = address.ToString();
-        if (address.Port != 0 && known.Count < 64 && !banned.ContainsKey(name)) known.TryAdd(name, new Peer { Address = address });
+        if (address.Port != 0 && known.Count < 64 && !banned.ContainsKey(id + " " + name)) known.TryAdd(name, new Peer { Address = address });
     }
 
     // ----- offering -----------------------------------------------------------------------------------------------
@@ -283,20 +311,34 @@ public sealed class RdtPeerNode : IDisposable {
         public RdtPeerContent Content; public string Share; public int[] State; public int Left;
         public ConcurrentDictionary<string, Peer> Peers; public RdtPeerResult Result = new RdtPeerResult(); public volatile bool Over;
         public HashSet<string> Helped = new HashSet<string>();
+        // The other PCs deliver too little: the share does not wait for them.
+        public volatile bool Slow;
+        // Who fetches a piece, and since when. The share may take one over that a PC does not deliver.
+        readonly object[] owners; readonly long[] since;
         readonly Random random = new Random();
+        public Work(int pieces) { State = new int[pieces]; Left = pieces; owners = new object[pieces]; since = new long[pieces]; }
         // A random piece nobody fetches yet: PCs that start together then fetch different ones from the share.
-        public int Take(Func<int, bool> wanted) {
+        public int Take(object owner, Func<int, bool> wanted) {
             lock (State) {
                 int from = random.Next(State.Length);
-                for (int i = 0; i < State.Length; i++) { int piece = (from + i) % State.Length; if (State[piece] == 0 && wanted(piece)) { State[piece] = 1; return piece; } }
+                for (int i = 0; i < State.Length; i++) { int piece = (from + i) % State.Length; if (State[piece] == 0 && wanted(piece)) return Own(piece, owner); }
                 return -1;
             }
         }
-        public void Back(int piece) { Volatile.Write(ref Content.Have[piece], 0); lock (State) State[piece] = 0; }
+        // A piece without an owner comes from the share, and no other PC reads it there too. For the share: a piece that a PC has not delivered for `after` milliseconds.
+        public int TakeOver(int after) {
+            lock (State) {
+                for (int piece = 0; piece < State.Length; piece++) if (State[piece] == 1 && owners[piece] is Peer && Environment.TickCount64 - since[piece] > after) return Own(piece, null);
+                return -1;
+            }
+        }
+        int Own(int piece, object owner) { State[piece] = 1; owners[piece] = owner; since[piece] = Environment.TickCount64; if (owner == null) Volatile.Write(ref Content.Have[piece], 2); return piece; }
+        // Not when somebody else took it over.
+        public void Back(int piece, object owner) { lock (State) if (State[piece] == 1 && owners[piece] == owner) { State[piece] = 0; Volatile.Write(ref Content.Have[piece], 0); } }
         public void Done(int piece, byte[] bytes, string peer) {
+            lock (State) if (State[piece] == 2) return;
             Content.Write(piece, bytes);
-            Volatile.Write(ref Content.Have[piece], 1);
-            lock (State) { State[piece] = 2; Left--; if (peer != null) { Result.FromPeers += bytes.Length; Helped.Add(peer); } else Result.FromShare += bytes.Length; if (Left == 0) Over = true; }
+            lock (State) { if (State[piece] == 2) return; State[piece] = 2; Volatile.Write(ref Content.Have[piece], 1); Left--; if (peer != null) { Result.FromPeers += bytes.Length; Helped.Add(peer); } else Result.FromShare += bytes.Length; if (Left == 0) Over = true; }
         }
         public void Fail(string why) { lock (State) { if (Result.Error == "") Result.Error = why; Over = true; } }
     }
@@ -306,75 +348,97 @@ public sealed class RdtPeerNode : IDisposable {
     public RdtPeerResult Fetch(RdtPeerContent content, string share, string local, int shareReaders, Action<long, long> progress, Func<bool> cancelled) {
         var clock = Stopwatch.StartNew();
         content.Prepare(local);
-        var work = new Work { Content = content, Share = share, State = new int[content.Pieces], Left = content.Pieces, Peers = peers.GetOrAdd(content.Id, _ => new ConcurrentDictionary<string, Peer>()) };
+        var work = new Work(content.Pieces) { Content = content, Share = share, Peers = peers.GetOrAdd(content.Id, _ => new ConcurrentDictionary<string, Peer>()) };
         Offer(content);
         Ask(content);
         // The first answers come within this time. Without them the share would serve pieces the others have.
         Thread.Sleep(300);
         var threads = new List<Thread>();
         for (int i = 0; i < shareReaders; i++) threads.Add(Start(() => FromShare(work)));
-        long asked = clock.ElapsedMilliseconds;
+        long asked = clock.ElapsedMilliseconds, looked = asked, before = 0;
         while (!work.Over) {
             foreach (var peer in work.Peers.Values) {
-                if (peer.Working || banned.ContainsKey(peer.Address.ToString()) || work.Peers.Values.Count(p => p.Working) >= 6) continue;
+                if (peer.Working || banned.ContainsKey(content.Id + " " + peer.Address) || work.Peers.Values.Count(p => p.Working) >= 6) continue;
                 peer.Working = true;
                 threads.Add(Start(() => { try { FromPeer(work, peer); } finally { peer.Working = false; } }));
+            }
+            // The time limits of a socket are for each read: a PC that sends a byte now and then would never reach them.
+            foreach (var peer in work.Peers.Values) { long since = Volatile.Read(ref peer.Since); if (since != 0 && Environment.TickCount64 - since > RequestLimit) Close(peer); }
+            if (clock.ElapsedMilliseconds - looked > 2000) {
+                long got; lock (work.State) got = work.Result.FromPeers;
+                work.Slow = got - before < SlowBytes; before = got; looked = clock.ElapsedMilliseconds;
             }
             if (clock.ElapsedMilliseconds - asked > 3000) { asked = clock.ElapsedMilliseconds; Ask(content); }
             try {
                 if (progress != null) { long done; lock (work.State) done = work.Result.FromPeers + work.Result.FromShare; progress(done, content.Size); }
                 if (stopped || cancelled != null && cancelled()) work.Fail("cancelled");
-            } catch { work.Fail("cancelled"); foreach (var thread in threads) thread.Join(35000); throw; }
+            } catch { work.Fail("cancelled"); End(work, threads); throw; }
             Thread.Sleep(200);
         }
-        foreach (var thread in threads) thread.Join(35000);
+        End(work, threads);
         if (work.Result.Error == "") content.Finish(); else Withdraw(content.Id);
         work.Result.Peers = work.Helped.Count; work.Result.Seconds = clock.Elapsed.TotalSeconds;
         return work.Result;
     }
 
+    static void Close(Peer peer) { var client = Volatile.Read(ref peer.Client); if (client != null) client.Dispose(); }
+
+    // Nobody waits for an answer that is no longer needed. Only a read from the share cannot be ended.
+    static void End(Work work, List<Thread> threads) {
+        var clock = Stopwatch.StartNew();
+        foreach (var thread in threads) {
+            while (!thread.Join(50) && clock.ElapsedMilliseconds < 35000) foreach (var peer in work.Peers.Values) Close(peer);
+        }
+    }
+
     static Thread Start(Action work) { var thread = new Thread(() => { try { work(); } catch (Exception e) { Trace.WriteLine(e); } }) { IsBackground = true }; thread.Start(); return thread; }
 
     void FromShare(Work work) {
-        var idle = Stopwatch.StartNew();
         while (!work.Over && !stopped) {
-            // First what no other PC has. A piece that others have comes from here only when nothing else is left to do for a while.
-            int piece = work.Take(p => !work.Peers.Values.Any(peer => peer.Failures < 3 && p < peer.Have.Length && peer.Have[p] != 0));
-            if (piece < 0 && idle.ElapsedMilliseconds > 2000) piece = work.Take(p => true);
+            // First what no other PC has. A piece that others have comes from here only when they are slow.
+            int piece = work.Take(null, p => !work.Peers.Values.Any(peer => peer.Failures < 3 && p < peer.Have.Length && peer.Have[p] != 0));
+            if (piece < 0 && work.Slow) piece = work.Take(null, p => true);
+            if (piece < 0) piece = work.TakeOver(5000);
             if (piece < 0) { Thread.Sleep(100); continue; }
-            Volatile.Write(ref work.Content.Have[piece], 2);
             if (ShareDelay > 0) Thread.Sleep(ShareDelay);
             try {
                 var bytes = work.Content.Read(work.Share, piece);
                 if (!work.Content.Fits(piece, bytes)) { work.Fail("the share has other content than the server recorded: run the job 'Hashes for peer caching' again"); return; }
                 work.Done(piece, bytes, null);
-            } catch (Exception e) { work.Back(piece); work.Fail(e.Message); return; }
-            idle.Restart();
+            } catch (Exception e) { work.Back(piece, null); work.Fail(e.Message); return; }
         }
+    }
+
+    static byte[] Timed(Peer peer, Func<byte[]> request) {
+        Volatile.Write(ref peer.Since, Environment.TickCount64);
+        try { return request(); } finally { Volatile.Write(ref peer.Since, 0); }
     }
 
     void FromPeer(Work work, Peer peer) {
         string name = peer.Address.ToString(); int piece = -1;
         try {
             using (var client = new TcpClient { NoDelay = true, ReceiveTimeout = 30000, SendTimeout = 30000 }) {
+                Volatile.Write(ref peer.Client, client);
                 if (!client.ConnectAsync(peer.Address.Address, peer.Address.Port).Wait(3000)) throw new IOException("no connection");
                 var stream = client.GetStream();
                 long asked = -10000;
                 while (!work.Over && !stopped) {
-                    if (Environment.TickCount64 - asked > 250) { peer.Have = Request(stream, work.Content, AskHave, 0, work.Content.Pieces) ?? peer.Have; asked = Environment.TickCount64; }
-                    piece = work.Take(p => peer.Have[p] == 1);
+                    if (Environment.TickCount64 - asked > 250) { peer.Have = Timed(peer, () => Request(stream, work.Content, AskHave, 0, work.Content.Pieces)) ?? peer.Have; asked = Environment.TickCount64; }
+                    piece = work.Take(peer, p => peer.Have[p] == 1);
                     if (piece < 0) { Thread.Sleep(100); continue; }
-                    var bytes = Request(stream, work.Content, AskPiece, piece, work.Content.Length(piece));
-                    if (bytes == null) { work.Back(piece); piece = -1; Thread.Sleep(200); continue; }
+                    var bytes = Timed(peer, () => Request(stream, work.Content, AskPiece, piece, work.Content.Length(piece)));
+                    if (bytes == null) { work.Back(piece, peer); piece = -1; Thread.Sleep(200); continue; }
                     if (!work.Content.Fits(piece, bytes)) throw new InvalidDataException("a piece that is not the recorded one");
                     work.Done(piece, bytes, name); piece = -1; peer.Failures = 0;
                 }
             }
         } catch (Exception e) {
-            if (piece >= 0) work.Back(piece);
+            if (piece >= 0) work.Back(piece, peer);
+            // Closed by End: no fault of the other PC.
+            if (work.Over) return;
             peer.Have = Array.Empty<byte>();
             // A damaged or forged answer: nothing more from this PC. A lost connection: a few more tries.
-            if (e is InvalidDataException || e is CryptographicException || ++peer.Failures >= 5) { banned[name] = true; Peer gone; work.Peers.TryRemove(name, out gone); }
+            if (e is InvalidDataException || e is CryptographicException || ++peer.Failures >= 5) { banned[work.Content.Id + " " + name] = true; Peer gone; work.Peers.TryRemove(name, out gone); }
             else Thread.Sleep(1000);
         }
     }
