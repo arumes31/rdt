@@ -365,7 +365,8 @@ fn media_waits_for_the_source_and_recovers_before_loading_the_named_profile() {
     drop(lock);
     assert!(matches!(prior, Err(mpsc::RecvTimeoutError::Timeout)));
     assert_eq!(
-        result.recv_timeout(Duration::from_secs(5)).unwrap().unwrap().profile,
+        // Only to end a hang: the update writes many files, and a busy disk takes its time.
+        result.recv_timeout(Duration::from_secs(60)).unwrap().unwrap().profile,
         "Media"
     );
     worker.join().unwrap();

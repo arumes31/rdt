@@ -27,7 +27,7 @@ const fn rule(id: &'static str, severity: Severity, title: &'static str, explana
     }
 }
 
-pub const RULES: [Rule; 16] = [
+pub const RULES: [Rule; 17] = [
     rule("drivers-before-image", Severity::Error, "Drivers before the image",
         "The driver step runs before the operating system is on the disk, so it adds nothing. Move it behind the step that installs the operating system, or add a second one there."),
     rule("updates-before-image", Severity::Error, "Offline updates before the image",

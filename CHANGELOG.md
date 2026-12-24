@@ -84,8 +84,8 @@ and uses [Semantic Versioning](https://semver.org/).
 - The server refuses a private folder inside a share, or one that contains a share, and takes over or refuses one that belongs to
   another user.
 - USB, ISO and network boot folders also get the CA 2023 boot manager as a second file, and the TFTP server records its transfers there.
-- The Compose example has a second volume, dt_state, for settings, history and passwords outside the share.
-- dt boot wim --base uses an installed wimlib-imagex on Linux instead of Docker.
+- The Compose example has a second volume, `rdt_state`, for settings, history and passwords outside the share.
+- `rdt boot wim --base` uses an installed wimlib-imagex on Linux instead of Docker.
 - The monitoring list and closed remote access survive a restart of the server (`RDT_STATE_DIR`), and pages get changes from the
   server instead of asking every three seconds.
 - A click on a run in the history opens the run page. The deployment log names each step when it begins.
@@ -95,16 +95,49 @@ and uses [Semantic Versioning](https://semver.org/).
 - With the progress screen running, a failed deployment keeps its encrypted passwords until somebody decides or the time is over.
 - `rdt drivers` downloads by itself and resumes a cut download. Docker is only used for unpacking.
 - Downloads from a vendor's own catalog must stay on that vendor's domains, redirects included.
+- The live box of the progress screen shows a real progress bar with the time left, and the last log messages below it, warnings
+  in amber. A long installer no longer shows a network warning.
+- The Review page of the wizard shows full values and names required applications. A sequence is no longer marked as "capture"
+  only because it has a step for it.
+- A deployment that stops while the user's files may only be on that disk is never followed by an automatic new one. RDT says
+  what to copy and which file to delete.
+- `rdt share sync` leaves the source free while it copies, never touches `Autopilot` and `ISO`, and `--dry-run --delete` names
+  the files that would go.
+- A backup also holds job schedules, boot image settings and wipe certificates, and `--keep` counts per share and kind.
+- The console asks before it discards input or stops an upload, refuses to overwrite what somebody else changed meanwhile, and
+  writes readable dates into exports.
+- Downloaded Windows updates are removed after 40 days, and copies that were cut off after two days.
+- An application that a rule in `CustomSettings.ini` names cannot be removed.
+- The rule simulator, `rdt check` and the PowerShell module read rules exactly as the PC does. `[DefaultGateway]` can map a gateway
+  to a section.
 
 ### Fixed
 
-- dt os update finds updates for Windows 11 23H2 and older, whose release pages no longer link files.
+- `rdt os update` finds updates for Windows 11 23H2 and older, whose release pages no longer link files.
 - Driver packs with very long paths no longer fail to unpack. Files that DISM and pnputil cannot read are reported.
 - Network boot recovers from a lost first TFTP block at once instead of after the timeout, and slows down for clients
   that drop packets.
 - The overall percentage no longer falls after a restart, and the progress screen shows system load in full Windows.
 - `rdt os update` accepts update packages above 4 GiB, as Windows 11 cumulative updates now are.
 - Windows Update shows which update is installing, reports every minute, and logs how long searches and installs take.
+- A refresh finds its way back after a power failure while the new Windows is applied, and keeps a local store of user data when
+  Windows PE gives the disk another letter.
+- A PC whose new Windows does not start is no longer sent back to it for ever: after five times RDT stops with a message.
+- Server roles are installed on new servers. The BitLocker step can be repeated, and no longer clears the BitLocker policy.
+- Users who sign in during a deployment can no longer change the engine, and a failed deployment ends the automatic sign-in.
+- Steps with an MDT condition RDT does not know are named in the log and by `rdt check`. The console can open and save such sequences.
+- Rules saved in an old Windows code page keep their umlauts, also in passwords.
+- Capturing over an image that exists works, and the old image stays until the new one is complete.
+- Success codes of an Install Application step count, and long lists of applications no longer run out of drive letters.
+- The progress screen and the finish page open on laptops without mains power. The finish summary is sent again when the server
+  restarts, and kept once.
+- A failed save could lose passwords on request. On Windows, saving waits for a PC that reads the file.
+- One odd network packet could end the DHCP or TFTP server, and only 64 PCs could load boot files at the same time.
+- Site agents keep finish summaries and wipe certificates while the server is away, start applications with recorded hashes, and
+  keep their local settings when they are installed again.
+- A CSV import no longer empties fields the file has no column for, and editing an imported MDT sequence no longer renames it.
+- Changes of admins stay in the audit trail when many PCs deploy, and support bundles hide passwords from all rules files.
+- A backup of a share with hidden files in its root can be restored, and an MDT import keeps what somebody saved during the copy.
 
 ## [0.1.0] - 2026-12-17
 
