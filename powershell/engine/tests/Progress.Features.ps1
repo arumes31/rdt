@@ -116,7 +116,7 @@ try {
     $live1 = Get-RdtSystemLoad -Previous $live0.Sample
     Assert-Equal 3 @(Format-RdtSystemLoad -Load $live1).Count 'system load: live smoke returns 3 rows'
 
-    $clock = [pscustomobject]@{ State = 'running'; Steps = @(); Started = '2026-12-21 14:00:00Z'; StartedClock = '07:15' }
+    $clock = [pscustomobject]@{ State = 'running'; Steps = @(); Current = -1; Phase = 'FullOS'; TaskSequence = ''; ComputerName = ''; Message = ''; LogPath = ''; Close = $false; Started = '2026-12-21 14:00:00Z'; StartedClock = '07:15' }
     Assert-Equal 'Started 07:15' (ConvertTo-RdtProgressView -Data $clock).StartedText 'the start time stays the same after a restart into another time zone'
 
     # Log tail masking, error lines, incremental counts, removable media fallback.
