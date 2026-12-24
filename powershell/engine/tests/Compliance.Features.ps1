@@ -7,6 +7,17 @@ $none = @(& $check @{} @{})
 Assert-Equal '8|8' "$($none.Count)|$(@($none | Where-Object Result -EQ 'not applicable').Count)" 'without rules nothing is wanted, and nothing fails'
 Assert-Equal 'not applicable' (& $one 'BitLocker' @{ ComplianceBitLocker = 'NO' } @{}).Result 'NO turns a check off'
 
+$asked = & $coModule {
+    function New-Object { throw 'asked Windows Update' }
+    function Invoke-RdtWuaJob { throw 'asked Windows Update' }
+    (Get-RdtComplianceFacts -Variables @{ ComplianceUpdates = 'NO'; ComplianceJoin = 'no' }).Count
+    (Get-RdtComplianceFacts -Variables @{ ComplianceUpdates = 'YES' }).Updates.Problem
+    function New-Object { [pscustomobject]@{} }
+    function Invoke-RdtWuaJob { param($Start, $Finish, $Timeout, $Label) $null = $Start, $Finish; throw "$Label $($Timeout.TotalMinutes)" }
+    (Get-RdtComplianceFacts -Variables @{ ComplianceUpdates = 'YES' }).Updates.Problem
+}
+Assert-Equal '0|asked Windows Update|search 15' ($asked -join '|') 'NO reads nothing, and the search for updates has a time limit'
+
 $wanted = @{ ComplianceBitLocker = 'YES'; ComplianceTpm = 'YES'; ComplianceSecureBoot = 'YES'; ComplianceDefender = 'YES'; ComplianceFirewall = 'YES'; ComplianceUpdates = 'YES'; ComplianceJoin = 'example.com, ENTRA'; ComplianceApplications = 'YES' }
 $good = @{ BitLocker = @{ On = $true; State = 'FullyEncrypted'; Percent = 100; Recovery = $true }; Tpm = @{ Version = '2.0' }; SecureBoot = @{ On = $true }; Defender = @{ On = $true; RealTime = $true; Age = 1 }
     Firewall = @{ Off = @() }; Updates = @{ Missing = @() }; Join = @{ Domain = 'EXAMPLE.com'; Entra = $true }
@@ -38,6 +49,15 @@ try {
     Assert-Equal 0 (& $run 'FullOS' @{ ComplianceSecureBoot = 'YES'; ComplianceFail = 'YES' }) 'ComplianceFail=YES lets a good PC pass'
     Assert-Equal 0 (& $run 'WinPE' @{ ComplianceTpm = '2.0'; ComplianceFail = 'YES' }) 'WinPE is not checked'
     Assert-True $script:coContext.StepSkipped 'in WinPE the step shows as skipped'
+    $keep = & $coModule { ${function:Complete-RdtOptionalApplications} }
+    & $coModule { function script:Complete-RdtOptionalApplications { param($Context) $Context.Variables['RdtOptionalApplicationsOffered'] = 'YES'; $Context.Variables['RdtApplicationRebootPending'] = $script:coPending } }
+    try {
+        $late = @{ ComplianceSecureBoot = 'YES'; RdtOptionalApplicationFailures001 = '{a}' }
+        & $coModule { $script:coPending = '' }
+        Assert-Equal '0|YES|True' "$(& $run 'FullOS' $late)|$($script:coContext.Variables['RdtOptionalApplicationsOffered'])|$([bool]$script:coContext.Variables['RdtComplianceResults'])" 'failed optional applications get their retry before the check'
+        & $coModule { $script:coPending = 'YES' }
+        Assert-Equal '0|true|true|False' "$(& $run 'FullOS' $late)|$($script:coContext.Variables['SMSTSRebootRequested'])|$($script:coContext.Variables['SMSTSRetryRequested'])|$($script:coContext.Variables.ContainsKey('RdtComplianceResults'))" 'when they ask for a restart, the check runs after it'
+    } finally { & $coModule { param($f) Set-Item -Path function:script:Complete-RdtOptionalApplications -Value $f } $keep }
 } finally {
     & $coModule { param($f) Set-Item -Path function:script:Get-RdtComplianceFacts -Value $f } $real
     Remove-Item -LiteralPath $coDir -Recurse -Force -ErrorAction SilentlyContinue

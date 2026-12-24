@@ -196,7 +196,7 @@ function Invoke-RdtWizard {
                     $problem = Get-RdtText 'Choose a profile by number.'
                     continue
                 }
-                $picked = @()
+                $picked = @(); $unknown = $false
                 if ($f.Choices -and ($answer -or $f.Name -in @('TaskSequenceID', 'OSDTargetDiskIndex'))) {
                     $picked = @(if (-not $answer) {
                             if ($current) { $current }
@@ -205,12 +205,14 @@ function Invoke-RdtWizard {
                             } else { $enabled[0].Value }
                         } else {
                             foreach ($token in ($answer -split '[,\s]+' | Where-Object { $_ })) {
-                                $n = 0
-                                if ([int]::TryParse($token, [ref]$n) -and $n -ge 1 -and $n -le $f.Choices.Count) { $f.Choices[$n - 1].Value }
-                                else { $token }
+                                # A value may be typed too (de-DE), but a number that is not in the list is a slip. Several: 1-3.
+                                $n = 0; $to = 0
+                                if ($token -match '\A(\d+)(?:-(\d+))?\z' -and [int]::TryParse($Matches[1], [ref]$n) -and [int]::TryParse($Matches[2] ?? $Matches[1], [ref]$to) -and
+                                    $n -ge 1 -and $n -le $to -and $to -le $f.Choices.Count -and ($n -eq $to -or $f.Multi)) { $f.Choices[($n - 1)..($to - 1)].Value }
+                                else { $unknown = $unknown -or ($token -match '\A\d+(-\d+)?\z' -and $token -notin $f.Choices.Value); $token }
                             }
                         })
-                    $problem = Get-RdtWizardChoiceProblem -Field $f -Value ([string]($picked | Select-Object -First 1))
+                    $problem = if ($unknown) { Get-RdtText 'Select an available option for {0}.' $f.Prompt } else { Get-RdtWizardChoiceProblem -Field $f -Value ([string]($picked | Select-Object -First 1)) }
                 } else { $problem = if ($answer) { Test-RdtWizardValue $f.Name $answer } else { '' } }
                 if ($problem) { & $Writer "  $problem" }
             } while ($problem)

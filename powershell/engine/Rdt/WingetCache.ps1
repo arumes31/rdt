@@ -17,7 +17,7 @@ function Get-RdtWingetCachePlan {
                 if ([string]$entry.file -match '(^|[\\/])\.\.([\\/]|$)|:|^[\\/]') { throw "'$($entry.file)' is no path in the folder" }
                 if ([string]$entry.start -notin 'exe', 'msi', 'msix') { throw "'$($entry.start)' is no known kind of installer" }
                 [pscustomobject]@{ Id = [string]$entry.id; Version = [string]$entry.version; Path = Join-Path $root $entry.file; File = [string]$entry.file; Start = [string]$entry.start
-                    Arguments = [string]$entry.arguments; Success = @($entry.success); Restart = @($entry.restart) }
+                    Arguments = [string]$entry.arguments; Success = @($entry.success | ForEach-Object { ConvertTo-RdtExitCode $_ }); Restart = @($entry.restart | ForEach-Object { ConvertTo-RdtExitCode $_ }) }
             })
         [pscustomobject]@{ Entries = $entries; Version = [string]$cache.version; Problem = '' }
     } catch { & $problem "$file cannot be used: $($_.Exception.Message)" }

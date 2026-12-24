@@ -84,6 +84,41 @@ try {
     Assert-True (-not $optVars.ContainsKey('RdtHighPerformanceApplied')) 'HighPerformancePowerPlan=NO skips power change'
     Assert-True (-not $optVars.ContainsKey('RdtDefenderAddedExclusions')) 'DefenderStagingExclusions=NO skips Defender exclusions'
 
+    # Each Windows gets back its own power plan. powercfg is the stand-in of Rdt.Tests.ps1, reg one of its own.
+    $plans = & $perfModule {
+        $vars = @{ RdtPreviousPowerScheme = '11111111-2222-3333-4444-555555555555' }
+        $phase = 'FullOS'
+        function Get-RdtCurrentPhase { $phase }
+        Set-RdtHighPerformancePowerPlan -Variables $vars; $vars['RdtPreviousPowerScheme']
+        $phase = 'WinPE'
+        Set-RdtHighPerformancePowerPlan -Variables $vars; "[$($vars['RdtPreviousPowerScheme'])]"
+        $phase = 'FullOS'
+        Set-RdtHighPerformancePowerPlan -Variables $vars; $vars['RdtPreviousPowerScheme']
+    }
+    Assert-Equal '11111111-2222-3333-4444-555555555555|[]|381b4222-f694-41f0-9685-ff5bb260df2e' ($plans -join '|') 'the power plan noted for the end is that of the new Windows, not of Windows PE or the old one'
+    $hiveRoot = Join-Path $perfTemp 'hive'
+    Write-TestFile (Join-Path $hiveRoot 'Windows\System32\config\SOFTWARE') 'x'
+    $animation = & $perfModule { param($root)
+        $reg = @{ Value = $null }
+        function reg.exe {
+            $global:LASTEXITCODE = 0
+            switch ($args[0]) {
+                'query' { if ($null -eq $reg.Value) { $global:LASTEXITCODE = 1 } else { "    EnableFirstLogonAnimation    REG_DWORD    0x$('{0:x}' -f $reg.Value)" } }
+                'add' { $reg.Value = [int]$args[[array]::IndexOf($args, '/d') + 1] }
+                'delete' { $reg.Value = $null }
+            }
+        }
+        foreach ($case in @($null, $null), @(1, $null), @(0, $null), @($null, 1)) {
+            $reg.Value = $case[0]; $vars = @{}
+            Set-RdtOfflineFirstLogonOptimization -TargetRoot $root -Variables $vars
+            $during = $reg.Value
+            if ($null -ne $case[1]) { $reg.Value = $case[1] }  # somebody else's policy meanwhile
+            Restore-RdtFirstLogonAnimation -Variables $vars
+            "$during>$($reg.Value)"
+        }
+    } $hiveRoot
+    Assert-Equal '0>|0>1|0>0|0>1' ($animation -join '|') 'the first-logon animation policy is as before at the end, and one that RDT did not set stays'
+
     $cleanup = & $perfModule {
         Get-RdtCleanupScript -TargetRoot 'C:' -DefenderExclusions @('C:\RDT', 'C:\MININT') -PowerScheme '381b4222-f694-41f0-9685-ff5bb260df2e'
     }
@@ -117,6 +152,10 @@ try {
         Format-RdtTimingBreakdown -Steps $steps -StepSeconds '1=3 2=62 3=14 4=20 5=45'
     }
     Assert-Equal 'Partition: 3s | Image Apply: 1m 2s | Drivers: 14s | Updates: 20s | Post-OS / Apps: 45s (Total: 2m 24s)' $breakdown 'timing breakdown classifies Apply Drivers and Apply Windows Updates accurately'
+
+    $byKind = & $perfModule { Format-RdtTimingBreakdown -StepSeconds '1=5 2=300' -Steps @(
+            [ordered]@{ Key = '1'; Name = 'Apply Network Settings'; Group = ''; Kind = 'nicconfig' }, [ordered]@{ Key = '2'; Name = 'Windows aufspielen'; Group = ''; Kind = 'apply' }) }
+    Assert-Equal 'Image Apply: 5m 0s | Post-OS / Apps: 5s (Total: 5m 5s)' $byKind 'the timing breakdown goes by the kind of a step, whatever its name'
 
     # Apply skips redundant Clear-RdtTargetDrive only when freshly partitioned NEWCOMPUTER destination is empty.
     $freshLog = Join-Path $perfTemp 'fresh.log'

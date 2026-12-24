@@ -226,6 +226,14 @@ try {
     }
     Assert-True ($reviewSizes[0] -gt 800 -and $reviewSizes[0] -eq $reviewSizes[2]) 'Review rows are as wide as the page'
     Assert-True ($reviewSizes[1] -eq 44 -and $reviewSizes[3] -gt 60) 'a long value wraps in a higher row'
+
+    $requiredLine = & $wizardModule {
+        $app = { param($label, $required) [pscustomobject]@{ Label = $label; EstimatedSeconds = 60; Mandatory = $required } }
+        $page = [pscustomobject]@{ Fields = @([pscustomobject]@{ Name = 'Applications'; Prompt = 'Apps'; Kind = 'CheckList'; Choices = @() }) }
+        foreach ($chosen in @(), @('{t}', '{r}')) { (Get-RdtWizardReviewLines -Pages $page -Answers @{ Applications = $chosen } -Variables @{} -AppById @{ '{r}' = & $app 'Agent' $true; '{t}' = & $app 'Tool' $false }).Value }
+    }
+    Assert-Equal "~1 min for 1 app $([char]0x2014) Agent (required)|~2 min for 2 apps $([char]0x2014) Agent (required), Tool" ($requiredLine -join '|') 'Review page names the required applications, once'
+
     # Cancel confirmation + keyboard Esc clearing filter before cancelling.
     $cancelKb = & $wizardModule { param($v, $p, $click, $all)
         $form = Show-RdtWizardForm -Variables $v -Panes $p -PassThru

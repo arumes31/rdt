@@ -106,7 +106,7 @@ function Show-RdtWizardForm {
         $grid }
     $read = @{}  # field name -> scriptblock returning the answer
     $shown = @{}  # page index -> scriptblock run when the page opens
-    $state = @{ Page = 0; Visited = 0; Profile = { '' }; ProfileIds = { @() }; Network = @(& $networkOf); Armed = $null; CancelArmed = $false; ArmedAt = [datetime]::MinValue; AppById = @{}; AppSummary = { $null } }
+    $state = @{ Page = 0; Visited = 0; Profile = { '' }; ProfileIds = { @() }; Network = @(& $networkOf); Armed = $null; CancelArmed = $false; ArmedAt = [datetime]::MinValue; AppById = @{} }
     $allFields = @($model | ForEach-Object Fields)
     $tsChoicesAll = @($allFields | Where-Object Name -EQ 'TaskSequenceID' | ForEach-Object Choices)
     $diskChoicesAll = @($allFields | Where-Object Name -EQ 'OSDTargetDiskIndex' | ForEach-Object Choices)

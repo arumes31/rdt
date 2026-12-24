@@ -605,6 +605,7 @@ function Complete-RdtDeployment {
         Remove-RdtTemporaryAccounts -Variables $Variables -LogPath $LogPath
         Remove-RdtDefenderStagingExclusions -Variables $Variables -LogPath $LogPath
         Restore-RdtPowerPlan -Variables $Variables -LogPath $LogPath
+        Restore-RdtFirstLogonAnimation -Variables $Variables -LogPath $LogPath
     }
     $kept = Join-Path $env:windir 'Temp\DeploymentLogs'
     $keep = Test-RdtYes $Variables 'KeepDeploymentLogs'

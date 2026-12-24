@@ -340,7 +340,8 @@ from the server: nothing of the summary is written on the PC, and the cleanup re
 task with the rest. WinPE and a PC without a desktop send the summary but open nothing; `-Simulate` sends nothing.
 A successful deployment whose `FinishAction` restarts or shuts down the PC opens no page either: the summary is
 still on the server's History page. A summary that cannot be sent is a warning in the log, never a failed
-deployment. It needs `EventToken` and HTTPS (plain HTTP only on loopback): legacy or plain-HTTP reporting shows no
+deployment. Without a connection, or when the server answers with an error of its own (5xx), the PC tries three times, ten
+seconds apart. It needs `EventToken` and HTTPS (plain HTTP only on loopback): legacy or plain-HTTP reporting shows no
 finish screen. Anyone who can read `Logs` on the share can read the kept logs.
 
 The server keeps each summary and log in `<share>\Logs\Deployments\<id>` for 14 days at most and deletes older
