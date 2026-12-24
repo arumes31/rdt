@@ -74,7 +74,7 @@ function Get-RdtPreloadPlan {
             $source = Join-Path $root (([string]$app.SelectSingleNode('Source').InnerText).Trim() -replace '^\.\\').TrimEnd('\')
             $parts = @(Get-RdtPreloadParts -App $app -Folder $source)
             if (-not $parts.Count -or -not (Test-Path -LiteralPath $source -PathType Container)) { continue }
-            [pscustomobject]@{ Guid = $guid; Name = $name; Source = $source; Target = Join-Path $Store $guid.Trim('{}'); Parts = $parts; State = 'waiting'; Bytes = 0L; Note = '' }
+            [pscustomobject]@{ Guid = $guid; Name = $name; Source = $source; Target = Join-Path $Store $guid.Trim('{}'); Parts = $parts; State = 'waiting'; Bytes = 0L; Note = ''; Offers = [Collections.Generic.List[string]]::new() }
         }
     }
 }
@@ -107,7 +107,7 @@ $script:RdtPreloadWorker = {
                 $free = [IO.DriveInfo]::new($item.Target.Substring(0, 2)).AvailableFreeSpace
                 if ($held + $bytes -le $Shared.Limit -and $free -ge $bytes + $Shared.Reserve) { break }
                 $old = $Shared.Items | Where-Object State -EQ 'used' | Select-Object -First 1
-                if ($old) { Remove-Item -LiteralPath $old.Target -Recurse -Force -ErrorAction SilentlyContinue; $old.State = 'gone' } else { [Threading.Thread]::Sleep(500) }
+                if ($old) { Remove-RdtPreloadCopy $old $Shared; $old.State = 'gone' } else { [Threading.Thread]::Sleep(500) }
             }
             if ($Shared.Stop -or -not (& $claim $item 'waiting' 'copying')) { continue }
             Remove-Item -LiteralPath $item.Target -Recurse -Force -ErrorAction SilentlyContinue
@@ -116,7 +116,7 @@ $script:RdtPreloadWorker = {
                 $from = & $join $item.Source $part; $to = & $join $item.Target $part
                 [void][IO.Directory]::CreateDirectory($to)
                 if ($Shared.Node) {
-                    $result = Receive-RdtPreloadPart $from $to $Shared
+                    $result = Receive-RdtPreloadPart $from $to $Shared $item
                     if ($result) { $item.Note = (@($item.Note, $result) | Where-Object { $_ }) -join '; '; continue }
                 }
                 & robocopy.exe $from $to /E /MT:8 /R:2 /W:2 /NFL /NDL /NJH /NJS /NC /NS /NP *> $null
@@ -132,28 +132,43 @@ $script:RdtPreloadWorker = {
         } catch {
             $item.Note = $_.Exception.Message
             $item.State = 'failed'
-            Remove-Item -LiteralPath $item.Target -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-RdtPreloadCopy $item $Shared
         }
     }
 }
 
+function Remove-RdtPreloadCopy {
+    <# A copy goes only after it is no longer offered: other PCs would take the closed connection for a fault of this one. #>
+    param($Item, $Shared)
+    if ($Shared.Node) { foreach ($id in $Item.Offers) { $Shared.Node.Withdraw($id) } }
+    $Item.Offers.Clear()
+    Remove-Item -LiteralPath $Item.Target -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 function Receive-RdtPreloadPart {
     <# In the runspace of the worker: one part from other PCs. Returns text for the log, or nothing when robocopy shall do it. #>
-    param([string]$From, [string]$To, $Shared)
+    param([string]$From, [string]$To, $Shared, $Item)
     try {
         # The kept winget installers have a list each, a folder has one for everything in it.
         $files = @(Get-ChildItem -LiteralPath $From -Filter '*.pieces.json' -File)
         if ($files.Count) { $what = $files | ForEach-Object { $_.FullName.Substring(0, $_.FullName.Length - '.pieces.json'.Length) } } else { $what = @($From) }
+        $contents = @()
         $texts = foreach ($path in $what) {
             $content = Read-RdtPeerContent $path
-            if (-not $content) { return }
+            if (-not $content -or ($Shared.Site -and $content.Changed($From, $false, $false))) { return }
+            $contents += $content
+            $Item.Offers.Add($content.Id)
             $result = $Shared.Node.Fetch($content, $(if ($files.Count) { $From } else { $path }), $To, 2, $null, [Func[bool]] { [bool]$Shared.Stop })
             if ($result.Error) { throw $result.Error }
             Format-RdtPeerResult $result
         }
         # The small files beside them, such as the list itself. /FFT: the times of the copies are not exact to the last digit.
-        & robocopy.exe $From $To /E /FFT /R:2 /W:2 /NFL /NDL /NJH /NJS /NC /NS /NP *> $null
+        # At a site every time is that of the download, so only what is missing is copied there.
+        $how = @(if ($Shared.Site) { '/XC', '/XN', '/XO' } else { '/FFT' })
+        & robocopy.exe $From $To /E @how /R:2 /W:2 /NFL /NDL /NJH /NJS /NC /NS /NP *> $null
         if ($LASTEXITCODE -lt 0 -or $LASTEXITCODE -ge 8) { return }
+        # A file that was newer on the share no longer fits the list.
+        foreach ($content in $contents) { if ($content.Changed($To, $false, $true)) { $Shared.Node.Withdraw($content.Id) } }
         $texts -join ', '
     } catch { Write-Verbose "peers: $($_.Exception.Message)" }
 }
@@ -174,9 +189,9 @@ function Start-RdtApplicationPreload {
         $node = if (Test-RdtPeerCache $Context) { Get-RdtPeerNode $Context }
         $shared = [hashtable]::Synchronized(@{ Items = $items; Gate = [object]::new(); Stop = $false; Mark = $script:RdtPreloadMark; Store = $store
                 Limit = [long](Get-RdtWholeNumber $Context 'ApplicationPreloadLimitGB' 10 1 1000) * 1GB; Reserve = 10GB
-                Node = $node })
+                Node = $node; Site = [bool](Get-RdtSiteAgent (Get-RdtVariable $Context.Variables 'DEPLOYROOT')) })
         $session = [initialsessionstate]::CreateDefault()
-        foreach ($name in 'Receive-RdtPreloadPart', 'Read-RdtPeerContent', 'Format-RdtPeerResult', 'Initialize-RdtPeerCache') {
+        foreach ($name in 'Receive-RdtPreloadPart', 'Remove-RdtPreloadCopy', 'Read-RdtPeerContent', 'Format-RdtPeerResult', 'Initialize-RdtPeerCache') {
             $session.Commands.Add([Management.Automation.Runspaces.SessionStateFunctionEntry]::new($name, (Get-Item -LiteralPath "function:$name").Definition))
         }
         $shell = [powershell]::Create($session)
@@ -205,6 +220,14 @@ function Get-RdtPreloadedFolder {
     ''
 }
 
+function Remove-RdtPreloadedFolder {
+    <# A damaged copy: neither this PC nor another one uses it again. #>
+    param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][string]$Guid, [Parameter(Mandatory)][string]$Folder)
+    $item = if ($Context['Preload']) { $Context.Preload.Shared.Items | Where-Object Guid -EQ $Guid | Select-Object -First 1 }
+    if ($item) { $item.State = 'failed'; Remove-RdtPreloadCopy $item $Context.Preload.Shared }
+    else { Remove-Item -LiteralPath $Folder -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 function Complete-RdtPreloadedApplication {
     <# Its installer has ended: the copy may go when room is needed. #>
     param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][string]$Guid)
@@ -223,7 +246,7 @@ function Stop-RdtApplicationPreload {
     # A copy under way ends with this process at the latest.
     if ($preload.Handle.AsyncWaitHandle.WaitOne(30000)) { $preload.Shell.Dispose() } else { [void]$preload.Shell.BeginStop($null, $null) }
     foreach ($item in $preload.Shared.Items) {
-        if (-not $Keep -or $item.State -ne 'ready') { Remove-Item -LiteralPath $item.Target -Recurse -Force -ErrorAction SilentlyContinue }
+        if (-not $Keep -or $item.State -ne 'ready') { Remove-RdtPreloadCopy $item $preload.Shared }
     }
     if (-not $Keep) { Remove-Item -LiteralPath $preload.Shared.Store -Recurse -Force -ErrorAction SilentlyContinue }
 }

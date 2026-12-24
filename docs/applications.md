@@ -13,6 +13,8 @@ is not started and counts as failed, with error 10952 and the name of the file i
   bundles. Other data in the folder is not recorded.
 - After you replaced an installer on purpose, record it again. The column **Installer hashes** and the filter
   **Installer changed** show which ones wait for that.
+- An upload in the console that replaces a file of a recorded application removes the old hash and records the new one.
+- A damaged copy on the PC (see below) is deleted, and the application runs from the share.
 - The [job](jobs.md) **Installer check** reads every recorded file on the server and names those that are not as recorded.
   It changes nothing.
 - `VerifyInstallers=NO` in the rules turns the check off.
@@ -38,7 +40,8 @@ tried again from the internet.
 - `--version`, `--override`, `--custom` and `--scope user` in the command line are respected.
 - **Update from winget** fetches the new version too. The job **winget installers on the share** does it for all
   applications by schedule; plan it after **winget catalog refresh**. The version before stays for PCs that still install it.
-- The schedule of that job also says which architectures are kept: x64, and on request x86 and arm64.
+- The schedule of that job also says which architectures are kept: x64, and on request arm64. A
+  package that has only an x86 installer is kept with that one.
 - Packages that winget has only as `zip`, `portable` or from the Microsoft Store cannot be kept. The job says so.
 - The server needs `raw.githubusercontent.com` and the download addresses of the makers.
 
@@ -46,7 +49,8 @@ tried again from the internet.
 
 **Replace by another application** in the row menu marks an application as replaced. From then on a PC installs the new
 one wherever the old one is still named: in a sequence, a profile, a machine record, the rules or a choice in the wizard.
-The new one must exist, be enabled and support the PC's architecture, else the old one is installed.
+The new one must exist, be enabled and support the PC's architecture, else the old one is installed. It must not need the
+old one, also not by way of another application: the console refuses that.
 
 - **Also change every place that names it** puts the new application into all sequences, profiles, machine records and
   `CustomSettings.ini` in one change. **Undo** takes all of it back.
@@ -74,16 +78,16 @@ from the share only what no other PC has. This covers the Windows image, the dri
 50 MB and more. It turns parallel downloads on as well, unless `ApplicationPreload=NO`.
 
 1. Run the [job](jobs.md) **Hashes for peer caching** once, and by schedule after images, packs or applications change.
-   Content without these hashes comes from the share as before.
+   Content without these hashes, or changed after they were recorded, comes from the share as before.
 2. Set `PeerCache=YES`.
 
-In a test on one computer, with a share that gives each PC 80 MB/s, 2, 4 and 8 PCs that started together read 1.2, 1.4 and
-1.7 copies of a 400 MB file from the share instead of 2, 4 and 8.
+In a test on one computer, with a share that gives each PC 80 MB/s, 2, 4 and 8 PCs that started together read 1.2, 1.5 and
+1.8 copies of a 400 MB file from the share instead of 2, 4 and 8.
 
 **What is exchanged.** Content travels in pieces of 4 MB. The server records the SHA-256 of every piece, and a PC checks
-each piece before it writes it, wherever it came from. A PC that sends a wrong piece is not asked again. A PC offers only
-content it fetched for this deployment by this list. Rules, answer files and passwords are never in it. Names and paths
-are not sent. Requests are signed and answers encrypted with a key made from the hash on the share, so a computer that
+each piece before it writes it, wherever it came from. A PC that sends a wrong piece is not asked for this content again. A
+request may take 30 seconds, and the share takes over what another PC does not deliver. A PC offers only content it
+fetched for this deployment by this list. Rules, answer files and passwords are never in it. Names and paths are not sent. Requests are signed and answers encrypted with a key made from the hash on the share, so a computer that
 cannot read the share gets nothing.
 
 **Limits.** `PeerCacheUploads` (4) is the number of PCs one PC serves at the same time, `PeerCacheUploadMBps` limits what
@@ -95,7 +99,11 @@ cleanup removes it once more. The copies are in `MININT\RDTPeer`.
 
 **The image.** It is fetched to the new Windows drive after the disk was prepared, which needs room for about five times
 its size. With less room it is applied from the share. Because every piece is checked, the image is not read as a whole
-before the disk is erased. `VerifyImage=YES` brings that check back, at the price of one full read from the share per PC.
+before the disk is erased, as long as the list of pieces belongs to this image and to its
+[recorded hash](recovery.md#check-of-the-windows-image). `VerifyImage=YES` brings that check back, at the price of one
+full read from the share per PC.
+
+**Sites.** PCs at a [site](sites.md) exchange content too, from the share of their agent.
 
 If anything goes wrong, the PC uses the share. The log has a line for each content: how much came from other PCs, how much
 from the share, and how long it took.

@@ -133,6 +133,13 @@ pub(crate) fn installers(share: &Share, app: &ApplicationDto) -> Vec<Installer> 
     out
 }
 
+/// Whether the hash of an installer of this application is recorded.
+pub(crate) fn any_recorded(share: &Share, guid: &str) -> crate::share::Result<bool> {
+    let apps = share.applications()?;
+    let app = apps.iter().find(|app| guid_key(&app.guid) == guid_key(guid));
+    Ok(app.is_some_and(|app| installers(share, app).iter().any(|file| file.state != "none")))
+}
+
 // ----- the page ------------------------------------------------------------
 
 /// How many installer files each application has, and how many of them are recorded.

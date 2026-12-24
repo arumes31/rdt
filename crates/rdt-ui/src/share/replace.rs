@@ -175,7 +175,7 @@ impl Share {
             if count > 0 {
                 files.push((self.control_path(SettingFile::CustomSettings.name()), rules));
             }
-            swap_in_dependencies(&swap, &target, &mut doc, &mut done)?;
+            swap_in_dependencies(&swap, &mut doc, &mut done);
         }
 
         for node in &mut doc.children {
@@ -192,6 +192,12 @@ impl Share {
                     push_child(e, "UninstallReplaced", bool_text(true));
                 }
             }
+        }
+        if needs_itself(&doc, &target) {
+            let (new, old) = (&known[&target].0, old_name);
+            return Err(Error::Conflict(format!(
+                "{new} needs {old}, directly or by way of another application: change that prerequisite first"
+            )));
         }
         crate::xml::validate_element(&doc).map_err(Error::Invalid)?;
         files.push((self.control_path("Applications.xml"), doc.write()));
@@ -262,36 +268,55 @@ fn swap_in_machines(swap: &Swap, doc: &mut Element) -> usize {
     count
 }
 
-fn swap_in_dependencies(swap: &Swap, target: &str, doc: &mut Element, done: &mut Replaced) -> Result<()> {
-    let mut needs: HashMap<String, Vec<String>> = HashMap::new();
+fn swap_in_dependencies(swap: &Swap, doc: &mut Element, done: &mut Replaced) {
     for node in &mut doc.children {
         let Node::Element(app) = node else { continue };
         let key = guid_key(app.attr("guid").unwrap_or_default());
-        let mut items: Vec<String> = app.children_named("Dependency").map(Element::text).collect();
-        if key != swap.old {
-            if let Some(next) = swap.list(&items) {
-                // The new version does not need itself.
-                items = next.into_iter().filter(|item| guid_key(item) != key).collect();
-                app.set_child_list("Dependency", &items);
-                done.profiles.push(app.child_text("Name"));
+        if key == swap.old {
+            continue;
+        }
+        let items: Vec<String> = app.children_named("Dependency").map(Element::text).collect();
+        if let Some(next) = swap.list(&items) {
+            // The new version does not need itself.
+            let items: Vec<String> = next.into_iter().filter(|item| guid_key(item) != key).collect();
+            app.set_child_list("Dependency", &items);
+            done.profiles.push(app.child_text("Name"));
+        }
+    }
+}
+
+/// Whether an application needs itself once every replaced application gives way to its newest version.
+pub(super) fn needs_itself(doc: &Element, guid: &str) -> bool {
+    let apps: HashMap<String, &Element> = doc
+        .children_named("application")
+        .map(|app| (guid_key(app.attr("guid").unwrap_or_default()), app))
+        .collect();
+    let newest = |mut key: String| {
+        let mut seen = HashSet::new();
+        while let Some(app) = apps.get(&key).filter(|_| seen.insert(key.clone())) {
+            let next = guid_key(&app.child_text("ReplacedBy"));
+            if !apps.contains_key(&next) {
+                break;
+            }
+            key = next;
+        }
+        key
+    };
+    let own = guid_key(guid);
+    let mut pending = vec![own.clone()];
+    let mut seen = HashSet::new();
+    while let Some(app) = pending.pop().and_then(|key| apps.get(&key)) {
+        for need in app.children_named("Dependency") {
+            let key = newest(guid_key(&need.text()));
+            if key == own {
+                return true;
+            }
+            if seen.insert(key.clone()) {
+                pending.push(key);
             }
         }
-        needs.insert(key, items.iter().map(|item| guid_key(item)).collect());
     }
-    let mut pending = needs.get(target).cloned().unwrap_or_default();
-    let mut seen = HashSet::new();
-    while let Some(key) = pending.pop() {
-        if key == target {
-            return Err(Error::Conflict(format!(
-                "{} needs an application that needs {}: change that prerequisite first",
-                swap.new_name, swap.old_name
-            )));
-        }
-        if seen.insert(key.clone()) {
-            pending.extend(needs.get(&key).cloned().unwrap_or_default());
-        }
-    }
-    Ok(())
+    false
 }
 
 #[cfg(test)]
@@ -409,7 +434,21 @@ mod tests {
             share.replace_application(OLD, NEW, true, false),
             Err(Error::Conflict(_))
         ));
+        // The same without changing the places that name it.
+        assert!(matches!(
+            share.replace_application(OLD, NEW, false, false),
+            Err(Error::Conflict(_))
+        ));
+        let needs = |share: &Share, guid: &str, needs: &[&str]| {
+            let input = serde_json::json!({ "name": "X", "commandLine": "x", "dependencies": needs });
+            share.update_application(guid, &serde_json::from_value(input).unwrap())
+        };
+        needs(&share, OTHER, &[]).unwrap();
         share.replace_application(OLD, NEW, false, false).unwrap();
+        for (guid, wanted) in [(OTHER, OLD), (NEW, OLD)] {
+            let refused = needs(&share, guid, &[wanted]).unwrap_err().to_string();
+            assert!(refused.contains("replaced"), "{refused}");
+        }
         assert!(
             share.replace_application(NEW, OLD, false, false).is_err(),
             "a circle of replacements"

@@ -11,6 +11,7 @@ try {
     $files = @(foreach ($f in @('a.bin', 3000000), @('sub\b.bin', 10), @('sub\empty', 0), @('z.bin', 5000001)) {
             $bytes = [byte[]]::new($f[1]); $random.NextBytes($bytes)
             $path = Join-Path $source $f[0]; [void](New-Item -ItemType Directory -Force (Split-Path $path)); [IO.File]::WriteAllBytes($path, $bytes)
+            (Get-Item -LiteralPath $path).LastWriteTimeUtc = [datetime]::UnixEpoch.AddMilliseconds(1700000000000)
             @{ path = $f[0]; size = $f[1]; modified = 1700000000000 }
         })
     $all = [byte[]]@($files | ForEach-Object { [IO.File]::ReadAllBytes((Join-Path $source $_.path)) } | ForEach-Object { $_ })
@@ -64,6 +65,53 @@ try {
     $result = $victim.Fetch((& $read), $source, (Join-Path $pcRoot 'victim'), 2, $null, $null)
     Assert-Equal "|0|True" "$($result.Error)|$($result.FromPeers)|$(& $same (Join-Path $pcRoot 'victim'))" 'damaged pieces of another PC are refused and come from the share'
 
+    # The same PC may have other content in order.
+    $small = Join-Path $pcRoot 'share\Small'; Write-TestFile (Join-Path $small 's.bin') 'small'
+    $smallBytes = [IO.File]::ReadAllBytes((Join-Path $small 's.bin')); $smallSha = & $hash $smallBytes
+    $smallContent = { [RdtPeerContent]::new($smallSha, $smallBytes.Length, 1MB, [string[]]@($smallSha), [string[]]@('s.bin'), [long[]]@($smallBytes.Length), [long[]]@(1700000000000)) }
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $null = $bad.Fetch((& $smallContent), $small, (Join-Path $pcRoot 'bad-small'), 1, $null, $null)
+    $result = $victim.Fetch((& $smallContent), 'nowhere', (Join-Path $pcRoot 'victim-small'), 0, $null, [Func[bool]] { $clock.Elapsed.TotalSeconds -gt 20 })
+    Assert-Equal "|$($smallBytes.Length)" "$($result.Error)|$($result.FromPeers)" 'a PC that failed with one content still serves another'
+
+    # PCs that never finish an answer: one sends a byte now and then instead of a list, the other instead of a piece.
+    if (-not ('RdtTestDrip' -as [type])) {
+        Add-Type @'
+using System; using System.IO; using System.Net; using System.Net.Sockets; using System.Threading;
+public class RdtTestDrip : IDisposable {
+    public int Port; TcpListener tcp; UdpClient udp; int behind;
+    public RdtTestDrip(int behind) {
+        this.behind = behind;
+        for (int i = 0; ; i++) { Port = Random.Shared.Next(20000, 60000); tcp = new TcpListener(IPAddress.Loopback, Port); try { tcp.Start(); udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, Port)); break; } catch (SocketException) { tcp.Stop(); if (i > 50) throw; } }
+        Run(() => { while (true) { var from = new IPEndPoint(IPAddress.Any, 0); var b = udp.Receive(ref from); if (b[4] != (byte)(char)63) continue; b[4] = 33; b[37] = (byte)(Port >> 8); b[38] = (byte)Port; b[39] ^= 1; udp.Send(b, b.Length, from); } });
+        Run(() => { while (true) { var client = tcp.AcceptTcpClient(); Run(() => One(client)); } });
+    }
+    static void Run(Action a) { new Thread(() => { try { a(); } catch (Exception) { } }) { IsBackground = true }.Start(); }
+    void One(TcpClient client) {
+        var s = client.GetStream(); var t = behind == 0 ? null : new TcpClient("127.0.0.1", behind).GetStream();
+        while (true) {
+            var ask = new byte[89]; s.ReadExactly(ask);
+            if (t == null) { s.WriteByte(1); while (true) { s.WriteByte(0); Thread.Sleep(300); } }
+            t.Write(ask); int state = t.ReadByte(); s.WriteByte((byte)state); if (state != 1) continue;
+            var head = new byte[32]; t.ReadExactly(head); s.Write(head); var data = new byte[BitConverter.ToInt32(head, 0)]; t.ReadExactly(data);
+            if (ask[4] == 1) s.Write(data); else foreach (var b in data) { s.WriteByte(b); Thread.Sleep(300); }
+        }
+    }
+    public void Dispose() { tcp.Stop(); udp.Dispose(); }
+}
+'@
+    }
+    $limit = [RdtPeerNode].GetField('RequestLimit', 'NonPublic, Static')
+    $slowShare = [RdtPeerNode].GetField('ShareDelay', 'NonPublic, Static')
+    $drips = @([RdtTestDrip]::new($first.Port), [RdtTestDrip]::new(0), [RdtTestDrip]::new(0))
+    try {
+        $limit.SetValue($null, 3000); $slowShare.SetValue($null, 300)
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        $result = (& $node @($drips | ForEach-Object { & $at $_ })).Fetch((& $read), $source, (Join-Path $pcRoot 'drip'), 2, $null, [Func[bool]] { $clock.Elapsed.TotalSeconds -gt 40 })
+        Assert-Equal '|True' "$($result.Error)|$(& $same (Join-Path $pcRoot 'drip'))" 'PCs that never finish an answer do not stop a fetch'
+        Assert-True ($clock.Elapsed.TotalSeconds -lt 20) "and nobody waits for them at the end ($([int]$clock.Elapsed.TotalSeconds) s)"
+    } finally { $limit.SetValue($null, 30000); $slowShare.SetValue($null, 0); foreach ($d in $drips) { $d.Dispose() } }
+
     # Somebody who knows only the number that goes over the network, not the hash.
     $client = [Net.Sockets.TcpClient]::new('127.0.0.1', $first.Port); $client.ReceiveTimeout = 5000
     $stream = $client.GetStream()
@@ -79,7 +127,7 @@ try {
     $z = Join-Path $source 'z.bin'; $b = [IO.File]::ReadAllBytes($z); $keep = $b[5]; $b[5] = $b[5] -bxor 1; [IO.File]::WriteAllBytes($z, $b)
     $result = (& $node).Fetch($changed, $source, (Join-Path $pcRoot 'changed'), 1, $null, $null)
     Assert-Contains $result.Error 'other content than the server recorded' 'a changed file on the share is an error, not a wrong copy'
-    $b[5] = $keep; [IO.File]::WriteAllBytes($z, $b)
+    $b[5] = $keep; [IO.File]::WriteAllBytes($z, $b); (Get-Item $z).LastWriteTimeUtc = [datetime]::UnixEpoch.AddMilliseconds(1700000000000)
     $result = (& $node).Fetch((& $read), $source, (Join-Path $pcRoot 'cancelled'), 1, $null, [Func[bool]] { $true })
     Assert-Equal 'cancelled' $result.Error 'a time limit of the step ends it'
 
@@ -103,17 +151,49 @@ try {
     Assert-Contains (Get-Content (Join-Path $pcRoot 'peer.log') -Raw) 'GB from 1 other PC(s)' 'and logs where it came from'
     Assert-Equal '' (& $pcModule { param($c, $p, $d) Receive-RdtPeerContent -Context $c -Path $p -Drive $d -FreeAfter 1PB } $c $source $pcRoot) 'without room for a copy the share is used'
     Assert-Equal '' (& $pcModule { param($c, $p, $d) Receive-RdtPeerContent -Context $c -Path $p -Drive $d } $c (Join-Path $source 'z.bin') $pcRoot) 'and also without a list of pieces'
+    # A driver that came after the list was made.
+    $added = Join-Path $source 'nvme\stor.inf'; Write-TestFile $added 'new'
+    $fetch = { & $pcModule { param($c, $p, $d) Receive-RdtPeerContent -Context $c -Path $p -Drive $d } $c $source $pcRoot }
+    Assert-Equal '' (& $fetch) 'a folder with a file the list does not have comes from the share'
+    Assert-Contains (Get-Content (Join-Path $pcRoot 'peer.log') -Raw) 'nvme\stor.inf changed after the server listed it' 'and the log names the file'
+    Remove-Item -LiteralPath (Split-Path $added) -Recurse
+    (Get-Item (Join-Path $source 'sub\b.bin')).LastWriteTimeUtc = [datetime]::UtcNow
+    Assert-Equal '' (& $fetch) 'so does one with a file that was replaced'
+    $atSite = & $pcModule { param($c, $p, $d) function Get-RdtSiteAgent { @{ Name = 'Example' } }; Receive-RdtPeerContent -Context $c -Path $p -Drive $d } $c $source $pcRoot
+    Assert-True ([bool]$atSite) 'at a site the time is that of the download and does not count'
+    (Get-Item (Join-Path $source 'sub\b.bin')).LastWriteTimeUtc = [datetime]::UnixEpoch.AddMilliseconds(1700000000000)
     $c = & $context (& $node)
     & $pcModule { param($c, $d) Resume-RdtPeerCache -Context $c -Drive $d } $c $pcRoot
     $result = (& $node @(& $at $c.PeerNode)).Fetch((& $read), 'nowhere', (Join-Path $pcRoot 'resumed'), 0, $null, $null)
     Assert-Equal "|$($all.Length)" "$($result.Error)|$($result.FromPeers)" 'after a restart a PC offers its copies again'
-    $image = & $pcModule { param($c, $p) $list = "$p.pieces.json"; Set-Content -LiteralPath $list -Value '{}'; Test-RdtPeerImage $c $p; $c.Variables.VerifyImage = 'YES'; Test-RdtPeerImage $c $p } $c (Join-Path $pcRoot 'install.wim')
+    # The check before the disk is erased. It reads the whole image unless the list of pieces is of this very image.
     $wim = Join-Path $pcRoot 'install.wim'; Write-TestFile $wim 'image'
-    $fallback = { param($hash) Write-TestFile "$wim.hash.json" (@{ sha256 = $hash; size = (Get-Item $wim).Length } | ConvertTo-Json); $c.Variables.VerifyImage = ''
+    $noteList = { $f = Get-Item $wim; $h = (Get-FileHash $wim).Hash; Write-TestFile "$wim.pieces.json" (@{ sha256 = $h; size = $f.Length; pieceSize = 1MB; pieces = @($h)
+                files = @(@{ path = 'install.wim'; size = $f.Length; modified = [long]($f.LastWriteTimeUtc - [datetime]::UnixEpoch).TotalMilliseconds }) } | ConvertTo-Json -Depth 4) }
+    $noteHash = { param($hash = (Get-FileHash $wim).Hash) Write-TestFile "$wim.hash.json" (@{ sha256 = $hash; size = (Get-Item $wim).Length } | ConvertTo-Json) }
+    $erase = { param($verify = '')
+        $c.Variables.VerifyImage = $verify; $c.Variables.RdtVerifiedImage = ''; [void]$c.Remove('ImageCheckSkipped'); Remove-Item (Join-Path $pcRoot 'peer.log') -ErrorAction Ignore
+        & $pcModule { param($c, $wim)
+            function Get-RdtNextImage { $wim }
+            function Get-RdtStepSafety { [pscustomobject]@{ Erases = $true; Handler = 'partition' } }
+            function Write-RdtProgress { }
+            function Send-RdtMonitorEvent { }
+            try { Confirm-RdtImageFile -Context $c -Step $null } catch { return "refused: $($_.Exception.Message)" }
+            if ((Get-Content -LiteralPath $c.LogPath -Raw) -match 'the image is intact') { 'read' } else { 'pieces' }
+        } $c $wim }
+    & $noteList; & $noteHash
+    Assert-Equal 'pieces|read' "$(& $erase)|$(& $erase 'YES')" 'an image that comes in checked pieces is not read as a whole before, unless VerifyImage=YES'
+    & $noteHash ('0' * 64)
+    Assert-Contains (& $erase) 'refused: The image file' 'a replaced image is refused, although the job has renewed its list of pieces'
+    & $noteHash; Write-TestFile $wim 'other'; (Get-Item $wim).LastWriteTimeUtc = [datetime]::UtcNow.AddMinutes(5)
+    Assert-Contains (& $erase) 'refused: The image file' 'and also when the list still belongs to the old image'
+    Write-TestFile "$wim.pieces.json" '{}'; & $noteHash
+    Assert-Equal 'read' (& $erase) 'with a damaged list the whole image is read'
+    & $noteList; $null = & $erase; Write-TestFile "$wim.pieces.json" '{}'
+    $fallback = { param($hash) & $noteHash $hash
         try { "[$(& $pcModule { param($c, $p, $d) Get-RdtPeerImage -Context $c -ImageFile $p -Drive $d } $c $wim $pcRoot)]" } catch { $_.Exception.Message } }
     Assert-Equal '[]' (& $fallback (Get-FileHash $wim).Hash) 'an image whose list of pieces cannot be used is applied from the share'
     Assert-Contains (& $fallback ('0' * 64)) 'is not the one whose hash was recorded' 'but not before its own hash was compared'
-    Assert-Equal 'True|False' ($image -join '|') 'an image that comes in checked pieces is not read as a whole before, unless VerifyImage=YES'
 
     $catalogXml = [xml]'<applications><application guid="{F}"><Name>F</Name><Source>.\Pack</Source><CommandLine>f.exe</CommandLine></application><application guid="{G}"><Name>G</Name><Source>.\Pack</Source><CommandLine>g.exe</CommandLine></application></applications>'
     $c = & $context (& $node @(& $at $first)); $c.StepNumber = 1
@@ -126,7 +206,23 @@ try {
         $c.Preload.Shared.Items[1].Note
     } $c $catalogXml $pcRoot
     Assert-True ((& $same $copy[0]) -and (Test-Path (Join-Path $copy[0] 'rdt-files.json')) -and $copy[1] -match 'from 1 other PC') 'with PeerCache=YES the next applications are copied from other PCs too'
+    $ask = { param($port) $w = [Diagnostics.Stopwatch]::StartNew(); (& $node @([Net.IPEndPoint]::new([Net.IPAddress]::Loopback, $port))).Fetch((& $read), 'nowhere', (Join-Path $pcRoot 'asked'), 0, $null, [Func[bool]] { $w.Elapsed.TotalSeconds -gt 4 }).Error }
+    Assert-Equal '' (& $ask $c.PeerNode.Port) 'other PCs get them from this one'
     & $pcModule { param($c) Stop-RdtApplicationPreload -Context $c } $c
+    Assert-Equal 'cancelled' (& $ask $c.PeerNode.Port) 'a copy that was removed is no longer offered'
+    # A site: the files have the time of their download.
+    (Get-Item (Join-Path $source 'z.bin')).LastWriteTimeUtc = [datetime]::UtcNow
+    $copy = & $pcModule { param($c, $doc, $disk)
+        function Get-RdtSiteAgent { @{ Name = 'Example' } }
+        Start-RdtApplicationPreload -Context $c -Catalog $doc -Drive $disk
+        $null = $c.Preload.Handle.AsyncWaitHandle.WaitOne(60000)
+        Get-RdtPreloadedFolder -Context $c -Guid '{G}'
+        $c.Preload.Shared.Items[1].Note
+    } $c $catalogXml $pcRoot
+    Assert-True ((& $same $copy[0]) -and (Test-Path (Join-Path $copy[0] 'rdt-files.json')) -and $copy[1] -match 'from 1 other PC') 'applications of a site come from other PCs as well'
+    Assert-Equal '' (& $ask $c.PeerNode.Port) 'and are offered to them'
+    & $pcModule { param($c) Stop-RdtApplicationPreload -Context $c } $c
+    (Get-Item (Join-Path $source 'z.bin')).LastWriteTimeUtc = [datetime]::UnixEpoch.AddMilliseconds(1700000000000)
 
     $delay.SetValue($null, 0)
     foreach ($path in '..\x', 'C:\x', '\x', 'a\..\..\x', 'a:b', '') {
@@ -135,6 +231,14 @@ try {
         Assert-True ($null -eq (& $pcModule { param($p) Read-RdtPeerContent $p } (Join-Path $pcRoot 'broken'))) "a list with the path '$path' is not used"
     }
 
+    $order = & $pcModule {
+        $script:pcOrder = @(); $c = @{ Variables = @{}; LogPath = '' }
+        function Set-RdtPeerFirewall { param($Action) $script:pcOrder += $Action }
+        function New-RdtPeerNode { $script:pcOrder += 'listen'; throw 'in use' }
+        $null = Get-RdtPeerNode $c
+        $script:pcOrder -join ','
+    }
+    Assert-Equal 'Remove,Add,listen,Remove' $order 'the firewall rule is there before the port opens, and goes when that fails'
     $rules = & $pcModule { @(Get-RdtPeerFirewallCommands -Action Add -Port 47110 -Program 'X:\pwsh.exe' | ForEach-Object { $_ -join ' ' }); (Get-RdtPeerFirewallCommands -Action Remove) -join ' ' }
     Assert-Equal 3 $rules.Count 'one rule for TCP, one for UDP, and one command that removes both'
     Assert-Contains $rules[0] 'program=X:\pwsh.exe protocol=TCP localport=47110 remoteip=localsubnet' 'the port opens for this program and the own network only'

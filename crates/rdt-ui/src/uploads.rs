@@ -299,7 +299,8 @@ impl Share {
     }
 
     /// Move a complete upload into the folder of its application: all files, or none.
-    fn publish_upload(&self, session: &Session, replace: bool) -> Result<PathBuf> {
+    /// Also returns whether one of its installers had a recorded hash.
+    fn publish_upload(&self, session: &Session, replace: bool) -> Result<(PathBuf, bool)> {
         for (number, file) in session.manifest.files.iter().enumerate() {
             let received = session.received(number)?;
             if received != file.size {
@@ -347,6 +348,22 @@ impl Share {
             )));
         }
         let folder = self.resolve(&target)?;
+        let recorded = crate::apps::pins::any_recorded(self, &session.manifest.application)?;
+        // The hash of a replaced file goes first: PCs would refuse the new one as damaged.
+        let mut records: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let put_back = |records: &[(PathBuf, PathBuf)]| {
+            for (aside, record) in records {
+                let _ = fs::rename(aside, record);
+            }
+        };
+        for (number, step) in moves.iter().enumerate().filter(|(_, step)| step.old.is_some()) {
+            let record = crate::filehash::record_path(&step.path);
+            let aside = session.dir.join(format!("record-{number}"));
+            if record.exists() {
+                fs::rename(&record, &aside).inspect_err(|_| put_back(&records))?;
+                records.push((aside, record));
+            }
+        }
         for (done, step) in moves.iter().enumerate() {
             if let Err(error) = step.run() {
                 let back = moves[..done]
@@ -355,6 +372,7 @@ impl Share {
                     .map(Move::undo)
                     .filter_map(io::Result::err)
                     .count();
+                put_back(&records);
                 return Err(Error::Io(io::Error::new(
                     error.kind(),
                     format!(
@@ -374,7 +392,7 @@ impl Share {
         }
         // What was replaced goes with the staging folder.
         fs::remove_dir_all(&session.dir)?;
-        Ok(folder)
+        Ok((folder, recorded))
     }
 }
 
@@ -558,7 +576,7 @@ pub(crate) struct Publish {
     replace: bool,
 }
 
-/// Record the hashes of the new files in the background: PCs refuse an installer that differs from its record.
+/// Record the hashes of the new files in the background, for an application that has some.
 fn record_hashes(state: &AppState, application: &str) {
     let Some(kind) = crate::jobs::Kind::find(crate::apps::pins::CHECK) else {
         return;
@@ -583,11 +601,13 @@ pub(crate) async fn publish(
         let own = state.uploads.lock(id);
         let _own = own.lock().unwrap_or_else(|e| e.into_inner());
         let session = state.share.upload_session(id)?;
-        let folder = state.share.publish_upload(&session, input.replace)?;
+        let (folder, recorded) = state.share.publish_upload(&session, input.replace)?;
         state.uploads.forget(id);
         // The files are in place: a folder that cannot be read again only costs the suggestion.
         let found = installers::scan(&folder).unwrap_or_default();
-        record_hashes(&state, &session.manifest.application);
+        if recorded {
+            record_hashes(&state, &session.manifest.application);
+        }
         Ok(Json(
             json!({ "files": session.manifest.files.len(), "installers": found }),
         ))
@@ -725,14 +745,29 @@ mod tests {
         assert!(moves[1].run().is_err());
         moves[0].undo().unwrap();
         assert_eq!(fs::read_to_string(root.join("Applications/App/a.txt")).unwrap(), "old");
+        // A file is where the second one needs a folder: the first one and its record are as before.
+        let record = root.join("Applications/App/a.txt.hash.json");
+        fs::write(&record, "old").unwrap();
+        fs::write(root.join("Applications/App/sub"), "a file").unwrap();
+        let input = NewUpload {
+            application: "{1}".into(),
+            files: vec![file("a.txt", 3), file("sub/c.txt", 3)],
+        };
+        let other = share.start_upload(&input, 100).unwrap();
+        fs::write(other.part(0), "new").unwrap();
+        fs::write(other.part(1), "two").unwrap();
+        assert!(share.publish_upload(&other, true).is_err());
+        assert_eq!(fs::read_to_string(root.join("Applications/App/a.txt")).unwrap(), "old");
+        assert_eq!(fs::read_to_string(&record).unwrap(), "old");
         share.publish_upload(&session, true).unwrap();
+        assert!(!record.exists());
         assert_eq!(fs::read_to_string(root.join("Applications/App/a.txt")).unwrap(), "new");
         assert_eq!(fs::read_to_string(root.join("Applications/App/b.txt")).unwrap(), "two");
         assert!(!session.dir.exists());
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn an_upload_records_the_hash_of_the_new_installer() {
+    async fn an_upload_renews_the_hashes_of_an_application_that_has_some() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         fs::create_dir_all(root.join("Control")).unwrap();
@@ -743,26 +778,42 @@ mod tests {
         .unwrap();
         let state = AppState::new(Share::new(root).unwrap(), None, false);
         crate::jobs::serve(&state);
+        let file_path = root.join("Applications/App/setup.exe");
         let record = root.join("Applications/App/setup.exe.hash.json");
-        for content in ["first", "other"] {
+        let upload = |content: &'static str| {
             let input = NewUpload {
                 application: "{1}".into(),
                 files: vec![file("setup.exe", 5)],
             };
             let session = state.share.start_upload(&input, 100).unwrap();
             fs::write(session.part(0), content).unwrap();
-            let answer = publish(
+            session
+        };
+        let publish = |session: Session| {
+            publish(
                 State(state.clone()),
                 Path(session.id.to_string()),
                 Json(Publish { replace: true }),
-            );
-            assert!(answer.await.is_ok());
-            let wanted = rdt_agent::util::sha256(content.as_bytes());
-            let started = std::time::Instant::now();
-            while !fs::read_to_string(&record).is_ok_and(|text| text.contains(&wanted)) {
-                assert!(started.elapsed().as_secs() < 30, "{:?}", fs::read_to_string(&record));
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            }
+            )
+        };
+        assert!(publish(upload("first")).await.is_ok());
+        let kind = crate::apps::pins::CHECK;
+        assert!(
+            state.jobs.runs(root, kind).is_empty() && !record.exists(),
+            "nobody asked for hashes"
+        );
+
+        crate::filehash::ensure(&file_path, &|| false, || Ok(())).unwrap();
+        // The record of the old file is gone together with it, also when the job has to wait or never runs.
+        let (_, recorded) = state.share.publish_upload(&upload("other"), true).unwrap();
+        assert!(recorded && !record.exists());
+        crate::filehash::ensure(&file_path, &|| false, || Ok(())).unwrap();
+        assert!(publish(upload("third")).await.is_ok());
+        let wanted = rdt_agent::util::sha256(b"third");
+        let started = std::time::Instant::now();
+        while !fs::read_to_string(&record).is_ok_and(|text| text.contains(&wanted)) {
+            assert!(started.elapsed().as_secs() < 30, "{:?}", fs::read_to_string(&record));
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     }
 }

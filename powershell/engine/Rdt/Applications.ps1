@@ -64,14 +64,14 @@ function Get-RdtApplicationQueue {
         $k = $node.GetAttribute('guid').Trim('{}')
         if (-not $byGuid.ContainsKey($k)) { $byGuid[$k] = $node }
     }
-    $arch = ConvertTo-RdtArchitecture (Get-RdtVariable $Variables 'ImageProcessor' (Get-RdtVariable $Variables 'Architecture'))
-    if (-not $arch) { $arch = ConvertTo-RdtArchitecture ([string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture) }
+    $arch = Get-RdtApplicationArchitecture $Variables
     $queue = [System.Collections.Generic.List[string]]::new()
     $skipped = [System.Collections.Generic.List[string]]::new()
     $replaced = [System.Collections.Generic.List[string]]::new()
     $cycles = [System.Collections.Generic.List[string]]::new()
     $visit = $null
     $visit = {
+        # $Path: the applications that led here, with a > before one that came in the place of an old one.
         param([string]$Guid, [string[]]$Path)
         $node = $byGuid[$Guid.Trim('{}')]
         if (-not $node) { $skipped.Add("$Guid (not in Applications.xml)"); return }
@@ -79,16 +79,22 @@ function Get-RdtApplicationQueue {
         if ($newest -ne $node) {
             $replaced.Add("$($node.SelectSingleNode('Name')?.InnerText) by $($newest.SelectSingleNode('Name')?.InnerText)")
             $node = $newest
-        }
+            $mark = '>'
+        } else { $mark = '' }
         $Guid = $node.GetAttribute('guid')
         if ($queue -contains $Guid) { return }
-        if ($Path -contains $Guid) { $cycles.Add("$Guid (cyclic dependency)"); return }
+        $at = [array]::FindIndex([string[]]@($Path | Where-Object { $_ }), [Predicate[string]] { param($known) $known.TrimStart('>') -ieq $Guid })
+        if ($at -ge 0) {
+            # The new version may need the old one: only without the replacement is this a circle.
+            if (-not $mark -and -not @(@($Path) | Select-Object -Skip ($at + 1) | Where-Object { $_ -like '>*' }).Count) { $cycles.Add("$Guid (cyclic dependency)") }
+            return
+        }
         $platforms = @(Get-RdtApplicationPlatforms $node)
         if ($arch -and $platforms.Count -and $arch -notin $platforms) { $skipped.Add("$Guid (unsupported platform $arch)"); return }
         if ($node.GetAttribute('enable') -eq 'False') { $skipped.Add("$Guid (disabled)"); return }
         foreach ($dep in $node.SelectNodes('Dependency')) {
             $id = $dep.InnerText.Trim()
-            if ($id) { & $visit $id (@($Path) + $Guid) }
+            if ($id) { & $visit $id (@($Path) + "$mark$Guid") }
             else { $skipped.Add("$Guid (empty dependency)") }
         }
         $queue.Add($Guid)
@@ -494,10 +500,14 @@ function Install-RdtApplication {
     $isWinget = $cmdLine -match '^winget(\.exe)?\s'
     $cacheMode = if ($isWinget) { ([string]$app.SelectSingleNode('WingetCache')?.InnerText).Trim() }
     if ($cacheMode) {
-        try { $code = Install-RdtWingetCache -Context $Context -App $app -Folder $fullSource -Mode $cacheMode -Minutes $minutes }
+        try { $code = Install-RdtWingetCache -Context $Context -App $app -Folder $fullSource -Mode $cacheMode -Minutes $minutes -Copy:([bool]$LocalFolder) }
         catch {
             Write-RdtLog -Message "install application: $_" -Level ERROR -Path $Context.LogPath
             return 1
+        }
+        if ($code -eq 'copy') {
+            Remove-RdtPreloadedFolder -Context $Context -Guid $appGuid -Folder $LocalFolder
+            return Install-RdtApplication -Guid $Guid -Context $Context -App $app
         }
         if ($null -ne $code) { return $code }
     }
@@ -520,7 +530,12 @@ function Install-RdtApplication {
     }
 
     try {
-        if (-not $isWinget -and -not (Confirm-RdtInstaller -Context $Context -Name $name -Folder $fullSource)) { return 1 }
+        if (-not $isWinget -and -not (Confirm-RdtInstaller -Context $Context -Name $name -Folder $fullSource -Copy:([bool]$LocalFolder))) {
+            if (-not $LocalFolder) { return 1 }
+            # The share can still be good.
+            Remove-RdtPreloadedFolder -Context $Context -Guid $appGuid -Folder $LocalFolder
+            return Install-RdtApplication -Guid $Guid -Context $Context -App $app
+        }
         Remove-RdtReplacedVersions -App $app -Context $Context -Minutes $minutes
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $env:ComSpec

@@ -24,6 +24,8 @@ try {
  <application guid="{D}" enable="True"><Name>D</Name><CommandLine>powershell -File "%DEPLOYROOT%\Applications\Shared Tools\run.ps1"</CommandLine><Source>.\Applications\D</Source><ContentPath>Extra\Fonts</ContentPath></application>
  <application guid="{OFF}" enable="True"><Name>Off</Name><CommandLine>x</CommandLine><Source>.\Applications\Off</Source></application>
  <application guid="{SRV}" enable="True"><Name>Server</Name><CommandLine>x</CommandLine><Source>.\Applications\Server</Source></application>
+ <application guid="{OLD}" enable="True"><Name>Old</Name><CommandLine>x</CommandLine><Source>.\Applications\Old</Source><ReplacedBy>{A}</ReplacedBy><UninstallReplaced>True</UninstallReplaced><UninstallCommand>.\remove.cmd /S</UninstallCommand></application>
+ <application guid="{OLDER}" enable="True"><Name>Older</Name><CommandLine>x</CommandLine><Source>.\Applications\Older</Source><ReplacedBy>{A}</ReplacedBy><UninstallReplaced>True</UninstallReplaced><UninstallCommand>msiexec /x x /qn</UninstallCommand></application>
 </applications>
 '@
     foreach ($root in $main, $share) {
@@ -49,12 +51,12 @@ try {
     $content = & $siteModule { param($s, $v) Get-RdtSiteContent -Sequence ([xml]$s) -Variables (New-RdtVariableTable -Initial $v) } $sequence $vars
     Assert-Equal 'Operating Systems\W\install.wim' (($content.Required -replace '/', '\') -join '|') 'only the image is required: a missing application folder fails as on the main share'
     $optional = @($content.Optional -replace '/', '\')
-    foreach ($path in 'Applications\A', 'Applications\A work', 'Applications\D', 'Extra\Fonts', 'Applications\Shared Tools', 'DriverPacks\Lenovo\21AB', 'Operating Systems\W\$OEM$') {
+    foreach ($path in 'Applications\A', 'Applications\A work', 'Applications\D', 'Extra\Fonts', 'Applications\Shared Tools', 'DriverPacks\Lenovo\21AB', 'Operating Systems\W\$OEM$', 'Operating Systems\W\install.wim.pieces.json', 'Applications\Old') {
         Assert-True ($path -in $optional) "the build data includes $path"
     }
     Assert-True ('Applications\Certificates' -in $optional) 'content that a script of a step reads is included'
     Assert-True ('Packages\Fonts' -in $optional) 'content of a script that a script starts is included'
-    Assert-True ('Applications\Off' -notin $optional -and 'Applications\Server' -notin $optional) 'steps that cannot run fetch nothing'
+    Assert-True ('Applications\Off' -notin $optional -and 'Applications\Server' -notin $optional -and 'Applications\Older' -notin $optional) 'steps that cannot run fetch nothing'
 
     # Content that only shows when the steps are followed in order.
     $plan = { param($steps, $more) $x = [xml]"<sequence name='S'>$steps</sequence>"; $v = $vars + @{ OSVersion = 'WinPE' }; foreach ($k in @($more.Keys)) { $v[$k] = $more[$k] }

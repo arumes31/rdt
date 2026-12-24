@@ -28,7 +28,7 @@ use schedule::{Here, Schedule};
 
 use crate::{ApiError, AppState};
 
-const FOLDER: &str = ".rdt-state/jobs";
+pub(crate) const FOLDER: &str = ".rdt-state/jobs";
 /// Runs kept per job, with their logs.
 const KEEP_RUNS: usize = 20;
 /// Runs of one job that may wait for their turn.
@@ -177,7 +177,7 @@ pub(crate) fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
-fn folder(share: &Path) -> std::io::Result<PathBuf> {
+pub(crate) fn folder(share: &Path) -> std::io::Result<PathBuf> {
     rdt_share::mutation::ensure_plain(share, Path::new(FOLDER))?;
     Ok(share.join(FOLDER))
 }
@@ -273,6 +273,8 @@ pub(crate) struct Run {
     pub state: AppState,
     /// What it was started for, empty for everything.
     pub items: Vec<String>,
+    /// Nobody asked for it just now.
+    pub scheduled: bool,
     live: Arc<Live>,
     log: Mutex<Option<File>>,
     results: Mutex<Vec<Item>>,
@@ -286,6 +288,7 @@ impl Run {
         Run {
             state,
             items: Vec::new(),
+            scheduled: false,
             live: Arc::new(live),
             log: Mutex::default(),
             results: Mutex::default(),
@@ -514,6 +517,7 @@ pub(crate) fn start(
     let run = Run {
         state: state.clone(),
         items,
+        scheduled,
         live,
         log: Mutex::new(Some(log)),
         results: Mutex::default(),

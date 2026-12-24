@@ -20,8 +20,9 @@ so `EventService` and `EventToken`, or a [site](sites.md) with an agent.
 - For Brother choose the roll or label that is in the printer. With another one in it, the printer reports an error.
 - **Print test** prints a sample.
 
-A printer that does not answer is tried three times. Labels that failed are listed; **Run now** of the job **Labels**
-prints them again.
+A printer that does not answer is tried three times, and then left alone for five minutes; other printers go on. Labels that
+were not printed are listed until they are, or until their summary is deleted. **Run now** of the job **Labels** prints
+them, each only on the printer that lacks it. A schedule for this job does the same.
 
 ## Templates
 

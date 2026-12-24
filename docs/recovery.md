@@ -75,7 +75,8 @@ The record is `<image>.hash.json` beside the image: `sha256`, `size` in bytes an
 Without one, the log says so and the deployment goes on. `VerifyImage=NO` turns the check off. At other sites the
 rdt-anywhere agent has checked the file when it downloaded it, so the PC does not repeat that. With
 [`PeerCache=YES`](applications.md#peer-caching) the PC checks the image in pieces while it fetches it, after the disk was
-prepared; `VerifyImage=YES` also reads it before.
+prepared; `VerifyImage=YES` also reads it before. A list of pieces that does not belong to this image and its recorded hash
+does not count: the PC then reads the image before.
 
 ## Error codes
 

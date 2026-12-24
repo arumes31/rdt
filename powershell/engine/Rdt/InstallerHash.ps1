@@ -30,11 +30,12 @@ function Get-RdtInstallerProblem {
 }
 
 function Confirm-RdtInstaller {
-    <# $true when the application may run. VerifyInstallers=NO turns the check off. #>
-    param([Parameter(Mandatory)][hashtable]$Context, [string]$Name, [string]$Folder)
+    <# $true when the application may run. VerifyInstallers=NO turns the check off. -Copy: $Folder is on this PC, and the share can still be used. #>
+    param([Parameter(Mandatory)][hashtable]$Context, [string]$Name, [string]$Folder, [switch]$Copy)
     if (-not $Folder -or (Get-RdtVariable $Context.Variables 'VerifyInstallers') -ieq 'NO' -or -not (Test-Path -LiteralPath $Folder -PathType Container)) { return $true }
     $problem = Get-RdtInstallerProblem -Folder $Folder -LogPath $Context.LogPath
     if (-not $problem) { return $true }
+    if ($Copy) { Write-RdtLog -Message "install application: ${Name}: the copy on this PC is not used: $problem" -Level WARN -Path $Context.LogPath; return $false }
     Write-RdtLog -Message "install application: $Name was not started: $problem. It was changed or damaged since its hash was recorded." -Level ERROR -Path $Context.LogPath
     Set-RdtStepError -Context $Context -Source 'rdt' -Code 10952
     $false

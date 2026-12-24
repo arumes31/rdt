@@ -11,6 +11,13 @@ function Get-RdtApplicationPlatforms {
     }
 }
 
+function Get-RdtApplicationArchitecture {
+    <# Of the Windows that applications are installed in. #>
+    param($Variables)
+    $arch = ConvertTo-RdtArchitecture (Get-RdtVariable $Variables 'ImageProcessor' (Get-RdtVariable $Variables 'Architecture'))
+    if ($arch) { $arch } else { ConvertTo-RdtArchitecture ([string][Runtime.InteropServices.RuntimeInformation]::OSArchitecture) }
+}
+
 function Resolve-RdtReplacedApplication {
     <# The application to install where $Node is named: the last of the chain of replacements. A replacement that is
        missing, disabled or not for this architecture does not count, so the PC keeps getting the old one. #>
@@ -55,17 +62,26 @@ function Get-RdtUninstallPlan {
         Skip = if ($key) { 'Windows knows no silent way to remove it: enter an uninstall command in the catalog' } else { 'the catalog has neither its uninstall key nor an uninstall command' } }
 }
 
+function Get-RdtReplacedNodes {
+    <# The applications to remove first where one of $Guids is installed. #>
+    param([Parameter(Mandatory)][xml]$Catalog, [string[]]$Guids, [string]$Architecture)
+    $wanted = @($Guids | ForEach-Object { $_.Trim('{}') })
+    $byGuid = @{}
+    foreach ($node in $Catalog.SelectNodes('//application')) { $byGuid[$node.GetAttribute('guid').Trim('{}')] = $node }
+    foreach ($old in $byGuid.Values) {
+        if ([string]$old.SelectSingleNode('UninstallReplaced')?.InnerText -notin 'TRUE', 'YES', '1') { continue }
+        # As in the queue: a newer one for another architecture does not end the chain here.
+        $newest = Resolve-RdtReplacedApplication -Node $old -ByGuid $byGuid -Architecture $Architecture
+        if ($newest -ne $old -and $newest.GetAttribute('guid').Trim('{}') -in $wanted) { $old }
+    }
+}
+
 function Remove-RdtReplacedVersions {
     <# Before the new application is installed: remove the versions it replaces, where the catalog asks for it. A version
        that cannot be removed is a warning: the new installer often deals with it. #>
     param([Parameter(Mandatory)][Xml.XmlElement]$App, [Parameter(Mandatory)][hashtable]$Context, [int]$Minutes = 60)
-    $byGuid = @{}
-    foreach ($node in $App.OwnerDocument.SelectNodes('//application')) { $byGuid[$node.GetAttribute('guid').Trim('{}')] = $node }
-    $own = $App.GetAttribute('guid').Trim('{}')
     $root = Get-RdtVariable $Context.Variables 'DEPLOYROOT'
-    foreach ($old in $byGuid.Values) {
-        if ([string]$old.SelectSingleNode('UninstallReplaced')?.InnerText -notin 'TRUE', 'YES', '1') { continue }
-        if ($old.GetAttribute('guid').Trim('{}') -eq $own -or (Resolve-RdtReplacedApplication -Node $old -ByGuid $byGuid).GetAttribute('guid').Trim('{}') -ne $own) { continue }
+    foreach ($old in Get-RdtReplacedNodes -Catalog $App.OwnerDocument -Guids $App.GetAttribute('guid') -Architecture (Get-RdtApplicationArchitecture $Context.Variables)) {
         $name = [string]$old.SelectSingleNode('Name')?.InnerText
         $source = ([string]$old.SelectSingleNode('Source')?.InnerText) -replace '^\.\\'
         $plan = Get-RdtUninstallPlan -Node $old -Entry (Get-RdtUninstallEntry ([string]$old.SelectSingleNode('UninstallKey')?.InnerText).Trim()) -Folder $(if ($source) { Join-Path $root $source })

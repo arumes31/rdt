@@ -3,10 +3,11 @@
 
 mod code128;
 mod draw;
+mod open;
 mod printer;
 mod qr;
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -17,15 +18,21 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::jobs::{self, clock, Kind as Job, Outcome, Run};
+use crate::jobs::{self, clock, Kind as Job, Run};
 use crate::share::Share;
 use crate::{blocking, finish, ApiError, AppState};
+use open::Open;
 
 pub(crate) const JOB: &str = "labels";
 const FILE: &str = "Labels.json";
 const MAX_FILE: usize = 512 * 1024;
 const TRIES: u32 = 3;
+#[cfg(not(test))]
 const PAUSE: Duration = Duration::from_secs(15);
+#[cfg(test)]
+const PAUSE: Duration = Duration::from_millis(300);
+/// Seconds a printer that failed is left alone by the labels of further PCs.
+const REST: u64 = 5 * 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -376,17 +383,53 @@ pub(crate) fn finished(state: &AppState, id: &str) {
             seen.pop_front();
         }
     }
+    for printer in labels.printers.iter().filter(|p| p.automatic && p.serves(&site)) {
+        let label = Open {
+            summary: id.into(),
+            printer: printer.id.clone(),
+            computer: text("ComputerName"),
+            since: jobs::now(),
+            error: String::new(),
+        };
+        if let Err(error) = open::add(&state.share, label) {
+            return eprintln!("WARN labels: {}: {error}", text("ComputerName"));
+        }
+    }
     let job = Job::find(JOB).expect("a registered job");
     if let Err(error) = jobs::start(state, job, vec![id.to_string()], true) {
+        // The label is on the list: a run that waits already prints it too.
         eprintln!("WARN labels: {}: {}", text("ComputerName"), error.message);
     }
 }
 
-/// `<summary>` for every automatic printer of its site, `<summary>@<printer>` for one printer, `test@<printer>`.
-fn print(run: &Run, labels: &Labels, item: &str) -> Result<(), String> {
-    let (id, wanted) = item
-        .split_once('@')
-        .map_or((item, None), |(id, printer)| (id, Some(printer)));
+/// Printers that failed, with the share they belong to, and when.
+static DOWN: Mutex<Option<HashMap<(String, String), u64>>> = Mutex::new(None);
+
+fn down(share: &Share, printer: &str, change: Option<bool>) -> Option<u64> {
+    let mut down = DOWN.lock().unwrap_or_else(|e| e.into_inner());
+    let down = down.get_or_insert_with(HashMap::new);
+    let key = (share.root().display().to_string(), printer.to_string());
+    match change {
+        Some(true) => down.insert(key, jobs::now()),
+        Some(false) => down.remove(&key),
+        None => down.get(&key).copied(),
+    }
+}
+
+struct Label<'a> {
+    summary: String,
+    printer: &'a Printer,
+    computer: String,
+    picture: draw::Picture,
+    error: String,
+}
+
+fn prepare<'a>(run: &Run, labels: &'a Labels, id: &str, printer: &str) -> Result<Label<'a>, String> {
+    let printer = labels
+        .printers
+        .iter()
+        .find(|p| p.id == printer)
+        .ok_or("its printer does not exist any more")?;
     let summary = match id {
         "test" => None,
         id => Some(
@@ -397,107 +440,162 @@ fn print(run: &Run, labels: &Labels, item: &str) -> Result<(), String> {
         Some((received, summary)) => field(*received, summary, name),
         None => sample(name),
     };
-    let site = summary.as_ref().map_or_else(String::new, |(_, s)| site(s));
-    let printers: Vec<&Printer> = labels
-        .printers
+    let template = labels
+        .templates
         .iter()
-        .filter(|p| match wanted {
-            Some(wanted) => p.id == wanted,
-            None => p.automatic && p.serves(&site),
-        })
-        .collect();
-    if printers.is_empty() {
-        return Err("no printer is set for it any more".into());
+        .find(|t| t.id == printer.template)
+        .ok_or("its template does not exist any more")?;
+    let computer = value("ComputerName").unwrap_or_default();
+    let (picture, problems) = draw::draw(template, printer.dpi, &|text| fill(text, &value));
+    for problem in problems {
+        run.log(&format!("{computer}: {problem}"));
     }
-    let pc = value("ComputerName").unwrap_or_default();
-    let mut failed = 0;
-    for printer in &printers {
-        let Some(template) = labels.templates.iter().find(|t| t.id == printer.template) else {
+    Ok(Label {
+        summary: id.into(),
+        printer,
+        computer,
+        picture,
+        error: String::new(),
+    })
+}
+
+/// What a run prints, as summary and printer. Its items are `<summary>` for every automatic printer of
+/// the site, `<summary>@<printer>`, or `test@<printer>`.
+fn wanted(run: &Run, labels: &Labels, automatic: bool) -> Vec<(String, String)> {
+    if run.items.is_empty() || automatic {
+        // The labels of PCs that finished meanwhile come along. What failed waits for somebody to look after it.
+        let open = open::list(&run.state.share).into_iter();
+        return open
+            .filter(|label| !automatic || label.error.is_empty())
+            .map(|label| (label.summary, label.printer))
+            .collect();
+    }
+    let mut out = Vec::new();
+    for item in &run.items {
+        if let Some((id, printer)) = item.split_once('@') {
+            out.push((id.into(), printer.into()));
             continue;
-        };
-        let (picture, problems) = draw::draw(template, printer.dpi, &|text| fill(text, &value));
-        for problem in problems {
-            run.log(&format!("{pc}: {problem}"));
         }
-        let mut result = Err(String::new());
-        for attempt in 1..=TRIES {
-            run.progress(&format!("{pc} on {}", printer.name), 0, 0);
-            result = printer::print(run, printer, &picture);
-            let Err(error) = &result else { break };
-            run.log(&format!("{pc} on {}: try {attempt} of {TRIES}: {error}", printer.name));
+        let site = finish::summary(run.state.share.root(), item).map_or_else(String::new, |(_, s)| site(&s));
+        let own = labels.printers.iter().filter(|p| p.automatic && p.serves(&site));
+        out.extend(own.map(|p| (item.clone(), p.id.clone())));
+    }
+    out
+}
+
+/// Print each label, a printer that fails up to three times. The others do not wait for it.
+fn print<'a>(run: &Run, mut left: Vec<Label<'a>>) -> Result<Vec<Label<'a>>, String> {
+    let share = &run.state.share;
+    for attempt in 1..=TRIES {
+        if attempt > 1 {
             // Out of labels or asleep: often it works a moment later.
             let until = std::time::Instant::now() + PAUSE;
-            while attempt < TRIES && std::time::Instant::now() < until {
+            while std::time::Instant::now() < until {
                 run.check()?;
                 std::thread::sleep(Duration::from_millis(200));
             }
         }
-        let text = match &result {
-            Ok(()) => format!("printed on {}", printer.name),
-            Err(error) => {
-                failed += 1;
-                format!("{}: {error}", printer.name)
-            }
-        };
-        run.log(&format!("{pc}: {text}"));
-        run.result(&pc, result.is_ok(), &text);
-    }
-    if failed > 0 {
-        return Err(format!("{pc}: {failed} of {} labels were not printed", printers.len()));
-    }
-    Ok(())
-}
-
-/// What failed and was not printed since, for a run by hand or by schedule.
-fn open(state: &AppState) -> Vec<String> {
-    let runs = state.jobs.runs(state.share.root(), JOB);
-    let mut done: Vec<&String> = Vec::new();
-    let mut out: Vec<String> = Vec::new();
-    // Newest first: the last word on each label counts.
-    for (record, _) in &runs {
-        for item in record.items.iter().filter(|item| !item.starts_with("test@")) {
-            if done.contains(&item) {
+        let (mut failed, mut tried, mut later) = (HashMap::new(), Vec::new(), Vec::new());
+        for mut label in left {
+            run.check()?;
+            let name = &label.printer.name;
+            if let Some(error) = failed.get(&label.printer.id) {
+                label.error = String::clone(error);
+                later.push(label);
                 continue;
             }
-            done.push(item);
-            if matches!(record.outcome, Outcome::Failed | Outcome::Interrupted) {
-                out.push(item.clone());
+            run.progress(&format!("{} on {name}", label.computer), 0, 0);
+            match printer::print(run, label.printer, &label.picture) {
+                Ok(()) => {
+                    down(share, &label.printer.id, Some(false));
+                    if let Err(error) = open::remove(share, &label.summary, &label.printer.id) {
+                        run.log(&error);
+                    }
+                    run.log(&format!("{}: printed on {name}", label.computer));
+                    run.result(&label.computer, true, &format!("printed on {name}"));
+                }
+                Err(error) => {
+                    run.log(&format!(
+                        "{} on {name}: try {attempt} of {TRIES}: {error}",
+                        label.computer
+                    ));
+                    label.error.clone_from(&error);
+                    failed.insert(label.printer.id.clone(), error);
+                    tried.push(label);
+                }
             }
         }
+        // Another label first the next time: it may be this one that the printer does not like.
+        later.append(&mut tried);
+        left = later;
+        if left.is_empty() {
+            break;
+        }
     }
-    out.reverse();
-    out
+    Ok(left)
 }
 
 pub(crate) fn run(run: &Run) -> Result<String, String> {
-    let labels = load(&run.state.share)?;
-    let items = if run.items.is_empty() {
-        open(&run.state)
-    } else {
-        run.items.clone()
-    };
-    if items.is_empty() {
-        return Ok("Every label was printed".into());
+    let share = &run.state.share;
+    let labels = load(share)?;
+    let automatic = run.scheduled && !run.items.is_empty();
+    let wanted = wanted(run, &labels, automatic);
+    if wanted.is_empty() {
+        return Ok(if automatic {
+            "Done together with the labels of other PCs".into()
+        } else {
+            "Every label was printed".into()
+        });
     }
-    let mut problems = Vec::new();
-    for item in &items {
-        run.check()?;
-        if let Err(error) = print(run, &labels, item) {
-            run.check()?;
-            problems.push(error);
+    let count = wanted.len();
+    let (mut ready, mut failed) = (Vec::new(), Vec::new());
+    for (id, printer) in wanted {
+        match prepare(run, &labels, &id, &printer) {
+            Ok(mut label) => match down(share, &printer, None) {
+                Some(since) if automatic && jobs::now().saturating_sub(since) < REST => {
+                    label.error = format!("not tried, the printer failed at {}", clock(since));
+                    failed.push(label);
+                }
+                _ => ready.push(label),
+            },
+            Err(error) => {
+                // It can never be printed any more.
+                open::remove(share, &id, &printer)?;
+                run.log(&format!("{id}: {error}"));
+                run.result("", false, &error);
+            }
         }
     }
-    if problems.is_empty() {
-        Ok(if items.len() == 1 {
-            "Printed".into()
-        } else {
-            format!("{} printed", items.len())
-        })
-    } else {
-        Err(problems.join("; "))
+    let gone = count - ready.len() - failed.len();
+    let printers: HashSet<String> = ready.iter().map(|label| label.printer.id.clone()).collect();
+    let left = print(run, ready)?;
+    for printer in printers {
+        if left.iter().any(|label| label.printer.id == printer) {
+            down(share, &printer, Some(true));
+        }
+    }
+    failed.extend(left);
+    for label in &failed {
+        let text = format!("{}: {}", label.printer.name, label.error);
+        run.log(&format!("{}: {text}", label.computer));
+        run.result(&label.computer, false, &text);
+        if label.summary != "test" {
+            let open = Open {
+                summary: label.summary.clone(),
+                printer: label.printer.id.clone(),
+                computer: label.computer.clone(),
+                since: jobs::now(),
+                error: label.error.clone(),
+            };
+            open::add(share, open)?;
+        }
+    }
+    match (failed.len() + gone, count) {
+        (0, 1) => Ok("Printed".into()),
+        (0, count) => Ok(format!("{count} printed")),
+        (missing, count) => Err(format!("{missing} of {count} labels were not printed")),
     }
 }
-
 // ----- the page --------------------------------------------------------------------
 
 pub(crate) fn routes() -> Router<AppState> {
@@ -530,6 +628,18 @@ async fn show(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
             .iter()
             .map(jobs::run_json)
             .collect();
+        let open: Vec<Value> = open::list(&state.share)
+            .into_iter()
+            .map(|label| {
+                let printer = labels.printers.iter().find(|p| p.id == label.printer);
+                json!({
+                    "computer": label.computer,
+                    "printer": printer.map_or(label.printer.as_str(), |p| p.name.as_str()),
+                    "since": label.since,
+                    "error": label.error,
+                })
+            })
+            .collect();
         let media: Vec<Value> = printer::MEDIA
             .iter()
             .map(|m| json!({ "id": m.id, "width": m.width, "length": m.length }))
@@ -542,6 +652,7 @@ async fn show(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
             "media": media,
             "queues": cfg!(windows),
             "runs": runs,
+            "open": open,
         })))
     })
     .await

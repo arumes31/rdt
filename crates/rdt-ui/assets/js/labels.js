@@ -3,7 +3,7 @@
 // Labels for finished PCs: printers, templates with a preview, what was printed, and reprints.
 // Classic scripts loaded in order by index.html: they share one global scope.
 
-let labelData = { templates: [], printers: [], runs: [], fields: [], media: [] };
+let labelData = { templates: [], printers: [], runs: [], open: [], fields: [], media: [] };
 
 const labelLanguages = { zpl: 'ZPL (Zebra and compatible)', brother: 'Brother QL', driver: 'Any printer, with its Windows driver' };
 const templateOf = (id) => labelData.templates.find((template) => template.id === id);
@@ -24,6 +24,8 @@ async function viewLabels() {
       ${pane('Printers', '', `<table class="g"><thead><tr><th>Name</th><th>Address</th><th>Sites</th><th>Template</th><th>By itself</th><th></th></tr></thead><tbody>${labelData.printers.map(printerRow).join('')
         || '<tr class="none"><td colspan="6">No printer yet. Add the label printer of each site: PCs then get their label as soon as they are finished.</td></tr>'}</tbody></table>`)}
       ${pane('Templates', '', `<table class="g"><thead><tr><th>Name</th><th>Size</th><th>Elements</th><th></th></tr></thead><tbody>${labelData.templates.map(templateRow).join('')}</tbody></table>`)}
+      ${labelData.open.length ? pane('Not printed yet', '', `<table class="g"><thead><tr><th>Since</th><th>PC</th><th>Printer</th><th>Reason</th></tr></thead><tbody>${labelData.open.map(openLabelRow).join('')}</tbody></table>
+        <p class="hint">Run the job Labels to print them.</p>`) : ''}
       ${pane('Last labels', '', `<table class="g"><thead><tr><th>Time</th><th>PC</th><th>Result</th></tr></thead><tbody>${labelData.runs.filter((run) => run.outcome !== 'running').flatMap(labelRows).join('')
         || '<tr class="none"><td colspan="3">Nothing printed yet. Print a label again on the page History.</td></tr>'}</tbody></table>`)}`;
   };
@@ -43,6 +45,9 @@ async function viewLabels() {
 const labelRows = (run) => (run.results.length ? run.results : [{ name: '', ok: run.outcome === 'done', text: run.text || run.outcome }]).map((item) => `<tr>
   <td class="mono">${escapeHtml(formatDate(run.finished || run.started))}</td><td>${escapeHtml(item.name)}</td>
   <td><span class="${item.ok ? '' : 'error'}">${escapeHtml(item.text)}</span></td></tr>`);
+
+const openLabelRow = (label) => `<tr><td class="mono">${escapeHtml(formatDate(label.since))}</td><td>${escapeHtml(label.computer)}</td>
+  <td>${escapeHtml(label.printer)}</td><td><span class="error">${escapeHtml(label.error)}</span></td></tr>`;
 
 function printerRow(printer) {
   const id = escapeHtml(printer.id);

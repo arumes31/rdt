@@ -61,13 +61,14 @@ and uses [Semantic Versioning](https://semver.org/).
 - `rdt os update` updates images of Windows Server 2019, 2022, 23H2 and 2025, with `--image` to choose and `--dotnet` for .NET
   Framework. The console offers the same.
 - A backup can run as a job.
-- Installer hashes: record them in the console, and a PC does not start an installer that was changed or damaged. Uploads record
-  theirs by themselves. See `docs/applications.md`.
+- Installer hashes: record them in the console, and a PC does not start an installer that was changed or damaged. An upload
+  renews them for an application that has some. See `docs/applications.md`.
 - winget installers can be kept on the share, with updates by schedule. PCs then need neither winget nor the internet.
 - An application can be replaced everywhere in one change. PCs follow old references and can remove the old version.
 - `ApplicationPreload=YES` copies the next applications while one installs. `PeerCache=YES` lets PCs that deploy together fetch
   images, driver packs and large applications from each other.
-- Labels for finished PCs on Zebra, Brother or any Windows printer, with templates, preview and reprint. See `docs/labels.md`.
+- Labels for finished PCs on Zebra, Brother or any Windows printer, with templates, preview and reprint. Labels wait while a
+  printer is off. See `docs/labels.md`.
 - A finish screen: the client sends its deployment summary and log to the server, which shows them at a keyed URL
   and keeps them for up to 14 days.
 - A new web console: share tree, tool bar, grids with column filters, bulk actions, a record pane, a work queue, runs per day,
