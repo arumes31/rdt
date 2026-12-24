@@ -327,6 +327,8 @@ function Start-RdtFinishRun {
         if ($LASTEXITCODE -ge 8) { throw "cannot copy PowerShell to $root (robocopy exit $LASTEXITCODE)" }
     }
     try {
+        # The one that is there is write-protected when it came from a DVD.
+        Remove-Item -LiteralPath "$($paths.StateDir)\TS.xml" -Force -ErrorAction SilentlyContinue
         $Run.Sequence.Save("$($paths.StateDir)\TS.xml")
         Save-RdtPhaseState -Path $paths.StateFile -Phase FullOS -NextPhase FullOS -TaskSequence "$($paths.StateDir)\TS.xml" -DeployRoot $DeployRoot `
             -EngineRoot "$root\Engine" -Completed $Run.Completed -Variables $Run.Variables

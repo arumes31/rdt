@@ -162,6 +162,9 @@ try {
         $old = $env:SystemDrive
         try {
             $env:SystemDrive = $root
+            # Copied from a DVD, the sequence of the first run is write-protected.
+            [void][IO.Directory]::CreateDirectory("$root\RDT\state"); Protect-RdtFolder "$root\RDT" -UsersRead; Set-Content -LiteralPath "$root\RDT\state\TS.xml" -Value 'old'
+            (Get-Item -LiteralPath "$root\RDT\state\TS.xml").IsReadOnly = $true
             Start-RdtFinishRun -Run $run -DeployRoot $share
             $file = "$root\RDT\state\handoff.json"
             $again = try { Start-RdtFinishRun -Run $run -DeployRoot $share } catch { $_.Exception.Message }
