@@ -595,21 +595,6 @@ impl Master {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_whole_share_is_read_when_it_helps_and_not_all_the_time() {
-        let (second, minute) = (Duration::from_secs(1), Duration::from_secs(60));
-        assert!(full_look(None, false));
-        assert!(!full_look(Some((minute * 14, second)), false) && full_look(Some((minute * 15, second)), false));
-        // A file that is always open makes every agent ask every minute.
-        assert!(!full_look(Some((minute, second)), true) && full_look(Some((minute * 2, second)), true));
-        assert!(!full_look(Some((minute * 9, minute * 5)), true) && full_look(Some((minute * 10, minute * 5)), true));
-    }
-}
-
 /// An answer that ends the request, or an error that only the log explains.
 enum Failure {
     Answer(Response),
@@ -625,5 +610,20 @@ impl From<Response> for Failure {
 impl From<io::Error> for Failure {
     fn from(error: io::Error) -> Self {
         Failure::Error(error)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_whole_share_is_read_when_it_helps_and_not_all_the_time() {
+        let (second, minute) = (Duration::from_secs(1), Duration::from_secs(60));
+        assert!(full_look(None, false));
+        assert!(!full_look(Some((minute * 14, second)), false) && full_look(Some((minute * 15, second)), false));
+        // A file that is always open makes every agent ask every minute.
+        assert!(!full_look(Some((minute, second)), true) && full_look(Some((minute * 2, second)), true));
+        assert!(!full_look(Some((minute * 9, minute * 5)), true) && full_look(Some((minute * 10, minute * 5)), true));
     }
 }
