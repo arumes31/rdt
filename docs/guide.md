@@ -446,7 +446,7 @@ The engine lives in `powershell/engine` and is deployed to `<share>\Engine`
 - `CustomSettings.ini` priority resolution with `%VAR%` expansion
 - A gateway's own rules in a section named after its address, or `10.20.0.1=Berlin` in `[DefaultGateway]` with a section `[Berlin]`
 - TS XML v3.00 parsing, `equals`/`notequals`/numeric conditions on variables and registry values, `or`/`and`. Other
-  conditions of MDT (WMI query, file, folder, "none of", `exists`) count as not met; the log names them at the start
+  conditions of MDT (file, folder, "none of", `exists`) count as not met; the log names them at the start
 - sequential step execution, success codes, `continueOnError`, per-step
   conditions, `SMS_TaskSequence_SetVariableAction`, reboot requests
 - JSON state + log for reboot/resume across phases; a deployment runs and resumes from a copy of TS.xml taken at its start, so saving the sequence on the share does not affect running deployments

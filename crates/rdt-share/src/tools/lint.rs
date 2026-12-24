@@ -61,7 +61,7 @@ pub const RULES: [Rule; 17] = [
     rule("wipe-with-other-steps", Severity::Error, "Secure wipe among other steps",
         "The engine runs no sequence that mixes a secure wipe with other steps, not even disabled ones. Create a wipe sequence of its own on the page Wipe certificates."),
     rule("unknown-condition", Severity::Warn, "Condition the engine does not know",
-        "A condition of the step or its group is a WMI query, a file, a folder, \"none of\" or another kind the engine does not know. It counts as not met, so the step may never run. Use a task sequence variable or a registry value instead."),
+        "A condition of the step or its group is a file, a folder, \"none of\" or another kind the engine does not know. It counts as not met, so the step may never run. Use a task sequence variable or a registry value instead."),
 ];
 
 /// Where a rule applies.
@@ -466,10 +466,12 @@ mod tests {
         assert_eq!(ids(&maybe), []);
         // A condition the engine does not know, on the step or its group.
         let odd = format!(
-            r#"<group name="G"><condition><expression type="SMS_TaskSequence_WMIConditionExpression"><variable name="Query">q</variable></expression></condition>{}</group><step name="Not"><condition><operator type="not"><expression variable="Make" operator="equals" value="X"/></operator></condition><action>a.exe</action></step><step name="Exists"><condition><expression variable="A" operator="exists"/></condition><action>a.exe</action></step>"#,
+            r#"<group name="G"><condition><expression type="SMS_TaskSequence_FileConditionExpression"><variable name="Path">q</variable></expression></condition>{}</group><step name="Not"><condition><operator type="not"><expression variable="Make" operator="equals" value="X"/></operator></condition><action>a.exe</action></step><step name="Exists"><condition><expression variable="A" operator="exists"/></condition><action>a.exe</action></step>"#,
             run("app")
         );
         assert_eq!(ids(&odd), [1, 2, 3].map(|n| ("unknown-condition", n)));
+        let maker = r#"<step name="Maker"><condition><expression type="SMS_TaskSequence_WMIConditionExpression"><variable name="Query">q</variable></expression></condition><action>a.exe</action></step>"#;
+        assert_eq!(ids(maker), []);
         assert!(lint("<sequence", &[]).is_err());
     }
 

@@ -305,7 +305,11 @@ function Invoke-RdtTaskSequence {
     $vars['RdtSequenceHash'] = $sequenceHash
     # The cleanup task compares it with a later deployment's handoff.
     if (-not (Get-RdtVariable $vars 'LTIGUID')) { $vars['LTIGUID'] = [guid]::NewGuid().ToString('B') }
-    if (-not (Get-RdtVariable $vars 'RdtStarted')) { $vars['RdtStarted'] = [datetime]::UtcNow.ToString('u') }
+    if (-not (Get-RdtVariable $vars 'RdtStarted')) {
+        $vars['RdtStarted'] = [datetime]::UtcNow.ToString('u')
+        # As the clock on the wall says it: Windows PE has another time zone than the new Windows.
+        $vars['RdtStartedClock'] = Get-Date -Format 'HH:mm'
+    }
 
     # Sequence-level defaults (<globalVarList>) apply before any group runs,
     # so conditions can use them even in the first phase.

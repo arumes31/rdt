@@ -125,6 +125,7 @@ and uses [Semantic Versioning](https://semver.org/).
 - A PC whose new Windows does not start is no longer sent back to it for ever: after five times RDT stops with a message.
 - Server roles are installed on new servers. The BitLocker step can be repeated, and no longer clears the BitLocker policy.
 - Users who sign in during a deployment can no longer change the engine, and a failed deployment ends the automatic sign-in.
+- WMI conditions of MDT work, such as a group for one maker of PCs. Their steps were skipped without a word.
 - Steps with an MDT condition RDT does not know are named in the log and by `rdt check`. The console can open and save such sequences.
 - Rules saved in an old Windows code page keep their umlauts, also in passwords.
 - Capturing over an image that exists works, and the old image stays until the new one is complete.
