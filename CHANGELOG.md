@@ -13,6 +13,9 @@ and uses [Semantic Versioning](https://semver.org/).
 - Applications and task sequences say which sites get them: only the main share (the default), all sites, or selected
   ones. The server never sends a site anything else. **After this update a site gets no application, sequence or image
   until you release it there.** The console names what a site would miss and releases it with one click.
+- Finish a deployment later: when Windows works but steps failed or did not run, **Finish RDT deployment** on the PC
+  repeats single steps or applications, or runs the rest of the sequence. See `docs/recovery.md`.
+- Monitoring and History show which deployments can be finished later, and keep them as one deployment.
 - Admins can view and control a PC during its deployment (**View screen**). The access ends with the deployment.
 - Monitoring and History show the site of a deployment.
 - Applications can list further folders they read, and `rdt service install` starts the server or an agent with the computer.
@@ -116,6 +119,7 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- After a failure the progress screen shows the failed step instead of the top of the list.
 - Applications and command steps that use `powershell.exe` find their own modules again: they got the module folders of
   PowerShell 7, so signatures, certificates and module installs failed in them.
 - `rdt os update` finds updates for Windows 11 23H2 and older, whose release pages no longer link files.
