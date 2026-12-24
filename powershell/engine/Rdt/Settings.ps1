@@ -61,9 +61,12 @@ function ConvertFrom-RdtIniText {
 }
 
 function Read-RdtIni {
+    <# UTF-8 or what the byte order mark says. MDT also saved rules in the ANSI code page: read as UTF-8, an umlaut in a password would be lost. #>
     param([Parameter(Mandatory)][string]$Path)
 
-    $text = Get-Content -LiteralPath $Path -Raw -ErrorAction Stop
+    $bytes = [IO.File]::ReadAllBytes($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path))
+    $text = try { [IO.StreamReader]::new([IO.MemoryStream]::new($bytes), [Text.UTF8Encoding]::new($false, $true)).ReadToEnd() }
+        catch [Text.DecoderFallbackException] { [Text.Encoding]::GetEncoding(1252).GetString($bytes) }
     ConvertFrom-RdtIniText -Text $text -Source $Path
 }
 
@@ -215,38 +218,28 @@ function Resolve-RdtSettings {
     #>
     param(
         [Parameter(Mandatory)]$Ini,
-        [string[]]$Priority,
         $Variables = @{},
-        [switch]$IncludeEnvironment,
         [switch]$Simulate,
         [string]$ScriptRoot = ''
     )
 
     $vars = New-RdtVariableTable -Initial $Variables
 
-    if ($IncludeEnvironment) {
-        foreach ($key in [Environment]::GetEnvironmentVariables().Keys) {
-            if (-not $vars.ContainsKey([string]$key)) {
-                $vars[[string]$key] = [string][Environment]::GetEnvironmentVariable([string]$key)
-            }
-        }
+    $text = ''
+    if ($Ini.Sections.Contains('Settings') -and $Ini.Sections['Settings'].Contains('Priority')) {
+        $text = [string]$Ini.Sections['Settings']['Priority']
     }
-
-    if (-not $Priority -or $Priority.Count -eq 0) {
-        $text = ''
-        if ($Ini.Sections.Contains('Settings') -and $Ini.Sections['Settings'].Contains('Priority')) {
-            $text = [string]$Ini.Sections['Settings']['Priority']
-        }
-        $Priority = @($text -split '[;,]' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-    }
-
-    foreach ($rule in $Priority) {
+    foreach ($rule in @($text -split '[;,]' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
         # As rdt-core's Engine::resolve (ZTIGather ProcessRules): a list variable
         # (Role001...) names one section per item, a variable's value (Make=LENOVO)
         # names its section, anything else is a literal section name.
         # shortcut: a declared but empty list property (Properties=X(*)) falls through to [X]; Rust skips it.
         $names = @(Get-RdtListVariable $vars $rule)
         if (-not $names) { $names = @(Get-RdtVariable $vars $rule (Expand-RdtVariables -Text $rule -Variables $vars)) }
+        # The usual form for branches: 10.1.1.1=Berlin in [DefaultGateway], and a section [Berlin].
+        if ($rule -ieq 'DefaultGateway' -and $Ini.Sections.Contains($rule)) {
+            $names = @(foreach ($name in $names) { $name; Expand-RdtVariables -Text ([string]$Ini.Sections[$rule][$name]) -Variables $vars })
+        }
         foreach ($sectionName in $names) {
             if (-not $Ini.Sections.Contains($sectionName)) { continue }
             # Cycle guard: a Subsection chain that revisits a section already on

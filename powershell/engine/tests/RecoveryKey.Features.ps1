@@ -36,6 +36,11 @@ try {
         $script:rkCalls = [Collections.Generic.List[string]]::new()
         Set-Item -Path function:script:Get-CimInstance -Value { [pscustomobject]@{ PartOfDomain = $true } }
         Set-Item -Path function:script:Add-BitLockerKeyProtector -Value { param($MountPoint, [switch]$RecoveryPasswordProtector, [Alias('RecoveryPassword')]$Key, $ErrorAction, $WarningAction) $null = $RecoveryPasswordProtector, $Key, $ErrorAction, $WarningAction; $script:rkCalls.Add("add $MountPoint"); [pscustomobject]@{ KeyProtector = @([pscustomobject]@{ KeyProtectorType = 'RecoveryPassword'; KeyProtectorId = '{1}'; RecoveryPassword = '111111-222222' }) } }
+        # The drive has no protector yet; $script:rkVolume is what later tries find.
+        $script:rkVolume = [pscustomobject]@{ KeyProtector = @(); VolumeStatus = 'FullyDecrypted'; ProtectionStatus = 'Off' }
+        Set-Item -Path function:script:Get-BitLockerVolume -Value { $script:rkVolume }
+        foreach ($name in 'Enable-BitLocker', 'Resume-BitLocker', 'Remove-BitLockerKeyProtector') { Set-Item -Path "function:script:$name" -Value ([scriptblock]::Create("`$script:rkCalls.Add('$name')")) }
+        Set-Item -Path function:script:Get-Tpm -Value { [pscustomobject]@{ TpmPresent = $true; TpmReady = $true } }
         Set-Item -Path function:script:Backup-BitLockerKeyProtector -Value { param($MountPoint, $KeyProtectorId, $ErrorAction) $null = $ErrorAction; $script:rkCalls.Add("ad $MountPoint $KeyProtectorId"); throw 'no domain controller' }
     }
     $log = Join-Path $rkDir 'rk.log'
@@ -48,7 +53,21 @@ try {
     Assert-True (& $rkModule { param($c, $p) Backup-RdtRecoveryKey -Context $c -Plan $p } $step $bde) 'an unknown word fails no deployment that worked before'
     Assert-Equal 0 (& $rkModule { $script:rkCalls.Count }) 'an unknown word creates no key'
     Assert-True (-not (Get-Content -LiteralPath $log -Raw).Contains('111111-222222')) 'the recovery key is not in the log'
+
+    # The step again after the backup failed: Windows takes no protector twice.
+    $tryStep = { param($protectors, $status)
+        & $rkModule { param($p, $s, $dir)
+            $script:rkCalls.Clear()
+            $script:rkVolume = [pscustomobject]@{ KeyProtector = @($p | ForEach-Object { [pscustomobject]@{ KeyProtectorType = $_; KeyProtectorId = "{$_}"; RecoveryPassword = '333333-444444' } }); VolumeStatus = $s; ProtectionStatus = 'On' }
+            if (Get-Command Enable-BitLocker, Get-BitLockerVolume, Resume-BitLocker, Remove-BitLockerKeyProtector, Add-BitLockerKeyProtector | Where-Object CommandType -NE Function) { throw 'BitLocker is not faked' }
+            $code = Invoke-RdtBitLocker -Context @{ Simulate = $false; LogPath = "$dir\bde.log"; Variables = New-RdtVariableTable @{ OSVersion = '10.0'; BdeInstallSuppress = 'NO'; BdeInstall = 'TPM'; BdeRecoveryKey = 'AD'; BdeKeyLocation = $dir; BdeWaitForEncryption = 'FALSE' } }
+            "$code $($script:rkCalls -join ',')"
+        } $protectors $status $rkDir }
+    $drive = $env:SystemDrive
+    Assert-Equal "0 Enable-BitLocker,add $drive,ad $drive {1}" (& $tryStep @() 'FullyDecrypted') 'the first try protects the drive and makes a key'
+    Assert-Equal "0 ad $drive {RecoveryPassword}" (& $tryStep @('Tpm', 'RecoveryPassword') 'EncryptionInProgress') 'a second try adds nothing and backs up the key of the first'
+    Assert-Equal "0 Remove-BitLockerKeyProtector,Enable-BitLocker,add $drive,ad $drive {1}" (& $tryStep @('Tpm') 'FullyDecrypted') 'a protector on a drive that was never encrypted is made again'
 } finally {
-    & $rkModule { Remove-Item -Path function:script:Get-CimInstance, function:script:Add-BitLockerKeyProtector, function:script:Backup-BitLockerKeyProtector }
+    & $rkModule { Remove-Item -Path @('Get-CimInstance', 'Add-BitLockerKeyProtector', 'Backup-BitLockerKeyProtector', 'Get-BitLockerVolume', 'Enable-BitLocker', 'Resume-BitLocker', 'Remove-BitLockerKeyProtector', 'Get-Tpm' | ForEach-Object { "function:script:$_" }) }
     Remove-Item -LiteralPath $rkDir -Recurse -Force -ErrorAction SilentlyContinue
 }

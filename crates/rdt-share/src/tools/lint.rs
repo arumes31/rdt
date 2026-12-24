@@ -60,6 +60,8 @@ pub const RULES: [Rule; 16] = [
         "The sequence erases the disk but never installs an operating system."),
     rule("wipe-with-other-steps", Severity::Error, "Secure wipe among other steps",
         "The engine runs no sequence that mixes a secure wipe with other steps, not even disabled ones. Create a wipe sequence of its own on the page Wipe certificates."),
+    rule("unknown-condition", Severity::Warn, "Condition the engine does not know",
+        "A condition of the step or its group is a WMI query, a file, a folder, \"none of\" or another kind the engine does not know. It counts as not met, so the step may never run. Use a task sequence variable or a registry value instead."),
 ];
 
 /// Where a rule applies.
@@ -218,6 +220,9 @@ fn inspect(steps: &[Step]) -> Vec<Hit> {
     let mut encrypted: Option<&Step> = None;
     let mut cleaned = false;
     for (index, step) in steps.iter().enumerate() {
+        if step.unknown_condition {
+            hit("unknown-condition", step);
+        }
         if !step.run_in.is_empty() {
             let here = match phase {
                 Phase::WinPe => "WinPE",
@@ -458,6 +463,12 @@ mod tests {
             run("app")
         );
         assert_eq!(ids(&maybe), []);
+        // A condition the engine does not know, on the step or its group.
+        let odd = format!(
+            r#"<group name="G"><condition><expression type="SMS_TaskSequence_WMIConditionExpression"><variable name="Query">q</variable></expression></condition>{}</group><step name="Not"><condition><operator type="not"><expression variable="Make" operator="equals" value="X"/></operator></condition><action>a.exe</action></step><step name="Exists"><condition><expression variable="A" operator="exists"/></condition><action>a.exe</action></step>"#,
+            run("app")
+        );
+        assert_eq!(ids(&odd), [1, 2, 3].map(|n| ("unknown-condition", n)));
         assert!(lint("<sequence", &[]).is_err());
     }
 

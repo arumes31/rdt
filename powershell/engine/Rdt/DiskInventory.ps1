@@ -402,7 +402,7 @@ function Test-RdtEfiVolume {
 }
 
 function Resolve-RdtRefreshBootDrive {
-    param($Variables, [string]$WindowsDrive)
+    param([string]$WindowsDrive)
 
     $reason = Test-RdtCleanDriveTarget -Drive $WindowsDrive
     if ($reason) { throw $reason }

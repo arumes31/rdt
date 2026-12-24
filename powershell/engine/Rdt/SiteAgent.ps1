@@ -264,7 +264,8 @@ function Get-RdtSiteStepPaths {
             $image = try { (Find-RdtOsImage -Variables $Variables).ImageFile } catch { Write-Verbose "image not known yet: $($_.Exception.Message)"; '' }
             if (-not $image -or $image -match '%[^%]+%') { break }
             & $add $required $image
-            # The hashes for peer caching.
+            # Its recorded hash, and the hashes for peer caching.
+            & $add $optional "$image.hash.json"
             & $add $optional "$image.pieces.json"
             $folder = Split-Path -Parent $image
             & $add $optional (Join-Path $folder '$OEM$')

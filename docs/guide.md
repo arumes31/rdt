@@ -139,7 +139,8 @@ icacls D:\Deploy /grant 'svc-rdt-read:(OI)(CI)RX'
 ```
 
 Steps that write to the share (log copies via `SLShare`, captures, USMT stores) need
-write access to their folders; grant that separately. Any SMB2/3 server works (tested with Samba).
+write access to their folders; grant that separately. A capture writes `<name>.wim.new` and replaces the image of that name
+only when it is complete, so the share needs room for both. Any SMB2/3 server works (tested with Samba).
 
 ### Vendor driver packs
 
@@ -443,7 +444,9 @@ The engine lives in `powershell/engine` and is deployed to `<share>\Engine`
 - CIM gather (`Make`, `Model`, `SerialNumber`, `UUID`, `Architecture`,
   network, OS version) using `Get-CimInstance`
 - `CustomSettings.ini` priority resolution with `%VAR%` expansion
-- TS XML v3.00 parsing, `equals`/`notequals`/numeric conditions, `or`/`and`
+- A gateway's own rules in a section named after its address, or `10.20.0.1=Berlin` in `[DefaultGateway]` with a section `[Berlin]`
+- TS XML v3.00 parsing, `equals`/`notequals`/numeric conditions on variables and registry values, `or`/`and`. Other
+  conditions of MDT (WMI query, file, folder, "none of", `exists`) count as not met; the log names them at the start
 - sequential step execution, success codes, `continueOnError`, per-step
   conditions, `SMS_TaskSequence_SetVariableAction`, reboot requests
 - JSON state + log for reboot/resume across phases; a deployment runs and resumes from a copy of TS.xml taken at its start, so saving the sequence on the share does not affect running deployments
@@ -527,6 +530,7 @@ RDT encrypts them and keeps them out of the logs:
   - While WinPE writes the state or will read it, the key is a plain `rdt.key` that only SYSTEM and Administrators can read. DPAPI keys differ between WinPE and the applied OS, so WinPE cannot use DPAPI.
   - Once the full OS reads the state, it re-wraps the key with DPAPI LocalMachine (`rdt.key.dpapi`) and deletes the plain file.
 - **Cleanup.** When the deployment ends or fails, the key is deleted, so leftover state cannot be decrypted. A failed deployment therefore cannot resume with its secrets.
+- **Rights.** Signed-in users can read the engine in `C:\RDT` and the folder `C:\MININT` during the deployment, but not change them. `C:\RDT\state` is only open to SYSTEM and administrators.
 - **Answer files and logs at completion.** `Complete-RdtDeployment` scrubs `AutoLogon`, password, join-credential and product-key nodes from `Windows\Panther\unattend.xml`, `Panther\unattend\unattend.xml` and `Sysprep\unattend.xml`. The kept `DeploymentLogs` copy excludes the state file and the key.
 
 **Limits.**

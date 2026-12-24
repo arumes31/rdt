@@ -249,7 +249,7 @@ foreach ($case in $applyCases) {
 }
 
 $refreshPlan = & $mod {
-    function Resolve-RdtRefreshBootDrive { param($Variables, $WindowsDrive) if ($WindowsDrive -eq 'F:') { 'S:' } }
+    function Resolve-RdtRefreshBootDrive { param($WindowsDrive) if ($WindowsDrive -eq 'F:') { 'S:' } }
     Get-RdtApplyImagePlan -Variables @{ DeploymentType = 'REFRESH'; IsUEFI = 'TRUE'; OSDisk = 'F:'; ImageFile = 'install.wim' } -WinPE -ResolveRefreshBoot
 }
 Assert-Equal 'S:' $refreshPlan.BootDrive 'UEFI refresh plans use the verified existing ESP without an explicit assignment'
@@ -260,7 +260,7 @@ $ambiguousEsp = & $mod {
     function Get-RdtEfiPartitions { @([pscustomobject]@{ Offset = 1 }, [pscustomobject]@{ Offset = 2 }) }
     function diskpart.exe { throw 'Mounting an ambiguous ESP is unsafe.' }
     if (Get-Command diskpart.exe | Where-Object CommandType -NE Function) { throw 'diskpart.exe is not faked: stopping before a real launch.' }
-    try { Resolve-RdtRefreshBootDrive -Variables @{} -WindowsDrive 'F:' } catch { $_.Exception.Message }
+    try { Resolve-RdtRefreshBootDrive -WindowsDrive 'F:' } catch { $_.Exception.Message }
 }
 Assert-Contains $ambiguousEsp 'unique EFI System Partition' 'UEFI refresh refuses an ambiguous ESP before mounting a volume'
 $biosRefresh = & $mod {
@@ -303,7 +303,7 @@ $uefiRefresh = & $mod {
     function Wait-RdtVolumes { }
     function diskpart.exe { $global:LASTEXITCODE = 0 }
     if (Get-Command diskpart.exe | Where-Object CommandType -NE Function) { throw 'diskpart.exe is not faked: stopping before a real ESP mount.' }
-    Resolve-RdtRefreshBootDrive -Variables @{ OSDTargetDiskIndex = '1' } -WindowsDrive 'F:'
+    Resolve-RdtRefreshBootDrive -WindowsDrive 'F:'
 }
 Assert-Equal 'S:' $uefiRefresh 'UEFI refresh finds the ESP on the Windows disk, not on the selected or an ambiguous target disk'
 $refreshTarget = & $mod {

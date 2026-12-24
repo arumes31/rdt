@@ -77,7 +77,6 @@ Export-ModuleMember -Function @(
     'Read-RdtPhaseState',
     'New-RdtSetupCompleteContent',
     'New-RdtResumeTaskXml',
-    'Add-RdtUnattendResume',
     'Start-RdtPhaseHandoff',
     'Resume-RdtDeployment',
     'Complete-RdtDeployment',
