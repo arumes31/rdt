@@ -55,6 +55,13 @@ try {
     $rules = Read-RdtIni (Join-Path $PSScriptRoot '../../../crates/rdt-core/tests/data/AuditSettings.ini')
     $resolved = Resolve-RdtSettings -Ini $rules -Variables @{ AuditEnv = 'lab' }
     Assert-Equal 'REFRESH|edit|draw|lab-%UnknownAudit% ; literal' "$($resolved['DeploymentType'])|$($resolved['Applications001'])|$($resolved['Applications2'])|$($resolved['Name'])" 'settings match the Rust preview'
+    # The same cases as in rdt-core, whose simulator must say what happens here.
+    $cases = Read-RdtIni (Join-Path $PSScriptRoot '../../../crates/rdt-core/tests/data/RuleCases.ini')
+    $given = @{}; foreach ($name in $cases.Sections['Given'].Keys) { $given[$name] = $cases.Sections['Given'][$name] }
+    $resolved = Resolve-RdtSettings -Ini $cases -Variables $given
+    foreach ($name in $cases.Sections['Expected'].Keys) {
+        Assert-Equal $cases.Sections['Expected'][$name] $(if ($resolved.ContainsKey($name)) { $resolved[$name] } else { 'not set' }) "rules resolve as in the simulator: $name"
+    }
     $answer = & $module { Set-RdtIniValue "[Join]`nDomain=`nDomain=old" Join Domain lab }
     Assert-Equal "[Join]`nDomain=lab" $answer 'replace blank and duplicate keys exactly once'
     Assert-Equal '[Join]' (& $module { Set-RdtIniValue "[Join]`nDomain=" Join Domain '' }) 'an empty key is removable'

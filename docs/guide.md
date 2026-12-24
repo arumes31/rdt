@@ -471,7 +471,7 @@ The progress screen shows the overall share on the left, weighted by how long ea
 the time left from the active time of every boot. The time left is worked out every half second: a running step
 counts by its time at the pace of the finished steps, so the time left counts down, and grows again when a step
 runs longer than that pace. A light sweeps over the running segment, and a small live box shows how long the
-current step has run and the newest message of the log. The checklist on the right opens the applications step into
+current step has run, how far the running program is, and the last messages of the log (warnings in amber). The checklist on the right opens the applications step into
 the named applications as they install.
 
 | Wizard page | Variable | Default | Hide the page with |

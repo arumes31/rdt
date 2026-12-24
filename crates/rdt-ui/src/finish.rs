@@ -265,7 +265,8 @@ pub(crate) async fn upload(State(state): State<AppState>, headers: HeaderMap, bo
 /// A summary that came by way of a site agent. Blocks: not for the async runtime.
 pub(crate) fn take(state: &AppState, site: &str, body: Value) -> Result<Value, (u16, String)> {
     if state.read_only {
-        return Err((403, "the share is read-only".into()));
+        // It passes: the agent keeps the summary and sends it again.
+        return Err((503, "the share is read-only".into()));
     }
     let mut upload: Upload = serde_json::from_value(body).map_err(|e| (400, e.to_string()))?;
     upload.summary.insert("Site".into(), site.into());
@@ -623,6 +624,7 @@ mod tests {
 
         let mut locked = state(dir.path());
         locked.read_only = true;
+        assert_eq!(take(&locked, "Branch", hostile()).unwrap_err().0, 503);
         let status = crate::router(locked)
             .oneshot(post("reporter", &hostile()))
             .await

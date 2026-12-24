@@ -3,6 +3,7 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
+use std::time::SystemTime;
 
 /// Tops of the share every agent keeps current.
 const ALWAYS: [&str; 7] = [
@@ -14,8 +15,9 @@ const ALWAYS: [&str; 7] = [
     "task sequences",
     "powershell",
 ];
-/// Tops that never leave the master: logs, captures, hardware hashes, and boot images with accounts in them.
-const PRIVATE: [&str; 5] = ["logs", "captures", "boot", "autopilot", "migration"];
+/// Tops that never leave the master: logs, captures, hardware hashes, boot images with accounts in them, and images
+/// that were replaced.
+const PRIVATE: [&str; 6] = ["logs", "captures", "boot", "autopilot", "migration", "servicing"];
 const DRIVERS: [&str; 2] = ["driverpacks", "out-of-box drivers"];
 const MAX_XML: u64 = 16 * 1024 * 1024;
 
@@ -46,6 +48,30 @@ pub fn is_current(path: &str) -> bool {
         Some((top, _)) => ALWAYS.contains(&top),
         None => !key.starts_with('.'),
     }
+}
+
+/// The upper folders of the content with their times. New applications, images and driver packs change them, so this
+/// tells cheaply that a look at the whole share is worth it.
+pub fn folders(share: &Path) -> Vec<(String, Option<SystemTime>)> {
+    let mut found = Vec::new();
+    let mut level = vec![String::new()];
+    for _ in 0..3 {
+        let mut next = Vec::new();
+        for folder in level {
+            for entry in std::fs::read_dir(share.join(&folder)).into_iter().flatten().flatten() {
+                let path = format!("{folder}{}/", entry.file_name().to_string_lossy());
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) && classify(&format!("{path}x")) == Some(false) {
+                    // The listing of the parent can carry an older time on Windows.
+                    let time = std::fs::metadata(entry.path()).and_then(|m| m.modified()).ok();
+                    found.push((path.clone(), time));
+                    next.push(path);
+                }
+            }
+        }
+        level = next;
+    }
+    found.sort();
+    found
 }
 
 pub fn is_image(path: &str) -> bool {
@@ -131,9 +157,41 @@ mod tests {
             "DriverPacks/.rdt-x/a.inf",
             "Control/.rdt-atomic-1",
             "Autopilot/a.csv",
+            "Servicing/Previous/Operating Systems/W11/install.wim",
         ] {
             assert_eq!(classify(path), None, "{path}");
         }
+    }
+
+    #[test]
+    fn new_content_shows_in_the_upper_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let add = |path: &str| std::fs::create_dir_all(dir.path().join(path)).unwrap();
+        for path in [
+            "Control/W",
+            "Applications/A",
+            "DriverPacks/Lenovo/21AB/net",
+            "Logs/x",
+            "Applications/.rdt-x",
+        ] {
+            add(path);
+        }
+        let first = folders(dir.path());
+        let names: Vec<_> = first.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Applications/",
+                "Applications/A/",
+                "DriverPacks/",
+                "DriverPacks/Lenovo/",
+                "DriverPacks/Lenovo/21AB/"
+            ]
+        );
+        add("Control/New");
+        assert_eq!(folders(dir.path()), first);
+        add("DriverPacks/Lenovo/21CD");
+        assert_ne!(folders(dir.path()), first);
     }
 
     #[test]

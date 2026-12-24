@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -40,18 +41,20 @@ CREATE TABLE IF NOT EXISTS uses (
   deployment TEXT NOT NULL, hash TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (deployment, hash)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS uses_hash ON uses (hash);
 CREATE TABLE IF NOT EXISTS preloaded (path TEXT PRIMARY KEY) WITHOUT ROWID;
-CREATE TABLE IF NOT EXISTS reports (id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL, kind TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 ";
 /// `?1` is the oldest sign of life that still counts.
 pub(super) const IN_USE: &str =
     "SELECT u.hash FROM uses u JOIN deployments d ON d.id = u.deployment WHERE d.finished = 0 AND d.alive >= ?1";
-const MAX_REPORTS: i64 = 5000;
 
 pub struct Store {
     db: Mutex<Connection>,
     rewriter: Mutex<Rewriter>,
     root: PathBuf,
+    /// Something that can change what the share shows. Only for speed: everything is looked at once a minute.
+    changed: AtomicBool,
 }
 
 /// A file of the share that a request needs.
@@ -90,11 +93,27 @@ impl Store {
         for folder in ["objects", "share"] {
             std::fs::create_dir_all(root.join(folder))?;
         }
+        let db = open_database(&root.join(PRIVATE).join("agent.db"), SCHEMA)?;
+        // From before reports were told apart. An older program that comes back can still use the table.
+        if db.prepare("SELECT kind FROM reports").is_err() {
+            db.execute_batch("ALTER TABLE reports ADD COLUMN kind TEXT NOT NULL DEFAULT ''")
+                .map_err(sql)?;
+        }
         Ok(Store {
-            db: Mutex::new(open_database(&root.join(PRIVATE).join("agent.db"), SCHEMA)?),
+            db: Mutex::new(db),
             rewriter: Mutex::default(),
             root: root.to_path_buf(),
+            changed: AtomicBool::new(true),
         })
+    }
+
+    pub(super) fn set_changed(&self) {
+        self.changed.store(true, Ordering::Release);
+    }
+
+    /// Whether something changed since the last question.
+    pub(super) fn take_changed(&self) -> bool {
+        self.changed.swap(false, Ordering::AcqRel)
     }
 
     /// How scripts and rules change on their way into the share.
@@ -196,7 +215,9 @@ impl Store {
                 )
                 .map_err(sql)?;
         }
-        transaction.commit().map_err(sql)
+        transaction.commit().map_err(sql)?;
+        self.set_changed();
+        Ok(())
     }
 
     fn needed(&self, filter: &str, values: impl rusqlite::Params) -> io::Result<Vec<Needed>> {
@@ -254,8 +275,9 @@ impl Store {
                  VALUES (?1, ?2, ?3, COALESCE((SELECT MAX(at) FROM uses WHERE hash = ?1), 0))",
                 params![hash, size as i64, now as i64],
             )
-            .map(drop)
-            .map_err(sql)
+            .map_err(sql)?;
+        self.set_changed();
+        Ok(())
     }
 
     /// Delete the content of a boot image that is in use in its own form: the original holds the account
@@ -278,6 +300,25 @@ impl Store {
             .map_err(sql)
     }
 
+    /// The script whose recorded hash is in `path`, when the script is here and can change on its way into the share.
+    fn recorded(db: &Connection, rewriter: &Rewriter, path: &str) -> io::Result<Option<(String, u64)>> {
+        let entry = key(path);
+        let Some(of) = entry.strip_suffix(".hash.json") else {
+            return Ok(None);
+        };
+        let found: Option<(String, i64)> = db
+            .query_row(
+                "SELECT m.hash, m.size FROM manifest m JOIN objects o ON o.hash = m.hash WHERE m.area = 0 AND m.key = ?1",
+                [of],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(sql)?;
+        Ok(found
+            .map(|(hash, size)| (hash, size as u64))
+            .filter(|(_, size)| !rewriter.version(of, *size).is_empty()))
+    }
+
     /// Show these files in the share. All of them must be present.
     pub fn link(&self, files: &[Needed]) -> io::Result<()> {
         let db = self.db();
@@ -289,7 +330,12 @@ impl Store {
             .map_err(sql)?;
         for file in files {
             let entry = key(&file.path);
-            let version = rewriter.version(&file.path, file.size);
+            let mut version = rewriter.version(&file.path, file.size).to_string();
+            let recorded = Self::recorded(&db, &rewriter, &file.path)?;
+            if let Some((hash, _)) = &recorded {
+                // The copy of a record goes with one version of its script.
+                version = format!("{version} {hash}");
+            }
             let old: Option<(String, String, String)> = statement
                 .query_row([&entry], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
                 .optional()
@@ -297,7 +343,7 @@ impl Store {
             let target = under(&share, &file.path)?;
             if old
                 .as_ref()
-                .is_some_and(|(p, h, v)| *p == file.path && *h == file.hash && v == version)
+                .is_some_and(|(p, h, v)| *p == file.path && *h == file.hash && *v == version)
                 && target.is_file()
             {
                 continue;
@@ -306,16 +352,16 @@ impl Store {
                 remove_file(&share, &path)?;
             }
             let object = self.object(&file.hash);
-            let changed = if version.is_empty() {
-                None
-            } else {
-                rewriter.apply(&object)?
+            let changed = match &recorded {
+                Some((hash, size)) => rewriter.record(&object, &self.object(hash), hash, *size)?,
+                None if version.is_empty() => None,
+                None => rewriter.apply(&object)?,
             };
             match changed {
                 Some(bytes) => write_copy(&target, &bytes)?,
                 None => link_file(&object, &target)?,
             }
-            linked.insert(entry, (file.path.clone(), file.hash.clone(), version.to_string()));
+            linked.insert(entry, (file.path.clone(), file.hash.clone(), version));
         }
         drop(statement);
         db.execute_batch("BEGIN").map_err(sql)?;
@@ -439,8 +485,11 @@ impl Store {
                 "UPDATE deployments SET alive = MAX(alive, ?2), finished = CASE WHEN ?3 THEN ?2 ELSE finished END WHERE id = ?1",
                 params![deployment, now as i64, finished],
             )
-            .map(drop)
-            .map_err(sql)
+            .map_err(sql)?;
+        if finished {
+            self.set_changed();
+        }
+        Ok(())
     }
 
     pub fn is_finished(&self, deployment: &str) -> io::Result<bool> {
@@ -483,35 +532,6 @@ impl Store {
     pub fn preload_done(&self, path: &str) -> io::Result<()> {
         self.db()
             .execute("INSERT OR IGNORE INTO preloaded (path) VALUES (?1)", [path])
-            .map(drop)
-            .map_err(sql)
-    }
-
-    /// Keep a report for the master until it answers.
-    pub fn queue_report(&self, body: &str) -> io::Result<()> {
-        let db = self.db();
-        db.execute("INSERT INTO reports (body) VALUES (?1)", [body])
-            .map_err(sql)?;
-        db.execute(
-            "DELETE FROM reports WHERE id <= (SELECT MAX(id) FROM reports) - ?1",
-            [MAX_REPORTS],
-        )
-        .map(drop)
-        .map_err(sql)
-    }
-
-    pub fn next_report(&self) -> io::Result<Option<(i64, String)>> {
-        self.db()
-            .query_row("SELECT id, body FROM reports ORDER BY id LIMIT 1", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
-            .optional()
-            .map_err(sql)
-    }
-
-    pub fn report_done(&self, id: i64) -> io::Result<()> {
-        self.db()
-            .execute("DELETE FROM reports WHERE id = ?1", [id])
             .map(drop)
             .map_err(sql)
     }
@@ -723,7 +743,10 @@ mod tests {
         // The new rules are not here yet: the share keeps the old ones.
         assert!(!store.switch_current(T).unwrap());
         assert_eq!(shown(&store, "Control/a.xml").as_deref(), Some("rules 1"));
+        // The agent looks again when something came, and not before.
+        assert!(store.take_changed() && !store.take_changed());
         fetch(&store, "rules 2", T);
+        assert!(store.take_changed());
         assert!(store.switch_current(T).unwrap());
         store.tidy(T).unwrap();
         assert_eq!(shown(&store, "Control/a.xml").as_deref(), Some("rules 2"));
@@ -768,6 +791,48 @@ mod tests {
     }
 
     #[test]
+    fn the_recorded_hash_of_a_script_goes_with_its_copy() {
+        let (_dir, store) = setup();
+        store.set_rewriter(Rewriter::new(&[r"\\srv\Deploy$".into()], [10, 20, 0, 2].into()));
+        let script = r"start \\srv\Deploy$\Applications\A\setup.exe";
+        let record = |hash: &str, size: usize| format!(r#"{{"sha256":"{hash}","size":{size},"modified":7}}"#);
+        let good = record(&sha256(script.as_bytes()).to_uppercase(), script.len());
+        let bad = record(&sha256(b"another version"), script.len());
+        let show = |generation: u64, script: &str, record: &str| {
+            let files = [
+                entry("Applications/A/run.cmd", script, false),
+                entry("Applications/A/run.cmd.hash.json", record, false),
+            ];
+            store.apply(generation, &files, &[], false).unwrap();
+            for content in [script, record, "app a"] {
+                fetch(&store, content, T);
+            }
+            // The record first and alone: its script can come later.
+            let files = store.below("Applications/A").unwrap();
+            store.link(&files).unwrap();
+            shown(&store, "Applications/A/run.cmd.hash.json").unwrap()
+        };
+        // What a PC does before it starts the application.
+        let accepted = |record: &str| {
+            let copy = shown(&store, "Applications/A/run.cmd").unwrap();
+            assert!(copy.contains("10.20.0.2"));
+            let record: serde_json::Value = serde_json::from_str(record).unwrap();
+            record["sha256"] == sha256(copy.as_bytes()) && record["size"] == copy.len()
+        };
+        let copy = show(2, script, &good);
+        assert!(accepted(&copy) && copy.contains("\"modified\": 7"));
+        // A script that is not the recorded one is still refused, also when only the script changed.
+        assert!(!accepted(&show(3, script, &bad)));
+        let other = format!("{script} /s");
+        assert!(accepted(&show(4, script, &good)) && !accepted(&show(5, &other, &good)));
+        assert!(accepted(&show(
+            6,
+            &other,
+            &record(&sha256(other.as_bytes()), other.len())
+        )));
+    }
+
+    #[test]
     fn low_space_removes_the_longest_unused_first() {
         let (_dir, store) = setup();
         for (content, at) in [("app a", T), ("app b", T + 1), ("image 1", T + 2)] {
@@ -798,7 +863,7 @@ mod tests {
     }
 
     #[test]
-    fn preloads_run_once_and_reports_wait_in_order() {
+    fn preloads_run_once() {
         let (_dir, store) = setup();
         let list = vec!["Applications/A".to_string()];
         assert_eq!(store.open_preloads(&list).unwrap(), list);
@@ -806,14 +871,6 @@ mod tests {
         assert!(store.open_preloads(&list).unwrap().is_empty());
         assert!(store.open_preloads(&[]).unwrap().is_empty());
         assert_eq!(store.open_preloads(&list).unwrap(), list);
-
-        for body in ["1", "2"] {
-            store.queue_report(body).unwrap();
-        }
-        let (id, body) = store.next_report().unwrap().unwrap();
-        assert_eq!(body, "1");
-        store.report_done(id).unwrap();
-        assert_eq!(store.next_report().unwrap().unwrap().1, "2");
     }
 
     #[test]

@@ -34,7 +34,7 @@ With `--cases <file>` it also runs test cases against the rules: what a PC is, a
 
 `null` expects that the variable is not set. The order is that of a deployment: `Bootstrap.ini`, what the PC is,
 `CustomSettings.ini`, then the machine record with that serial number, UUID or MAC address. Values are compared without
-regard to case. UserExit scripts and the default gateway of a real network are not part of it.
+regard to case. Give the default gateway as `DefaultGateway`. UserExit scripts are not part of it.
 
 ### Order of steps
 

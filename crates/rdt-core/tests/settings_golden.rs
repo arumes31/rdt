@@ -90,7 +90,25 @@ Applications1=AppOne
 Applications2=AppTwo
 ";
     let env = resolve(text, &[]);
-    assert_eq!(env.list_items("Applications"), ["AppOne", "AppTwo"]);
+    assert_eq!(env.numbered_items("Applications"), ["AppOne", "AppTwo"]);
+}
+
+/// The engine reads the same file in `Audit.Features.ps1`: the simulator must say what the PC does.
+#[test]
+fn rules_resolve_as_on_the_pc() {
+    let text = include_str!("data/RuleCases.ini");
+    let ini = Ini::parse(text);
+    let entries = |name: &str| ini.section(name).unwrap().entries.clone();
+    let mut engine = Engine::new(Ini::parse(text));
+    for (name, value) in entries("Given") {
+        engine.env_mut().set(&name, value);
+    }
+    let env = engine.resolve().env;
+    let expected = entries("Expected");
+    assert!(expected.len() > 5);
+    for (name, value) in expected {
+        assert_eq!(env.get(&name).unwrap_or("not set"), value, "{name}");
+    }
 }
 
 #[test]

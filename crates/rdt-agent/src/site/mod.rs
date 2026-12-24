@@ -8,6 +8,7 @@ mod expiry;
 pub mod fetch;
 pub mod network;
 pub mod prepare;
+mod reports;
 pub mod rewrite;
 pub mod screens;
 pub mod secrets;
@@ -16,7 +17,7 @@ pub mod smb;
 pub mod store;
 pub mod update;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
@@ -25,10 +26,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::cert::Identity;
-use crate::https::{call, refused, serve, Endpoint, Limits, Request, Response};
+use crate::https::{call, refused, serve, Endpoint, Limits, Request};
 use crate::protocol::{
-    Area, LocalAccess, ManifestPage, Orders, Report, SecretsReply, SecretsRequest, SiteSettings, StatusReport, API,
-    LOCAL_DIR, LOCAL_FILE,
+    Area, LocalAccess, ManifestPage, Orders, SecretsReply, SecretsRequest, SiteSettings, StatusReport, API, LOCAL_DIR,
+    LOCAL_FILE,
 };
 use crate::util::now;
 use config::{Membership, Settings};
@@ -46,6 +47,8 @@ const CLOCK_TOLERANCE: u64 = 10 * 60;
 /// Between two contacts, the content counts as current.
 const FRESH: u64 = 10 * 60;
 const MAX_BODY: usize = 9 * 1024 * 1024;
+/// When boot files that could not be made are tried again. Each try copies a whole boot image.
+const BOOT_AGAIN: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Default)]
 struct Contact {
@@ -83,6 +86,8 @@ pub struct Agent {
     /// Port of the local API.
     port: AtomicU16,
     network: Mutex<Option<Network>>,
+    /// The version of the boot files that could not be made, when, and why.
+    boot_failed: Mutex<Option<(String, Instant, String)>>,
     stop: Arc<AtomicBool>,
 }
 
@@ -155,6 +160,7 @@ impl Agent {
             pending: AtomicBool::new(false),
             port: AtomicU16::new(settings.port),
             network: Mutex::default(),
+            boot_failed: Mutex::default(),
             membership,
             settings,
             store,
@@ -325,6 +331,8 @@ impl Agent {
         );
         if fits {
             self.downloads.want(&extra, Priority::Preload);
+        } else {
+            self.downloads.drop_waiting(Priority::Preload, |_| false);
         }
         Ok(())
     }
@@ -360,8 +368,17 @@ impl Agent {
                 return Ok(());
             }
         }
+        let mut failed = lock(&self.boot_failed);
+        let recent = |(tried, at, _): &&(String, Instant, String)| *tried == version && at.elapsed() < BOOT_AGAIN;
+        if let Some((_, _, why)) = failed.as_ref().filter(recent) {
+            return Err(io::Error::other(why.clone()));
+        }
         let object = |hash: &str| self.store.object(hash);
-        boot::activate(&self.settings.state, &files, &object, &text, &*self.patch)?;
+        if let Err(error) = boot::activate(&self.settings.state, &files, &object, &text, &*self.patch) {
+            *failed = Some((version, Instant::now(), error.to_string()));
+            return Err(error);
+        }
+        *failed = None;
         self.store.set_meta("boot", &version)?;
         let active = images().next().map(|f| f.hash.clone()).unwrap_or_default();
         self.store.set_meta("boot image", &active)?;
@@ -517,46 +534,6 @@ impl Agent {
         self.store.set_meta("password", &mark)
     }
 
-    /// Pass on a report of a PC. The summary wants an answer now, everything else can wait.
-    pub fn report(&self, report: &Report) -> io::Result<Response> {
-        let deployment = ["uniqueID", "uniqueId"]
-            .iter()
-            .find_map(|name| report.body[*name].as_str())
-            .or_else(|| report.body["summary"]["UniqueId"].as_str())
-            .unwrap_or_default();
-        self.store.alive(deployment, false, self.time())?;
-        // A PC waits for its domain join: keeping the question for later would lose the answer.
-        let now_or_never = report.kind == "offline-join";
-        if report.kind == "summary" || now_or_never {
-            match call::<_, serde_json::Value>(&self.endpoint, "POST", "/agent/v1/events", Some(report)) {
-                Ok(answer) => return Ok(Response::json(200, &answer)),
-                Err(error) if refused(&error).is_some_and(|s| s < 500) => {
-                    return Ok(Response::error(502, &error.to_string()))
-                }
-                Err(error) if now_or_never => {
-                    return Ok(Response::error(502, &format!("the master does not answer: {error}")))
-                }
-                Err(_) => {}
-            }
-        }
-        self.store.queue_report(&serde_json::to_string(report)?)?;
-        Ok(Response::json(202, &serde_json::json!({ "queued": true })))
-    }
-
-    fn flush_reports(&self) -> io::Result<()> {
-        while let Some((id, body)) = self.store.next_report()? {
-            let report: Report = serde_json::from_str(&body)?;
-            match call::<_, serde_json::Value>(&self.endpoint, "POST", "/agent/v1/events", Some(&report)) {
-                Ok(_) => {}
-                // The master will never take this one: do not hold up the rest.
-                Err(error) if refused(&error).is_some_and(|s| s < 500 && s != 401) => {}
-                Err(error) => return Err(error),
-            }
-            self.store.report_done(id)?;
-        }
-        Ok(())
-    }
-
     fn set_limit(&self) {
         let settings = self.site_settings();
         let (from, to, hour) = (settings.limit_from, settings.limit_to, local_hour());
@@ -583,9 +560,9 @@ impl Agent {
         // Without the master, nothing tells a wrong clock from a month without deployments.
         if reached {
             let time = self.time();
-            self.note("cache", self.store.tidy(time));
             let pins = self.site_settings().pins;
-            if let Some(freed) = self.note("cache", self.store.expire(&pins, time)) {
+            let cleaned = self.store.tidy(time).and_then(|()| self.store.expire(&pins, time));
+            if let Some(freed) = self.note("cache", cleaned) {
                 if freed > 0 {
                     eprintln!(
                         "rdt-anywhere: removed {} that no new deployment used for 30 days",
@@ -598,6 +575,8 @@ impl Agent {
 
     /// Put to use what arrived.
     fn settle(&self) {
+        // Before the look: what comes during it is looked at the next time.
+        self.store.take_changed();
         // Without the names of the main share, a script could show up with the far address in it.
         let roots = self.store.meta("share roots").ok().flatten();
         let roots: Option<Vec<String>> = roots.and_then(|v| serde_json::from_str(&v).ok());
@@ -639,12 +618,14 @@ impl Agent {
             while !agent.stopping() {
                 let started = Instant::now();
                 agent.round();
-                // Between two rounds, only look whether something became complete.
+                // Between two rounds, only look when something changed: there can be tens of thousands of files.
                 let pending = agent.pending.load(Ordering::Relaxed);
                 let every = if pending { SOON } else { EVERY };
                 while started.elapsed() < every && !agent.stopping() {
                     std::thread::sleep(Duration::from_secs(2));
-                    agent.settle();
+                    if agent.store.take_changed() {
+                        agent.settle();
+                    }
                 }
             }
         });
@@ -654,8 +635,9 @@ impl Agent {
         std::thread::spawn(move || update::watch(&agent));
         let agent = self.clone();
         std::thread::spawn(move || {
+            let mut later = HashMap::new();
             while !agent.stopping() {
-                let _ = agent.flush_reports();
+                let _ = agent.flush_reports(&mut later);
                 std::thread::sleep(Duration::from_secs(2));
             }
         });

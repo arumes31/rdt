@@ -31,7 +31,8 @@ Set these variables for `rdt serve` and restart it:
 | `RDT_SITES_STATE` | Folder for the key, the index and the list of sites. Default: `%ProgramData%\RDT\site-agents`, or `/var/lib/rdt/site-agents`. It must be outside the share. |
 
 The master then reads the whole share once, which can take hours. Agents wait until that is done.
-Later it looks for changes every minute (rules, scripts, boot files) and every 15 minutes (everything).
+Later it looks for changes every minute (rules, scripts, boot files) and every 15 minutes (everything). New folders of
+applications, images and driver packs make it look at everything within a few minutes.
 
 `rdt service install server <share-dir> --bind <addr> --env-file <file>` keeps the server running: a systemd service on
 Linux, a scheduled task that starts with Windows and restarts after a failure on Windows.
@@ -98,6 +99,13 @@ Settings are in `/etc/rdt/anywhere.env`. Restart the agent after a change.
 | `RDT_AGENT_DHCP_DNS` | The agent's DNS servers | DNS servers for the PCs |
 | `RDT_AGENT_KEEP_ADMIN_PASSWORD` | `yes` | `no` keeps the administrator password off this agent, whatever the page **Sites** says |
 | `RDT_AGENT_INTERFACE` | The one with the default route | Network the agent serves |
+| `RDT_AGENT_ADDRESS` | The first one of that network | Address of the agent for the PCs, when its network card has more than one |
+| `RDT_AGENT_PORT` | `8444` | TCP port on which the agent answers the PCs |
+| `RDT_AGENT_STATE` | `/var/lib/rdt-anywhere` | Folder for the files, the keys and the database of the agent. Set it before the agent joins. |
+| `RDT_AGENT_SAMBA` | `on` | `off`: the agent does not start Samba. You then have to share its folder `share` yourself. |
+
+An agent that is installed again keeps the settings in this file, except those you choose anew. The command prints what
+it kept.
 
 Before it assigns addresses, the agent asks the network for another DHCP server, and again every five minutes. When one
 answers, or when the agent's own address comes from DHCP, it changes to `proxy`. The page **Sites** shows why.
@@ -142,7 +150,9 @@ See [the CA of the boot manager](boot-images.md#the-ca-of-the-boot-manager).
 
 ## Without the master
 
-PCs deploy when everything they need is at the site. Reports and finish summaries wait on the agent. Without the master
+PCs deploy when everything they need is at the site. Reports, finish summaries and wipe certificates wait on the agent,
+also while the server is read-only. Of the progress reports it keeps the last 5000. When 512 MB of reports wait, it takes
+no more, and a secure wipe does not start, because nobody would get its certificate. Without the master
 the rules have no passwords, except the default administrator password if the site keeps it. Otherwise the wizard asks for
 one. A domain join by RDT has to wait for the master.
 

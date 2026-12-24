@@ -3,7 +3,7 @@
 //! Hashing works on a share in use. Only the last look, which publishes the new generation, takes
 //! the share's lock: catalogs and content of one generation belong together.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::Metadata;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -91,8 +91,8 @@ pub struct Scan {
     pub unsettled: Vec<String>,
     /// Files that could not be read or checked. Agents do not get them.
     pub problems: Vec<String>,
-    /// Their keys: they leave the list instead of staying in an old version.
-    unreadable: std::collections::HashSet<String>,
+    /// The same by key: they leave the list instead of staying in an old version.
+    unreadable: BTreeMap<String, String>,
 }
 
 pub struct Index {
@@ -324,6 +324,8 @@ impl Index {
                 continue;
             }
             let started = Instant::now();
+            // Another try, another result.
+            scan.unreadable.remove(&key);
             match self.hash(area, file) {
                 Ok(hashed) => {
                     fresh.push((key, hashed));
@@ -334,8 +336,7 @@ impl Index {
                 // Another program has it open right now: that passes.
                 Err(error) if cfg!(windows) && matches!(error.raw_os_error(), Some(32 | 33)) => {}
                 Err(error) => {
-                    scan.problems.push(format!("{}: {error}", file.path));
-                    scan.unreadable.insert(key);
+                    scan.unreadable.insert(key, format!("{}: {error}", file.path));
                 }
             }
             if gentle {
@@ -361,34 +362,24 @@ impl Index {
         let boot = self.look(Area::Boot, quick, &mut links)?;
         self.hash_new(Area::Share, &content, u64::MAX, !quick, &mut scan, stop)?;
         self.hash_new(Area::Boot, &boot, u64::MAX, !quick, &mut scan, stop)?;
-        // What could not be read a moment ago gets another chance under the lock.
-        let content_problems: Vec<String> = std::mem::take(&mut scan.problems);
-        let failed = std::mem::take(&mut scan.unreadable);
         let lock = rdt_share::mutation::ShareLock::acquire_source(&self.share)?;
         // Under the lock only rules and catalogs are looked at again: walking the whole share would keep
         // others from saving. Content that changed since is found by its time when somebody asks for it.
         let mut seen: Vec<Seen> = content.into_iter().filter(|f| !content::is_current(&f.path)).collect();
-        for (file, problem) in seen
-            .iter()
-            .filter(|f| failed.contains(&key(&f.path)))
-            .zip(content_problems)
-        {
-            scan.unreadable.insert(key(&file.path));
-            scan.problems.push(problem);
-        }
         seen.extend(self.look(Area::Share, true, &mut Vec::new())?);
         let mut current = Vec::new();
         for (area, seen) in [
             (Area::Share, seen),
             (Area::Boot, self.look(Area::Boot, quick, &mut Vec::new())?),
         ] {
+            // What could not be read a moment ago gets another chance here, too.
             self.hash_new(area, &seen, SMALL, false, &mut scan, stop)?;
             current.push((area, seen));
         }
         let skipped = links
             .iter()
             .map(|path| format!("{path}: links and deduplicated files are not sent"));
-        scan.problems.extend(skipped);
+        scan.problems = scan.unreadable.values().cloned().chain(skipped).collect();
         scan.generation = self.publish(current, quick, &mut scan)?;
         drop(lock);
         Ok(scan)
@@ -404,6 +395,18 @@ impl Index {
         let transaction = self.db.transaction().map_err(sql)?;
         for (area, seen, known) in &listings {
             changed |= publish_area(&transaction, *area, seen, known, next, quick, scan)?;
+            if !quick {
+                // Hashes of files that are gone would stay for ever.
+                let there: HashSet<String> = seen.iter().map(|file| key(&file.path)).collect();
+                for gone in known.keys().filter(|entry| !there.contains(*entry)) {
+                    transaction
+                        .execute(
+                            "DELETE FROM hashes WHERE area = ?1 AND key = ?2",
+                            params![area_number(*area), gone],
+                        )
+                        .map_err(sql)?;
+                }
+            }
         }
         if changed || next == 1 {
             transaction
@@ -633,7 +636,7 @@ fn publish_area(
             .get(&entry)
             .filter(|k| k.size == file.size && k.mtime == file.mtime);
         let Some(hashed) = current else {
-            if scan.unreadable.contains(&entry) {
+            if scan.unreadable.contains_key(&entry) {
                 continue;
             }
             scan.unsettled.push(file.path.clone());
@@ -759,6 +762,23 @@ mod tests {
         assert_eq!(third.removed, [(Area::Share, "Applications/App/setup.exe".to_string())]);
         assert!(index.manifest(0, None).unwrap().removed.is_empty());
         assert!(index.object(&sha256(b"setup")).unwrap().is_none());
+        let hashes = index.known(Area::Share).unwrap();
+        assert!(hashes.len() == 2 && !hashes.contains_key("applications/app/setup.exe"));
+    }
+
+    #[test]
+    fn a_problem_names_the_file_it_belongs_to_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let share = dir.path().join("share");
+        write(&share, "Control/Machines.xml", b"<broken");
+        write(&share, "Applications/App/setup.exe", b"setup");
+        let stop = AtomicBool::new(false);
+        let mut index = Index::open(&dir.path().join("index.db"), &share, None).unwrap();
+        let scan = index.scan(false, &stop).unwrap();
+        assert_eq!(scan.problems.len(), 1, "{:?}", scan.problems);
+        assert!(scan.problems[0].starts_with("Control/Machines.xml: "));
+        write(&share, "Control/Machines.xml", b"<machines/>");
+        assert!(index.scan(true, &stop).unwrap().problems.is_empty());
     }
 
     #[test]

@@ -197,12 +197,7 @@ pub(super) fn pxe_serve(
         return ExitCode::FAILURE;
     };
     if let Some(nic) = interface {
-        if nic.is_empty()
-            || nic.len() > 15
-            || !nic
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
-        {
+        if !rdt_share::pxe::valid_interface(nic) {
             eprintln!("rdt: --interface must be a single interface name");
             return ExitCode::FAILURE;
         }
