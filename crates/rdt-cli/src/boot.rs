@@ -3,12 +3,10 @@
 use super::*;
 use rdt_share::boot::{build_wim_from_base, overlay_here, Overlay};
 use rdt_share::boot_slim;
+use rdt_share::settings::BootSettings;
 
 fn default_scratch_space(platform: Platform) -> u32 {
-    match platform {
-        Platform::X64 => 128,
-        Platform::X86 => 32,
-    }
+    BootSettings::defaults(platform).scratch_space
 }
 
 pub(super) fn parse_platform(value: &str) -> Result<Platform, String> {
@@ -54,14 +52,14 @@ pub(super) fn boot_wim(
     };
     let scratch_val = match scratch {
         Some(value) => match value.parse::<u32>() {
-            Ok(n) => Some(n),
+            Ok(n) => n,
             Err(_) => {
                 eprintln!("rdt: --scratch must be a number of megabytes");
                 return ExitCode::FAILURE;
             }
         },
         None => match read_scratch_space(share, platform) {
-            Ok(n) => Some(n),
+            Ok(n) => n,
             Err(e) => {
                 eprintln!("rdt: {e}");
                 return ExitCode::FAILURE;
@@ -130,10 +128,9 @@ pub(super) fn boot_wim(
         eprintln!("rdt: Windows ADK not found; install the Deployment Tools or set RDT_ADK_ROOT");
         return ExitCode::FAILURE;
     };
-    let scratch = scratch_val.unwrap_or_else(|| default_scratch_space(platform));
     // A slim image takes only the drivers WinPE needs, one by one.
     let whole: &[PathBuf] = if slim { &[] } else { &drivers };
-    let mut plan = plan_litertouch_wim(&adk, &work, Path::new(out), whole, Some(scratch));
+    let mut plan = plan_litertouch_wim(&adk, &work, Path::new(out), whole, Some(scratch_val));
     if slim {
         match boot_slim::drivers(&drivers, platform) {
             Ok(found) => {
@@ -159,7 +156,7 @@ pub(super) fn boot_wim(
                 "boot image built: {} ({} WinPE, scratch {} MB, {} driver dir(s))",
                 plan.dest_wim.display(),
                 platform.as_str(),
-                scratch,
+                scratch_val,
                 drivers.len()
             );
             ExitCode::SUCCESS
@@ -278,7 +275,7 @@ pub(super) fn boot_base(out: &str, platform: &str, work: Option<&str>, scratch: 
         }
     };
     let scratch = match scratch.map(str::parse::<u32>).transpose() {
-        Ok(n) => n.unwrap_or(32),
+        Ok(n) => n.unwrap_or_else(|| default_scratch_space(platform)),
         Err(_) => {
             eprintln!("rdt: --scratch must be a number of megabytes");
             return ExitCode::FAILURE;

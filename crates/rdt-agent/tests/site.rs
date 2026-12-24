@@ -101,6 +101,10 @@ struct Site {
     agent: Arc<Agent>,
     stop: Arc<AtomicBool>,
     reports: Arc<Mutex<Vec<(String, Report)>>>,
+    /// The kind of report the master refuses, and its answer.
+    refuse: Arc<Mutex<(String, u16)>>,
+    /// How often the boot image was made.
+    patched: Arc<AtomicU64>,
     audit: Arc<Mutex<Vec<String>>>,
 }
 
@@ -172,6 +176,8 @@ impl Site {
 
         let (reports, audit) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
         let (sink, log) = (reports.clone(), audit.clone());
+        let refuse: Arc<Mutex<(String, u16)>> = Arc::default();
+        let refusing = refuse.clone();
         let master = Master::open(
             Options {
                 share,
@@ -185,6 +191,10 @@ impl Site {
                 aliases: vec![r"\\alias\Deploy$".into()],
             },
             Box::new(move |site, report| {
+                let (kind, status) = refusing.lock().unwrap().clone();
+                if kind == report.kind {
+                    return Err((status, "not now".into()));
+                }
                 sink.lock().unwrap().push((site.to_string(), report));
                 Ok(serde_json::json!({ "id": "1" }))
             }),
@@ -200,11 +210,17 @@ impl Site {
         let state = dir.path().join("agent");
         join(&state, &line.address.to_string(), &code, false).unwrap();
         assert!(join(&state, &line.address.to_string(), &code, false).is_err());
+        let patched = Arc::new(AtomicU64::new(0));
+        let patching = patched.clone();
         let tools = Tools {
             seal: Box::new(Mirror),
-            patch: Box::new(|image, settings| {
+            patch: Box::new(move |image, settings| {
+                patching.fetch_add(1, Ordering::SeqCst);
                 // Like the real tool, it leaves nothing of the replaced file in the image.
                 let text = String::from_utf8(std::fs::read(image)?).unwrap();
+                if text.starts_with("broken") {
+                    return Err(io::Error::other("wimlib cannot read it"));
+                }
                 let mut bytes = text.replace("Example-5", "").into_bytes();
                 bytes.extend(std::fs::read(settings)?);
                 std::fs::write(image, bytes)
@@ -232,6 +248,8 @@ impl Site {
             agent,
             stop,
             reports,
+            refuse,
+            patched,
             audit,
         };
         until("the first synchronization", || {
@@ -378,6 +396,64 @@ fn a_site_fetches_what_a_deployment_needs_and_nothing_twice() {
     .unwrap();
     let error = call::<(), PrepareStatus>(&site.local(), "GET", "/prepare?deployment=%7B1%7D", None).unwrap_err();
     assert_eq!(refused(&error), Some(404));
+}
+
+#[test]
+fn what_the_master_cannot_do_now_is_done_later() {
+    let site = Site::new(SiteSettings::default());
+    let share = site.dir.path().join("share");
+
+    // A file was replaced since the last look at the share. The PC waits until the master looked again.
+    write(&share, "Applications/A/setup.exe", &content(500_000, 9));
+    site.prepare("{1}", &["Applications/A"]);
+    until("the wait", || site.state("{1}").state == "waiting");
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(site.state("{1}").state, "waiting");
+    site.master.scan(false, &AtomicBool::new(false)).unwrap();
+    assert_eq!(site.finished("{1}").state, "ready");
+    assert!(site.same("Applications/A/setup.exe"));
+
+    // The master waits for something, then it is read-only: nothing is lost, and nothing holds up the rest.
+    let send = |kind: &str| {
+        let report = Report {
+            kind: kind.into(),
+            body: serde_json::json!({ "uniqueID": "{1}" }),
+        };
+        call::<_, serde_json::Value>(&site.local(), "POST", "/reports", Some(&report))
+    };
+    let arrived = || -> Vec<String> {
+        site.reports
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, r)| r.kind.clone())
+            .collect()
+    };
+    let waiting = || site.agent.store.waiting_reports().unwrap().len();
+    *site.refuse.lock().unwrap() = ("wipe".into(), 403);
+    assert_eq!(send("wipe").unwrap()["queued"], true);
+    send("event").unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    assert!(arrived().is_empty() && waiting() == 2);
+    *site.refuse.lock().unwrap() = ("wipe".into(), 503);
+    until("the event", || arrived() == ["event"]);
+    assert_eq!(waiting(), 1);
+    // What the master refuses for good, the PC hears at once.
+    *site.refuse.lock().unwrap() = ("wipe".into(), 409);
+    assert_eq!(refused(&send("wipe").unwrap_err()), Some(502));
+    assert_eq!(waiting(), 1);
+
+    // A boot image that cannot be made is not copied again with every look.
+    write(&site.dir.path().join("pxe"), "sources/boot.wim", b"broken image");
+    site.master.scan(false, &AtomicBool::new(false)).unwrap();
+    let before = site.patched.load(Ordering::SeqCst);
+    site.agent.round();
+    until("the first try", || site.patched.load(Ordering::SeqCst) > before);
+    site.agent.round();
+    site.agent.round();
+    assert_eq!(site.patched.load(Ordering::SeqCst), before + 1);
+    let boot = std::fs::read(site.agent.boot_folder().join("sources/boot.wim")).unwrap();
+    assert!(boot.starts_with(b"image 1"), "the last good one stays");
 }
 
 #[test]

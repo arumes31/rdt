@@ -147,6 +147,12 @@ fn copy_lowercase(src: &Path, dest: &Path) -> io::Result<u64> {
     Ok(count)
 }
 
+/// Whether this can be the name of a network interface: it ends up in configuration files and scripts.
+pub fn valid_interface(name: &str) -> bool {
+    let valid = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-');
+    (1..=15).contains(&name.len()) && !name.starts_with('-') && name.bytes().all(valid)
+}
+
 /// Reject values that could inject dnsmasq directives or malformed URLs into PXE config.
 pub fn validate_target(server: &str, interface: Option<&str>) -> io::Result<()> {
     if server.parse::<std::net::Ipv4Addr>().is_err() {
@@ -156,12 +162,7 @@ pub fn validate_target(server: &str, interface: Option<&str>) -> io::Result<()> 
         ));
     }
     if let Some(iface) = interface {
-        if iface.is_empty()
-            || iface.len() > 15
-            || !iface
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
-        {
+        if !valid_interface(iface) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("invalid PXE interface name '{iface}'"),

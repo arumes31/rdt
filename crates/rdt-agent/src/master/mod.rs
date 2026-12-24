@@ -32,6 +32,8 @@ const RULES: &str = "Control/CustomSettings.ini";
 const QUICK_EVERY: Duration = Duration::from_secs(60);
 /// The whole share.
 const FULL_EVERY: Duration = Duration::from_secs(15 * 60);
+/// The whole share again when something asks for it: not sooner, and never without a break.
+const FULL_AGAIN: Duration = Duration::from_secs(2 * 60);
 /// How long the question for wanted screens is held.
 const HOLD: Duration = Duration::from_secs(20);
 /// A finish summary comes with up to 2 MB of log, as JSON.
@@ -88,6 +90,11 @@ pub struct ScanState {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether to look at the whole share now. `last`: how long ago the last such look ended, and how long it took.
+fn full_look(last: Option<(Duration, Duration)>, wanted: bool) -> bool {
+    last.is_none_or(|(ago, took)| ago >= FULL_EVERY || (wanted && ago >= FULL_AGAIN.max(took * 2)))
 }
 
 /// Where the state is kept unless the operator says otherwise.
@@ -234,18 +241,29 @@ impl Master {
 
     /// Scan now, then keep looking. Blocks the calling thread.
     pub fn watch(&self, stop: &AtomicBool) {
-        let mut full: Option<Instant> = None;
+        let mut full: Option<(Instant, Duration)> = None;
         let mut quick = Instant::now();
+        let mut folders = Vec::new();
         while !stop.load(Ordering::Relaxed) {
-            let stale = self.stale.swap(false, Ordering::AcqRel);
-            let due = stale || full.is_none_or(|t| t.elapsed() >= FULL_EVERY);
-            if due || quick.elapsed() >= QUICK_EVERY {
+            let minute = quick.elapsed() >= QUICK_EVERY;
+            // New content comes together with the catalog that names it.
+            if minute && content::folders(&self.options.share) != folders {
+                self.stale.store(true, Ordering::Release);
+            }
+            let last = full.map(|(ended, took)| (ended.elapsed(), took));
+            let due = full_look(last, self.stale.load(Ordering::Acquire));
+            if due || minute {
+                let started = Instant::now();
+                if due {
+                    self.stale.store(false, Ordering::Release);
+                    folders = content::folders(&self.options.share);
+                }
                 if let Err(error) = self.scan(!due, stop) {
                     eprintln!("rdt: site agents: cannot index the share: {error}");
                 }
                 quick = Instant::now();
                 if due {
-                    full = Some(quick);
+                    full = Some((quick, quick - started));
                 }
             }
             std::thread::sleep(Duration::from_millis(500));
@@ -574,6 +592,21 @@ impl Master {
             .filter(|s| s.name.eq_ignore_ascii_case("AdminPassword"))
             .collect();
         crate::util::screen_token(&self.mark, &serde_json::to_string(&kept).unwrap_or_default())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_whole_share_is_read_when_it_helps_and_not_all_the_time() {
+        let (second, minute) = (Duration::from_secs(1), Duration::from_secs(60));
+        assert!(full_look(None, false));
+        assert!(!full_look(Some((minute * 14, second)), false) && full_look(Some((minute * 15, second)), false));
+        // A file that is always open makes every agent ask every minute.
+        assert!(!full_look(Some((minute, second)), true) && full_look(Some((minute * 2, second)), true));
+        assert!(!full_look(Some((minute * 9, minute * 5)), true) && full_look(Some((minute * 10, minute * 5)), true));
     }
 }
 

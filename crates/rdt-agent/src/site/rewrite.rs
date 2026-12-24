@@ -98,6 +98,28 @@ impl Rewriter {
         }
         Ok(Some(out))
     }
+
+    /// The record of a script (`<file>.hash.json`) for the copy the PCs get, or `None` when it stays as it is. A
+    /// record that is not of this script stays wrong: the PC must refuse the script.
+    pub fn record(&self, record: &Path, script: &Path, hash: &str, size: u64) -> io::Result<Option<Vec<u8>>> {
+        let Ok(serde_json::Value::Object(mut data)) = serde_json::from_slice(&std::fs::read(record)?) else {
+            return Ok(None);
+        };
+        let recorded = |name: &str| data.get(name).cloned().unwrap_or_default();
+        if !recorded("sha256")
+            .as_str()
+            .is_some_and(|h| h.eq_ignore_ascii_case(hash))
+            || recorded("size").as_u64() != Some(size)
+        {
+            return Ok(None);
+        }
+        let Some(copy) = self.apply(script)? else {
+            return Ok(None);
+        };
+        data.insert("sha256".into(), sha256(&copy).into());
+        data.insert("size".into(), copy.len().into());
+        Ok(Some(serde_json::to_vec_pretty(&data)?))
+    }
 }
 
 fn find(bytes: &[u8], what: &[u8], from: usize) -> Option<usize> {

@@ -162,6 +162,10 @@ fn store(state: &AppState, site: &str, record: Record) -> Result<Value, (u16, St
 /// A certificate that came by way of a site agent. Blocks.
 pub(crate) fn take(state: &AppState, site: &str, body: Value) -> Result<Value, (u16, String)> {
     let report: Report = serde_json::from_value(body).map_err(|e| (400, e.to_string()))?;
+    if state.read_only {
+        // It passes: the agent keeps the certificate and sends it again.
+        return Err((503, "the share is read-only".into()));
+    }
     store(state, site, report.record)
 }
 
@@ -485,6 +489,8 @@ mod tests {
         assert!(status == 400 && why.contains("secure wipe"), "{why}");
 
         state.read_only = true;
+        let by_agent = json!({ "record": record(&"b".repeat(32), "started") });
+        assert_eq!(take(&state, "Branch", by_agent).unwrap_err().0, 503);
         assert_eq!(post(router(state), record(&"b".repeat(32), "started")).await.0, 403);
     }
 }

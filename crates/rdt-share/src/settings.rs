@@ -51,7 +51,7 @@ pub struct BootSettings {
 }
 
 impl BootSettings {
-    fn defaults(platform: Platform) -> Self {
+    pub fn defaults(platform: Platform) -> Self {
         let p = platform.as_str();
         BootSettings {
             use_boot_wim: true,

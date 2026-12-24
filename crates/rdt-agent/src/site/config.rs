@@ -122,8 +122,7 @@ impl Settings {
         };
         let interface = get("INTERFACE");
         if let Some(name) = &interface {
-            let valid = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-');
-            if name.len() > 15 || !name.bytes().all(valid) {
+            if !rdt_share::pxe::valid_interface(name) {
                 return Err(invalid(format!(
                     "RDT_AGENT_INTERFACE: '{name}' is not an interface name"
                 )));
