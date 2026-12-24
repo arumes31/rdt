@@ -162,7 +162,8 @@ function Open-RdtFinishPage {
     $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -EncodedCommand $encoded"
     $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited
     $before = (Get-Date).AddSeconds(-2)
-    Register-ScheduledTask -TaskName $script:RdtFinishTask -Action $action -Principal $principal -Force -ErrorAction Stop | Out-Null
+    Register-ScheduledTask -TaskName $script:RdtFinishTask -Action $action -Principal $principal -Force -ErrorAction Stop `
+        -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries) | Out-Null
     try {
         Start-ScheduledTask -TaskName $script:RdtFinishTask -ErrorAction Stop
         # The launcher only starts the browser and ends; remove the task once it has run (at most 15 seconds).
@@ -203,6 +204,8 @@ function Send-RdtFinishSummary {
         $steps = if ($Context.ContainsKey('ProgressSteps')) { @($Context.ProgressSteps) } else { @() }
         $summary = New-RdtFinishSummary -Variables $v -Steps $steps -Succeeded:$Succeeded -ExitCode $Context.ExitCode -Message $Message `
             -LogText $log -OperatingSystem $os -ProfileName $bundle -Network @(Get-RdtNetworkStatus)
+        # The server knows a second try of the same summary by it.
+        $summary.SubmissionId = [guid]::NewGuid().ToString('N')
         if ($Context['Failure']) {
             foreach ($field in 'Source', 'Code', 'Cause', 'Action') { $summary["Error$field"] = [string]$Context.Failure[$field] }
         }
@@ -225,8 +228,19 @@ function Send-RdtFinishSummary {
             if (-not $service) { Write-RdtLog -Message 'finish summary sent by way of the rdt-anywhere agent' -Path $Context.LogPath; return }
         } else {
         $body = [Text.Encoding]::UTF8.GetBytes((@{ summary = $summary; log = $log } | ConvertTo-Json -Depth 6 -Compress))
-        $reply = Invoke-RestMethod -Method Post -Uri "$service/events/summary" -Headers @{ Authorization = "Bearer $token" } `
-            -ContentType 'application/json; charset=utf-8' -Body $body -MaximumRedirection 0 -TimeoutSec 30 -ErrorAction Stop
+        # The logs of a successful deployment are gone from the PC by now: a server that restarts just then must not cost them.
+        for ($try = 1; ; $try++) {
+            try {
+                $reply = Invoke-RestMethod -Method Post -Uri "$service/events/summary" -Headers @{ Authorization = "Bearer $token" } `
+                    -ContentType 'application/json; charset=utf-8' -Body $body -MaximumRedirection 0 -TimeoutSec 30 -ErrorAction Stop
+                break
+            } catch {
+                $status = [int]($_.Exception.PSObject.Properties['Response']?.Value?.StatusCode ?? 0)
+                if ($try -ge 3 -or ($status -and $status -lt 500)) { throw }
+                Write-RdtLog -Message "finish summary: $($_.Exception.Message), trying again in 10 s" -Level WARN -Path $Context.LogPath
+                Start-Sleep -Seconds 10
+            }
+        }
         }
         if ([string]$reply.url -notmatch '^/finish/[0-9a-f]{32}\?k=[0-9a-f]{64}$') { throw 'the server sent no finish page address' }
         Write-RdtLog -Message "finish summary sent, kept on the server for $($reply.days) days" -Path $Context.LogPath

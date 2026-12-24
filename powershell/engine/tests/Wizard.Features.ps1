@@ -213,6 +213,13 @@ try {
     Assert-Equal '********' (($reviewLines | Where-Object Label -EQ 'Admin password').Value) 'Review page masks secrets'
     Assert-Contains (($reviewLines | Where-Object Label -EQ 'Applications').Value) '~1 min for 1 app' 'Review page shows app estimate'
 
+    $requiredLine = & $wizardModule {
+        $app = { param($label, $required) [pscustomobject]@{ Label = $label; EstimatedSeconds = 60; Mandatory = $required } }
+        $page = [pscustomobject]@{ Fields = @([pscustomobject]@{ Name = 'Applications'; Prompt = 'Apps'; Kind = 'CheckList'; Choices = @() }) }
+        foreach ($chosen in @(), @('{t}', '{r}')) { (Get-RdtWizardReviewLines -Pages $page -Answers @{ Applications = $chosen } -Variables @{} -AppById @{ '{r}' = & $app 'Agent' $true; '{t}' = & $app 'Tool' $false }).Value }
+    }
+    Assert-Equal "~1 min for 1 app $([char]0x2014) Agent (required)|~2 min for 2 apps $([char]0x2014) Agent (required), Tool" ($requiredLine -join '|') 'Review page names the required applications, once'
+
     # Cancel confirmation + keyboard Esc clearing filter before cancelling.
     $cancelKb = & $wizardModule { param($v, $p, $click, $all)
         $form = Show-RdtWizardForm -Variables $v -Panes $p -PassThru

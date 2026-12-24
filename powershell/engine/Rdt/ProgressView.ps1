@@ -82,17 +82,12 @@ function ConvertTo-RdtProgressView {
     $skippedCount = @($all | Where-Object { $_.Status -eq 'skipped' }).Count
     $runningStep = if ([int]$Data.Current -ge 0 -and [int]$Data.Current -lt $all.Count) { $all[[int]$Data.Current] } else { $null }
     $steps = @($all | Where-Object { $_.Status -ne 'skipped' })
-    $phaseSeconds = [ordered]@{}
     $rows = foreach ($s in $steps) {
         $style = Get-RdtProgressStatusStyle -Status $s.Status
         $rawSec = $s.PSObject.Properties['Seconds']?.Value
         $sec = if ($null -ne $rawSec -and "$rawSec" -match '^\d+$') { [int]$rawSec } else { $null }
         $rawPct = $s.PSObject.Properties['Percent']?.Value
         $pct = if ($null -ne $rawPct -and "$rawPct" -match '^\d+$') { [Math]::Clamp([int]$rawPct, 0, 100) } else { $null }
-        if ($null -ne $sec -and $s.Group) {
-            $grp = [string]$s.Group
-            $phaseSeconds[$grp] = [int]($(if ($phaseSeconds.Contains($grp)) { $phaseSeconds[$grp] } else { 0 }) + $sec)
-        }
         [pscustomobject]@{
             Name    = Get-RdtText $s.Name
             Group   = Get-RdtText $s.Group
@@ -159,7 +154,6 @@ function ConvertTo-RdtProgressView {
         Total           = $steps.Count
         Skipped         = $skippedCount
         DoneText        = $doneText
-        PhaseDurations  = $phaseSeconds
         Warnings        = $warnings
         Errors          = $errors
         ComputerName    = [string]$Data.ComputerName
@@ -193,7 +187,7 @@ function Test-RdtProgressStall {
     param([string]$State, [double]$SinceWriteSeconds, [int]$ThresholdSeconds = 300)
     if ($State -ne 'running' -or $SinceWriteSeconds -lt $ThresholdSeconds) { return '' }
     $mins = [Math]::Max(1, [int][Math]::Floor($SinceWriteSeconds / 60))
-    Get-RdtText "No update for {0} min $([char]0x2014) check network/share" $mins
+    Get-RdtText 'No news for {0} min, the step is still running' $mins
 }
 
 function Get-RdtProgressLogTail {

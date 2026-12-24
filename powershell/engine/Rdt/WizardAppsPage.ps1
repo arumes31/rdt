@@ -139,7 +139,6 @@ function Add-RdtWizardAppsPage {
 
     $brings = $State.Profile
     $bringsIds = $State.ProfileIds
-    $summary = @{ Count = 0; Seconds = 0; Names = @() }
     $fmtDetails = ${function:Format-RdtAppDetails}
     $fmtEstimate = ${function:Format-RdtAppEstimate}
     $syncOrder = ${function:Sync-RdtWizardAppOrder}
@@ -178,7 +177,6 @@ function Add-RdtWizardAppsPage {
 
         $pc.BeginUpdate(); $pc.Items.Clear()
         $totalSec = 0
-        $allNames = [System.Collections.Generic.List[string]]::new()
         $seenDisplay = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $reselect = -1
         for ($idx = 0; $idx -lt $order.Count; $idx++) {
@@ -187,7 +185,6 @@ function Add-RdtWizardAppsPage {
             [void]$seenDisplay.Add($id)
             $meta = $byId[$id]
             $totalSec += $meta.EstimatedSeconds
-            $allNames.Add($meta.Label)
             $estTag = if ($meta.EstimatedSeconds -gt 0) {
                 if ($meta.EstimatedSeconds -lt 60) { ' (< 1m)' } else { " (~$([int][Math]::Ceiling($meta.EstimatedSeconds / 60.0))m)" }
             } else { '' }
@@ -208,22 +205,17 @@ function Add-RdtWizardAppsPage {
             $pName = if ($p -lt $profileNames.Count) { [string]$profileNames[$p] } elseif ($byId.ContainsKey($pidStr)) { $byId[$pidStr].Label } else { $pidStr }
             $meta = if ($byId.ContainsKey($pidStr)) { $byId[$pidStr] } else { $null }
             if ($meta) { $totalSec += $meta.EstimatedSeconds }
-            $allNames.Add($pName)
             $tag = if ($meta -and $meta.Mandatory) { 'required' } else { 'in profile' }
             [void]$pc.Items.Add([pscustomobject]@{ Value = $pidStr; Display = $pName; Text = $pName; Meta = $meta; Tag = & $say $tag; Disabled = $true; Editable = $false })
         }
         foreach ($m in @($items | Where-Object Mandatory)) {
             if (-not $seenDisplay.Add($m.Value)) { continue }
             $totalSec += $m.EstimatedSeconds
-            $allNames.Add($m.Label)
             [void]$pc.Items.Add([pscustomobject]@{ Value = $m.Value; Display = $m.Text; Text = $m.Text; Meta = $m; Tag = & $say 'required'; Disabled = $true; Editable = $false })
         }
         if ($reselect -ge 0) { $pc.SelectedIndex = $reselect }
         $pc.EndUpdate()
 
-        $summary.Count = $pc.Items.Count
-        $summary.Seconds = $totalSec
-        $summary.Names = @($allNames)
         $estText = & $fmtEstimate -Seconds $totalSec -Count $pc.Items.Count
         $pcHead.Text = if ($estText) { "$(& $say 'This PC')  $([char]0x00B7)  $estText" } else { "$(& $say 'This PC')  $([char]0x00B7)  $(& $say '{0} apps' 0)" }
         $hasSel = ($pc.SelectedItem -and $pc.SelectedItem.Editable)
@@ -291,9 +283,6 @@ function Add-RdtWizardAppsPage {
 
     $Flow.Controls.Add($grid)
     $Wide.Add($grid)
-    $State.AppSummary = {
-        [pscustomobject]@{ Count = $summary.Count; Seconds = $summary.Seconds; Names = @($summary.Names) }
-    }.GetNewClosure()
     $State.AppById = $byId
 
     return [pscustomobject]@{

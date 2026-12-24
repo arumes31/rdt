@@ -13,9 +13,11 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32.SafeHandles;
 
 public sealed class RdtPeerContent {
     public readonly string Id;
@@ -86,12 +88,18 @@ public sealed class RdtPeerContent {
 
     internal bool Fits(int piece, byte[] bytes) { return SHA256.HashData(bytes).AsSpan().SequenceEqual(Hashes[piece]); }
 
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(SafeFileHandle file, uint code, IntPtr input, uint inputSize, IntPtr output, uint outputSize, out uint returned, IntPtr overlapped);
+
+    // Without it, the first piece near the end makes Windows write zeros over everything before it. Where it does not work, that is all that happens.
+    static void Sparse(FileStream stream) { uint returned; if (OperatingSystem.IsWindows()) DeviceIoControl(stream.SafeFileHandle, 0x000900C4, IntPtr.Zero, 0, IntPtr.Zero, 0, out returned, IntPtr.Zero); }
+
     // Files of their full size, so that pieces can be written in any order.
     internal void Prepare(string local) {
         Local = local;
         for (int i = 0; i < Paths.Length; i++) {
             Directory.CreateDirectory(Path.GetDirectoryName(File(i)));
-            using (var stream = new FileStream(File(i), FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) stream.SetLength(Starts[i + 1] - Starts[i]);
+            using (var stream = new FileStream(File(i), FileMode.Create, FileAccess.Write, FileShare.ReadWrite)) { Sparse(stream); stream.SetLength(Starts[i + 1] - Starts[i]); }
         }
     }
 

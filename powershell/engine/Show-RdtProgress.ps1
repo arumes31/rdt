@@ -164,6 +164,8 @@ $script:data = $null
 $script:live = ''
 $script:stepKey = $null; $script:stepStart = 0.0; $script:stepOffset = 0.0
 $script:dataClock = [Diagnostics.Stopwatch]::StartNew()
+# Since the last progress or log line: a long installer writes neither, and that is normal.
+$script:newsClock = [Diagnostics.Stopwatch]::StartNew()
 $script:clock = [Diagnostics.Stopwatch]::StartNew()
 $script:completeClock = $null
 $script:rebootClock = $null
@@ -373,8 +375,8 @@ $left.Add_Paint({
             $for = Get-RdtText 'this step {0}' (Format-RdtDuration $sec)
             $fw = [System.Windows.Forms.TextRenderer]::MeasureText($g, $for, (& $font 13 -Mono)).Width
             & $text $g $for (& $font 13 -Mono) $muted ($x + $w - $pad - $fw) ($by + $pad - 1)
-            $stall = Test-RdtProgressStall -State $v.State -SinceWriteSeconds $script:dataClock.Elapsed.TotalSeconds
-            $liveMsg = if ($stall) { $stall } else { [string]$script:live }
+            $stall = Test-RdtProgressStall -State $v.State -SinceWriteSeconds $script:newsClock.Elapsed.TotalSeconds
+            $liveMsg = @($stall, $script:live | Where-Object { $_ }) -join "`r`n"
             $liveColor = if ($stall) { $amber } else { $fg }
             [System.Windows.Forms.TextRenderer]::DrawText($g, $liveMsg, (& $font 15),
                 [System.Drawing.Rectangle]::new($x + $pad, $by + [int](42 * $k), $w - 2 * $pad, $bh - [int](50 * $k)),
@@ -561,7 +563,7 @@ $timer.Add_Tick({
             $data = $null
             if ($stamp -ne $script:stamp) {
                 $data = Get-Content -LiteralPath $ProgressPath -Raw | ConvertFrom-Json
-                $script:stamp = $stamp; $script:data = $data; $script:dataClock.Restart()
+                $script:stamp = $stamp; $script:data = $data; $script:dataClock.Restart(); $script:newsClock.Restart()
                 if ($data.PSObject.Properties['Look']?.Value) { Set-RdtProgressLook $data.Look }
                 # Not for a deployment that had failed before this screen opened: after a restart, the PC may be somebody's again.
                 # An engine that waits for an answer is still at work.
@@ -586,7 +588,10 @@ $timer.Add_Tick({
                 $script:networkDegraded = Test-RdtNetworkDegraded -Status $nicStatus
                 $left.Invalidate()
             }
-            if ($d -and $script:ticks % 2 -eq 0) { $script:live = Get-RdtProgressLogTail -Path ([string]$d.PSObject.Properties['LogPath']?.Value) }
+            if ($d -and $script:ticks % 2 -eq 0) {
+                $tail = Get-RdtProgressLogTail -Path ([string]$d.PSObject.Properties['LogPath']?.Value)
+                if ($tail -ne $script:live) { $script:live = $tail; $script:newsClock.Restart() }
+            }
             $holdElapsed = if ($script:completeClock) { $script:completeClock.Elapsed.TotalSeconds } else { 0 }
             if (Test-RdtProgressClose -Data $d -EngineGone $engineGone -FileGone $false -HoldElapsedSeconds $holdElapsed) { $form.Close(); return }
             if (-not $d) { return }

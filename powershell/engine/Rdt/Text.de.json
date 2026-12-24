@@ -221,7 +221,7 @@
   "SYSTEM LOAD": "SYSTEMLAST",
   "LIVE": "LIVE",
   "this step {0}": "dieser Schritt {0}",
-  "No update for {0} min — check network/share": "Seit {0} min keine Rückmeldung – prüfen Sie Netzwerk und Freigabe",
+  "No news for {0} min, the step is still running": "Seit {0} min nichts Neues, der Schritt läuft noch",
   "Keep the PC powered on.": "Lassen Sie den PC eingeschaltet.",
   "An administrator controls this computer": "Ein Administrator steuert diesen Computer",
   "An administrator is viewing this screen": "Ein Administrator sieht diesen Bildschirm",

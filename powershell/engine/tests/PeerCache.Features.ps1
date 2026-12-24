@@ -39,6 +39,8 @@ try {
     Assert-True (& $same (Join-Path $pcRoot 'two')) 'its files are the same too'
     Assert-True ($first.Uploaded -eq $all.Length) 'the first PC counts what it sent'
 
+    Assert-True (((Get-Item (Join-Path $pcRoot 'one\z.bin')).Attributes -band [IO.FileAttributes]::SparseFile) -or [IO.DriveInfo]::new($pcRoot).DriveFormat -ne 'NTFS') 'pieces written in any order do not make Windows fill the file with zeros first'
+
     # Three start at the same time: together they read far less from the share than three copies.
     $trio = @(1..3 | ForEach-Object { & $node })
     $delay = [RdtPeerNode].GetField('ShareDelay', 'NonPublic, Static')
@@ -128,7 +130,10 @@ public class RdtTestDrip : IDisposable {
     $result = (& $node).Fetch($changed, $source, (Join-Path $pcRoot 'changed'), 1, $null, $null)
     Assert-Contains $result.Error 'other content than the server recorded' 'a changed file on the share is an error, not a wrong copy'
     $b[5] = $keep; [IO.File]::WriteAllBytes($z, $b); (Get-Item $z).LastWriteTimeUtc = [datetime]::UnixEpoch.AddMilliseconds(1700000000000)
+    # Slow enough that a busy PC asks before everything is there.
+    $delay.SetValue($null, 500)
     $result = (& $node).Fetch((& $read), $source, (Join-Path $pcRoot 'cancelled'), 1, $null, [Func[bool]] { $true })
+    $delay.SetValue($null, 0)
     Assert-Equal 'cancelled' $result.Error 'a time limit of the step ends it'
 
     # Uploads: 2 MB/s for 8 MB take about four seconds.

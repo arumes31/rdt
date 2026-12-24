@@ -80,6 +80,7 @@ function Start-RdtProgressTask {
         $action = New-ScheduledTaskAction -Execute $pwsh -Argument ("-NoLogo -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$ui`" -ProgressPath `"$env:RDT_PROGRESS`" -EnginePid $PID")
         $principal = New-ScheduledTaskPrincipal -GroupId 'S-1-5-32-545' -RunLevel Limited
         Register-ScheduledTask -TaskName $script:RdtProgressTask -Action $action -Principal $principal `
+            -Settings (New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries) `
             -Trigger (New-ScheduledTaskTrigger -AtLogOn) -Force | Out-Null
         Start-ScheduledTask -TaskName $script:RdtProgressTask
         $env:RDT_RETRY = '1'  # a failed step can ask on this screen

@@ -86,10 +86,10 @@ function Set-RdtUiButton {
 
 function New-RdtUiTitleBar {
     <#
-        The wizard's own title bar in place of the system one (a basic Windows 7 frame in WinPE): the logo,
-        the title, and a close button that cancels. Dragging the bar moves the window when it is not full screen.
+        The wizard's own title bar in place of the system one (a basic Windows 7 frame in WinPE):
+        the title and a close button that cancels. Dragging the bar moves the window when it is not full screen.
     #>
-    param([Parameter(Mandatory)][Windows.Forms.Form]$Form, [string]$Title = 'RDT Setup', [Drawing.Image]$Logo, [Windows.Forms.Button]$CancelButton)
+    param([Parameter(Mandatory)][Windows.Forms.Form]$Form, [string]$Title = 'RDT Setup', [Windows.Forms.Button]$CancelButton)
     $bar = [Windows.Forms.Panel]@{ Dock = 'Top'; Height = 40; BackColor = Get-RdtUiColor Back }
     $close = [Windows.Forms.Button]@{ Dock = 'Right'; Width = 46; Text = [string][char]0xE711; Font = [Drawing.Font]::new('Segoe MDL2 Assets', 10); TabStop = $false }
     Set-RdtUiButton -Button $close; $close.BackColor = $bar.BackColor; $close.FlatAppearance.MouseOverBackColor = Get-RdtUiColor Danger
@@ -100,10 +100,8 @@ function New-RdtUiTitleBar {
     $titleFont = [Drawing.Font]::new((Get-RdtUiFontFamily), 10)
     $bar.Add_Paint({
             param($s, $e)
-            $g = $e.Graphics; $g.InterpolationMode = 'HighQualityBicubic'
-            $x = 14
-            if ($Logo) { $g.DrawImage($Logo, $x, 10, 20, 20); $x += 28 }
-            [Windows.Forms.TextRenderer]::DrawText($g, $Title, $titleFont, [Drawing.Rectangle]::new($x, 0, 400, $s.Height), $ink, [Windows.Forms.TextFormatFlags]'Left, VerticalCenter')
+            $g = $e.Graphics
+            [Windows.Forms.TextRenderer]::DrawText($g, $Title, $titleFont, [Drawing.Rectangle]::new(14, 0, 400, $s.Height), $ink, [Windows.Forms.TextFormatFlags]'Left, VerticalCenter')
             $pen = [Drawing.Pen]::new($line); try { $g.DrawLine($pen, 0, $s.Height - 1, $s.Width, $s.Height - 1) } finally { $pen.Dispose() }
         }.GetNewClosure())
     $drag = @{ From = $null }
