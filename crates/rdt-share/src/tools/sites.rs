@@ -809,12 +809,8 @@ mod tests {
     fn a_sequence_that_leaves_the_image_open_brings_all_of_them() {
         let dir = tempfile::tempdir().unwrap();
         let mut catalog = share(dir.path(), "", "", "all");
-        let body = |text: &str| {
-            Some(format!(
-                "<sequence><step type=\"BDD_InstallOS\" name=\"Image\"/>{text}</sequence>"
-            ))
-        };
-        catalog.sequences[0].xml = body("");
+        let body = "<sequence><step type=\"BDD_InstallOS\" name=\"Image\"/></sequence>";
+        catalog.sequences[0].xml = Some(body.into());
         assert_eq!(Allowed::of(&catalog, A).systems, BTreeSet::from([key(IMAGE)]));
         catalog.rules.push_str("OSGUID={9}\r\n");
         assert_eq!(Allowed::of(&catalog, A).systems, BTreeSet::from(["9".to_string()]));
