@@ -431,14 +431,14 @@ legend { padding: 0 4px; }
 .app-order-actions { display: flex; gap: 2px; }
 .app-order-actions .btn { height: 20px; }
 .var-row { display: grid; grid-template-columns: 1fr 2fr auto; gap: 6px; margin-bottom: 4px; }
-.partitions { min-width: 660px; }
+.partitions { min-width: 690px; }
 .partitions .n { width: 28px; color: var(--mute); font-family: var(--mono); font-size: 12px; text-align: right; padding-right: 7px; }
 .partitions .type { width: 94px; }
 .partitions .system { width: 94px; }
 .partitions .size { width: 62px; }
 .partitions .unit-cell { width: 62px; }
-.partitions .mark { width: 54px; text-align: center; }
-.partitions .drive { width: 112px; }
+.partitions .mark { width: 62px; text-align: center; }
+.partitions .drive { width: 126px; }
 .disk { display: flex; gap: 2px; margin: 8px; overflow: hidden; }
 .disk > div { flex: 0 1 auto; min-width: 58px; padding: 3px 8px 4px; overflow: hidden; border: 1px solid var(--line); background: var(--bar); white-space: nowrap; }
 .disk > .main { flex: 1 0 auto; border-color: var(--act); background: var(--pick); }
