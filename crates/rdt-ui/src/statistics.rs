@@ -7,6 +7,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use rdt_share::csv::cell;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -470,38 +471,14 @@ pub(crate) async fn repeated(State(state): State<AppState>) -> Result<Json<Value
 // ----- CSV -----------------------------------------------------------------------------
 
 /// `2026-12-23 08:15:00` in UTC, which every spreadsheet reads as a time.
-fn utc(time: u64) -> String {
-    let (days, rest) = (time / DAY, time % DAY);
-    // Howard Hinnant's civil_from_days, with years that begin in March.
-    let shifted = days + 719_468;
-    let era = shifted / 146_097;
-    let day_of_era = shifted % 146_097;
-    let year_of_era = (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month + 2) / 5 + 1;
-    let month = if month < 10 { month + 3 } else { month - 9 };
-    let year = year_of_era + era * 400 + u64::from(month <= 2);
+pub(crate) fn utc(time: u64) -> String {
+    let ((year, month, day), rest) = (rdt_share::time::civil((time / DAY) as i64), time % DAY);
     format!(
         "{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}",
         rest / 3600,
         rest / 60 % 60,
         rest % 60
     )
-}
-
-/// A deploying PC chooses some of these values: a leading = + - @ must not become a formula.
-fn cell(text: &str) -> String {
-    let text = if text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-        format!("'{text}")
-    } else {
-        text.to_string()
-    };
-    if text.contains([',', '"', '\r', '\n']) {
-        format!("\"{}\"", text.replace('"', "\"\""))
-    } else {
-        text
-    }
 }
 
 fn csv(runs: &[Run], details: bool) -> String {

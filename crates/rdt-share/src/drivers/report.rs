@@ -314,16 +314,6 @@ fn judge(share: &Path, make: String, key: String, found: Found, catalogs: &Catal
 
 /// The report as CSV. Model names come from PCs: none may start a formula.
 pub fn csv(rows: &[Row]) -> String {
-    let cell = |text: &str| {
-        let text = match text.starts_with(['=', '+', '-', '@', '\t', '\r']) {
-            true => format!("'{text}"),
-            false => text.to_string(),
-        };
-        match text.contains([',', '"', '\r', '\n']) {
-            true => format!("\"{}\"", text.replace('"', "\"\"")),
-            false => text,
-        }
-    };
     let mut out = String::from(
         "Make,Model key,Model,State,PCs,Last deployment (UTC),Known from,Pack in the share,Newest pack,Note,Vendor page\r\n",
     );
@@ -351,7 +341,7 @@ pub fn csv(rows: &[Row]) -> String {
             &row.note,
             &row.page,
         ];
-        out.push_str(&fields.map(cell).join(","));
+        out.push_str(&fields.map(crate::csv::cell).join(","));
         out.push_str("\r\n");
     }
     out
@@ -362,16 +352,8 @@ fn day(time: u64) -> String {
     if time == 0 {
         return String::new();
     }
-    // Days since 0000-03-01, so that the leap day ends a year (Howard Hinnant, civil_from_days).
-    let days = time / 86400 + 719_468;
-    let era = days / 146_097;
-    let doe = days % 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + u64::from(month <= 2);
-    format!("{year}-{month:02}-{:02}", doy - (153 * mp + 2) / 5 + 1)
+    let (year, month, day) = crate::time::civil((time / 86400) as i64);
+    format!("{year}-{month:02}-{day:02}")
 }
 
 #[cfg(test)]
