@@ -68,6 +68,6 @@ try {
     Assert-Equal "0 ad $drive {RecoveryPassword}" (& $tryStep @('Tpm', 'RecoveryPassword') 'EncryptionInProgress') 'a second try adds nothing and backs up the key of the first'
     Assert-Equal "0 Remove-BitLockerKeyProtector,Enable-BitLocker,add $drive,ad $drive {1}" (& $tryStep @('Tpm') 'FullyDecrypted') 'a protector on a drive that was never encrypted is made again'
 } finally {
-    & $rkModule { Remove-Item -Path @('Get-CimInstance', 'Add-BitLockerKeyProtector', 'Backup-BitLockerKeyProtector', 'Get-BitLockerVolume', 'Enable-BitLocker', 'Resume-BitLocker', 'Remove-BitLockerKeyProtector', 'Get-Tpm' | ForEach-Object { "function:script:$_" }) }
+    & $rkModule { Remove-Item -Path @('Get-CimInstance', 'Add-BitLockerKeyProtector', 'Backup-BitLockerKeyProtector', 'Get-BitLockerVolume', 'Enable-BitLocker', 'Resume-BitLocker', 'Remove-BitLockerKeyProtector', 'Get-Tpm' | ForEach-Object { "function:$_" }) }
     Remove-Item -LiteralPath $rkDir -Recurse -Force -ErrorAction SilentlyContinue
 }

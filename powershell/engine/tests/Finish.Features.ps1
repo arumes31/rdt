@@ -122,7 +122,7 @@ try {
         $context.Simulate = $false; $context.Variables.Remove('EventToken')
         Assert-Equal 0 @(& $finishModule $send $context '/finish/x').Count 'legacy reporting without EventToken sends no summary'
     } finally {
-        & $finishModule { param($o) Remove-Item function:script:Invoke-RestMethod; Set-Item function:script:Open-RdtFinishPage $o } $opener
+        & $finishModule { param($o) Remove-Item function:Invoke-RestMethod; Set-Item function:script:Open-RdtFinishPage $o } $opener
     }
 
     # The defaults of a task are not to start on battery, and to end when a laptop is unplugged.
