@@ -164,7 +164,7 @@ public sealed class RdtPeerNode : IDisposable {
     internal static int ShareDelay = 0;
     // The most time one request may take, in milliseconds, and what the others deliver in two seconds at least before the share helps.
     internal static int RequestLimit = 30000;
-    const long SlowBytes = 20 * 1024 * 1024;
+    const long SlowBytes = 8 * 1024 * 1024;
 
     public long Uploaded;
     public int Port { get { return ((IPEndPoint)listener.LocalEndpoint).Port; } }

@@ -81,8 +81,8 @@ from the share only what no other PC has. This covers the Windows image, the dri
    Content without these hashes, or changed after they were recorded, comes from the share as before.
 2. Set `PeerCache=YES`.
 
-In a test on one computer, with a share that gives each PC 80 MB/s, 2, 4 and 8 PCs that started together read 1.2, 1.4 and
-1.7 copies of a 400 MB file from the share instead of 2, 4 and 8.
+In a test on one computer, with a share that gives each PC 80 MB/s, 2, 4 and 8 PCs that started together read 1.2, 1.5 and
+1.8 copies of a 400 MB file from the share instead of 2, 4 and 8.
 
 **What is exchanged.** Content travels in pieces of 4 MB. The server records the SHA-256 of every piece, and a PC checks
 each piece before it writes it, wherever it came from. A PC that sends a wrong piece is not asked for this content again. A
