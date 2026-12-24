@@ -49,6 +49,10 @@ The two client event routes outside `/api` have their own authentication rules.
 - `GET /api/sites`, and for admins `POST /api/sites`, `PUT` and `DELETE /api/sites/{id}`, `POST /api/sites/{id}/approve` and
   `/blocked` -
   [rdt-anywhere agents](sites.md)
+- `GET /api/site-content` - The names of the sites, and what they miss: `gaps`. `POST`, for admins, sets
+  [which sites get](sites.md#choose-what-a-site-gets) several entries:
+  `{"applications": ["{...}"], "sequences": ["ID"], "sites": ["all"], "add": false}`. `sites` has IDs, or `all`, or nothing
+  for the main share only. With `add` the entries keep the sites they have.
 - `GET /api/status` - Write lock, pending journal, running and failed deployments and the last change
 - `POST /api/undo/{id}` - Undo one change. A changing request that can be undone answers with the ID in `X-RDT-Undo`.
   409 when a file changed since or when a sequence or machine would then use an application or image that is gone,
@@ -85,6 +89,9 @@ Review it and use **Save XML**. Custom conditions may move the sequence into XML
 
 `GET` of a sequence, an application or a machine record has a `revision`. Send it back with a `PUT`, and the answer is 409
 when somebody else saved since. Without it the `PUT` replaces what is there.
+
+Sequences and applications have `sites`, the [other sites that get them](sites.md#choose-what-a-site-gets). Left out of a
+`PUT`, it stays as it is. The answer to `POST` and `PUT` has `siteGaps` when a site misses applications for the entry.
 
 ## Applications
 - `GET /api/applications` - List all applications

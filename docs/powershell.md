@@ -37,7 +37,7 @@ Get-RdtServerStatus
 | Task sequences | `Get-`, `New-`, `Set-`, `Remove-RdtTaskSequence`, `Get-RdtOperatingSystem` |
 | Applications | `Get-`, `New-`, `Set-`, `Remove-RdtApplication`, `Add-RdtApplication` (to sequences) |
 | Deployments | `Get-RdtDeployment`, `Remove-RdtDeployment`, `Get-RdtDeploymentHistory`, `Get-RdtDeploymentLog` |
-| Sites | `Get-`, `New-`, `Set-`, `Approve-`, `Block-`, `Unblock-`, `Remove-RdtSite` |
+| Sites | `Get-`, `New-`, `Set-`, `Approve-`, `Block-`, `Unblock-`, `Remove-RdtSite`, `Set-RdtAvailability` (what they get) |
 | Rules | `Get-`, `Set-`, `Remove-`, `Test-RdtRule` |
 | Everything else | `Invoke-RdtApi`, `Undo-RdtChange`, `Disconnect-RdtServer` |
 
@@ -56,6 +56,10 @@ Get-RdtDeploymentHistory -Since (Get-Date).AddDays(-7) -Result Failed |
 
 # What would a PC get?
 Test-RdtRule @{ Make = 'LENOVO'; Model = '21AB'; SerialNumber = 'PF123456' }
+
+# A sequence for every other site, and an application for one of them
+Get-RdtTaskSequence 'Windows 11' | Set-RdtAvailability -Site All
+Get-RdtApplication 7-Zip | Set-RdtAvailability -Site 'Branch office' -Add
 
 # Agents that need attention
 Get-RdtSite | Where-Object State -ne Online | Select-Object Name, State, Problem

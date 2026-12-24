@@ -387,14 +387,15 @@ impl Store {
         Ok(true)
     }
 
-    /// Take files out of the share that the master replaced or removed, unless a deployment uses them.
+    /// Take files out of the share that the master replaced or removed, unless a deployment uses them. Rules and
+    /// scripts stay until all new ones are here: [`Store::switch_current`] puts these in their place.
     pub(super) fn unlink_replaced(&self, now: u64) -> io::Result<()> {
         let db = self.db();
         let gone: Vec<(String, String)> = {
             let mut statement = db
                 .prepare(&format!(
                     "SELECT l.key, l.path FROM links l LEFT JOIN manifest m ON m.area = 0 AND m.key = l.key
-                     WHERE (m.hash IS NULL OR m.hash <> l.hash) AND l.hash NOT IN ({IN_USE})"
+                     WHERE (m.hash IS NULL OR (m.hash <> l.hash AND m.always = 0)) AND l.hash NOT IN ({IN_USE})"
                 ))
                 .map_err(sql)?;
             let rows = statement
@@ -542,7 +543,7 @@ pub(super) fn oldest(now: u64) -> i64 {
 }
 
 /// A changed copy instead of a link: the stored content must stay as it is.
-fn write_copy(target: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(super) fn write_copy(target: &Path, bytes: &[u8]) -> io::Result<()> {
     std::fs::create_dir_all(target.parent().expect("a file has a folder"))?;
     // A new file takes the place of the link. Writing into it would change the stored content.
     rdt_share::mutation::write_atomic(target, bytes)?;
@@ -742,6 +743,7 @@ mod tests {
             .unwrap();
         // The new rules are not here yet: the share keeps the old ones.
         assert!(!store.switch_current(T).unwrap());
+        store.tidy(T).unwrap();
         assert_eq!(shown(&store, "Control/a.xml").as_deref(), Some("rules 1"));
         // The agent looks again when something came, and not before.
         assert!(store.take_changed() && !store.take_changed());

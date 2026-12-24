@@ -3,7 +3,7 @@
 
 use super::cases::{self, Case};
 use super::catalog::{check_other_xml, Catalog};
-use super::{lint, references, rules, Finding};
+use super::{lint, references, rules, sites, Finding};
 use std::io;
 use std::path::Path;
 
@@ -25,6 +25,7 @@ pub(super) fn inspect(share: &Path, catalog: &Catalog) -> io::Result<Vec<Finding
         rules::check("Bootstrap.ini", &catalog.bootstrap, "", &mut findings);
     }
     references::check(catalog, &mut findings);
+    sites::check(catalog, &mut findings);
     for sequence in &catalog.sequences {
         let Some(xml) = &sequence.xml else { continue };
         for hit in lint::lint(xml, &sequence.ignore)? {

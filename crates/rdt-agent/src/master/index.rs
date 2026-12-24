@@ -13,6 +13,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 
 use super::content;
+use super::views::SiteView;
 use crate::protocol::{Area, FileEntry, ManifestPage, API, IMAGE_INFO};
 use crate::util::{hash_file, key, sha256};
 
@@ -66,6 +67,8 @@ fn area_of(number: i64) -> Area {
 pub enum Object {
     Bytes(Vec<u8>),
     File(PathBuf, u64),
+    /// It is there, but not for this site.
+    Withheld,
 }
 
 #[derive(Clone)]
@@ -420,13 +423,38 @@ impl Index {
         Ok(if changed || next == 1 { next } else { next - 1 })
     }
 
-    pub fn manifest(&self, since: u64, after: Option<&str>) -> io::Result<ManifestPage> {
+    fn name(&self) -> io::Result<String> {
+        self.db
+            .query_row("SELECT value FROM meta WHERE name = 'index'", [], |row| row.get(0))
+            .map_err(sql)
+    }
+
+    /// The answer before the first look at the share has ended.
+    pub fn unfinished(&self) -> io::Result<ManifestPage> {
+        Ok(ManifestPage {
+            api: API,
+            index: self.name()?,
+            ..ManifestPage::default()
+        })
+    }
+
+    /// Every file of the share with its size.
+    pub fn files(&self) -> io::Result<Vec<(String, u64)>> {
+        let mut statement = self
+            .db
+            .prepare("SELECT path, size FROM files WHERE area = 0 AND removed = 0")
+            .map_err(sql)?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))
+            .map_err(sql)?;
+        rows.collect::<Result<_, _>>().map_err(sql)
+    }
+
+    /// The list for one site, without what it may not have.
+    pub fn manifest(&self, since: u64, after: Option<&str>, view: &SiteView) -> io::Result<ManifestPage> {
         let mut page = ManifestPage {
             api: API,
-            index: self
-                .db
-                .query_row("SELECT value FROM meta WHERE name = 'index'", [], |row| row.get(0))
-                .map_err(sql)?,
+            index: format!("{}-{}", self.name()?, view.name),
             generation: self.generation()?,
             ..ManifestPage::default()
         };
@@ -437,8 +465,12 @@ impl Index {
         let mut statement = self
             .db
             .prepare(
+                // Each catalog a site gets can change with another one: a sequence brings its image along.
                 "SELECT area, key, path, size, hash, always, removed FROM files
-                 WHERE generation > ?1 AND (area, key) > (?2, ?3) AND (removed = 0 OR ?1 > 0)
+                 WHERE (generation > ?1 OR (area = 0 AND removed = 0 AND key IN (
+                     'control/applications.xml', 'control/applicationgroups.xml', 'control/operatingsystems.xml',
+                     'control/operatingsystemgroups.xml', 'control/tasksequences.xml', 'control/tasksequencegroups.xml')))
+                   AND (area, key) > (?2, ?3) AND (removed = 0 OR ?1 > 0)
                  ORDER BY area, key LIMIT ?4",
             )
             .map_err(sql)?;
@@ -462,9 +494,17 @@ impl Index {
                     row.get::<_, bool>(6)?,
                 ))
             };
-            let (cursor, entry, removed) = get().map_err(sql)?;
+            let (cursor, mut entry, removed) = get().map_err(sql)?;
             count += 1;
             last = cursor;
+            if entry.area == Area::Share {
+                if !view.shows(&entry.path) {
+                    continue;
+                }
+                if let Some((hash, size)) = view.catalog(&entry.path) {
+                    (entry.hash, entry.size) = (hash.to_string(), size);
+                }
+            }
             if removed {
                 page.removed.push((entry.area, entry.path));
             } else {
@@ -475,11 +515,16 @@ impl Index {
         Ok(page)
     }
 
-    /// Where the content with this hash is, if it is still what the index says.
-    pub fn object(&self, hash: &str) -> io::Result<Option<Object>> {
+    /// Where the content with this hash is, if it is still what the index says and this site may have it. The
+    /// same content in a file the site has is enough.
+    pub fn object(&self, hash: &str, view: &SiteView) -> io::Result<Option<Object>> {
+        if let Some(bytes) = view.catalog_bytes(hash) {
+            return Ok(Some(Object::Bytes(bytes.to_vec())));
+        }
+        let mut withheld = false;
         let mut statement = self
             .db
-            .prepare("SELECT area, source, size, mtime, derived FROM files WHERE hash = ?1 AND removed = 0 LIMIT 20")
+            .prepare("SELECT area, source, size, mtime, derived FROM files WHERE hash = ?1 AND removed = 0")
             .map_err(sql)?;
         let rows = statement
             .query_map([hash], |row| {
@@ -494,6 +539,11 @@ impl Index {
             .map_err(sql)?;
         for row in rows {
             let (area, source, size, time, derived) = row.map_err(sql)?;
+            // The catalogs themselves name everything the site may not have.
+            if area == Area::Share && (!view.shows(&source) || view.catalog(&source).is_some()) {
+                withheld = true;
+                continue;
+            }
             if derived {
                 let bytes: Option<Option<Vec<u8>>> = self
                     .db
@@ -516,7 +566,7 @@ impl Index {
                 return Ok(Some(Object::File(path, size)));
             }
         }
-        Ok(None)
+        Ok(withheld.then_some(Object::Withheld))
     }
 
     /// Read a file again at the next scan: it is not what the index says.
@@ -694,12 +744,37 @@ mod tests {
         out
     }
 
+    /// A site that gets what these shares have.
+    fn everything() -> SiteView {
+        let dir = tempfile::tempdir().unwrap();
+        for (path, text) in [
+            (
+                "Applications.xml",
+                r"<a><application guid='1'><Source>.\Applications\App</Source><Sites>all</Sites></application></a>",
+            ),
+            (
+                "OperatingSystems.xml",
+                r"<o><os guid='2'><ImageFile>.\Operating Systems\W11\install.wim</ImageFile></os></o>",
+            ),
+            (
+                "TaskSequences.xml",
+                "<t><ts guid='3'><ID>W</ID><Sites>all</Sites></ts></t>",
+            ),
+            ("W/TS.xml", "<sequence><step type='BDD_InstallOS'/></sequence>"),
+        ] {
+            write(&dir.path().join("Control"), path, text.as_bytes());
+        }
+        let catalog = rdt_share::tools::catalog::Catalog::load(dir.path()).unwrap();
+        SiteView::new(dir.path(), &catalog, "site", &[]).unwrap()
+    }
+
     fn paths(page: &ManifestPage) -> Vec<&str> {
         page.files.iter().map(|f| f.path.as_str()).collect()
     }
 
     fn read(index: &Index, hash: &str) -> Vec<u8> {
-        match index.object(hash).unwrap().unwrap() {
+        match index.object(hash, &everything()).unwrap().unwrap() {
+            Object::Withheld => panic!("everything is released"),
             Object::Bytes(bytes) => bytes,
             Object::File(path, _) => std::fs::read(path).unwrap(),
         }
@@ -720,12 +795,13 @@ mod tests {
         write(&boot, "sources/boot.wim", b"boot 1");
         let stop = AtomicBool::new(false);
         let mut index = Index::open(&dir.path().join("index.db"), &share, Some(&boot)).unwrap();
-        assert_eq!(index.manifest(0, None).unwrap().generation, 0);
+        assert_eq!(index.unfinished().unwrap().generation, 0);
+        let all = everything();
 
         let scan = index.scan(false, &stop).unwrap();
         assert_eq!((scan.generation, scan.hashed, scan.files), (1, 4, 5));
         assert!(scan.problems.is_empty() && scan.unsettled.is_empty(), "{scan:?}");
-        let first = index.manifest(0, None).unwrap();
+        let first = index.manifest(0, None, &all).unwrap();
         assert_eq!(
             paths(&first),
             [
@@ -755,13 +831,13 @@ mod tests {
         std::fs::remove_file(share.join("Applications/App/setup.exe")).unwrap();
         // A quick look sees the boot image, and does not take the application for removed or present.
         assert_eq!(index.scan(true, &stop).unwrap().generation, 2);
-        let second = index.manifest(1, None).unwrap();
+        let second = index.manifest(1, None, &all).unwrap();
         assert_eq!((paths(&second), second.removed.len()), (vec!["sources/boot.wim"], 0));
         assert_eq!(index.scan(false, &stop).unwrap().generation, 3);
-        let third = index.manifest(2, None).unwrap();
+        let third = index.manifest(2, None, &all).unwrap();
         assert_eq!(third.removed, [(Area::Share, "Applications/App/setup.exe".to_string())]);
-        assert!(index.manifest(0, None).unwrap().removed.is_empty());
-        assert!(index.object(&sha256(b"setup")).unwrap().is_none());
+        assert!(index.manifest(0, None, &all).unwrap().removed.is_empty());
+        assert!(index.object(&sha256(b"setup"), &everything()).unwrap().is_none());
         let hashes = index.known(Area::Share).unwrap();
         assert!(hashes.len() == 2 && !hashes.contains_key("applications/app/setup.exe"));
     }
@@ -790,7 +866,7 @@ mod tests {
         let mut index = Index::open(&dir.path().join("index.db"), &share, None).unwrap();
         index.scan(false, &stop).unwrap();
         write(&share, "Applications/App/setup.exe", b"three");
-        assert!(index.object(&sha256(b"one")).unwrap().is_none());
+        assert!(index.object(&sha256(b"one"), &everything()).unwrap().is_none());
         index.scan(false, &stop).unwrap();
         assert_eq!(read(&index, &sha256(b"three")), b"three");
     }
@@ -810,7 +886,7 @@ mod tests {
             .unwrap();
         let (mut after, mut count, mut pages) = (None, 0, 0);
         loop {
-            let page = index.manifest(0, after.as_deref()).unwrap();
+            let page = index.manifest(0, after.as_deref(), &everything()).unwrap();
             count += page.files.len();
             pages += 1;
             after = page.next;

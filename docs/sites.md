@@ -87,6 +87,42 @@ For the second way, choose it under **Updates of the agent** in the
 record of the site. The agent takes the program from the server while no PC is connected, and goes back by itself when the new one
 does not report. See [updates of agents](releases.md#updates-of-rdt-anywhere-agents).
 
+## Choose what a site gets
+
+A new application, profile or task sequence is on the main share only. No other site sees it until an admin chooses so
+under **Available at**, in its form or for several selected rows of the list:
+
+| Choice | Who can use it |
+| --- | --- |
+| **Master only** | PCs of the main share. This is the default, also for entries without a choice, copies and imports from MDT. |
+| **All sites** | Every site, also one that joins later |
+| **Selected sites** | The chosen sites, also one that still waits for approval |
+
+PCs of the main share can always use everything. The master enforces the choice for each agent: what a site may not have is
+not in its lists and catalogs, and the master refuses to send it.
+
+- **Images** follow the task sequences. A site gets the images that its sequences install. When a sequence leaves the image open
+  and no rule names one, it gets all of them.
+- **Drivers, packages, scripts and tools** are not restricted. A site fetches drivers and packages when a deployment needs
+  them.
+- **Profiles** show only the applications the site has. A profile without any is not shown. An application with a dependency
+  the site does not have is not shown either.
+- **Shared folders** in `Applications` or `Operating Systems` that belong to no entry go to a site when something it has names
+  them. A folder under **Also reads** goes along with its application, also when it is the folder of another one.
+- **Passwords of the answer file** go only to sites that have the sequence. Those of the rules go to every site.
+
+A sequence can need an application that is not available at the site: in a step, a profile, as a dependency or by a rule.
+Saving works, and the console then names the applications and offers **Release these applications too**. The page **Sites** shows
+for each site what it gets and what is missing, and `rdt check` warns.
+
+Rules or a machine record can name a sequence that the site does not have. A PC there stops before it changes anything and says
+that the sequence is not released for the site.
+
+After **Master only** the site loses the entry at the next sync, within a few minutes, and then its files. A deployment that
+already runs there keeps what it needs until it ends.
+
+A choice belongs to one agent. When you remove a site and join it again, choose anew.
+
 ## DHCP
 
 Settings are in `/etc/rdt/anywhere.env`. Restart the agent after a change.
@@ -114,8 +150,8 @@ The agent needs a fixed address to assign addresses. Only UEFI PCs can start fro
 ## What happens at a deployment
 
 1. The PC starts from the agent. The agent wrote its own address and account into its copy of the boot image.
-2. The wizard works as usual. Rules, sequences, scripts, tools, driver INF files and the data about Windows images are
-   always at the site.
+2. The wizard works as usual, with the sequences and applications that are [available at the site](#choose-what-a-site-gets).
+   They, the rules, scripts, tools, driver INF files and the data about the Windows images are always there.
 3. After **Deploy**, and before the disk is erased, the PC shows **Preparing build data - downloading from master**.
    The agent fetches the Windows image, the drivers of the model and the selected applications.
 4. If something cannot be fetched, the PC says what and offers to try again. Its disk is unchanged.
@@ -140,6 +176,7 @@ deployment, a sync, a preload or somebody reading the share does not count.
 - When space runs out, the content that no deployment used for the longest time goes first. If that is not enough, the
   preparation stops before the disk is erased.
 - **Pinned** content is always there and never goes. **Preload** fetches content once, before a PC asks for it.
+  Neither brings content that is not [available at the site](#choose-what-a-site-gets).
 - A bandwidth limit can apply all day or between two hours.
 
 ## The boot manager of the site
@@ -171,7 +208,8 @@ mouse and keyboard, go through the agent.
   the PC asks the master for them through the agent and puts them back into its own copy. The audit trail notes that.
 - With [passwords on request](identity.md#passwords-on-request) the master takes them from its store. Nothing changes for the agent.
 - Passwords inside task sequences, scripts, `Unattend.txt` and `Sysprep.inf` are not recognized. They reach the PC, but are also stored on the agent.
-- An agent can ask for every file and every password of the rules, as a PC on the main share can. Block a stolen one.
+- An agent can ask for every file that is [available at its site](#choose-what-a-site-gets), all rules, scripts, drivers and
+  packages, and every password of the rules. Block a stolen one.
 - The share of the agent is read-only, encrypted and has its own account. As with any network boot, somebody who can
   start a PC from the agent can read that account out of the boot image.
 - The kept administrator password is encrypted with `systemd-creds`: with the TPM chip if there is one, or else with a

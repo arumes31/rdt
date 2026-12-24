@@ -9,7 +9,7 @@ function Find-RdtOsImage {
     $guid = Get-RdtVariable $Variables 'OSGUID'
 
     if ($guid -and $deployRoot) {
-        $catalog = Join-Path $deployRoot 'Control\OperatingSystems.xml'
+        $catalog = Get-RdtCatalogFile $Variables 'OperatingSystems.xml'
         if (-not (Test-Path -LiteralPath $catalog)) {
             throw "OSGUID is set but $catalog does not exist"
         }

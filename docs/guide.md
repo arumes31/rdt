@@ -419,7 +419,7 @@ gives a client that can read and manage machine records. The address must be htt
 | `get_rules`, `set_rule`, `remove_rule`, `save_rules`, `simulate_rules` | `CustomSettings.ini` and `Bootstrap.ini` |
 | `list_finished_deployments`, `get_finished_deployment` | history, summary and log |
 | `list_deployments`, `get_deployment`, `dismiss_deployment` | running deployments, with a server address only |
-| `list_sites`, `get_site`, `update_site`, `approve_site`, `block_site`, `unblock_site`, `remove_site` | sites, with a server address only |
+| `list_sites`, `get_site`, `update_site`, `release_to_sites`, `approve_site`, `block_site`, `unblock_site`, `remove_site` | sites and what they get, with a server address only |
 | `undo_change` | takes a change back within ten minutes |
 | `rdt_api` | any other `/api/...` endpoint (drivers, packages, ...). Every method but `GET` needs the confirmation. |
 | `rdt_build` | runs `rdt share/media/boot/drivers/settings ...` (e.g. `boot wim`, `boot iso`) and returns the output, with a share only |

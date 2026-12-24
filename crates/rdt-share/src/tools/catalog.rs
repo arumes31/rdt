@@ -1,5 +1,6 @@
 //! The catalogs, sequences, rules and machine records of a share in memory.
 
+use super::sites::{Release, ELEMENT};
 use super::{Finding, Severity};
 use crate::media_catalog::{
     control_xml, field, field_values, find_entry_ci, guid_key, named, parse, CATALOGS, MACHINES,
@@ -90,6 +91,11 @@ pub struct Item {
     pub id: String,
     /// Lint rules this sequence is exempt from.
     pub lint_ignore: Vec<String>,
+    /// The sites that get this application or sequence.
+    pub sites: Release,
+    /// GUID of the application that takes its place.
+    pub replaced_by: String,
+    pub uninstall_replaced: bool,
     /// The element itself.
     pub xml: String,
 }
@@ -161,7 +167,7 @@ pub fn key(guid: &str) -> String {
 }
 
 impl Item {
-    fn read(node: Node<'_, '_>, xml: &str) -> Self {
+    pub(super) fn read(node: Node<'_, '_>, xml: &str) -> Self {
         let text = |name: &str| field(node, name).to_string();
         let all = |name: &str| field_values(node, name).map(String::from).collect::<Vec<_>>();
         Item {
@@ -177,6 +183,9 @@ impl Item {
             image_index: text("ImageIndex"),
             id: text("ID"),
             lint_ignore: all("LintIgnore"),
+            sites: Release::parse(field(node, ELEMENT)),
+            replaced_by: guid_key(field(node, "ReplacedBy")),
+            uninstall_replaced: field(node, "UninstallReplaced").eq_ignore_ascii_case("true"),
             xml: xml[node.range()].to_string(),
         }
     }

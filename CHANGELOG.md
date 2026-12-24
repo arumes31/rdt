@@ -10,6 +10,9 @@ and uses [Semantic Versioning](https://semver.org/).
 - `rdt-anywhere`, an agent for other sites: a small Linux box boots and deploys PCs there. It fetches what a deployment
   needs before the disk is erased, keeps it for 30 days, and works without the server when everything is there.
   The page **Sites** installs it with one command, and an admin approves it. See `docs/sites.md`.
+- Applications and task sequences say which sites get them: only the main share (the default), all sites, or selected
+  ones. The server never sends a site anything else. **After this update a site gets no application, sequence or image
+  until you release it there.** The console names what a site would miss and releases it with one click.
 - Admins can view and control a PC during its deployment (**View screen**). The access ends with the deployment.
 - Monitoring and History show the site of a deployment.
 - Applications can list further folders they read, and `rdt service install` starts the server or an agent with the computer.

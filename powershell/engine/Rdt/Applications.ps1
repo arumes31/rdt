@@ -74,7 +74,7 @@ function Get-RdtApplicationQueue {
         # $Path: the applications that led here, with a > before one that came in the place of an old one.
         param([string]$Guid, [string[]]$Path)
         $node = $byGuid[$Guid.Trim('{}')]
-        if (-not $node) { $skipped.Add("$Guid (not in Applications.xml)"); return }
+        if (-not $node) { $skipped.Add("$Guid ($(Get-RdtMissingReason -Otherwise 'not in Applications.xml'))"); return }
         $newest = Resolve-RdtReplacedApplication -Node $node -ByGuid $byGuid -Architecture $arch
         if ($newest -ne $node) {
             $replaced.Add("$($node.SelectSingleNode('Name')?.InnerText) by $($newest.SelectSingleNode('Name')?.InnerText)")
@@ -203,7 +203,7 @@ function Invoke-RdtInstallApplication {
     param([hashtable]$Context)
 
     $shareRoot = Get-RdtVariable $Context.Variables 'DEPLOYROOT'
-    $appsPath = if ($shareRoot) { Join-Path $shareRoot 'Control\Applications.xml' }
+    $appsPath = Get-RdtCatalogFile $Context.Variables 'Applications.xml'
     $mandatory = @(Get-RdtMandatoryApplicationIds $Context.Variables)
     $explicit = Get-RdtVariable $Context.Variables 'ApplicationGUID'
     try {
@@ -315,7 +315,7 @@ function Complete-RdtOptionalApplications {
     $held = @((Get-RdtVariable $vars 'RdtHeldApplications').Split(' ', [StringSplitOptions]::RemoveEmptyEntries))
     $failed = @(Get-RdtListVariable $vars 'RdtOptionalApplicationFailures' | Where-Object { $_ -notin $held })
     if (-not $failed.Count -or $Context.Simulate) { return }
-    $appsPath = Join-Path (Get-RdtVariable $vars 'DeployRoot') 'Control\Applications.xml'
+    $appsPath = Get-RdtCatalogFile $vars 'Applications.xml'
     $names = @{}
     try {
         $catalog = [xml](Get-Content -LiteralPath $appsPath -Raw -ErrorAction Stop)
@@ -535,7 +535,7 @@ function Install-RdtApplication {
     $appGuid = $Guid
     $shareRoot = Get-RdtVariable $Context.Variables 'DEPLOYROOT'
     if (-not $App) {
-        $appsPath = Join-Path $shareRoot 'Control\Applications.xml'
+        $appsPath = Get-RdtCatalogFile $Context.Variables 'Applications.xml'
         if (-not (Test-Path -LiteralPath $appsPath)) {
             Write-RdtLog -Message "install application: $appsPath not found" -Level ERROR -Path $Context.LogPath
             return 1

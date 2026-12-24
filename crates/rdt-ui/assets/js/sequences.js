@@ -14,11 +14,12 @@ const sequenceColumns = [
   { key: 'apps', label: 'Apps', width: 56, num: true, filter: false, value: (ts) => ts.applicationCount },
   { key: 'steps', label: 'Steps', width: 56, num: true, filter: false, value: (ts) => ts.steps.length },
   { key: 'machines', label: 'Machines', width: 72, num: true, filter: false, value: (ts) => machinesOf(ts.id) },
+  availableColumn,
   { key: 'description', label: 'Description', width: 260, value: (ts) => ts.description, html: (ts) => ts.description && `<span class="truncate" title="${escapeHtml(ts.description)}">${escapeHtml(ts.description)}</span>` },
 ];
 
 async function viewSequences() {
-  [state.sequences, state.machines] = await Promise.all([api('/api/task-sequences'), optional('/api/machines', [])]);
+  [state.sequences, state.machines] = await Promise.all([api('/api/task-sequences'), optional('/api/machines', []), loadSiteContent()]);
   setPage('Task sequences', 'in Control\\TaskSequences.xml', `${tool('', 'plus', 'New task sequence', { main: true, need: 'admin', href: '#/new-task-sequence' })}${tool('grid-export', 'download', 'Export grid')}`);
   setView('<div id="sequence-list" class="fill"></div>');
   const grid = createGrid($('#sequence-list'), {
@@ -27,10 +28,13 @@ async function viewSequences() {
     rows: state.sequences,
     key: (ts) => ts.id,
     cols: sequenceColumns,
+    select: siteContent.sites.length > 0,
+    bulk: () => tool('ts-release', 'server', 'Available at', { main: true, need: 'admin' }),
     bar: $('#page-filters'),
     chips: [
       { id: 'raw', label: 'Raw XML', test: (ts) => ts.exists && !ts.editable },
       { id: 'broken', label: 'Missing body', test: (ts) => !ts.exists },
+      availableChip,
     ],
     menu: (ts) => [
       { label: 'Open', href: `#/task-sequences/${enc(ts.id)}` },
@@ -38,6 +42,7 @@ async function viewSequences() {
       { label: 'Copy row', run: () => copyRow(sequenceColumns, ts) },
       { label: 'Show its deployments', run: () => filterPage('monitoring', 'monitoring', 'sequence', ts.id) },
       { label: 'Duplicate', need: 'admin', run: () => duplicateSequence(ts.id, ts.name) },
+      ...(siteContent.sites.length ? [{ label: 'Available at', need: 'admin', run: () => releaseForm({ sequences: [ts] }) }] : []),
       { label: 'Versions', need: 'read', href: versionLink(`Control/${ts.id}`) },
       '-',
       { label: 'Delete', danger: true, need: 'admin', run: () => deleteSequence(ts.id) },
@@ -210,6 +215,7 @@ async function viewSequenceForm(id) {
     api('/api/state'),
     api('/api/operating-systems'),
     api('/api/applications'),
+    loadSiteContent(),
   ]);
   const detail = id ? await api(`/api/task-sequences/${enc(id)}`) : null;
   if (route !== location.hash) return;
@@ -289,6 +295,8 @@ async function viewSequenceForm(id) {
             </div>
           </div>
 
+          ${siteField(detail?.sites, 'ts')}
+
           <fieldset><legend>Driver injection</legend>
             <div class="field"><label for="ts-tpm">Minimum TPM version</label>
               <select id="ts-tpm" name="minimumTpmVersion">
@@ -331,7 +339,9 @@ async function viewSequenceForm(id) {
   $('#sequence-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     const form = event.currentTarget;
-    if (unresolvedSelection(form, applications) || !leaveOtherInputs(form)) return;
+    if (unresolvedSelection(form, applications)) return;
+    const sites = readSites(form);
+    if (sites === null || !leaveOtherInputs(form)) return;
     const sent = inputState(form);
     const payload = {
       name: form.name.value.trim(),
@@ -347,6 +357,7 @@ async function viewSequenceForm(id) {
       capture: form.capture ? form.capture.checked : false,
       removeApps: form.removeApps.checked,
       compliance: form.compliance.checked,
+      sites,
       revision: detail?.revision,
     };
     await withBusy($('[form="sequence-form"]'), async () => {
@@ -356,8 +367,12 @@ async function viewSequenceForm(id) {
           : await api(`/api/task-sequences/${enc(detail.id)}`, { method: 'PUT', body: payload });
         guardInput(form, sent);
         toast(isNew ? 'Task sequence created' : 'Task sequence saved');
-        if (isNew) location.hash = `#/task-sequences/${enc(saved.id)}`;
-        else await render();
+        if (isNew) {
+          location.hash = `#/task-sequences/${enc(saved.id)}`;
+          // The new page closes what is open: the message comes after that.
+          await new Promise((done) => { addEventListener('hashchange', done, { once: true }); });
+        } else await render();
+        showGaps(saved.siteGaps);
       } catch (error) {
         toast(error.message, 'error');
       }
@@ -365,9 +380,12 @@ async function viewSequenceForm(id) {
   });
 }
 
+let openSequence = null; // The one shown as XML, whose sites have a dialog of their own.
+
 const sequenceTools = (detail) => `${detail.parseable ? tool('', 'sliders', 'Edit steps', { need: 'read', href: `#/task-sequences/${enc(detail.id)}/steps` }) : ''}
   ${tool('duplicate-ts', 'copy', 'Duplicate', { need: 'admin' })}
   ${tool('', 'clock', 'Versions', { need: 'read', href: versionLink(`Control/${detail.id}`) })}
+  ${detail.request || !siteContent.sites.length ? '' : tool('ts-available', 'server', 'Available at', { need: 'admin' })}
   ${tool('delete-ts', 'trash', 'Delete sequence', { need: 'admin' })}`;
 
 const stepsPane = (detail) => pane('Steps', badge(plural(detail.steps.filter((step) => step.kind !== 'group').length, 'step')), lintHost(detail.id) + stepsList(detail.steps));
@@ -381,6 +399,7 @@ function xmlEditor(detail) {
 }
 
 async function viewRawSequence(detail) {
+  openSequence = detail;
   setPage(
     detail.name || detail.id,
     `Control/${detail.id}/TS.xml`,
@@ -391,7 +410,7 @@ async function viewRawSequence(detail) {
   setView(`<div class="editor">
     ${pane('Overview', badge(detail.parseable ? 'Parsed' : 'Unparsed', detail.parseable ? 'ok' : 'warn'), `<div class="pad">
       ${banner('info', 'This sequence was imported or uses elements the guided builder does not model. It is editable as raw XML and will not be rewritten by the builder.')}
-      ${facts([['ID', `<span class="mono">${escapeHtml(detail.id)}</span>`], ['Operating system', escapeHtml(detail.osName)], ['Template', escapeHtml(detail.template)], ['Description', escapeHtml(detail.description)]])}</div>`)}
+      ${facts([['ID', `<span class="mono">${escapeHtml(detail.id)}</span>`], ['Operating system', escapeHtml(detail.osName)], ['Template', escapeHtml(detail.template)], ['Available at', escapeHtml(availableText(detail))], ['Description', escapeHtml(detail.description)]])}</div>`)}
     ${stepsPane(detail)}${xmlEditor(detail)}</div>`);
   lockForms();
   showLint();

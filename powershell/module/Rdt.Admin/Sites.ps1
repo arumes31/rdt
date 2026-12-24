@@ -195,3 +195,54 @@ function Remove-RdtSite {
         }
     }
 }
+
+function Set-RdtAvailability {
+    <#
+    .SYNOPSIS
+    Sets which other sites get applications and task sequences. The main share always has them.
+    .DESCRIPTION
+    A new application or task sequence is on the main share only. The command warns about applications that a site does not
+    get although something it gets needs them.
+    .PARAMETER Site
+    Names or IDs of sites, All for every site, or Master for the main share only.
+    .PARAMETER Add
+    Keep the sites the entries have.
+    .EXAMPLE
+    Get-RdtTaskSequence 'Windows 11*' | Set-RdtAvailability -Site All
+    .EXAMPLE
+    Get-RdtApplication 7-Zip | Set-RdtAvailability -Site 'Branch office' -Add
+    #>
+    [CmdletBinding(SupportsShouldProcess)]
+    param(
+        [Parameter(ValueFromPipelineByPropertyName)][string]$Guid,
+        [Parameter(ValueFromPipelineByPropertyName)][Alias('TaskSequenceId')][string]$Id,
+        [Parameter(Mandatory, Position = 0)][string[]]$Site,
+        [switch]$Add
+    )
+    begin {
+        $applications = [System.Collections.Generic.List[string]]::new()
+        $sequences = [System.Collections.Generic.List[string]]::new()
+    }
+    process {
+        if ($Guid) { $applications.Add($Guid) }
+        if ($Id) { $sequences.Add($Id) }
+    }
+    end {
+        if (-not ($applications.Count + $sequences.Count)) { return }
+        $known = @((Invoke-RdtAdminCall GET '/api/site-content').sites)
+        $wanted = foreach ($name in $Site) {
+            if ($name -eq 'All') { 'all'; continue }
+            if ($name -eq 'Master') { continue }
+            $found = @($known | Where-Object { $_.id -eq $name -or $_.name -eq $name })
+            if ($found.Count -ne 1) { throw "There are $($found.Count) sites '$name'. Get-RdtSite lists them." }
+            $found[0].id
+        }
+        if (-not $PSCmdlet.ShouldProcess("$(@($applications) + @($sequences))", "Make available at $($Site -join ', ')")) { return }
+        # In one call: all entries change, or none.
+        $body = @{ applications = $applications.ToArray(); sequences = $sequences.ToArray(); sites = [string[]]@($wanted | Where-Object { $_ }); add = [bool]$Add }
+        foreach ($gap in (Invoke-RdtAdminCall POST '/api/site-content' $body).gaps) {
+            $names = foreach ($id in $gap.sites) { ($known | Where-Object id -EQ $id).name }
+            Write-Warning "$($gap.name) needs applications that are not available at $($names -join ', '): $(@($gap.applications | ForEach-Object name) -join ', ')"
+        }
+    }
+}

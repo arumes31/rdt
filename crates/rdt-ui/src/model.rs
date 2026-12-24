@@ -90,6 +90,9 @@ pub struct ApplicationDto {
     pub run_from_share: bool,
     #[serde(default)]
     pub folder_exists: bool,
+    /// Sites that get it besides the main share: none, `all`, or their IDs.
+    #[serde(default)]
+    pub sites: Vec<String>,
     /// Changes with the entry. Sent back with an edit, it keeps that from undoing somebody else's.
     #[serde(default)]
     pub revision: String,
@@ -130,6 +133,9 @@ pub struct ApplicationInput {
     pub uninstall_command: Option<String>,
     #[serde(default)]
     pub run_from_share: Option<bool>,
+    /// Left out, an update keeps the sites, and a new application stays on the main share.
+    #[serde(default)]
+    pub sites: Option<Vec<String>>,
     /// Of the entry the edits started from. Left out, an update replaces whatever is there.
     #[serde(default)]
     pub revision: Option<String>,
@@ -258,6 +264,9 @@ pub struct TaskSequenceRequest {
     /// Check the finished PC against the Compliance rules.
     #[serde(default)]
     pub compliance: bool,
+    /// Left out, an update keeps the sites, and a new sequence stays on the main share.
+    #[serde(default, skip_serializing)]
+    pub sites: Option<Vec<String>>,
     /// Of the sequence the edits started from. Left out, an update replaces whatever is there.
     #[serde(default, skip_serializing)]
     pub revision: Option<String>,
@@ -298,6 +307,8 @@ pub struct TaskSequenceDto {
     pub offline_updates: bool,
     pub online_updates: bool,
     pub capture: bool,
+    /// Sites that get it besides the main share: none, `all`, or their IDs.
+    pub sites: Vec<String>,
     pub steps: Vec<StepDto>,
 }
 
