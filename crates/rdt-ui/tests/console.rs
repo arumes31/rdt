@@ -630,3 +630,35 @@ fn every_script_is_loaded_and_no_global_name_is_used_twice() {
     }
     assert!(owners.len() > 500);
 }
+
+/// The table of the partitions offers what the engine takes, no more and no less.
+#[test]
+fn the_partition_table_offers_what_the_engine_takes() {
+    use std::collections::BTreeSet;
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let engine = std::fs::read_to_string(root.join("../../powershell/engine/Rdt/Disk.ps1")).unwrap();
+    let table = std::fs::read_to_string(root.join("assets/js/partitions.js")).unwrap();
+    // The list that the engine checks before it stops with this message.
+    let taken = |message: &str| -> BTreeSet<String> {
+        let before = &engine[..engine.find(message).unwrap()];
+        let list = &before[before.rfind("-notin @(").unwrap()..];
+        list.split('\'').skip(1).step_by(2).map(str::to_string).collect()
+    };
+    let offered = |name: &str| -> BTreeSet<String> {
+        let start = table.find(&format!("const {name} = [")).unwrap();
+        let list = table[start..].lines().next().unwrap();
+        let items = list.split("['").skip(1);
+        items.map(|item| item[..item.find('\'').unwrap()].to_string()).collect()
+    };
+    assert_eq!(offered("partitionTypes"), taken("invalid partition type"));
+    let mut systems = taken("invalid partition filesystem");
+    systems.insert("NONE".into());
+    assert_eq!(offered("fileSystems"), systems);
+    let units = &engine[..engine.find("unknown partition size units").unwrap()];
+    for unit in offered("sizeUnits") {
+        assert!(
+            units.contains(&format!("'{unit}' {{")),
+            "{unit} is no unit of the engine"
+        );
+    }
+}
