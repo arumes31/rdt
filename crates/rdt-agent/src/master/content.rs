@@ -1,7 +1,6 @@
 //! What of the share an agent may see, and what it gets instead of the original file.
 
-use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io;
 use std::path::Path;
 
 /// Tops of the share every agent keeps current.
@@ -17,7 +16,6 @@ const ALWAYS: [&str; 7] = [
 /// Tops that never leave the master: logs, captures, hardware hashes, and boot images with accounts in them.
 const PRIVATE: [&str; 5] = ["logs", "captures", "boot", "autopilot", "migration"];
 const DRIVERS: [&str; 2] = ["driverpacks", "out-of-box drivers"];
-const MAX_XML: u64 = 16 * 1024 * 1024;
 
 /// `None`: agents never see the file. `Some(true)`: every agent keeps it current.
 pub fn classify(path: &str) -> Option<bool> {
@@ -55,34 +53,11 @@ pub fn is_image(path: &str) -> bool {
 
 /// The metadata a WIM carries about its editions, as UTF-8. `None` when the file is no WIM.
 pub fn image_info(path: &Path) -> io::Result<Option<Vec<u8>>> {
-    let mut file = File::open(path)?;
-    let mut header = [0u8; 96];
-    if file.metadata()?.len() < 96 {
-        return Ok(None);
+    match rdt_share::wim::description(path) {
+        Ok(text) => Ok(Some(text.into_bytes())),
+        Err(error) if error.kind() == io::ErrorKind::InvalidData => Ok(None),
+        Err(error) => Err(error),
     }
-    file.read_exact(&mut header)?;
-    if &header[..8] != b"MSWIM\0\0\0" {
-        return Ok(None);
-    }
-    let number = |at: usize| u64::from_le_bytes(header[at..at + 8].try_into().expect("eight bytes"));
-    // The top byte of the size holds flags.
-    let (size, offset) = (number(72) & 0x00ff_ffff_ffff_ffff, number(80));
-    if !(2..=MAX_XML).contains(&size) {
-        return Ok(None);
-    }
-    file.seek(SeekFrom::Start(offset))?;
-    let mut raw = vec![0u8; size as usize];
-    if file.read_exact(&mut raw).is_err() {
-        return Ok(None);
-    }
-    let units: Vec<u16> = raw
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| u16::from_le_bytes(*pair))
-        .collect();
-    let text = String::from_utf16_lossy(&units);
-    Ok(Some(text.trim_start_matches('\u{feff}').as_bytes().to_vec()))
 }
 
 pub use rdt_share::passwords::{filter, is_filtered, is_secret_name, ANSWER, BOOTSTRAP};

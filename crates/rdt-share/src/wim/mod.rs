@@ -26,6 +26,30 @@ const COMPRESSED: u8 = 4;
 const METADATA: u8 = 2;
 const FOLDER: u32 = 0x10;
 
+/// The XML a WIM, SWM or ESD file carries about its editions. Any other file is `InvalidData`.
+pub fn description(path: &Path) -> io::Result<String> {
+    const MAX_XML: u64 = 16 * 1024 * 1024;
+    let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_string());
+    let mut file = File::open(path)?;
+    let mut header = [0u8; 96];
+    if file.read_exact(&mut header).is_err() || &header[..8] != b"MSWIM\0\0\0" {
+        return Err(bad("not a WIM file"));
+    }
+    let number = |at: usize| u64::from_le_bytes(header[at..at + 8].try_into().expect("eight bytes"));
+    // The top byte of the size holds flags.
+    let (size, offset) = (number(72) & 0x00ff_ffff_ffff_ffff, number(80));
+    if !(2..=MAX_XML).contains(&size) {
+        return Err(bad("the image has no list of editions"));
+    }
+    file.seek(SeekFrom::Start(offset))?;
+    let mut raw = vec![0u8; size as usize];
+    file.read_exact(&mut raw)
+        .map_err(|_| bad("the image file is incomplete"))?;
+    let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|p| u16::from_le_bytes(*p)).collect();
+    let text = String::from_utf16_lossy(&units);
+    Ok(text.trim_start_matches('\u{feff}').to_string())
+}
+
 type Hash = [u8; 20];
 
 fn damaged(what: &str) -> io::Error {

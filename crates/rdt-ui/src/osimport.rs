@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{
@@ -158,7 +158,6 @@ use serde::Serialize;
 
 pub const OS_FOLDER: &str = "Operating Systems";
 /// The image XML of a real ISO is a few hundred kilobytes.
-const MAX_XML: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -348,25 +347,8 @@ fn wait_for_copy(mut child: std::process::Child, cancelled: &AtomicBool) -> Resu
 /// The editions of a WIM or ESD file, from the XML its header points to.
 pub fn wim_images(path: &Path) -> Result<Vec<WimImage>, String> {
     let bad = |what: &str| format!("{}: {what}", path.display());
-    let mut file = fs::File::open(path).map_err(|e| bad(&e.to_string()))?;
-    let mut header = [0u8; 96];
-    file.read_exact(&mut header).map_err(|_| bad("not a WIM file"))?;
-    if &header[..8] != b"MSWIM\0\0\0" {
-        return Err(bad("not a WIM file"));
-    }
-    // XML resource header at 72: 7 bytes size + 1 byte flags, then the 8-byte offset.
-    let u64_at = |at: usize| u64::from_le_bytes(header[at..at + 8].try_into().unwrap());
-    let (size, offset) = (u64_at(72) & 0x00FF_FFFF_FFFF_FFFF, u64_at(80));
-    if !(2..=MAX_XML).contains(&size) {
-        return Err(bad("unexpected image description size"));
-    }
-    let mut raw = vec![0u8; size as usize];
-    file.seek(SeekFrom::Start(offset))
-        .and_then(|_| file.read_exact(&mut raw))
-        .map_err(|_| bad("the image description is cut off"))?;
-    let units: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
-    let text = String::from_utf16_lossy(&units);
-    let doc = crate::xml::parse(text.trim_start_matches('\u{feff}')).map_err(|e| bad(&e))?;
+    let text = rdt_share::wim::description(path).map_err(|e| bad(&e.to_string()))?;
+    let doc = crate::xml::parse(&text).map_err(|e| bad(&e))?;
     let mut images = Vec::new();
     for image in doc.children_named("IMAGE") {
         let index: u32 = image.attr("INDEX").and_then(|i| i.parse().ok()).unwrap_or(0);
