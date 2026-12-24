@@ -94,6 +94,19 @@ function Compare-RdtConditionValues {
     return Compare-RdtValues $Left $Right
 }
 
+function Test-RdtWmiCondition {
+    <# A WMI query of MDT, such as the maker of the PC: met when it finds something. A query that fails is not met, and the log says so. #>
+    param([string]$Namespace, [string]$Query, $Variables)
+    if (-not $IsWindows -or -not $Query) { return $false }
+    try {
+        return @(Get-CimInstance -Namespace $(if ($Namespace) { $Namespace } else { 'root/cimv2' }) -Query $Query -OperationTimeoutSec 60 -ErrorAction Stop).Count -gt 0
+    } catch {
+        $dir = Get-RdtVariable $Variables 'LOGPATH'
+        Write-RdtLog -Level WARN -Path $(if ($dir) { Join-Path $dir 'RDT.log' } else { '' }) -Message "the condition '$Query' counts as not met: $($_.Exception.Message)"
+        return $false
+    }
+}
+
 function Test-RdtExpression {
     param($Expression, $Variables)
 
@@ -125,6 +138,7 @@ function Test-RdtExpression {
         }
     }
 
+    if ($type -ieq 'SMS_TaskSequence_WMIConditionExpression') { return Test-RdtWmiCondition -Namespace $fields['namespace'] -Query $fields['query'] -Variables $Variables }
     if ($type -and $type -ine 'SMS_TaskSequence_VariableConditionExpression') {
         return $false
     }
@@ -154,7 +168,7 @@ function Test-RdtExpression {
 }
 
 function Get-RdtUnknownConditions {
-    <# Enabled steps and groups whose condition uses something Test-RdtExpression and Test-RdtConditionItem do not know (a WMI query, a file, "none of"). It counts as not met there. #>
+    <# Enabled steps and groups whose condition uses something Test-RdtExpression and Test-RdtConditionItem do not know (a file, "none of"). It counts as not met there. #>
     param([Parameter(Mandatory)][xml]$Sequence)
     $operators = 'equals', 'notequals', 'greaterthan', 'lessthan', 'greaterthanorequals', 'lessthanorequals'
     foreach ($node in $Sequence.SelectNodes("//*[(self::group or self::step) and condition]$script:RdtEnabledStep")) {
@@ -162,6 +176,7 @@ function Get-RdtUnknownConditions {
                 $type = $item.GetAttribute('type')
                 switch ($item.LocalName) {
                     'expression' {
+                        if ($type -ieq 'SMS_TaskSequence_WMIConditionExpression') { break }
                         if ($type -and $type -notin 'SMS_TaskSequence_VariableConditionExpression', 'SMS_TaskSequence_RegistryConditionExpression') { $type; break }
                         $operator = $item.GetAttribute('operator')
                         if (-not $operator) { $operator = [string](Get-RdtConditionFields $item)['operator'] }

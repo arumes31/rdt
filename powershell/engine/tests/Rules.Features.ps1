@@ -22,7 +22,7 @@ try {
     $sequence = Join-Path $rulesDir 'ts.xml'
     Write-TestFile $sequence @'
 <sequence version="3.00">
-  <group name="Latitude"><condition><operator type="or"><expression type="SMS_TaskSequence_WMIConditionExpression"><variable name="Query">SELECT * FROM Win32_ComputerSystem</variable></expression><expression type="SMS_TaskSequence_WMIConditionExpression"/></operator></condition>
+  <group name="Latitude"><condition><operator type="or"><expression type="SMS_TaskSequence_WMIConditionExpression"><variable name="Query">SELECT * FROM Win32_ComputerSystem</variable></expression><expression type="SMS_TaskSequence_FileConditionExpression"/></operator></condition>
     <step name="Inner" type="SMS_TaskSequence_SetVariableAction"><defaultVarList><variable name="VariableName">INNER</variable><variable name="VariableValue">1</variable></defaultVarList><action/></step></group>
   <step name="Exists" type="SMS_TaskSequence_SetVariableAction"><condition><expression type="SMS_TaskSequence_VariableConditionExpression"><variable name="Variable">A</variable><variable name="Operator">exists</variable></expression></condition><action/></step>
   <step name="None of" type="SMS_TaskSequence_SetVariableAction"><condition><operator type="not"/></condition><action/></step>
@@ -32,9 +32,14 @@ try {
 '@
     $log = Join-Path $rulesDir 'ts.log'
     $run = Invoke-RdtTaskSequence -Path $sequence -LogPath $log -Phase FullOS -Simulate
-    Assert-Equal '0|1|' "$($run.ExitCode)|$($run.Variables['KNOWN'])|$($run.Variables['INNER'])" 'the sequence runs as before'
+    Assert-Equal "0|1|$(if ($IsWindows) { 1 })" "$($run.ExitCode)|$($run.Variables['KNOWN'])|$($run.Variables['INNER'])" 'the sequence runs, with the group whose WMI query finds something'
     $warned = @(Get-Content -LiteralPath $log | Where-Object { $_ -match '\[WARN\] the condition of' } | ForEach-Object { $_ -replace '^.*the condition of ' -replace ', which.*$' })
-    Assert-Equal "`"Latitude`" uses SMS_TaskSequence_WMIConditionExpression|`"Exists`" uses the operator 'exists'|`"None of`" uses the group 'not'" ($warned -join '|') 'one warning for each step or group names what RDT does not know'
+    Assert-Equal "`"Latitude`" uses SMS_TaskSequence_FileConditionExpression|`"Exists`" uses the operator 'exists'|`"None of`" uses the group 'not'" ($warned -join '|') 'one warning for each step or group names what RDT does not know'
+
+    # The condition that MDT writes for the maker of a PC.
+    $maker = { param($query) & $rulesModule { param($q) $x = [xml]'<expression type="SMS_TaskSequence_WMIConditionExpression"><variable name="Namespace">root\cimv2</variable><variable name="Query"/></expression>'; $x.DocumentElement.LastChild.InnerText = $q; Test-RdtExpression -Expression $x.DocumentElement -Variables @{} } $query 6>$null }
+    $found = 'SELECT * FROM Win32_ComputerSystem WHERE Manufacturer LIKE "%"', 'SELECT * FROM Win32_ComputerSystem WHERE Manufacturer LIKE "%no such maker%"', 'SELECT * FROM No_Such_Class', '' | ForEach-Object { & $maker $_ }
+    Assert-Equal "$IsWindows,False,False,False" ($found -join ',') 'a WMI query is met when it finds something; one that fails or is empty is not'
 
     # The server hides names that contain these parts; the engine encrypts the same ones in its saved state.
     $server = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '../../../crates/rdt-share/src/passwords.rs'))

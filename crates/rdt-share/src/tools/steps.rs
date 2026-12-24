@@ -253,6 +253,9 @@ fn unknown(node: Node<'_, '_>) -> bool {
     if !named(node, "expression") {
         return false;
     }
+    if kind == "sms_tasksequence_wmiconditionexpression" {
+        return false;
+    }
     let operator = read(node, "Operator").to_ascii_lowercase();
     !matches!(
         kind.as_str(),

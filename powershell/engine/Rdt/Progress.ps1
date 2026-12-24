@@ -136,6 +136,7 @@ function Write-RdtProgress {
             ApplicationSeconds = Get-RdtVariable $v 'RdtEstimatedApplicationSeconds'
             ActiveSeconds = $active
             Started      = Get-RdtVariable $v 'RdtStarted'
+            StartedClock = Get-RdtVariable $v 'RdtStartedClock'
             Warnings     = [int]$counts.Warnings
             Errors       = [int]$counts.Errors
             State        = $State

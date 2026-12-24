@@ -39,6 +39,6 @@ try {
     Assert-Equal '1|False' (& $run 'FullOS' @{}) 'an app that stays is a failure'
     Assert-Equal '0|True' (& $run 'FullOS' @{ Other = 'x' } '{NONE}') 'without a choice the step is skipped'
 } finally {
-    & $baModule { param($f) Remove-Item -Path function:script:dism.exe -ErrorAction Ignore; if ($f) { Set-Item -Path function:script:Invoke-RdtCommandPlan -Value $f } } $(if (Get-Variable realPlan -ErrorAction Ignore) { $realPlan })
+    & $baModule { param($f) Remove-Item -Path function:dism.exe -ErrorAction Ignore; if ($f) { Set-Item -Path function:script:Invoke-RdtCommandPlan -Value $f } } $(if (Get-Variable realPlan -ErrorAction Ignore) { $realPlan })
     Remove-Item -LiteralPath $baDir -Recurse -Force -ErrorAction SilentlyContinue
 }

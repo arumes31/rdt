@@ -125,12 +125,13 @@ and uses [Semantic Versioning](https://semver.org/).
 - A PC whose new Windows does not start is no longer sent back to it for ever: after five times RDT stops with a message.
 - Server roles are installed on new servers. The BitLocker step can be repeated, and no longer clears the BitLocker policy.
 - Users who sign in during a deployment can no longer change the engine, and a failed deployment ends the automatic sign-in.
+- WMI conditions of MDT work, such as a group for one maker of PCs. Their steps were skipped without a word.
 - Steps with an MDT condition RDT does not know are named in the log and by `rdt check`. The console can open and save such sequences.
 - Rules saved in an old Windows code page keep their umlauts, also in passwords.
 - Capturing over an image that exists works, and the old image stays until the new one is complete.
 - Success codes of an Install Application step count, and long lists of applications no longer run out of drive letters.
-- A deployment from a stick or DVD could wait for ever, because the wizard opened behind the progress screen. A click beside
-  it had the same effect.
+- The wizard opens on PCs whose storage provider in Windows PE never answers, and the progress screen says what happens until
+  then. A click beside the wizard no longer puts it behind the progress screen.
 - The progress screen and the finish page open on laptops without mains power. The finish summary is sent again when the server
   restarts, and kept once.
 - A failed save could lose passwords on request. On Windows, saving waits for a PC that reads the file.

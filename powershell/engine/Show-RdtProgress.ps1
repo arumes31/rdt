@@ -466,7 +466,7 @@ $right.Add_Paint({
         $viewH = [Math]::Max(60, $innerBottom - $innerTop)
         $rh = [int](56 * $k); $sh = [int](36 * $k)
         $at = 0; $totalH = 0
-        foreach ($r in $rows) { if ($r.Status -eq 'running' -and -not $r.Sub) { $at = $totalH }; $totalH += $(if ($r.Sub) { $sh } else { $rh }) }
+        foreach ($r in $rows) { if ($r.Status -in 'running', 'failed' -and -not $r.Sub) { $at = $totalH }; $totalH += $(if ($r.Sub) { $sh } else { $rh }) }
         $y = $innerTop - [Math]::Max(0, [Math]::Min($at - $viewH / 3, $totalH - $viewH))
 
         foreach ($r in $rows) {

@@ -246,6 +246,7 @@
   "no gateway": "kein Gateway",
   "Starting the network": "Das Netzwerk wird gestartet",
   "Resolving {0}": "{0} wird aufgelöst",
+  "Looking at this PC": "Dieser PC wird untersucht",
   "Connecting to {0} over SMB": "Verbindung mit {0} über SMB",
   "Clean up": "Aufräumen",
 

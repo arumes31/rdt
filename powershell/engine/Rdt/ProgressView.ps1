@@ -123,7 +123,9 @@ function ConvertTo-RdtProgressView {
     $startedRaw = [string]$Data.PSObject.Properties['Started']?.Value
     $startedText = ''
     $startedDt = [datetime]::MinValue
-    if ($startedRaw -and [datetime]::TryParse($startedRaw, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal', [ref]$startedDt)) {
+    $startedClock = [string]$Data.PSObject.Properties['StartedClock']?.Value
+    if ($startedClock) { $startedText = Get-RdtText 'Started {0}' $startedClock }
+    elseif ($startedRaw -and [datetime]::TryParse($startedRaw, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal', [ref]$startedDt)) {
         $startedText = Get-RdtText 'Started {0}' $startedDt.ToLocalTime().ToString('HH:mm', [Globalization.CultureInfo]::InvariantCulture)
     }
     $rebootRaw = $Data.PSObject.Properties['RebootSeconds']?.Value
