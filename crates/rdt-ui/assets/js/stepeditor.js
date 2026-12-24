@@ -1,6 +1,6 @@
 'use strict';
 
-// Step editor: the groups and steps of any task sequence as a tree, with fields for the selected one.
+// Step editor: the groups and steps of any task sequence as a tree, with a property sheet for the selected one.
 // The server keeps everything in TS.xml that has no field here.
 // Classic scripts loaded in order by index.html: they share one global scope.
 
@@ -19,8 +19,8 @@ const stepKinds = {
   nextphase: { group: 'General', label: 'Next phase', hint: 'Moves the variable PHASE on. Imported sequences use it in the conditions of their groups.' },
   validate: { group: 'General', label: 'Validate', hint: 'Stops when the PC is too small for Windows.',
     fields: [['ImageMemory', 'Memory in MB', 'text'], ['ImageProcessorSpeed', 'Processor speed in MHz', 'text'], ['ImageSize', 'Disk space in MB', 'text'], ['VerifyOS', 'Current system must be', [['CLIENT', 'Client'], ['SERVER', 'Server']]]] },
-  'disk-uefi': { group: 'Disk', label: 'Format and partition disk (UEFI)', hint: 'Erases the disk. The variables below hold the partitions.', fields: [['OSDDiskIndex', 'Disk number', 'text']] },
-  'disk-bios': { group: 'Disk', label: 'Format and partition disk (BIOS)', hint: 'Erases the disk. The variables below hold the partitions.', fields: [['OSDDiskIndex', 'Disk number', 'text']] },
+  'disk-uefi': { group: 'Disk', label: 'Format and partition disk (UEFI)', hint: 'Erases the disk.', fields: [['OSDDiskIndex', 'Disk number', 'text']] },
+  'disk-bios': { group: 'Disk', label: 'Format and partition disk (BIOS)', hint: 'Erases the disk.', fields: [['OSDDiskIndex', 'Disk number', 'text']] },
   wipe: { group: 'Disk', label: 'Wipe disk', hint: 'Overwrites every local disk. It only runs with the setting below, or WipeDisk=TRUE in the rules.', fields: [['WipeDisk', 'Wipe all disks', [['', 'As the rules say'], ['TRUE', 'Yes']]]] },
   configure: { group: 'Windows', label: 'Configure', hint: 'Fills in the answer file. It belongs before the image.' },
   'install-os': { group: 'Windows', label: 'Install operating system', hint: 'Applies the Windows image.', fields: [['OSGUID', 'Operating system', 'os']] },
@@ -315,9 +315,11 @@ function conditionLines(xml) {
   return [...doc.documentElement.children].map(line);
 }
 
-const stepInput = (id, label, control, { hint = '', wide = true } = {}) => `<div class="field ${wide ? 'span-2' : ''}"><label for="${id}">${escapeHtml(label)}</label>${control}${hint ? `<span class="hint">${escapeHtml(hint)}</span>` : ''}</div>`;
-const stepNumber = (field, label, node, max, hint = '') => stepInput(`step-${field}`, label, `<input type="number" id="step-${field}" data-field="${field}" min="0" max="${max}" value="${escapeHtml(node[field])}">`, { wide: false, hint });
 const optionList = (choices, value) => choices.map(([key, label]) => `<option value="${escapeHtml(key)}" ${String(key).toLowerCase() === String(value).toLowerCase() ? 'selected' : ''}>${escapeHtml(label)}</option>`).join('');
+const stepText = (id, label, value, { mono = false, hint = '', placeholder = '', source = 'field' } = {}) => sheetRow(label, `<input type="text" id="${id}" class="${mono ? 'mono' : ''}" data-${source}="${id.slice(5)}" ${id === 'step-name' ? 'maxlength="250"' : ''} value="${escapeHtml(value)}" placeholder="${escapeHtml(placeholder)}" ${mono ? 'autocomplete="off" spellcheck="false"' : ''}>`, { id, hint });
+const stepNumber = (field, label, node, max, unit, placeholder, hint) => sheetRow(label, unitField(unit, `<input type="number" id="step-${field}" data-field="${field}" min="0" max="${max}" value="${escapeHtml(node[field])}" placeholder="${escapeHtml(placeholder)}">`), { id: `step-${field}`, hint });
+// `not`: the sequence notes the opposite of what the switch says.
+const stepSwitch = (flag, label, on, hint = '', not = false) => sheetRow(label, onOff(`step-${flag}`, label, on, `data-flag="${flag}" ${not ? 'data-not' : ''}`), { hint });
 
 function kindField(node, [name, label, kind, hint], number) {
   const value = stepVariable(node, name)?.value ?? '';
@@ -325,26 +327,36 @@ function kindField(node, [name, label, kind, hint], number) {
   const attributes = `id="${id}" data-variable="${escapeHtml(name)}"`;
   const select = (choices) => {
     const known = choices.some(([key]) => (kind === 'app' || kind === 'os' ? catalogKey(key) === catalogKey(value) : key.toLowerCase() === value.toLowerCase()));
-    return `<select ${attributes}>${known ? '' : `<option value="${escapeHtml(value)}" selected>${value ? `Unavailable · ${escapeHtml(value)}` : 'Choose…'}</option>`}${optionList(choices, value)}</select>`;
+    return sheetRow(label, `<select ${attributes}>${known ? '' : `<option value="${escapeHtml(value)}" selected>${value ? `Unavailable · ${escapeHtml(value)}` : 'Choose…'}</option>`}${optionList(choices, value)}</select>`, { hint, id });
   };
-  if (Array.isArray(kind)) return stepInput(id, label, select(kind), { hint });
-  if (kind === 'app') return stepInput(id, label, select(state.apps.map((app) => [app.guid, [app.name, app.version].filter(Boolean).join(' ')])), { hint });
-  if (kind === 'os') return stepInput(id, label, select(state.os.map((os) => [os.guid, os.name])), { hint });
-  if (kind === 'profile') return stepInput(id, label, select([['Nothing', 'Vendor driver pack only'], ...(state.ui?.selectionProfiles || []).filter((profile) => profile !== 'Nothing').map((profile) => [profile, profile])]), { hint });
+  if (Array.isArray(kind)) return select(kind);
+  if (kind === 'app') return select(state.apps.map((app) => [app.guid, [app.name, app.version].filter(Boolean).join(' ')]));
+  if (kind === 'os') return select(state.os.map((os) => [os.guid, os.name]));
+  if (kind === 'profile') return select([['Nothing', 'Vendor driver pack only'], ...(state.ui?.selectionProfiles || []).filter((profile) => profile !== 'Nothing').map((profile) => [profile, profile])]);
   const secret = kind === 'value' ? isSecretKey(stepVariable(node, 'VariableName')?.value || '') : isSecretKey(name);
-  return stepInput(id, label, `<input type="${secret ? 'password' : 'text'}" ${attributes} class="mono" value="${escapeHtml(value)}" autocomplete="off" spellcheck="false">`, { hint });
+  return sheetRow(label, `<input type="${secret ? 'password' : 'text'}" ${attributes} class="mono" value="${escapeHtml(value)}" autocomplete="off" spellcheck="false">`, { hint, id });
 }
 
-function variableTable(variables, shown = []) {
+function variableTable(variables, note, shown = []) {
   const hidden = new Set(shown.map((name) => name.toLowerCase()));
   const rows = variables.map((variable, index) => [variable, index]).filter(([variable]) => !hidden.has((variable.name || variable.property).toLowerCase()));
-  return `<div class="step-variables">${rows.map(([variable, index]) => {
-    const secret = isSecretKey(variable.name || variable.property);
-    return `<div class="var-row"><input type="text" class="mono" data-var-name="${index}" value="${escapeHtml(variable.name || variable.property)}" aria-label="Name of the variable" spellcheck="false">
-      <input type="${secret ? 'password' : 'text'}" class="mono" data-var-value="${index}" value="${escapeHtml(variable.value)}" aria-label="Value of ${escapeHtml(variable.name || variable.property)}" autocomplete="off" spellcheck="false">
-      ${stepsWritable() ? `<button type="button" class="btn btn-icon" data-var-remove="${index}" title="Remove variable" aria-label="Remove variable">${icon('x', 12)}</button>` : ''}</div>`;
-  }).join('')}${stepsWritable() ? '<button type="button" class="btn" data-var-add>Add variable</button>' : ''}</div>`;
+  const edit = stepsWritable();
+  return `${rows.length ? `<table class="cells"><thead><tr><th>Variable</th><th class="value">Value</th>${edit ? '<th class="end"></th>' : ''}</tr></thead><tbody>${rows.map(([variable, index]) => {
+    const name = variable.name || variable.property;
+    return `<tr><td><input type="text" class="mono" data-var-name="${index}" value="${escapeHtml(name)}" aria-label="Name of the variable" spellcheck="false"></td>
+      <td><input type="${isSecretKey(name) ? 'password' : 'text'}" class="mono" data-var-value="${index}" value="${escapeHtml(variable.value)}" placeholder="Empty" aria-label="Value of ${escapeHtml(name)}" autocomplete="off" spellcheck="false"></td>
+      ${edit ? `<td class="end"><button type="button" class="icon-btn" data-var-remove="${index}" title="Remove variable" aria-label="Remove variable">${icon('x', 12)}</button></td>` : ''}</tr>`;
+  }).join('')}</tbody></table>` : ''}
+    <div class="cells-foot">${edit ? `<button type="button" class="btn" data-var-add>${icon('plus', 12)}<span>Add variable</span></button>` : ''}<span class="hint">${note}</span></div>`;
 }
+
+const drawPartitions = (node) => {
+  const parts = partitionsOf(node);
+  if (parts) $('#partitions').innerHTML = partitionTable(node, parts);
+  else drawStepFields();
+};
+
+const variableCount = (variables) => `<span class="muted">${variables.length || ''}</span>`;
 
 function drawStepFields() {
   const pane = $('#step-pane');
@@ -354,10 +366,9 @@ function drawStepFields() {
   const head = (title, tools = '') => `<header><h2 class="truncate">${escapeHtml(title)}</h2><span class="grow"></span>${stepsWritable() ? tools : ''}</header>`;
   if (!at) {
     const { tree } = stepEdit;
-    pane.innerHTML = `${head('Sequence')}<div class="pane-body pad"><form id="step-form" data-edit="admin"><div class="form-grid">
-        ${stepInput('step-name', 'Name', `<input type="text" id="step-name" data-tree="name" maxlength="250" value="${escapeHtml(tree.name)}">`)}
-        ${stepInput('step-description', 'Description', `<input type="text" id="step-description" data-tree="description" value="${escapeHtml(tree.description)}">`)}</div>
-      <fieldset><legend>Variables of the whole sequence</legend><span class="hint">Set before the first step runs.</span>${variableTable(tree.variables)}</fieldset></form></div>`;
+    pane.innerHTML = `${head('Sequence')}<div class="pane-body"><form id="step-form" class="sheet" data-edit="admin">
+        ${stepText('step-name', 'Name', tree.name, { source: 'tree' })}${stepText('step-description', 'Description', tree.description, { source: 'tree', placeholder: 'Optional' })}
+        ${sheetHead('Variables of the whole sequence', variableCount(tree.variables))}${variableTable(tree.variables, 'Set before the first step runs.')}</form></div>`;
     return lockForms();
   }
   const { node } = at;
@@ -373,33 +384,36 @@ function drawStepFields() {
   }
   const fields = about?.fields || [];
   const command = kind === 'command';
-  const action = stepInput('step-action', command ? 'Command line' : 'Action', `<textarea id="step-action" class="mono" data-field="action" rows="${command ? 3 : 1}" spellcheck="false">${escapeHtml(node.action)}</textarea>`, { hint: command ? '' : 'Tells the engine and other tools what this step does.' });
+  const action = sheetRow(command ? 'Command line' : 'Action', `<textarea id="step-action" class="mono" data-field="action" rows="${command ? 3 : 1}" spellcheck="false">${escapeHtml(node.action)}</textarea>${command ? '' : '<span class="hint">Tells the engine and other tools what this step does.</span>'}`, { id: 'step-action' });
   const conditions = node.condition ? conditionLines(node.condition) : [];
-  pane.innerHTML = `${head(node.group ? 'Group' : about.label, tools)}<div class="pane-body pad"><form id="step-form" data-edit="admin">
-      ${about?.hint ? `<p class="hint">${escapeHtml(about.hint)}</p>` : ''}
-      <div class="form-grid">
-        ${stepInput('step-name', 'Name', `<input type="text" id="step-name" data-field="name" maxlength="250" value="${escapeHtml(node.name)}">`)}
-        ${stepInput('step-description', 'Description', `<input type="text" id="step-description" data-field="description" value="${escapeHtml(node.description)}">`)}
-        ${fields.map((field, number) => kindField(node, field, number)).join('')}
-        ${command ? action : ''}
-        ${stepInput('step-phase', 'Runs in', `<select id="step-phase" data-field="runIn">${node.runIn in phaseNames ? '' : `<option selected>${escapeHtml(node.runIn)}</option>`}${optionList(Object.entries(phaseNames), node.runIn)}</select>`, { wide: false })}
-        ${node.group ? '' : stepInput('step-codes', 'Success codes', `<input type="text" id="step-codes" class="mono" data-field="successCodes" value="${escapeHtml(node.successCodes)}" placeholder="0 3010">`, { wide: false, hint: '3010 also asks for a restart.' })}
-      </div>
-      <div class="options"><label class="check"><input type="checkbox" data-flag="disable" ${node.disable ? '' : 'checked'}><span>Enabled</span></label>
-        <label class="check"><input type="checkbox" data-flag="continueOnError" ${node.continueOnError ? 'checked' : ''}><span>Continue after an error</span></label></div>
-      <fieldset><legend>Conditions</legend>${conditions.length ? `<ul class="step-conditions">${conditions.map((line) => `<li class="mono">${escapeHtml(line)}</li>`).join('')}</ul>${conditions.length > 1 ? '<span class="hint">All of them must be true.</span>' : ''}` : '<span class="hint">None: it always runs.</span>'}
-        ${stepsWritable() ? '<button type="button" class="btn" data-step="conditions">Edit conditions</button>' : ''}</fieldset>
-      ${node.group ? '' : `<fieldset><legend>Variables</legend><span class="hint">Set when the step starts, for this and all later steps.</span>${variableTable(node.variables, fields.map(([name]) => name))}</fieldset>
-      <fieldset><legend>When it fails</legend><div class="form-grid">
-        ${stepNumber('retryCount', 'Repeat', node, 20, 'Times, 0 to 20. Empty: as the rules say.')}
-        ${stepNumber('retryPauseSeconds', 'Pause before a repeat in seconds', node, 3600)}
-        ${stepNumber('timeLimitMinutes', 'Time limit in minutes', node, 10080, 'The step ends with everything it started. Empty: no limit.')}</div>
-        <label class="check"><input type="checkbox" data-flag="required" ${node.required ? 'checked' : ''}><span>Nobody may skip it on the failure screen</span></label></fieldset>
-      <details><summary>Advanced</summary><div class="form-grid">${command ? '' : action}
-        ${stepInput('step-type', 'Type', `<input type="text" id="step-type" class="mono" data-field="type" value="${escapeHtml(node.type)}" spellcheck="false">`)}
-        ${stepInput('step-start', 'Start in', `<input type="text" id="step-start" class="mono" data-field="startIn" value="${escapeHtml(node.startIn)}" spellcheck="false">`)}</div>
-        ${!stepsWritable() ? '' : node.source ? '<button type="button" class="btn" data-step="xml">Edit this step as XML</button>' : '<span class="hint">Save the sequence to edit this step as XML.</span>'}</details>`}
-      ${node.other.length ? `<fieldset><legend>Kept as it is</legend><span class="hint">This editor has no field for it.</span><pre class="code">${escapeHtml(node.other.join('\n'))}</pre></fieldset>` : ''}
+  const parts = kind?.startsWith('disk-') ? partitionsOf(node) : null;
+  const phases = Object.entries(phaseNames);
+  if (!(node.runIn in phaseNames)) phases.push([node.runIn, node.runIn]);
+  const shown = fields.map(([name]) => name);
+  const variables = () => variableTable(node.variables, 'Set when the step starts, for this and all later steps.', shown);
+  pane.innerHTML = `${head(node.group ? 'Group' : about.label, tools)}<div class="pane-body"><form id="step-form" class="sheet" data-edit="admin">
+      ${about?.hint ? `<p class="lead">${escapeHtml(about.hint)}</p>` : ''}
+      ${stepText('step-name', 'Name', node.name)}${stepText('step-description', 'Description', node.description, { placeholder: 'Optional' })}
+      ${fields.map((field, number) => kindField(node, field, number)).join('')}${command ? action : ''}
+      ${stepSwitch('disable', 'Enabled', !node.disable, 'Off: the sequence passes over it.', true)}
+      ${sheetRow('Runs in', switchField('step-runIn', 'Runs in', phases, node.runIn, 'data-field="runIn"'))}
+      ${sheetRow('Conditions', `${conditions.length ? `<ul class="mono">${conditions.map((line) => `<li>${escapeHtml(line)}</li>`).join('')}</ul>` : '<span class="hint">None: it always runs.</span>'}${conditions.length > 1 ? '<span class="hint">All of them must be true.</span>' : ''}<span class="grow"></span>
+        ${stepsWritable() ? '<button type="button" class="btn" data-step="conditions">Edit conditions</button>' : ''}`)}
+      ${parts ? `${sheetHead('Partitions', `<span class="muted">${parts.length}, ${escapeHtml(partitionStyle(node))}</span>`)}<div id="partitions">${partitionTable(node, parts)}</div>` : ''}
+      ${sheetHead('When it fails')}
+      ${stepSwitch('continueOnError', 'Continue after an error', node.continueOnError)}
+      ${node.group ? '' : `${stepText('step-successCodes', 'Success codes', node.successCodes, { mono: true, placeholder: '0 3010', hint: '3010 also asks for a restart.' })}
+      ${stepNumber('retryCount', 'Repeat', node, 20, 'times', 'As the rules say', '0 to 20')}
+      ${stepNumber('retryPauseSeconds', 'Pause before a repeat', node, 3600, 'seconds', '30', '0 to 3600')}
+      ${stepNumber('timeLimitMinutes', 'Time limit', node, 10080, 'minutes', 'No limit', 'Ends the step with everything it started.')}
+      ${stepSwitch('required', 'May be skipped', !node.required, 'By somebody at the failure screen.', true)}
+      ${parts ? '' : sheetHead('Variables', variableCount(node.variables)) + variables()}
+      ${sheetHead('Advanced')}
+      ${parts ? `${sheetRow('Variables', `<span class="hint">${node.variables.length}, set by the table above</span><span class="grow"></span><button type="button" class="btn" data-step="variables" aria-expanded="${Boolean(stepEdit.allVariables)}">${stepEdit.allVariables ? 'Hide' : 'Show all'}</button>`)}${stepEdit.allVariables ? variables() : ''}` : ''}
+      ${command ? '' : action}
+      ${stepText('step-type', 'Type', node.type, { mono: true })}${stepText('step-startIn', 'Start in', node.startIn, { mono: true, placeholder: 'Not set' })}
+      ${!stepsWritable() ? '' : sheetRow('XML', node.source ? '<button type="button" class="btn" data-step="xml">Edit this step as XML</button>' : '<span class="hint">Save the sequence to edit this step as XML.</span>')}`}
+      ${node.other.length ? `${sheetHead('Kept as it is')}<p class="lead">This editor has no field for it.</p><pre class="code">${escapeHtml(node.other.join('\n'))}</pre>` : ''}
     </form></div>`;
   lockForms();
 }
@@ -413,10 +427,12 @@ function setStepVariable(node, name, value) {
 function editStepField(input) {
   const at = findStep(stepEdit.selected);
   const target = at?.node || stepEdit.tree;
-  const { field, tree, flag, variable, varName, varValue } = input.dataset;
+  const { field, tree, flag, variable, varName, varValue, part } = input.dataset;
   const id = `${stepEdit.selected}/${input.id || JSON.stringify(input.dataset)}`;
-  if (field || tree) changeSteps(() => { target[field || tree] = input.value; }, id);
-  else if (flag) changeSteps(() => { target[flag] = flag === 'disable' ? !input.checked : input.checked; }, id);
+  if (part) editPartition(target, input);
+  else if (field || tree) changeSteps(() => { target[field || tree] = input.value; }, id);
+  // A switch says what is on; some of the marks in the sequence say what is off.
+  else if (flag) changeSteps(() => { target[flag] = Boolean(input.value) !== ('not' in input.dataset); }, id);
   else if ('xml' in input.dataset) changeSteps(() => { target.xml = input.value; }, id);
   else if (varName) changeSteps(() => { Object.assign(target.variables[varName], { name: input.value, property: input.value }); }, id);
   else if (varValue) changeSteps(() => { target.variables[varValue].value = input.value; }, id);
@@ -433,15 +449,21 @@ function editStepField(input) {
 }
 
 function clickStepField(event) {
-  const target = event.target.closest('[data-step], [data-var-remove], [data-var-add]');
+  const target = event.target.closest('[data-step], [data-var-remove], [data-var-add], [data-part-remove], [data-part-add]');
   if (!target) return;
   const at = findStep(stepEdit.selected);
   const owner = at?.node || stepEdit.tree;
-  const { step, varRemove } = target.dataset;
+  const { step, varRemove, partRemove } = target.dataset;
   if ('varAdd' in target.dataset) {
     changeSteps(() => owner.variables.push({ name: '', property: '', value: '' }));
     return $$('[data-var-name]').at(-1).focus();
   }
+  if ('partAdd' in target.dataset) {
+    let added = 0;
+    changeSteps(() => { added = addPartition(owner); });
+    return $(`#part-${added}-VolumeName`).select();
+  }
+  if (partRemove) return changeSteps(() => removePartition(owner, Number(partRemove)));
   if (varRemove) return changeSteps(() => owner.variables.splice(Number(varRemove), 1));
   if (step === 'up' || step === 'down') nudgeStep(at.node.key, step === 'up' ? -1 : 1);
   if (step === 'copy') duplicateStep(at.node.key);
@@ -456,6 +478,11 @@ function clickStepField(event) {
   }
   if (step === 'xml-drop') changeSteps(() => { delete at.node.xml; });
   if (step === 'conditions') editStepConditions(at.node);
+  if (step === 'variables') {
+    stepEdit.allVariables = !stepEdit.allVariables;
+    drawStepFields();
+    $('[data-step="variables"]').focus({ preventScroll: true });
+  }
 }
 
 function editStepConditions(node) {
@@ -607,7 +634,10 @@ async function viewStepEditor(id) {
   pane.onclick = clickStepField;
   pane.onsubmit = (event) => event.preventDefault();
   // A kind or a name decides which fields and which mask apply.
-  pane.onchange = (event) => { if (event.target.matches('select[data-variable], [data-var-name], [data-variable="VariableName"], [data-field="type"]')) setTimeout(() => { if (!pane.contains(document.activeElement)) drawStepFields(); }); };
+  pane.onchange = (event) => {
+    // One of all the variables below the table of the partitions.
+    if (event.target.matches('[data-var-value]') && $('#partitions')) drawPartitions(findStep(stepEdit.selected).node);
+    if (event.target.matches('select[data-variable], [data-var-name], [data-variable="VariableName"], [data-field="type"]')) setTimeout(() => { if (!pane.contains(document.activeElement)) drawStepFields(); }); };
   drawStepTree();
   drawStepFields();
 }
