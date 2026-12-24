@@ -358,10 +358,19 @@ function Complete-RdtOptionalApplications {
     if ($remaining.Count) { Write-RdtLog -Message "optional applications still failing after retry: $($remaining -join ', ')" -Level WARN -Path $Context.LogPath }
 }
 
+function Get-RdtSystemModulePath {
+    <#
+        The module folders for programs that RDT starts. With those of PowerShell 7, which cmd.exe hands on, Windows
+        PowerShell finds modules it cannot load. PowerShell 7 adds its own folders again when it starts.
+    #>
+    [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')
+}
+
 function Invoke-RdtInstallerProcess {
     <# Runs one installer; past TimeoutSeconds (0: no limit) it ends the installer with every process it started. #>
     param([System.Diagnostics.ProcessStartInfo]$StartInfo, [int]$TimeoutSeconds = 0, [string]$LogPath)
 
+    if ($modules = Get-RdtSystemModulePath) { $StartInfo.EnvironmentVariables['PSModulePath'] = $modules }
     $process = [System.Diagnostics.Process]::Start($StartInfo)
     try {
         $timer = [Diagnostics.Stopwatch]::StartNew()
