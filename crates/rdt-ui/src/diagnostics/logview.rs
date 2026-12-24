@@ -142,11 +142,14 @@ pub(crate) fn parse(log: &str, summary: &Value) -> Log {
 }
 
 pub(crate) async fn details(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
-    let (stored, log) = finish::load(&state, id.clone(), None)
+    let (mut stored, log) = finish::load(&state, id.clone(), None)
         .await
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "this run is no longer kept"))?;
     crate::blocking(move || {
         let parsed = parse(&log, &stored.summary);
+        if stored.summary["Hardware"].is_object() {
+            stored.summary["Hardware"] = super::hardware::clean(&stored.summary["Hardware"]);
+        }
         Ok(Json(json!({
             "id": id,
             "received": stored.received,

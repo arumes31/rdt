@@ -36,7 +36,7 @@ whether the share is writable, whether another process holds `write.lock`, a pen
 | `Ctrl K` | Search PCs, machines, sequences, applications, pages and actions |
 | `Alt N` | New task sequence |
 | `Ctrl ,` | Settings |
-| `Esc` | Close the dialog, menu or navigation |
+| `Esc` | Close the dialog, menu or navigation. A dialog with text you entered, or with work that would stop, asks first |
 
 ## API
 

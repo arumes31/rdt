@@ -351,7 +351,6 @@ legend { padding: 0 4px; }
 .editor.single { grid-template: minmax(0, 1fr) / minmax(0, 1fr); min-height: 0; }
 .editor.single form { max-width: 760px; }
 .editor > .pane:first-child { grid-row: 1 / -1; }
-.steps { counter-reset: none; }
 .step { display: flex; align-items: center; gap: 8px; min-height: 24px; padding: 2px 8px; border-bottom: 1px solid var(--row); }
 .step .n { width: 22px; color: var(--mute); font-family: var(--mono); font-size: 12px; text-align: right; }
 .step .body { display: flex; flex: 1; flex-wrap: wrap; gap: 0 10px; min-width: 0; }

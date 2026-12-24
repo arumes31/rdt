@@ -20,12 +20,6 @@ const pinHtml = (app) => {
   return text && (pin.changed ? badge(text, 'warn') : pin.recorded ? badge(text, 'ok') : `<span class="muted">${text}</span>`);
 };
 
-const cacheText = (app) => {
-  const kept = cacheOf(app);
-  if (!kept) return '';
-  return kept.current ? 'On the share' : kept.version ? 'Old version on the share' : 'Not downloaded yet';
-};
-
 // Looking through every folder can take a while: the page does not wait for it.
 async function loadPins() {
   try {
@@ -33,19 +27,19 @@ async function loadPins() {
     installerPins = new Map(list.map((entry) => [catalogKey(entry.guid), entry]));
     if (currentRoute().name === 'applications') appGrid?.draw();
   } catch (error) {
-    if (error.name !== 'AbortError') toast(error.message, 'error');
+    showError(error);
   }
 }
 
 // Follows a run until it ends. The page may change meanwhile.
 async function followRun({ job, run }, done) {
   for (;;) {
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await pause(1500);
     let data;
     try {
       data = await (await request(`/api/jobs/${enc(job)}/runs/${enc(run)}`)).json();
     } catch (error) {
-      if ([401, 404].includes(error.status)) return;
+      if (error.status < 500) return; // Refused or gone: asking again changes nothing.
       continue;
     }
     if (data.outcome === 'running') continue;

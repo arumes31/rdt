@@ -147,12 +147,12 @@ fn adk() -> Option<Adk> {
     })
 }
 
-/// Asking Docker takes a moment, and the page asks every few seconds.
+/// Asking Docker can take 20 seconds, and the page asks three times a minute.
 fn docker() -> bool {
     static LAST: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     match *last {
-        Some((at, runs)) if at.elapsed() < Duration::from_secs(60) => runs,
+        Some((at, runs)) if at.elapsed() < Duration::from_secs(300) => runs,
         _ => {
             let runs = Machine::new(&|| false, &|_, _| {}, &|_| {}).docker();
             *last = Some((Instant::now(), runs));

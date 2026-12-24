@@ -34,24 +34,26 @@ function stepDuration(seconds) {
 const elapsed = (d) => (d.status === 'Running' ? Date.now() / 1000 : d.lastSeen) - d.started;
 const issues = (count, kind) => (count ? `<span class="${kind}">${count}</span>` : '<span class="muted">0</span>');
 
-// The finish page needs the editor token, so it opens from a fetch and not from a link.
-async function openFinishSummary(id) {
+// A page of the server that needs the token, which a plain link cannot send. The window opens first, or the
+// browser blocks it.
+async function openPage(path, gone) {
   const page = window.open('', '_blank');
   if (!page) {
-    toast('Allow pop-ups for this site to open the summary.', 'error');
+    toast('Allow pop-ups for this site to open the page.', 'error');
     return;
   }
   page.opener = null;
   try {
-    const html = await (await request(`/api/finish/${enc(id)}`)).text();
+    const html = await (await request(path)).text();
     page.document.open();
     page.document.write(html);
     page.document.close();
   } catch (error) {
     page.close();
-    if (error.status !== 401) toast(error.status === 404 ? 'The summary is no longer kept.' : error.message, 'error');
+    if (error.status !== 401) toast((error.status === 404 && gone) || error.message, 'error');
   }
 }
+const openFinishSummary = (id) => openPage(`/api/finish/${enc(id)}`, 'The summary is no longer kept.');
 
 const liveColumns = [
   { key: 'computer', label: 'Computer', width: 130, value: (d) => d.computerName, html: (d) => `<strong>${escapeHtml(d.computerName || '—')}</strong>` },
@@ -68,7 +70,7 @@ const liveColumns = [
   { key: 'warnings', label: 'W', width: 34, num: true, filter: false, value: (d) => d.warnings, html: (d) => issues(d.warnings, 'warn') },
   { key: 'errors', label: 'E', width: 34, num: true, filter: false, value: (d) => d.errors, html: (d) => issues(d.errors, 'error') },
   { key: 'model', label: 'Model', width: 130, value: (d) => d.model, html: (d) => d.model && `<span class="mono truncate" title="${escapeHtml(d.model)}">${escapeHtml(d.model)}</span>` },
-  { key: 'lastSeen', label: 'Contact', width: 80, num: true, filter: false, value: (d) => d.lastSeen, html: (d) => `<span title="${escapeHtml(formatDate(d.lastSeen))}">${escapeHtml(formatTime(d.lastSeen))}</span>` },
+  { key: 'lastSeen', label: 'Contact', width: 80, num: true, filter: false, time: true, value: (d) => d.lastSeen, html: (d) => `<span title="${escapeHtml(formatDate(d.lastSeen))}">${escapeHtml(formatTime(d.lastSeen))}</span>` },
 ];
 
 // Show one catalog page with a single column filter set.
@@ -88,7 +90,7 @@ async function openMachineOf(d) {
     if (machine) location.hash = `#/machines/${enc(machine.guid)}`;
     else toast(`${d.computerName || d.id} has no machine record.`, 'error');
   } catch (error) {
-    toast(error.message, 'error');
+    showError(error);
   }
 }
 
@@ -161,7 +163,7 @@ function liveRecord(d) {
 }
 
 async function viewMonitoring([id]) {
-  if (id) rememberOpen('monitoring', id);
+  if (routeMoved && id) rememberOpen('monitoring', id);
   setPage('Monitoring', liveNote(), `
     <label class="tool-field">Contact timeout <select id="monitor-minutes">${contactMinutes.map((n) => `<option value="${n}" ${n === monitorOptions.minutes ? 'selected' : ''}>${n} min</option>`).join('')}</select></label>
     ${tool('grid-export', 'download', 'Export grid')}`);
@@ -186,12 +188,8 @@ async function viewMonitoring([id]) {
       note: (d) => d.taskSequence,
       html: liveRecord,
       live: (body, d) => {
-        const next = liveRecord(d);
-        // Not while someone marks a line of the log to copy it.
-        if (body.dataset.html === next || body.contains(document.activeElement) || !getSelection().isCollapsed) return;
         const top = $('.event-log', body).scrollTop;
-        body.innerHTML = next;
-        body.dataset.html = next;
+        redrawRecord(body, liveRecord(d));
         $('.event-log', body).scrollTop = top;
       },
     },
@@ -247,7 +245,7 @@ const historyColumns = [
   { key: 'timing', label: 'Timing', width: 300, value: (s) => s.timingBreakdown || (s.topStep?.name ? `Slowest: ${s.topStep.name} (${stepDuration(s.topStep.seconds)})` : '') },
   { key: 'warnings', label: 'W', width: 34, num: true, filter: false, value: (s) => Number(s.warnings), html: (s) => issues(s.warnings, 'warn') },
   { key: 'errors', label: 'E', width: 34, num: true, filter: false, value: (s) => Number(s.errors), html: (s) => issues(s.errors, 'error') },
-  { key: 'received', label: 'Received', width: 150, filter: false, value: (s) => s.received, html: (s) => `<span class="mono">${escapeHtml(formatDate(s.received))}</span>` },
+  { key: 'received', label: 'Received', width: 150, filter: false, time: true, value: (s) => s.received },
 ];
 
 async function viewHistory() {

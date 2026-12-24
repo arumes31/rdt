@@ -25,6 +25,8 @@ async function findRun(id) {
 
 const gigabytes = (megabytes) => (megabytes ? `${(megabytes / 1024).toFixed(megabytes % 1024 ? 1 : 0)} GB` : '');
 const joined = (list) => list.filter(Boolean).join(', ');
+// A PC chooses what it sends, and an older server hands it on as it is.
+const listOf = (value) => (Array.isArray(value) ? value.filter(Boolean) : []);
 const diskText = (disk) => joined([disk.Model, disk.SizeGB && `${disk.SizeGB} GB`, disk.Bus, disk.Media, disk.Health !== 'Healthy' && disk.Health]);
 const batteryText = (battery) => (!battery ? '' : battery.HealthPercent ? `${battery.HealthPercent}% of the original capacity` : 'Present');
 
@@ -36,9 +38,9 @@ const hardwareRows = (h) => [
   ['Secure Boot', escapeHtml(h.SecureBoot)],
   ['TPM', escapeHtml(h.Tpm)],
   ['Processor', escapeHtml(joined([h.Processor, h.Cores && plural(h.Cores, 'core')]))],
-  ['Memory', escapeHtml(joined([gigabytes(h.MemoryMB), h.MemoryModules?.length && plural(h.MemoryModules.length, 'module')]))],
-  ['Disks', (h.Disks || []).map((disk) => escapeHtml(diskText(disk))).join('<br>')],
-  ['Network', (h.Network || []).map((n) => `${escapeHtml(n.Name)} <span class="mono">${escapeHtml(n.Mac)}</span>`).join('<br>')],
+  ['Memory', escapeHtml(joined([gigabytes(h.MemoryMB), listOf(h.MemoryModules).length && plural(h.MemoryModules.length, 'module')]))],
+  ['Disks', listOf(h.Disks).map((disk) => escapeHtml(diskText(disk))).join('<br>')],
+  ['Network', listOf(h.Network).map((n) => `${escapeHtml(n.Name)} <span class="mono">${escapeHtml(n.Mac)}</span>`).join('<br>')],
   ['Battery', escapeHtml(batteryText(h.Battery))],
 ];
 
@@ -339,7 +341,7 @@ async function draftCause(button) {
       });
       send.focus();
     } catch (error) {
-      toast(error.message, 'error');
+      showError(error);
     }
   });
 }
@@ -358,10 +360,10 @@ const hardwareColumns = [
   { key: 'tpm', label: 'TPM', width: 80, value: (p) => p.hardware.Tpm },
   { key: 'processor', label: 'Processor', width: 190, value: (p) => p.hardware.Processor },
   { key: 'memory', label: 'Memory (GB)', width: 90, num: true, filter: false, value: (p) => Math.round((p.hardware.MemoryMB || 0) / 102.4) / 10 },
-  { key: 'disks', label: 'Disks', width: 220, value: (p) => (p.hardware.Disks || []).map(diskText).join('; ') },
-  { key: 'network', label: 'MAC addresses', width: 200, value: (p) => (p.hardware.Network || []).map((n) => n.Mac).filter(Boolean).join('; ') },
+  { key: 'disks', label: 'Disks', width: 220, value: (p) => listOf(p.hardware.Disks).map(diskText).join('; ') },
+  { key: 'network', label: 'MAC addresses', width: 200, value: (p) => listOf(p.hardware.Network).map((n) => n.Mac).filter(Boolean).join('; ') },
   { key: 'battery', label: 'Battery %', width: 76, num: true, filter: false, value: (p) => p.hardware.Battery?.HealthPercent ?? '' },
-  { key: 'received', label: 'As of', width: 150, filter: false, value: (p) => p.received, html: (p) => `<span class="mono">${escapeHtml(formatDate(p.received))}</span>` },
+  { key: 'received', label: 'As of', width: 150, filter: false, time: true, value: (p) => p.received },
 ];
 
 async function viewHardware() {
@@ -383,7 +385,7 @@ async function viewHardware() {
     open: (p) => { location.hash = `#/run/${p.id}`; },
     menu: (p) => [
       { label: 'Open run and log', href: `#/run/${p.id}` },
-      { label: 'Open machine record', run: () => openMachineOf({ computerName: p.computerName, macAddress: p.hardware.Network?.[0]?.Mac }) },
+      { label: 'Open machine record', run: () => openMachineOf({ computerName: p.computerName, macAddress: listOf(p.hardware.Network)[0]?.Mac }) },
       { label: 'Copy row', run: () => copyRow(hardwareColumns, p) },
     ],
     empty: { title: 'No hardware known yet', text: 'PCs with an EventToken in the rules send it with their finish summary. It is deleted together with the summary.' },

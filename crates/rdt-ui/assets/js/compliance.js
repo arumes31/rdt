@@ -13,7 +13,7 @@ const complianceColumns = [
   { key: 'passed', label: 'Passed', width: 70, num: true, filter: false, value: (p) => p.passed },
   { key: 'sequence', label: 'Task sequence', width: 200, value: (p) => p.taskSequence },
   { key: 'site', label: 'Site', width: 120, value: (p) => p.site },
-  { key: 'received', label: 'Checked', width: 170, filter: false, value: (p) => p.received, html: (p) => `<span class="mono">${escapeHtml(formatDate(p.received))}</span>` },
+  { key: 'received', label: 'Checked', width: 170, filter: false, time: true, value: (p) => p.received },
 ];
 
 async function viewCompliance() {

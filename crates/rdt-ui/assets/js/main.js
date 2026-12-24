@@ -43,7 +43,7 @@ const pageTitles = {
   versions: 'Version history', passwords: 'Passwords', 'built-in-apps': 'Built-in apps', 'domain-join': 'Offline domain join', compliance: 'Compliance', wipes: 'Wipe certificates',
 };
 
-const reported = (work) => work.catch((error) => toast(error.message, 'error'));
+const reported = (work) => work.catch(showError);
 
 const actions = {
   skip: () => view.focus(),
@@ -199,8 +199,11 @@ document.addEventListener('click', (event) => {
   handler(target, event);
 });
 
+// Text that is marked up to a place beside the dialog ends in a click there, too.
+let pressedOn = null;
+modalRoot.addEventListener('pointerdown', (event) => { pressedOn = event.target; });
 modalRoot.addEventListener('click', (event) => {
-  if (event.target === modalRoot) closeModal();
+  if (event.target === modalRoot && pressedOn === modalRoot) leaveModal();
 });
 
 // Below 1024 px the tree lies over the page: a tap beside it closes it.
@@ -210,7 +213,8 @@ document.addEventListener('pointerdown', (event) => {
 
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') {
-    if (!modalRoot.hidden) closeModal();
+    if (event.isComposing || event.defaultPrevented) return;
+    if (!modalRoot.hidden) leaveModal();
     else if (document.body.classList.contains('nav-open')) {
       actions['nav-toggle']();
       $('#nav-toggle').focus();

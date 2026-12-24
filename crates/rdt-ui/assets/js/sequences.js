@@ -125,8 +125,8 @@ function applicationChoices(apps, saved, inputName = 'applications') {
     <label class="check"><input type="checkbox" name="${escapeHtml(inputName)}" value="${escapeHtml(id)}" ${checked ? 'checked' : ''}>
       <span>${escapeHtml(label)}${detail ? `<small>${escapeHtml(detail)}</small>` : ''}</span></label>
     <span class="app-order-actions">
-      <button class="btn btn-sm btn-icon" type="button" data-action="app-move" data-dir="-1" title="Move up" aria-label="Move up">${icon('up', 12)}</button>
-      <button class="btn btn-sm btn-icon" type="button" data-action="app-move" data-dir="1" title="Move down" aria-label="Move down">${icon('down', 12)}</button>
+      <button class="btn btn-icon" type="button" data-action="app-move" data-dir="-1" title="Move up" aria-label="Move up">${icon('up', 12)}</button>
+      <button class="btn btn-icon" type="button" data-action="app-move" data-dir="1" title="Move down" aria-label="Move down">${icon('down', 12)}</button>
     </span>
   </div>`;
   const choices = saved.map((id) => {

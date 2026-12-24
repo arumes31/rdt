@@ -55,12 +55,12 @@ const siteColumns = [
   { key: 'free', label: 'Free', width: 80, num: true, filter: false, value: (s) => s.status.freeBytes, html: (s) => formatBytes(s.status.freeBytes) },
   { key: 'dhcp', label: 'DHCP', width: 180, value: (s) => s.status.dhcp, html: (s) => `<span class="truncate" title="${escapeHtml(s.status.dhcp)}">${escapeHtml(s.status.dhcp)}</span>` },
   { key: 'address', label: 'Address', width: 110, value: (s) => s.status.address, html: (s) => `<span class="mono">${escapeHtml(s.status.address)}</span>` },
-  { key: 'seen', label: 'Last seen', width: 160, filter: false, value: (s) => s.lastSeen, html: (s) => `<span class="mono">${escapeHtml(formatDate(s.lastSeen))}</span>` },
+  { key: 'seen', label: 'Last seen', width: 160, filter: false, time: true, value: (s) => s.lastSeen },
 ];
 
 const cacheUntil = (item) => {
   if (item.inUse) return badge('In use', 'info');
-  return item.pinned ? badge('Pinned', 'ok') : escapeHtml(new Date(item.expires * 1000).toLocaleDateString());
+  return item.pinned ? badge('Pinned', 'ok') : escapeHtml(formatDay(item.expires));
 };
 
 const siteFacts = (site) => facts([
@@ -105,20 +105,15 @@ async function approveSite(site) {
   }
 }
 
-const siteFormText = (form) => $$('input, select, textarea', form).map((field) => (field.type === 'checkbox' ? field.checked : field.value)).join('\u0000');
-const siteChanged = () => {
-  const form = $('#site-form');
-  return Boolean(form) && allowed({ need: 'admin' }) && siteFormText(form) !== form.dataset.saved;
-};
-
 function wireSite(root, site) {
   if (!site.approved) return;
-  const saved = $('#site-form', root);
-  saved.dataset.saved = siteFormText(saved);
+  const form = $('#site-form', root);
+  guardInput(form);
   lockForms();
-  $('#site-form', root).onsubmit = (event) => {
+  form.onsubmit = (event) => {
     event.preventDefault();
-    withBusy($('[type="submit"]', event.currentTarget), async () => {
+    const sent = inputState(form);
+    withBusy($('[type="submit"]', form), async () => {
       try {
         await api(`/api/sites/${enc(site.id)}`, { method: 'PUT', body: {
           limitKbps: Number($('#site-limit').value) || 0,
@@ -130,7 +125,7 @@ function wireSite(root, site) {
           preload: siteLines('#site-preload'),
           pins: siteLines('#site-pins'),
         } });
-        saved.dataset.saved = siteFormText(saved);
+        guardInput(form, sent);
         toast(`${site.name} saved. The agent takes it over within a minute.`);
         render();
       } catch (error) {
@@ -271,7 +266,7 @@ async function viewSites([id]) {
     index.problems.length && `Agents do not get these files: ${index.problems.join('; ')}`,
     index.unsettled.length && `Still changing, agents keep the version they have: ${index.unsettled.join('; ')}`,
   ].filter(Boolean);
-  if (id && id !== 'new') rememberOpen('sites', id);
+  if (routeMoved && id && id !== 'new') rememberOpen('sites', id);
   setView(`${notes.map((text) => banner('warn', text)).join('')}<div id="site-list" class="fill"></div>`);
   const grid = createGrid($('#site-list'), {
     id: 'sites',
@@ -281,7 +276,7 @@ async function viewSites([id]) {
     cols: siteColumns,
     bar: $('#page-filters'),
     chips: [{ id: 'trouble', label: 'Needs attention', test: (s) => siteState(s)[1] !== 'ok' }],
-    record: { title: (s) => s.name, note: (s) => (s.status.version ? `rdt ${s.status.version}` : ''), html: siteRecord, wire: wireSite, dirty: siteChanged },
+    record: { title: (s) => s.name, note: (s) => (s.status.version ? `rdt ${s.status.version}` : ''), html: siteRecord, wire: wireSite, dirty: recordChanged },
     menu: (s) => [
       ...(s.approved ? [] : [{ label: 'Approve', need: 'admin', run: () => approveSite(s).then(render) }]),
       { label: 'Copy row', run: () => copyRow(siteColumns, s) },
@@ -304,11 +299,5 @@ async function viewSites([id]) {
     $('#page-sub').textContent = siteIndexText(siteData);
   };
   // The state of agents and boot images changes without anybody here doing something.
-  const list = $('#site-list');
-  const again = async () => {
-    if (!list.isConnected) return;
-    await refreshSites().catch(() => {});
-    setTimeout(again, 10000);
-  };
-  setTimeout(again, 10000);
+  keepLoading(refreshSites, false);
 }

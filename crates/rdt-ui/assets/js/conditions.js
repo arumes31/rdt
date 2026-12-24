@@ -119,7 +119,10 @@ function editConditions(source = xmlDraft()) {
     tree.replaceChildren();
     drawGroup(node.querySelector(':scope > condition') || doc.createElement('condition'), tree, true);
   }
-  target.onchange = draw;
+  target.onchange = () => {
+    draw();
+    if (!touched.size && !edited.size) rememberModal(); // Looking at another step changes nothing.
+  };
   $('#condition-apply').onclick = () => {
     for (const rule of touched) {
       // The same child drawRule edits: a <variable> named Variable.

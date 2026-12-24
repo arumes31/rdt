@@ -29,9 +29,9 @@ const jobState = (job) => {
 const jobColumns = [
   { key: 'name', label: 'Job', width: 200, value: (j) => j.name, html: (j) => `<strong>${escapeHtml(j.name)}</strong>` },
   { key: 'schedule', label: 'Schedule', width: 220, value: scheduleText, html: (j) => (j.schedule?.enabled ? escapeHtml(scheduleText(j)) : '<span class="muted">Off</span>') },
-  { key: 'next', label: 'Next run', width: 160, filter: false, value: (j) => j.next ?? 0, html: (j) => j.next && `<span class="mono">${escapeHtml(formatDate(j.next))}</span>` },
+  { key: 'next', label: 'Next run', width: 160, filter: false, time: true, value: (j) => j.next ?? 0 },
   { key: 'state', label: 'State', width: 130, value: (j) => jobState(j)[0], html: (j) => badge(...jobState(j)) },
-  { key: 'last', label: 'Last run', width: 160, filter: false, value: (j) => j.last?.started ?? 0, html: (j) => j.last && `<span class="mono">${escapeHtml(formatDate(j.last.started))}</span>` },
+  { key: 'last', label: 'Last run', width: 160, filter: false, time: true, value: (j) => j.last?.started ?? 0 },
   { key: 'text', label: 'Last result', width: 320, value: (j) => j.last?.text ?? '', html: (j) => j.last && `<span class="truncate" title="${escapeHtml(j.last.text)}">${escapeHtml(j.last.text)}</span>` },
 ];
 
@@ -61,14 +61,21 @@ async function loadJobRuns(body, job) {
       || '<tr class="none"><td colspan="6">It has not run yet.</td></tr>';
   } catch (error) {
     delete body.dataset.mark;
-    if (error.name !== 'AbortError') toast(error.message, 'error');
+    showError(error);
   }
 }
+
+// The clock of the server reads the time zone it has: "+01:00".
+function serverZone({ now, clock }) {
+  const minutes = Math.round((Date.parse(`${clock.replace(' ', 'T')}Z`) / 1000 - now) / 60);
+  return `${minutes < 0 ? '-' : '+'}${new Date(Math.abs(minutes) * 60000).toISOString().slice(11, 16)}`;
+}
+const jobsNote = (data) => `Schedules are in the server's local time (UTC${serverZone(data)}), now ${data.clock.slice(0, 16)}`;
 
 async function viewJobs([id]) {
   jobData = await api('/api/jobs');
   if (routeMoved && id) rememberOpen('jobs', id);
-  setPage('Jobs', `Times are the server's local time, now ${jobData.clock.slice(0, 16)}`, tool('grid-export', 'download', 'Export grid'));
+  setPage('Jobs', jobsNote(jobData), tool('grid-export', 'download', 'Export grid'));
   setView('<div id="job-list" class="fill"></div>');
   const live = (body, job) => {
     drawJobNow(body, job);
@@ -101,6 +108,7 @@ async function viewJobs([id]) {
   keepLoading(async () => {
     jobData = await api('/api/jobs');
     grid.update(jobData.jobs);
+    $('#page-sub').textContent = jobsNote(jobData);
     return busy();
   }, busy());
 }

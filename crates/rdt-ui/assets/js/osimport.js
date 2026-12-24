@@ -3,25 +3,23 @@
 // Import from ISO: copy the image out of a Windows setup ISO, then register the chosen editions.
 // Classic scripts loaded in order by index.html: they share one global scope.
 
-// Import from ISO: the server copies sources\\install.wim|esd out of the ISO, then the editions to register are chosen.
 async function osImportForm() {
   let sources;
   try {
     // The registered names too: a second ISO of the same build must not reuse one.
     [sources, state.os] = await Promise.all([api('/api/os-import'), api('/api/operating-systems')]);
   } catch (error) {
-    toast(error.message, 'error');
+    showError(error);
     return;
   }
   // The operator may have opened another dialog while the list loaded: keep it.
   if (!modalRoot.hidden) return;
-  const gb = (bytes) => (bytes / 1073741824).toFixed(1) + ' GB';
   const folderOf = (name) => name.replace(/\.iso$/i, '').replace(/[<>:"/\\|?*]/g, '-').slice(0, 60);
   openModal(
     'Import operating system from ISO',
     `<form id="os-import-form">
       <div class="form-grid">
-        <div class="field span-2"><label for="os-iso">ISO file</label><select id="os-iso" name="iso">${sources.isos.map((iso) => `<option value="${escapeHtml(iso.name)}">${escapeHtml(iso.name)} (${gb(iso.size)})</option>`).join('')}<option value="">Reopen an existing image folder</option></select><span class="hint">ISO files in ${escapeHtml(sources.dir)} on the server (RDT_ISO_DIR).</span></div>
+        <div class="field span-2"><label for="os-iso">ISO file</label><select id="os-iso" name="iso">${sources.isos.map((iso) => `<option value="${escapeHtml(iso.name)}">${escapeHtml(iso.name)} (${formatBytes(iso.size)})</option>`).join('')}<option value="">Reopen an existing image folder</option></select><span class="hint">ISO files in ${escapeHtml(sources.dir)} on the server (RDT_ISO_DIR).</span></div>
         <div class="field span-2"><label for="os-folder">Folder</label><input id="os-folder" name="folder" required value="${escapeHtml(folderOf(sources.isos[0]?.name || ''))}"><span class="hint">Folder under Operating Systems\\ in the share.</span></div>
       </div>
       <div id="os-import-result"></div>
@@ -62,9 +60,11 @@ async function osImportForm() {
         go.textContent = 'Copying the image, this takes a few minutes…';
         activeJob = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
         form.iso.disabled = form.folder.disabled = true;
+        form.dataset.busy = '';
         form.querySelector('[data-action="close-modal"]').textContent = 'Cancel import';
         imported = await api('/api/os-import', { method: 'POST', body: { jobId: activeJob, iso: form.iso.value, reuse: !form.iso.value, folder: form.folder.value.trim() } });
         activeJob = null;
+        delete form.dataset.busy;
         if (!form.isConnected) return;
         form.querySelector('[data-action="close-modal"]').textContent = 'Close';
         $('#os-import-result').innerHTML = `<fieldset><legend>Editions to register</legend><p class="mono">${escapeHtml(imported.imageFile)}</p>${imported.images
@@ -115,6 +115,7 @@ async function osImportForm() {
         return;
       }
       activeJob = null;
+      delete form.dataset.busy;
       if (!imported) {
         form.iso.disabled = form.folder.disabled = false;
         form.querySelector('[data-action="close-modal"]').textContent = 'Cancel';

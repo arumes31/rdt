@@ -53,7 +53,7 @@ const packColumns = [
   { key: 'release', label: 'Version', width: 120, value: (p) => (p.record ? `${p.record.os} ${p.record.release.replaceAll('*', '')}`.trim() : '') },
   { key: 'date', label: 'Pack date', width: 96, value: (p) => p.record?.date ?? '', html: (p) => p.record && `<span class="mono">${escapeHtml(p.record.date)}</span>` },
   { key: 'size', label: 'Size', width: 80, num: true, filter: false, value: (p) => p.record?.bytes ?? 0, html: (p) => (p.record?.bytes ? formatBytes(p.record.bytes) : '') },
-  { key: 'modified', label: 'Downloaded', width: 150, filter: false, value: (p) => p.modified, html: (p) => p.modified && `<span class="mono">${escapeHtml(formatDate(p.modified))}</span>` },
+  { key: 'modified', label: 'Downloaded', width: 150, filter: false, time: true, value: (p) => p.modified },
   { key: 'queued', label: 'In Models.txt', width: 96, filter: false, value: (p) => (p.queued ? 'Yes' : 'No'), html: (p) => (p.queued ? 'Yes' : '<span class="muted">No</span>') },
   { key: 'problem', label: 'Problem', width: 260, value: (p) => p.error?.text || p.record?.warnings.join(' ') || '', html: (p) => {
     const text = p.error?.text || p.record?.warnings.join(' ');
@@ -86,7 +86,7 @@ function packRecord(p) {
     ${facts([
     ['Folder', `<span class="mono">${escapeHtml(`DriverPacks\\${p.make}\\${p.key}`)}</span>`],
     ['Source', link],
-    ['Content', p.record?.files ? `${p.record.files.toLocaleString()} files, ${formatBytes(p.record.bytes)}` : ''],
+    ['Content', p.record?.files ? `${formatCount(p.record.files)} files, ${formatBytes(p.record.bytes)}` : ''],
     ['Unpacked with', escapeHtml(p.record?.unpacked)],
     ['SHA-256', p.record?.sha256 && `<span class="mono">${escapeHtml(p.record.sha256)}</span>`],
   ])}`;
@@ -117,7 +117,7 @@ async function viewDriverPacks([part]) {
     ],
     select: true,
     bulk: () => tool('packs-update', 'refresh', 'Update', { main: true, need: 'admin' }),
-    record: { title: packName, note: (p) => p.record?.model || '', html: packRecord },
+    record: { title: packName, note: (p) => p.record?.model || '', html: packRecord, live: (body, p) => redrawRecord(body, packRecord(p)) },
     menu: (p) => [
       ...(p.managed ? [{ label: p.complete ? 'Update' : 'Download now', need: 'admin', run: () => updatePacks([p]) }] : []),
       { label: 'Copy row', run: () => copyRow(packColumns, p) },
@@ -247,7 +247,7 @@ const coverageColumns = [
   { key: 'model', label: 'Model', width: 230, value: (r) => r.model, html: (r) => r.model && `<span class="truncate" title="${escapeHtml(r.model)}">${escapeHtml(r.model)}</span>` },
   { key: 'state', label: 'State', width: 140, value: (r) => coverageStates[r.state][0], html: (r) => badge(...coverageStates[r.state]) },
   { key: 'pcs', label: 'PCs', width: 56, num: true, filter: false, value: (r) => r.pcs },
-  { key: 'seen', label: 'Last deployment', width: 150, filter: false, value: (r) => r.lastSeen, html: (r) => r.lastSeen && `<span class="mono">${escapeHtml(formatDate(r.lastSeen))}</span>` },
+  { key: 'seen', label: 'Last deployment', width: 150, filter: false, time: true, value: (r) => r.lastSeen },
   { key: 'have', label: 'In the share', width: 120, value: (r) => r.have, html: (r) => r.have && `<span class="mono">${escapeHtml(r.have)}</span>` },
   { key: 'newest', label: 'Newest', width: 120, value: (r) => r.newest, html: (r) => r.newest && `<span class="mono">${escapeHtml(r.newest)}</span>` },
   { key: 'sources', label: 'Known from', width: 170, value: (r) => r.sources.map((source) => coverageSources[source]).join(', ') },
@@ -259,7 +259,7 @@ const packVendors = { Lenovo: 1, Dell: 1, HP: 1 };
 function catalogText({ catalogs }) {
   const read = catalogs.filter((c) => c.read);
   if (!read.length) return 'The catalogs of the vendors were not read yet';
-  return `Catalogs: ${catalogs.map((c) => `${c.make} ${c.read ? new Date(c.read * 1000).toLocaleDateString() : 'not read'}`).join(', ')}`;
+  return `Catalogs: ${catalogs.map((c) => `${c.make} ${c.read ? formatDay(c.read) : 'not read'}`).join(', ')}`;
 }
 
 async function viewCoverage() {
@@ -286,7 +286,7 @@ async function viewCoverage() {
     sort: 'state',
     dir: -1,
     bar: $('#page-filters'),
-    chips: Object.entries(coverageStates).map(([id, [label]]) => ({ id, label, test: (r) => r.state === id })),
+    chips: Object.entries(coverageStates).map(([id, [label]]) => ({ id, label, group: 'state', test: (r) => r.state === id })),
     select: true,
     bulk: (rows) => tool('coverage-load', 'download', `Download ${plural(rows.filter(downloadable).length, 'pack')}`, { main: true, need: 'admin' }),
     menu: (r) => [

@@ -101,12 +101,6 @@ const badge = (text, kind = '') => signs[kind]
   ? `<span class="st ${kind}">${icon(signs[kind], 12, 2.4)}${escapeHtml(text)}</span>`
   : `<span class="badge">${escapeHtml(text)}</span>`;
 
-const badges = {
-  ok: 'OK',
-  warn: 'Warning',
-  error: 'Error',
-};
-
 function formatBytes(bytes) {
   const n = Number(bytes) || 0;
   if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(1)} GB`;
@@ -120,6 +114,10 @@ function formatDate(unixSeconds) {
 }
 
 const formatTime = (unixSeconds) => new Date(unixSeconds * 1000).toLocaleTimeString(dateLocale);
+const formatDay = (unixSeconds) => new Date(unixSeconds * 1000).toLocaleDateString(dateLocale);
+const formatCount = (n) => n.toLocaleString(dateLocale);
+// 2026-12-24 13:45, as people in Sweden write it: a spreadsheet reads that as a time in every language.
+const sheetTime = (unixSeconds) => (unixSeconds ? new Date(unixSeconds * 1000).toLocaleString('sv-SE', { dateStyle: 'short', timeStyle: 'short' }) : '');
 const ageInDays = (unixSeconds) => Math.max(0, Math.floor((Date.now() / 1000 - unixSeconds) / 86400));
 
 const authHeaders = () => ({
@@ -162,7 +160,8 @@ async function api(path, options = {}) {
     headers,
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
   });
-  if (changes) {
+  // `quiet`: a POST that only asks, such as a preview.
+  if (changes && !options.quiet) {
     const undo = response.headers.get('x-rdt-undo');
     if (undo) undoIds.push(undo);
     refreshShellSoon();
@@ -270,8 +269,11 @@ function toast(message, kind = 'ok', undo = null) {
     if (element.matches(':hover, :focus-within')) setTimeout(dismiss, 2000);
     else element.remove();
   };
-  setTimeout(dismiss, undo ? 12000 : 4500);
+  setTimeout(dismiss, kind === 'error' ? 15000 : undo ? 12000 : 4500);
 }
+
+// An abort only means that another page was opened meanwhile.
+const showError = (error) => { if (error.name !== 'AbortError') toast(error.message, 'error'); };
 
 async function undoChanges(ids) {
   try {
@@ -303,6 +305,9 @@ const skeleton = () => `<div class="pane skeleton" role="status" aria-label="Loa
   .map((width) => `<i style="width:${width}%"></i>`).join('')}</div>`;
 
 let modalInvoker;
+let modalInput = ''; // What the fields of the open dialog hold as long as nobody typed.
+const rememberModal = () => { modalInput = inputState(modalRoot); };
+
 modalRoot.addEventListener('keydown', (event) => {
   if (event.key !== 'Tab') return;
   const controls = $$('button, input, select, textarea, a[href], [tabindex]', modalRoot)
@@ -325,13 +330,23 @@ function openModal(title, html, wide = false, danger = false) {
   modalRoot.hidden = false;
   const first = modalRoot.querySelector('.modal-body input, .modal-body select, .modal-body textarea, .modal-body button');
   (first || modalRoot.querySelector('.modal-close')).focus();
+  queueMicrotask(rememberModal); // The caller fills the fields first.
+}
+
+// Escape or a click beside a dialog can be a slip: it must not throw away text or stop long work unasked.
+function leaveModal() {
+  const card = $('.modal-card:not(.danger)', modalRoot);
+  const question = card && ($('[data-busy]', card) ? 'Close this dialog? That stops its work.'
+    : inputState(modalRoot) !== modalInput && 'Close this dialog and discard what you entered?');
+  if (!question || confirm(t(question))) closeModal();
 }
 
 function closeModal() {
   $('#os-import-form, #upload-form')?.dispatchEvent(new Event('dismiss'));
   modalRoot.hidden = true;
   modalRoot.innerHTML = '';
-  modalInvoker?.focus();
+  // A list that was drawn again meanwhile has another button there: at least stay on the page.
+  if (modalInvoker) (modalInvoker.isConnected ? modalInvoker : view).focus({ preventScroll: true });
   modalInvoker = null;
 }
 
@@ -446,13 +461,14 @@ function setView(html) {
 }
 
 async function render() {
-  pageLoad.abort();
-  const current = pageLoad = new AbortController();
   closeModal();
   const route = currentRoute();
   routeMoved = renderedHash !== location.hash;
   renderedHash = location.hash;
+  // The page stays, and with it what it still loads.
   if (!routeMoved && recordChanged()) return refreshRows();
+  pageLoad.abort();
+  const current = pageLoad = new AbortController();
   resetSelection();
   $('#page-filters').replaceChildren();
   document.body.dataset.page = route.name;

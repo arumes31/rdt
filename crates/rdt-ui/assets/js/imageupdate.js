@@ -8,7 +8,7 @@ async function imageUpdateForm() {
   try {
     data = await api('/api/os-update');
   } catch (error) {
-    if (error.name !== 'AbortError') toast(error.message, 'error');
+    showError(error);
     return;
   }
   // Another dialog may have been opened while the list loaded: keep it.

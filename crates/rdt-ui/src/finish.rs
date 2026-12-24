@@ -316,13 +316,13 @@ pub(crate) async fn load(state: &AppState, id: String, key: Option<String>) -> O
     .flatten()
 }
 
-fn page(stored: &Stored, log: &str, days: u64) -> Response {
+fn page(state: &AppState, stored: &Stored, log: &str) -> Response {
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8"),
             (header::CACHE_CONTROL, "no-store"),
         ],
-        crate::finish_page::render(&stored.summary, log, days),
+        crate::finish_page::render(&stored.summary, log, state.finish_days, &state.link),
     )
         .into_response()
 }
@@ -330,7 +330,7 @@ fn page(stored: &Stored, log: &str, days: u64) -> Response {
 /// The client's finish screen. Unknown id and wrong key look the same.
 pub(crate) async fn view(State(state): State<AppState>, Path(id): Path<String>, Query(q): Query<KeyQuery>) -> Response {
     match load(&state, id, Some(q.k)).await {
-        Some((stored, log)) => page(&stored, &log, state.finish_days),
+        Some((stored, log)) => page(&state, &stored, &log),
         _ => (
             StatusCode::NOT_FOUND,
             [(header::CACHE_CONTROL, "no-store")],
@@ -360,7 +360,7 @@ pub(crate) fn summaries(share: &FsPath) -> Vec<(u64, Value)> {
 /// Behind the editor token: the same page for the monitoring view.
 pub(crate) async fn admin_view(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match load(&state, id, None).await {
-        Some((stored, log)) => page(&stored, &log, state.finish_days),
+        Some((stored, log)) => page(&state, &stored, &log),
         None => ApiError::new(StatusCode::NOT_FOUND, "summary not found").into_response(),
     }
 }

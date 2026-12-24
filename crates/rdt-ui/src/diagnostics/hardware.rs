@@ -32,6 +32,25 @@ fn key(summary: &Value) -> String {
     }
 }
 
+/// The inventory as the pages expect it. A PC chooses what it sends: a value of another type is left out, or
+/// one PC would break the list of all.
+pub(crate) fn clean(hardware: &Value) -> Value {
+    fn fields(value: &Value) -> Value {
+        let fields = value.as_object().into_iter().flatten();
+        let plain = fields.filter(|(_, v)| v.is_string() || v.is_number());
+        Value::Object(plain.map(|(name, v)| (name.clone(), v.clone())).collect())
+    }
+    let mut out = fields(hardware);
+    for name in ["Disks", "Network", "MemoryModules"] {
+        let entries = hardware[name].as_array().into_iter().flatten();
+        out[name] = entries.filter(|entry| entry.is_object()).map(fields).collect();
+    }
+    if hardware["Battery"].is_object() {
+        out["Battery"] = fields(&hardware["Battery"]);
+    }
+    out
+}
+
 pub(crate) async fn list(State(state): State<AppState>) -> Result<Json<Vec<Value>>, ApiError> {
     blocking(move || {
         let mut seen = HashSet::new();
@@ -39,14 +58,14 @@ pub(crate) async fn list(State(state): State<AppState>) -> Result<Json<Vec<Value
             .into_iter()
             .filter(|(_, stored)| stored.summary["Hardware"].is_object() && seen.insert(key(&stored.summary)))
             .map(|(id, stored)| {
-                let of = |name: &str| stored.summary[name].clone();
+                let of = |name: &str| stored.summary[name].as_str().unwrap_or_default();
                 json!({
                     "id": id,
                     "received": stored.received,
                     "computerName": of("ComputerName"),
-                    "site": stored.summary["Site"].as_str().unwrap_or_default(),
+                    "site": of("Site"),
                     "result": of("Result"),
-                    "hardware": of("Hardware"),
+                    "hardware": clean(&stored.summary["Hardware"]),
                 })
             })
             .collect();
@@ -76,5 +95,26 @@ mod tests {
         assert_eq!((status, list.len()), (200, 3), "{list:?}");
         assert_eq!(list[0]["computerName"], "PC-9");
         assert_eq!(list[0]["hardware"]["MemoryMB"], 16384);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn values_of_another_type_from_one_pc_are_left_out() {
+        let (_dir, state) = state();
+        let hardware = json!({ "Model": { "toString": 1 }, "Cores": 8, "Disks": "none", "Battery": [1],
+            "Network": [null, "x", { "Name": "LAN", "Mac": ["00"] }], "MemoryModules": { "Slot": "A" } });
+        let summary = json!({ "ComputerName": ["PC"], "Hardware": hardware });
+        let id = upload(&state, summary, "").await;
+        let wanted = json!({ "Cores": 8, "Disks": [], "Network": [{ "Name": "LAN" }], "MemoryModules": [] });
+        let (_, list) = call(&state, "GET", "/api/hardware", "tech", &Value::Null).await;
+        assert_eq!((&list[0]["computerName"], &list[0]["hardware"]), (&json!(""), &wanted));
+        let (_, run) = call(
+            &state,
+            "GET",
+            &format!("/api/finish/{id}/details"),
+            "tech",
+            &Value::Null,
+        )
+        .await;
+        assert_eq!(run["summary"]["Hardware"], wanted);
     }
 }

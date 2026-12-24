@@ -33,8 +33,9 @@ async function viewLabels() {
   const busy = () => labelData.runs.some((run) => run.outcome === 'running');
   keepLoading(async () => {
     const next = await api('/api/labels');
-    // Not while somebody uses a button here.
-    if (JSON.stringify(next) !== JSON.stringify(labelData) && !$('.labels', view)?.contains(document.activeElement)) {
+    // Not while somebody uses a button here. A dialog saves with the revision it was opened with, so that the
+    // server can refuse it when somebody else saved meanwhile.
+    if (modalRoot.hidden && JSON.stringify(next) !== JSON.stringify(labelData) && !$('.labels', view)?.contains(document.activeElement)) {
       labelData = next;
       draw();
     }
@@ -141,7 +142,7 @@ async function printLabel(entry) {
       });
     };
   } catch (error) {
-    toast(error.message, 'error');
+    showError(error);
   }
 }
 
@@ -230,7 +231,7 @@ async function editTemplate(id) {
   const runs = await optional('/api/finish', []);
   openModal(id ? `Template: ${old.name}` : 'New template', `<form id="template-form">
     <div class="form-grid"><div class="field"><label for="lt-name">Name</label><input type="text" id="lt-name" required maxlength="80" value="${escapeHtml(draft.name)}" placeholder="Workshop"></div>
-      <div class="field"><label for="lt-sample">Preview with</label><select id="lt-sample"><option value="">Sample</option>${runs.filter((run) => run.result === 'Success').slice(0, 20).map((run) => `<option value="${escapeHtml(run.id)}">${escapeHtml(run.computerName)}</option>`).join('')}</select></div>
+      <div class="field"><label for="lt-sample">Preview with</label><select id="lt-sample" data-free><option value="">Sample</option>${runs.filter((run) => run.result === 'Success').slice(0, 20).map((run) => `<option value="${escapeHtml(run.id)}">${escapeHtml(run.computerName)}</option>`).join('')}</select></div>
       <div class="field"><label for="lt-width">Width in mm</label><input type="number" id="lt-width" step="0.1" min="5" max="220" required value="${Number(draft.width)}"></div>
       <div class="field"><label for="lt-height">Height in mm</label><input type="number" id="lt-height" step="0.1" min="5" max="320" required value="${Number(draft.height)}"></div></div>
     <div class="label-preview"><img id="lt-image" alt="Preview of the label"><p id="lt-problems" class="warn" role="status"></p></div>
@@ -245,7 +246,7 @@ async function editTemplate(id) {
   const preview = async () => {
     const mine = ++asked;
     try {
-      const { image, problems } = await api('/api/labels/preview', { method: 'POST', body: { template: { ...draft, name: draft.name || 'New' }, summary: $('#lt-sample').value } });
+      const { image, problems } = await api('/api/labels/preview', { method: 'POST', quiet: true, body: { template: { ...draft, name: draft.name || 'New' }, summary: $('#lt-sample').value } });
       // An answer that was overtaken by a newer one.
       if (mine !== asked || !form.isConnected) return;
       $('#lt-image').src = image;

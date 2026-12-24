@@ -11,7 +11,7 @@ const versionText = (version) => version && [version.built ? formatDate(version.
 function bootParts(report) {
   if (!report) return '';
   return `<table class="g mt"><thead><tr><th class="wide">Part of the boot image</th><th class="num">Over the network</th><th class="num">Unpacked</th><th class="num">Files</th></tr></thead>
-    <tbody>${report.parts.map((part) => `<tr><td class="wide">${escapeHtml(part.name)}</td><td class="num">${formatBytes(part.stored)}</td><td class="num">${formatBytes(part.size)}</td><td class="num">${part.files.toLocaleString()}</td></tr>`).join('')}</tbody></table>`;
+    <tbody>${report.parts.map((part) => `<tr><td class="wide">${escapeHtml(part.name)}</td><td class="num">${formatBytes(part.stored)}</td><td class="num">${formatBytes(part.size)}</td><td class="num">${formatCount(part.files)}</td></tr>`).join('')}</tbody></table>`;
 }
 
 function bootPublished({ published, publishVariable }) {
@@ -95,23 +95,21 @@ async function viewBootImages() {
     <div class="boot">
       ${pane('Published', '', bootPublished(bootData))}
       ${pane('What to build', `<span class="muted truncate" title="${escapeHtml(steps.join(', '))}">${escapeHtml(steps.join(', '))}</span>`, bootSettings(bootData))}
-      ${published ? pane('Boot manager', '', bootLoader(bootData)) + pane('Block and window size', '', bootTuning(bootData)) + pane('Last network starts', '', bootTransfers(bootData), 'data-kind="transfers"') : ''}
+      ${published ? pane('Boot manager', '', bootLoader(bootData)) + pane('Block and window size', '', bootTuning(bootData)) + pane('Last network starts', '', `<div id="boot-transfers">${bootTransfers(bootData)}</div>`) : ''}
     </div>`);
   lockForms();
-  const forms = $$('.boot form');
-  const texts = forms.map(siteFormText);
-  const typing = () => forms.some((form, i) => siteFormText(form) !== texts[i]);
+  $$('.boot form').forEach((form) => guardInput(form));
   const send = (id, path, body, done) => {
     const form = $(id);
     if (form) form.onsubmit = (event) => {
       event.preventDefault();
+      const sent = inputState(form);
       withBusy($('[type="submit"]', form), async () => {
         try {
           await api(path, { method: 'PUT', body: body(form) });
-          texts[forms.indexOf(form)] = siteFormText(form);
+          guardInput(form, sent);
           toast(done);
-          // What was typed into another form must not get lost.
-          if (!typing()) render();
+          renderWhenIdle('boot-images');
         } catch (error) {
           toast(error.message, 'error');
         }
@@ -141,16 +139,19 @@ async function viewBootImages() {
       bar.innerHTML = html;
       if (focused) $('[data-run]', bar)?.focus();
     }
+    const starts = $('#boot-transfers');
+    if (starts && bootData.published && !marksText(starts)) starts.innerHTML = bootTransfers(bootData);
     if (bootData.active.length < before) {
       const ended = bootData.last;
       if (ended) toast(`Boot image: ${ended.text || ended.outcome}`, ended.outcome === 'failed' ? 'error' : 'ok');
-      if (!typing()) render();
+      renderWhenIdle('boot-images');
     }
     return bootData.active.length > 0;
   }, bootData.active.length > 0);
 }
 
 function buildBootImage() {
+  if (changedInputs().length) return toast('Save the settings first: the build uses the saved ones.', 'error');
   const { base, steps, missing } = bootData;
   openModal('Build the boot image', `<form id="build-form">
     ${missing.map((text) => banner('warn', text)).join('')}
