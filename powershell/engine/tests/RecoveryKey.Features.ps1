@@ -35,7 +35,7 @@ try {
     & $rkModule {
         $script:rkCalls = [Collections.Generic.List[string]]::new()
         Set-Item -Path function:script:Get-CimInstance -Value { [pscustomobject]@{ PartOfDomain = $true } }
-        Set-Item -Path function:script:Add-BitLockerKeyProtector -Value { param($MountPoint, [switch]$RecoveryPasswordProtector, $RecoveryPassword, $ErrorAction, $WarningAction) $null = $RecoveryPasswordProtector, $RecoveryPassword, $ErrorAction, $WarningAction; $script:rkCalls.Add("add $MountPoint"); [pscustomobject]@{ KeyProtector = @([pscustomobject]@{ KeyProtectorType = 'RecoveryPassword'; KeyProtectorId = '{1}'; RecoveryPassword = '111111-222222' }) } }
+        Set-Item -Path function:script:Add-BitLockerKeyProtector -Value { param($MountPoint, [switch]$RecoveryPasswordProtector, [Alias('RecoveryPassword')]$Key, $ErrorAction, $WarningAction) $null = $RecoveryPasswordProtector, $Key, $ErrorAction, $WarningAction; $script:rkCalls.Add("add $MountPoint"); [pscustomobject]@{ KeyProtector = @([pscustomobject]@{ KeyProtectorType = 'RecoveryPassword'; KeyProtectorId = '{1}'; RecoveryPassword = '111111-222222' }) } }
         Set-Item -Path function:script:Backup-BitLockerKeyProtector -Value { param($MountPoint, $KeyProtectorId, $ErrorAction) $null = $ErrorAction; $script:rkCalls.Add("ad $MountPoint $KeyProtectorId"); throw 'no domain controller' }
     }
     $log = Join-Path $rkDir 'rk.log'

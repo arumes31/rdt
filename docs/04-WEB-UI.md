@@ -174,7 +174,7 @@ below `C:\ProgramData\RDT`, on Linux and in the container below `/var/lib/rdt`:
 | `RDT_PASSWORDS_DIR` | Folder for passwords on request. Without it no PC can deploy | [Passwords](identity.md) |
 | `RDT_VERSIONS_DIR`, `_KEEP`, `_DAYS` | Folder and limits of the version history | [Editing](editor.md) |
 | `RDT_BACKUP_DIR`, `_KEEP` | Folder and number of backups | [Share tools](share-tools.md) |
-| `RDT_PXE_ROOT`, `RDT_BOOT_DIR` | Folder for network boot, and for building boot images | [Boot images](boot-images.md) |
+| `RDT_PXE_ROOT`, `RDT_BOOT_DIR` | Folder for network boot (`RDT_PXE_ROOT_<ID>` for a further share), and for building boot images | [Boot images](boot-images.md) |
 | `RDT_UPLOAD_LIMIT_GB` | Largest upload | [Editing](editor.md) |
 | `RDT_REQUIRE_PC_TOKEN` | `1` refuses reports with the shared token | [Alerts and diagnostics](diagnostics.md) |
 | `RDT_SITES_...` | rdt-anywhere | [Other sites](sites.md) |

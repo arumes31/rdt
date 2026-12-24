@@ -81,15 +81,15 @@ try {
     Assert-Contains (& $plan 'Lenovo' $lenovoObjects @{ BIOSSecureBoot = 'Enabled' } $false)[0].Reason 'BIOS mode' 'Secure Boot is not turned on for a PC that starts in BIOS mode'
     Assert-Contains (& $plan 'Lenovo' $lenovoObjects @{ BIOSBootOrder = 'floppy' })[0].Reason 'disk, network and usb' 'an unknown boot group is refused'
 
-    $write = { param($vendor, $rows, $password, $opcode, [string[]]$results)
-        & $fw { param($vendor, $rows, $password, $opcode, $results)
+    $write = { param($vendor, $rows, $supervisor, $opcode, [string[]]$results)
+        & $fw { param($vendor, $rows, $supervisor, $opcode, $results)
             $queue = [Collections.Generic.Queue[string]]::new([string[]]$results); $calls = [Collections.Generic.List[string]]::new()
-            Set-RdtFirmwareSettings -Vendor $vendor -Rows $rows -Secret $password -Opcode $opcode -Call { param($step)
+            Set-RdtFirmwareSettings -Vendor $vendor -Rows $rows -Secret $supervisor -Opcode $opcode -Call { param($step)
                 $calls.Add("$($step.Method)($(@($step.Arguments.Values | ForEach-Object { if ($_ -is [array]) { "[$($_ -join ';')]" } else { $_ } } | Sort-Object) -join ' '))")
                 $answer = $queue.Dequeue()
-                if ($answer -eq 'throw') { throw "invalid argument $password" }
+                if ($answer -eq 'throw') { throw "invalid argument $supervisor" }
                 [pscustomobject]@{ return = $answer } }
-            [pscustomobject]@{ Calls = @($calls); Report = @(Format-RdtFirmwareReport $rows) } } $vendor $rows $password $opcode $results }
+            [pscustomobject]@{ Calls = @($calls); Report = @(Format-RdtFirmwareReport $rows) } } $vendor $rows $supervisor $opcode $results }
     $old = & $write 'Lenovo' (& $plan 'Lenovo' $lenovoObjects @{ BIOSSecureBoot = 'Enabled' }) 'pw' $false @('Success', 'Success')
     Assert-Equal 'SetBiosSetting(SecureBoot,Enable,pw,ascii,us)|SaveBiosSettings(pw,ascii,us)' ($old.Calls -join '|') 'Lenovo before 2020: the password follows the value'
     Assert-Equal 'changed   SecureBoot: Disable -> Enable' $old.Report[0] 'the report names old and new value'

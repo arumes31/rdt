@@ -80,6 +80,9 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The server refuses a private folder inside a share, or one that contains a share, and takes over or refuses one that belongs to
+  another user.
+- USB, ISO and network boot folders also get the CA 2023 boot manager as a second file, and the TFTP server records its transfers there.
 - The Compose example has a second volume, dt_state, for settings, history and passwords outside the share.
 - dt boot wim --base uses an installed wimlib-imagex on Linux instead of Docker.
 - The monitoring list and closed remote access survive a restart of the server (`RDT_STATE_DIR`), and pages get changes from the
