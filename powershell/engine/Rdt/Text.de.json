@@ -94,7 +94,6 @@
   "No enabled task sequence matches this computer.": "Keine aktivierte Tasksequenz passt zu diesem Computer.",
   "Disabled in TaskSequences.xml": "In TaskSequences.xml deaktiviert",
   "Hidden in TaskSequences.xml": "In TaskSequences.xml ausgeblendet",
-  "capture": "Aufzeichnung",
   "winget": "winget",
   "hidden": "ausgeblendet",
   "disabled": "deaktiviert",

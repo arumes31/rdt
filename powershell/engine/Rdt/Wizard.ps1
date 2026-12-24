@@ -495,10 +495,9 @@ function Get-RdtWizardFormModel {
 }
 
 function Get-RdtWizardChoiceText {
-    <# Checklist text of an application or task sequence: name plus capture / winget / hidden / disabled markers. #>
+    <# Checklist text of an application or task sequence: name plus winget / hidden / disabled markers. #>
     param($Choice)
-    $tags = @(if ($Choice.PSObject.Properties['Capture']?.Value) { 'capture' }
-        if ($Choice.PSObject.Properties['Winget'] -and $Choice.Winget) { 'winget' }
+    $tags = @(if ($Choice.PSObject.Properties['Winget'] -and $Choice.Winget) { 'winget' }
         if ($Choice.PSObject.Properties['Hidden'] -and $Choice.Hidden) { 'hidden' }
         if ($Choice.PSObject.Properties['Enabled'] -and -not $Choice.Enabled) { 'disabled' }
         if ($Choice.PSObject.Properties['Mandatory']?.Value) { 'required' }
