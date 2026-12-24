@@ -28,7 +28,8 @@ pub(crate) const SETTINGS: &[Setting] = &[Setting {
     key: "architectures",
     label: "Architectures",
     default: "x64",
-    choices: &["x64", "x64 x86", "x64 arm64", "x64 x86 arm64"],
+    // The engine runs on 64-bit Windows only. There an x86 installer is taken where a package has no other one.
+    choices: &["x64", "x64 arm64"],
 }];
 const FOLDER: &str = "winget";
 const INDEX: &str = "cache.json";

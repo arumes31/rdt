@@ -183,3 +183,74 @@ async fn a_finished_pc_gets_one_label_at_its_site_and_can_get_another() {
         .unwrap()
         .starts_with("data:image/bmp;base64,Qk"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn labels_wait_for_a_printer_that_is_off_and_print_once_each() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state(dir.path());
+    let desk = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    // Nobody listens there until later.
+    let off = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let off_address = off.local_addr().unwrap();
+    drop(off);
+    let mut store = printer(&off_address.to_string());
+    (store.id, store.name) = ("p0".into(), "Store".into());
+    let labels = Labels {
+        printers: vec![store, printer(&desk.local_addr().unwrap().to_string())],
+        ..Labels::default()
+    };
+    std::fs::write(
+        dir.path().join("Control").join(FILE),
+        serde_json::to_vec(&labels).unwrap(),
+    )
+    .unwrap();
+    let app = crate::router(state.clone());
+    let started = std::time::Instant::now();
+    let mut ids = Vec::new();
+    for finished in ["1", "2", "3", "4"] {
+        let body = summary("", "Success", finished);
+        ids.push(call(&app, "POST", "/events/summary", "reporter", &body).await.1["id"].clone());
+        assert!(receive(&desk, 10_000).is_some(), "the printer that works");
+    }
+    let idle = || {
+        let runs = state.jobs.runs(state.share.root(), JOB);
+        !runs.iter().any(|(run, _)| run.outcome == jobs::Outcome::Running)
+    };
+    let done = || async {
+        while !idle() {
+            assert!(started.elapsed() < Duration::from_secs(60));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    done().await;
+    let runs = state.jobs.runs(state.share.root(), JOB);
+    let tries: usize = runs
+        .iter()
+        .map(|(run, _)| {
+            let log = std::fs::read_to_string(dir.path().join(jobs::FOLDER).join(format!("{}.log", run.id)));
+            log.unwrap().matches(" of 3: ").count()
+        })
+        .sum();
+    assert_eq!(tries, 3, "the printer that is off is not asked for every label");
+    let (_, shown) = call(&app, "GET", "/api/labels", "tech", &Value::Null).await;
+    let open = shown["open"].as_array().unwrap();
+    assert_eq!(open.len(), 4);
+    assert!(open
+        .iter()
+        .all(|label| label["printer"] == "Store" && label["error"] != ""));
+
+    // Forgotten runs do not matter. Run now prints the open ones, and only on the printer that lacks them.
+    let off = std::net::TcpListener::bind(off_address).unwrap();
+    let again = || jobs::start(&state, Job::find(JOB).unwrap(), Vec::new(), false).unwrap();
+    again();
+    for _ in 0..4 {
+        assert!(receive(&off, 10_000).is_some());
+    }
+    done().await;
+    again();
+    done().await;
+    assert_eq!(receive(&desk, 300), None, "printed there before");
+    assert_eq!(receive(&off, 300), None, "nothing is left");
+    let (_, shown) = call(&app, "GET", "/api/labels", "tech", &Value::Null).await;
+    assert_eq!(shown["open"], json!([]));
+}

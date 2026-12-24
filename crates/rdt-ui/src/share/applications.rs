@@ -226,6 +226,15 @@ impl Share {
             element.set_child_list("ContentPath", paths);
         }
         set_options(element, input);
+        if dependencies.is_some() && super::replace::needs_itself(&doc, guid) {
+            return Err(Error::Invalid(
+                "a prerequisite is replaced by this application, or by one that needs it: choose another one".into(),
+            ));
+        }
+        let element = doc
+            .children_named("application")
+            .find(|e| guid_key(e.attr("guid").unwrap_or_default()) == guid_key(guid))
+            .ok_or_else(|| Error::NotFound(format!("application {guid} not found")))?;
         let has_dependencies = element.children_named("Dependency").next().is_some();
         if !has_dependencies || !input.command_line.trim().is_empty() {
             let short = validate_component(&short)?;

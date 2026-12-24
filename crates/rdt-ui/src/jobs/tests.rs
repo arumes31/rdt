@@ -300,6 +300,7 @@ fn a_programs_output_is_logged_and_a_cancel_ends_it() {
     let run = |cancelled: bool| Run {
         state: state.clone(),
         items: Vec::new(),
+        scheduled: false,
         live: Arc::new(Live {
             cancelled: AtomicBool::new(cancelled),
             ..Live::default()
