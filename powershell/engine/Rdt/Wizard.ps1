@@ -308,9 +308,12 @@ function Get-RdtWizardChoices {
                 $tsFile = Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $id
                 $sequence = Import-RdtTaskSequence -Path $tsFile
                 $os = Get-RdtTaskSequenceOs -DeployRoot $DeployRoot -Id $id -Sequence $sequence -OsCatalog $osDoc
-                $label = if ($os.Name) { "$($os.Name)  -  $tsName ($id)" } else { "$id  $tsName" }
-                $about = [string]$node.SelectSingleNode('Comments')?.InnerText
-                $row = @{ Title = if ($tsName) { $tsName } else { $id }; Note = @($os.Name, ($about -replace '\s+', ' ').Trim() | Where-Object { $_ -and $_ -ne $tsName }) -join "  $([char]0x00B7)  "; Tag = $id }
+                $images = @(Get-RdtImageChoices -DeployRoot $DeployRoot -Sequence $sequence -OsCatalog $osDoc -Cache $editionCache)
+                # With several images its own one is only where the choice starts.
+                $about = if ($images.Count) { Get-RdtText '{0} Windows images' $images.Count } else { $os.Name }
+                $label = if ($images.Count) { "$tsName ($id)" } elseif ($os.Name) { "$($os.Name)  -  $tsName ($id)" } else { "$id  $tsName" }
+                $comment = [string]$node.SelectSingleNode('Comments')?.InnerText
+                $row = @{ Title = if ($tsName) { $tsName } else { $id }; Note = @($about, ($comment -replace '\s+', ' ').Trim() | Where-Object { $_ -and $_ -ne $tsName }) -join "  $([char]0x00B7)  "; Tag = $id }
                 $capture = $false
                 foreach ($step in $sequence.SelectNodes("//step$script:RdtEnabledStep")) {
                     if ((Get-RdtNativeHandler $step.GetAttribute('type') ([string]$step.SelectSingleNode('action')?.InnerText)) -eq 'capture') {
@@ -323,7 +326,6 @@ function Get-RdtWizardChoices {
                 $editions = if (Test-RdtImageFile $os.ImageFile) {
                     @(Get-RdtWimImageEditions -Path $os.ImageFile -Cache $editionCache)
                 } else { @() }
-                $images = @(Get-RdtImageChoices -DeployRoot $DeployRoot -Sequence $sequence -OsCatalog $osDoc -Cache $editionCache)
                 if ($isDisabled -or $isHidden) {
                     $why = if ($isDisabled) { 'Disabled in TaskSequences.xml' } else { 'Hidden in TaskSequences.xml' }
                     $disabledTs.Add([pscustomobject]@{ Value = $id; Label = $label; Title = $row.Title; Note = $row.Note; Tag = $id; Capture = $capture; DisabledReason = $why

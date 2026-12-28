@@ -58,6 +58,7 @@ try {
         $choices = & $icModule { param($r) Get-RdtWizardChoices -DeployRoot $r -Variables @{ DEPLOYROOT = $r } } (& { Write-TestFile (Join-Path $share 'Control/TaskSequences.xml') '<tss><ts enable="True" hide="False"><Name>Windows 11</Name><ID>W11</ID></ts></tss>'; $share })
         # DISM cannot read the images of this test, which would switch the sequence off.
         foreach ($entry in $choices.TaskSequences) { $entry.DisabledReason = '' }
+        Assert-Equal 'Windows 11 (W11)|3 Windows images' "$($choices.TaskSequences[0].Label)|$($choices.TaskSequences[0].Note)" 'the list does not name one of the images'
         $vars = @{ DeploymentType = 'NEWCOMPUTER'; OSDComputerName = 'PC01'; SkipAdminPassword = 'YES'; UILanguage = 'de-DE' }
         $panes = @(Get-RdtWizardPanes -Variables $vars -TaskSequences $choices.TaskSequences)
         $result = & $icModule { param($v, $p)
