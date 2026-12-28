@@ -128,6 +128,8 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The secure wipe starts: it stopped with an error before it could list the disks. Wipe certificates, passwords kept on the server, BitLocker
+  keys and prepared domain joins reach the server again instead of failing with "does not answer".
 - Imported MDT entries are no longer shown as missing when their files are there: drivers that name an INF file, packages that name
   a CAB or MSU, and applications with their own source or working folder. Offline patching installs only the file a package names.
 - Removing an application also removes it from its folders in the catalog.

@@ -30,7 +30,7 @@ function Send-RdtServerPost {
             -Body ([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Body -Depth 10 -Compress))) -MaximumRedirection 0 -TimeoutSec $TimeoutSeconds -SkipHttpErrorCheck -ErrorAction Stop
         $text = if ($answer.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($answer.Content) } else { [string]$answer.Content }
         $data = if ($text) { try { $text | ConvertFrom-Json -ErrorAction Stop } catch { $null } }
-        [pscustomobject]@{ Status = [int]$answer.StatusCode; Body = $data; Error = [string]$data?.PSObject.Properties['error']?.Value }
+        [pscustomobject]@{ Status = [int]$answer.StatusCode; Body = $data; Error = [string]$(if ($data) { $data.PSObject.Properties['error']?.Value }) }
     } catch {
         $cause = $_.Exception
         while ($cause.InnerException) { $cause = $cause.InnerException }

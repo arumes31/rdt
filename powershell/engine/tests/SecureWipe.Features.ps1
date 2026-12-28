@@ -27,6 +27,19 @@ try {
     Assert-Equal 'WIPE|W11|0' "$($wipes.Value -join ',')|$($choices.TaskSequences.Value -join ',')|$($choices.DisabledTaskSequences.Count)" 'the deployment wizard never lists a wipe'
     Assert-Equal '' (& $swModule { param($c, $r) Select-RdtSecureWipe -Choices $c -DeployRoot $r -Variables @{} -Phase 'FullOS' } ([pscustomobject]@{ TaskSequences = @([pscustomobject]@{ Value = 'WIPE' }); DisabledTaskSequences = @() }) $share) 'outside WinPE there is no such choice'
 
+    # The disks as Windows reports them. One without details counts too.
+    $listed = & $swModule { param($list)
+        function script:Get-RdtDiskFacts { [pscustomobject]@{ Index = 0; Model = 'Fast '; Size = 5GB; Bus = 'SCSI'; Identity = 'a' }; [pscustomobject]@{ Index = 1; Model = 'Other'; Size = 6GB; Bus = 'SCSI'; Identity = 'b' } }
+        function script:Get-CimInstance { $null = $args; [pscustomobject]@{ DeviceId = '0'; SerialNumber = ' S-0. '; BusType = 17; MediaType = 4 } }
+        function script:Get-RdtDeploymentMediaOwners { $null = $args; @() }
+        function script:Test-RdtPartitionTarget { $null = $args; '' }
+        try { & $list -Variables (New-RdtVariableTable -Initial @{}) } finally {
+            Remove-Item function:Get-CimInstance
+            . (Join-Path $script:RdtEngineRoot 'Rdt/Disk.ps1'); . (Join-Path $script:RdtEngineRoot 'Rdt/DiskInventory.ps1')
+        }
+    } $real.Disks
+    Assert-Equal 'S-0 NVMe SSD| SCSI ' (($listed | ForEach-Object { "$($_.Serial) $($_.Bus) $($_.Media)" }) -join '|') 'serial number, connection and kind of each disk'
+
     # Which disks, and how.
     $disk = { param($i, $bus, $media, $protected) [pscustomobject]@{ Index = $i; Model = "Disk$i"; Serial = "D-$i"; Size = 3MB; Bus = $bus; Media = $media; Identity = "id$i"; Protected = $protected } }
     $plan = @(& $swModule { param($d) Get-RdtWipePlan -Disks $d } @((& $disk 0 'NVMe' 'SSD' ''), (& $disk 1 'SATA' 'HDD' ''), (& $disk 2 'RAID' '' ''), (& $disk 3 'USB' '' 'disk 3 is a USB disk')))

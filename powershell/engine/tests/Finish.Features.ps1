@@ -132,6 +132,9 @@ try {
         foreach ($call in $ast.FindAll({ param($n) $n -is [Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Register-ScheduledTask' }, $true)) {
             Assert-Contains $call.Extent.Text '-Settings ' "$($file.Name): the task runs on battery too"
         }
+        # $name?.Text is the variable "name?", which is never set: such a line fails for every PC. It is ${name}?.Text.
+        $wrong = @($ast.FindAll({ param($n) $n -is [Management.Automation.Language.VariableExpressionAst] -and $n.VariablePath.UserPath -match '.\?$' }, $true) | ForEach-Object { "$($_.Extent.Text) in line $($_.Extent.StartLineNumber)" })
+        Assert-Equal '' ($wrong -join ', ') "$($file.Name): no variable name takes a question mark along"
     }
 
     $sequence = Join-Path $finishDir 'ts.xml'
