@@ -83,6 +83,7 @@ function Add-RdtWizardChoiceList {
             Default    = [bool]$c.PSObject.Properties['Default']?.Value
             Editions   = @($c.PSObject.Properties['Editions']?.Value | Where-Object { $_ })
             ImageIndex = [string]($c.PSObject.Properties['ImageIndex']?.Value ?? '1')
+            Images     = @($c.PSObject.Properties['Images']?.Value | Where-Object { $_ })
         }
     }
     $items = @($Field.Choices | ForEach-Object { & $toItem $_ $false })
@@ -116,6 +117,7 @@ function Add-RdtWizardChoiceList {
 
     $editionLabel = $null
     $editionBox = $null
+    $picker = if ($Field.Name -eq 'TaskSequenceID') { New-RdtImagePicker -Variables $Variables }
     $editionValues = @{ List = @(); Selected = ''; Active = $false; ByTs = @{}; LastTs = ''; Syncing = $false }
     $getVar = ${function:Get-RdtVariable}
     if ($Field.Name -eq 'TaskSequenceID') {
@@ -132,7 +134,9 @@ function Add-RdtWizardChoiceList {
                 }
             }.GetNewClosure())
         if ($null -ne $Read) {
-            $Read['ImageIndex'] = { if ($editionValues.Active -and $editionValues.Selected) { $editionValues.Selected } else { '' } }.GetNewClosure()
+            $Read['ImageIndex'] = { $chosen = & $picker.Chosen; if ($chosen) { $chosen.ImageIndex } elseif ($editionValues.Active -and $editionValues.Selected) { $editionValues.Selected } else { '' } }.GetNewClosure()
+            $Read['OSGUID'] = { $chosen = & $picker.Chosen; if ($chosen) { $chosen.Guid } else { '' } }.GetNewClosure()
+            $Read['WindowsLanguage'] = { $chosen = & $picker.Chosen; if ($chosen) { $chosen.Language } else { '' } }.GetNewClosure()
         }
     }
 
@@ -140,10 +144,11 @@ function Add-RdtWizardChoiceList {
         param($item)
         if (-not $editionBox) { return }
         $tsId = if ($item) { [string]$item.Value } else { '' }
+        & $picker.Sync $(if ($item) { $item.Images } else { @() }) $tsId
         $editionValues.LastTs = $tsId
         $editionValues.Syncing = $true
         try {
-            if ($item -and $item.Editions.Count -gt 1) {
+            if ($item -and $item.Images.Count -lt 2 -and $item.Editions.Count -gt 1) {
                 $editionValues.Active = $true
                 $editionBox.BeginUpdate()
                 $editionBox.Items.Clear()
@@ -241,6 +246,7 @@ function Add-RdtWizardChoiceList {
     if ($Field.Name -ne 'OSDTargetDiskIndex') { $filterFrame.TabIndex = 999 }
     $Flow.Controls.Add($details)
     if ($editionLabel) { $Flow.Controls.Add($editionLabel) }
+    if ($picker) { $Flow.Controls.Add($picker.Panel) }
     & $fill ''
     return { if ($list.SelectedItem -and $list.SelectedItem.Disabled) { $list.SelectedItem.Value } else { $selected.Value } }.GetNewClosure()
 }

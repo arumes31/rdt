@@ -90,6 +90,8 @@
   "Type to filter...": "Zum Filtern tippen …",
   "Show disabled ({0})": "Deaktivierte anzeigen ({0})",
   "Image edition": "Edition des Abbilds",
+  "Windows edition": "Windows-Edition",
+  "Windows image": "Windows-Abbild",
   "No task sequences available": "Keine Tasksequenzen verfügbar",
   "No enabled task sequence matches this computer.": "Keine aktivierte Tasksequenz passt zu diesem Computer.",
   "Disabled in TaskSequences.xml": "In TaskSequences.xml deaktiviert",

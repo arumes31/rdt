@@ -22,6 +22,8 @@ function Get-RdtWizardReviewLines {
     $fields = @($Pages | ForEach-Object Fields)
     foreach ($f in $fields) {
         $name = [string]$f.Name
+        # Asked with the image already.
+        if ($name -eq 'UILanguage' -and $Answers['WindowsLanguage']) { continue }
         if ($name -eq 'OSDTargetDiskIndex') {
             $diskId = if ($Answers.ContainsKey($name)) { [string]$Answers[$name] } else { [string](Get-RdtVariable $Variables $name) }
             if ($diskId) {
@@ -43,6 +45,9 @@ function Get-RdtWizardReviewLines {
                 if ($ed) { $text += " ($(Get-RdtText 'Index {0}' $ed.Index): $($ed.Name))" }
             }
             & $add 'Task sequence' $text
+            $guid = if ($Answers.ContainsKey('OSGUID')) { [string]$Answers['OSGUID'] } else { '' }
+            $image = if ($match -and $guid) { @($match.PSObject.Properties['Images']?.Value) | Where-Object { $_ -and $_.Guid -eq $guid } | Select-Object -First 1 }
+            if ($image) { & $add 'Windows image' $(if ($image.Edition -and $image.Language) { "$($image.EditionName), $($image.LanguageName)" } else { $image.Name }) }
             continue
         }
         if ($name -eq 'ApplicationProfile') {

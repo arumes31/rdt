@@ -376,6 +376,7 @@ function Get-RdtSiteContent {
         }
         # What the wizard chose wins over the default of the step, as when it runs.
         if (Get-RdtVariable $Variables 'RdtWizardImageIndex') { $inputs['ImageIndex'] = Get-RdtVariable $Variables 'ImageIndex' }
+        if (Get-RdtVariable $Variables 'RdtWizardOsGuid') { $inputs['OSGUID'] = Get-RdtVariable $Variables 'OSGUID' }
         $paths = Get-RdtSiteStepPaths -Handler $handler -Variables $inputs -Action $action -StartIn $step.GetAttribute('startIn') -Catalog $catalog
         $required.AddRange([string[]]$paths.Required)
         $optional.AddRange([string[]]$paths.Optional)

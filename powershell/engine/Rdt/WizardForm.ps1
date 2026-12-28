@@ -185,16 +185,22 @@ function Show-RdtWizardForm {
                     Set-RdtUiCombo -Box $box
                     $cells.Add((New-RdtUiCell -Caption $f.Prompt -Notice $f.Notice -Frame (New-RdtUiFrame -Inner $box)))
                     $read[$f.Name] = { if ($box.SelectedIndex -ge 0) { $values[$box.SelectedIndex] } else { $null } }.GetNewClosure()
-                    if ($f.Name -eq 'UILanguage' -and -not $f.Current) {
-                        # The Windows language follows the image chosen on the first page until the technician picks one.
+                    if ($f.Name -eq 'UILanguage') {
+                        # The Windows language follows the image chosen on the first page until the technician picks one. A sequence with
+                        # images in several languages has asked already: this field then only shows the answer.
                         $languageOf = ${function:Get-RdtWizardLanguageDefault}
-                        $touched = @{ On = $false }
+                        $touched = @{ On = [bool]$f.Current }
                         $box.Add_SelectionChangeCommitted({ $touched.On = $true }.GetNewClosure())
-                        $shown[$pageIdx] = { if (-not $touched.On -and $read['TaskSequenceID']) {
-                                $want = & $languageOf -TaskSequences $tsChoicesAll -Id (& $read['TaskSequenceID'])
+                        $shown[$pageIdx] = {
+                            $chosen = if ($read['WindowsLanguage']) { [string](& $read['WindowsLanguage']) } else { '' }
+                            $box.Enabled = -not $chosen
+                            if ($chosen -or (-not $touched.On -and $read['TaskSequenceID'])) {
+                                $want = if ($chosen) { $chosen } else { & $languageOf -TaskSequences $tsChoicesAll -Id (& $read['TaskSequenceID']) }
                                 $hit = -1
                                 for ($li = 0; $li -lt $values.Count; $li++) { if ([string]$values[$li] -ieq [string]$want) { $hit = $li; break } }
-                                $box.SelectedIndex = [Math]::Max(0, $hit) } }.GetNewClosure()
+                                $box.SelectedIndex = [Math]::Max(0, $hit)
+                            }
+                        }.GetNewClosure()
                     }
                 }
                 default {

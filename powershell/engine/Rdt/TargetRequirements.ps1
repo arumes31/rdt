@@ -117,6 +117,7 @@ function Set-RdtPreflightDefaults {
         $name = $node.GetAttribute('name')
         if (-not $name) { $name = $node.GetAttribute('property') }
         if (-not $name) { continue }
+        if (Test-RdtImageChosen $name $Variables) { continue }
         if ($null -ne $Tainted) {
             if (Test-RdtTaintedText $node.InnerText $Variables $Tainted) { [void]$Tainted.Add($name) } else { [void]$Tainted.Remove($name) }
         }

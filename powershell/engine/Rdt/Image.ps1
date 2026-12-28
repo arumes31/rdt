@@ -124,7 +124,10 @@ function Get-RdtWimImageEditions {
                 $display = [string]$node.SelectSingleNode('DISPLAYNAME')?.InnerText
                 $name = if ($display) { $display } else { [string]$node.SelectSingleNode('NAME')?.InnerText }
                 $desc = [string]$node.SelectSingleNode('DESCRIPTION')?.InnerText
-                $editions.Add([pscustomobject]@{ Index = $idx; Name = $name; Description = $desc })
+                $edition = [string]$node.SelectSingleNode('WINDOWS/EDITIONID')?.InnerText
+                $language = [string]$node.SelectSingleNode('WINDOWS/LANGUAGES/DEFAULT')?.InnerText
+                if (-not $language) { $language = [string]$node.SelectSingleNode('WINDOWS/LANGUAGES/LANGUAGE')?.InnerText }
+                $editions.Add([pscustomobject]@{ Index = $idx; Name = $name; Description = $desc; Edition = $edition; Language = $language })
             }
         }
         if (-not $editions.Count -and $IsWindows -and (Get-Command dism.exe -ErrorAction SilentlyContinue)) {
