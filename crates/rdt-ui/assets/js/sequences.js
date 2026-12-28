@@ -385,7 +385,7 @@ async function viewRawSequence(detail) {
   );
   setView(`<div class="editor">
     ${pane('Overview', badge(detail.parseable ? 'Parsed' : 'Unparsed', detail.parseable ? 'ok' : 'warn'), `<div class="pad">
-      ${banner('info', 'This sequence was imported or uses elements the guided builder does not model. It is editable as raw XML and will not be rewritten by the builder.')}
+      ${banner('info', 'This sequence was imported or has steps the guided builder does not offer. Edit steps changes its groups, steps and conditions. The XML below is for everything else.')}
       ${facts([['ID', `<span class="mono">${escapeHtml(detail.id)}</span>`], ['Operating system', escapeHtml(detail.osName)], ['Template', escapeHtml(detail.template)], ['Available at', escapeHtml(availableText(detail))], ['Description', escapeHtml(detail.description)]])}</div>`)}
     ${stepsPane(detail)}${xmlEditor(detail)}</div>`);
   lockForms();
