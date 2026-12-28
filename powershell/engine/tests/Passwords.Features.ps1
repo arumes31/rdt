@@ -78,6 +78,17 @@ try {
     & $pwModule { param($f) Set-Item -Path function:script:Send-RdtServerPost -Value $f } $real
     $silent = & $pwModule { Send-RdtServerPost -Uri 'http://127.0.0.1:9/x' -Token 't' -Body @{ a = 1 } -TimeoutSeconds 2 }
     Assert-True ($silent.Status -eq 0 -and $silent.Error) 'a server that is not there is no exception'
+    $answers = & $pwModule {
+        function script:Invoke-WebRequest { $null = $args; [pscustomobject]@{ StatusCode = $script:pwReply[0]; Content = $script:pwReply[1] } }
+        try {
+            foreach ($reply in @(200, '{"a":"x"}'), @(403, '{"error":"not for you"}'), @(204, ''), @(502, '<html>')) {
+                $script:pwReply = $reply
+                $got = Send-RdtServerPost -Uri 'http://127.0.0.1:9/x' -Token 't' -Body @{ a = 1 }
+                "$($got.Status)=$($got.Error)"
+            }
+        } finally { Remove-Item function:Invoke-WebRequest }
+    }
+    Assert-Equal '200=|403=not for you|204=|502=' ($answers -join '|') 'an answer of the server comes back with its status and its reason, also without a body'
 } finally {
     & $pwModule { $script:RdtAnswerPasswords.Clear() }
     # Get-RdtGatherData was replaced: load the real one again.

@@ -476,6 +476,128 @@ mod tests {
     }
 
     #[test]
+    fn mdt_package_sources_can_point_to_a_cab() {
+        let dir = tempfile::tempdir().unwrap();
+        let control = dir.path().join("Control");
+        let packages = dir.path().join("Packages");
+        fs::create_dir_all(&control).unwrap();
+        fs::create_dir_all(&packages).unwrap();
+        fs::write(packages.join("present.cab"), "").unwrap();
+        fs::write(
+            control.join("Packages.xml"),
+            r#"<packages>
+<package guid="{1}"><Source>.\Packages\present.cab</Source></package>
+<package guid="{2}"><Source>.\Packages\missing.cab</Source></package>
+<package guid="{3}"><Source>.\Packages</Source></package>
+</packages>"#,
+        )
+        .unwrap();
+        let share = Share::new(dir.path()).unwrap();
+
+        assert_eq!(
+            share
+                .packages()
+                .unwrap()
+                .iter()
+                .map(|package| package.folder_exists)
+                .collect::<Vec<_>>(),
+            [true, false, true]
+        );
+    }
+
+    #[test]
+    fn driver_availability_accepts_imported_inf_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let drivers = dir.path().join("Out-of-Box Drivers");
+        fs::create_dir_all(dir.path().join("Control")).unwrap();
+        fs::create_dir_all(drivers.join("package")).unwrap();
+        fs::write(drivers.join("package/driver.INF"), "").unwrap();
+        fs::write(drivers.join("package/driver.sys"), "").unwrap();
+        fs::write(
+            dir.path().join("Control/Drivers.xml"),
+            r#"<drivers>
+<driver guid="{1}"><Source>.\Out-of-Box Drivers\package\driver.INF</Source></driver>
+<driver guid="{2}"><Source>.\Out-of-Box Drivers\package\missing.inf</Source></driver>
+<driver guid="{3}"><Source>.\Out-of-Box Drivers\package\driver.sys</Source></driver>
+<driver guid="{4}"><Source>.\Out-of-Box Drivers\package</Source></driver>
+</drivers>"#,
+        )
+        .unwrap();
+        let share = Share::new(dir.path()).unwrap();
+
+        assert_eq!(
+            share
+                .drivers()
+                .unwrap()
+                .iter()
+                .map(|driver| driver.folder_exists)
+                .collect::<Vec<_>>(),
+            [true, false, false, true]
+        );
+    }
+
+    #[test]
+    fn application_availability_uses_source_or_working_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("Control")).unwrap();
+        for folder in ["nested/installer", "short-name"] {
+            fs::create_dir_all(dir.path().join("Applications").join(folder)).unwrap();
+        }
+        fs::write(
+            dir.path().join("Control/Applications.xml"),
+            r#"<applications>
+<application guid="{1}"><ShortName>other-name</ShortName><Source>.\Applications\nested\installer</Source></application>
+<application guid="{2}"><ShortName>short-name</ShortName><Source>.\Applications\missing</Source></application>
+<application guid="{3}"><ShortName>short-name</ShortName></application>
+<application guid="{4}"><ShortName>other-name</ShortName><WorkingDirectory>.\Applications\nested\installer</WorkingDirectory></application>
+<application guid="{5}"><ShortName>short-name</ShortName><WorkingDirectory>.\Applications\missing</WorkingDirectory></application>
+</applications>"#,
+        )
+        .unwrap();
+        let share = Share::new(dir.path()).unwrap();
+
+        assert_eq!(
+            share
+                .applications()
+                .unwrap()
+                .iter()
+                .map(|app| app.folder_exists)
+                .collect::<Vec<_>>(),
+            [true, false, true, true, false]
+        );
+    }
+
+    #[test]
+    fn removing_an_application_also_removes_its_folder_membership() {
+        let dir = tempfile::tempdir().unwrap();
+        let control = dir.path().join("Control");
+        fs::create_dir_all(&control).unwrap();
+        fs::write(
+            control.join("Applications.xml"),
+            r#"<applications><application guid="{1}"/><application guid="{2}"/></applications>"#,
+        )
+        .unwrap();
+        fs::write(
+            control.join("ApplicationGroups.xml"),
+            r#"<groups><group guid="{3}"><Name>Utilities</Name><Member>{1}</Member><Member>{2}</Member></group></groups>"#,
+        )
+        .unwrap();
+        let share = Share::new(dir.path()).unwrap();
+
+        share.delete_application("{1}").unwrap();
+
+        let groups = share.load_doc("ApplicationGroups.xml", "groups").unwrap();
+        let members: Vec<_> = groups
+            .children_named("group")
+            .next()
+            .unwrap()
+            .children_named("Member")
+            .map(Element::text)
+            .collect();
+        assert_eq!(members, ["{2}"]);
+    }
+
+    #[test]
     fn legacy_mdt_catalog_roots_are_read_and_preserved() {
         let dir = tempfile::tempdir().unwrap();
         let control = dir.path().join("Control");

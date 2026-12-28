@@ -85,6 +85,7 @@ function payloadOf(app) {
   if (cacheOf(app)?.complete) return 'Kept';
   if (isWinget(app)) return 'Download';
   if (app.folderExists) return 'Present';
+  if (!app.source && !app.workingDirectory && app.commandLine) return 'Command';
   return 'Missing';
 }
 

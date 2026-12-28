@@ -92,6 +92,8 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- A server downloads the winget catalog on its own when it has none, and refreshes it daily at 02:00. Change or turn that off under
+  **Jobs**; existing schedules stay.
 - The wizard takes the whole screen in Windows PE. Its fields, lists, scroll bars and buttons have one look, small fields stand
   side by side, the list of task sequences shows name, image and ID, and the Review page is one table with the disk to erase in red.
 - The server refuses a private folder inside a share, or one that contains a share, and takes over or refuses one that belongs to
@@ -126,6 +128,11 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The secure wipe starts: it stopped with an error before it could list the disks. Wipe certificates, passwords kept on the server, BitLocker
+  keys and prepared domain joins reach the server again instead of failing with "does not answer".
+- Imported MDT entries are no longer shown as missing when their files are there: drivers that name an INF file, packages that name
+  a CAB or MSU, and applications with their own source or working folder. Offline patching installs only the file a package names.
+- Removing an application also removes it from its folders in the catalog.
 - `rdt check` no longer reports the step **Add Windows Recovery (WinRE)** of MDT sequences: it does nothing on Windows 10 and 11.
 - After a failure the progress screen shows the failed step instead of the top of the list, and has a **Close** button once
   the deployment has ended in the installed Windows. It no longer guesses the time left from the first percent of a step.

@@ -19,11 +19,18 @@ fn checked_content_paths(paths: &[String]) -> Result<Vec<String>> {
 impl Share {
     fn application_dto(&self, element: &Element) -> ApplicationDto {
         let short_name = element.child_text("ShortName");
-        let folder_exists = !short_name.is_empty()
-            && self
-                .resolve(&format!("{APPLICATIONS}/{short_name}"))
-                .map(|p| p.is_dir())
-                .unwrap_or(false);
+        let source = element.child_text("Source");
+        let working_directory = element.child_text("WorkingDirectory");
+        let folder_exists = if !source.trim().is_empty() {
+            self.resolve(&source).is_ok_and(|path| path.is_dir())
+        } else if working_directory.starts_with(".\\") {
+            self.resolve(&working_directory).is_ok_and(|path| path.is_dir())
+        } else if !short_name.is_empty() {
+            self.resolve(&format!("{APPLICATIONS}/{short_name}"))
+                .is_ok_and(|path| path.is_dir())
+        } else {
+            false
+        };
         let platforms: Vec<_> = element.children_named("SupportedPlatform").map(Element::text).collect();
         ApplicationDto {
             guid: element.attr("guid").unwrap_or_default().to_string(),
@@ -33,9 +40,9 @@ impl Share {
             version: element.child_text("Version"),
             publisher: element.child_text("Publisher"),
             language: element.child_text("Language"),
-            source: element.child_text("Source"),
+            source,
             command_line: element.child_text("CommandLine"),
-            working_directory: element.child_text("WorkingDirectory"),
+            working_directory,
             uninstall_key: element.child_text("UninstallKey"),
             comments: element.child_text("Comments"),
             reboot: parse_bool(&element.child_text("Reboot")),

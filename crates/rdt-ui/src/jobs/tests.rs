@@ -12,6 +12,35 @@ fn state(dir: &Path) -> AppState {
     state
 }
 
+#[test]
+fn winget_refresh_defaults_to_now_on_a_fresh_share_and_keeps_an_opt_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = state(dir.path());
+    let before = now();
+    schedule_winget(&first);
+    let saved = load(dir.path());
+    let plan = &saved.plans["winget"];
+    let defaults = plan.schedule.as_ref().unwrap();
+    assert!(defaults.enabled && defaults.idle && defaults.catch_up);
+    assert_eq!(defaults.every, Every::Daily);
+    assert_eq!(defaults.time, "02:00");
+    assert!((before..=now()).contains(&plan.next.unwrap()));
+
+    {
+        let mut inner = first.jobs.inner(dir.path());
+        let plan = inner.saved.plans.get_mut("winget").unwrap();
+        plan.schedule.as_mut().unwrap().enabled = false;
+        plan.next = None;
+        first.jobs.save(dir.path(), &mut inner.saved).unwrap();
+    }
+    let restarted = state(dir.path());
+    schedule_winget(&restarted);
+    let saved = load(dir.path());
+    let plan = &saved.plans["winget"];
+    assert!(!plan.schedule.as_ref().unwrap().enabled);
+    assert_eq!(plan.next, None);
+}
+
 /// A job that waits for its cancel, or does what its item says.
 fn act(run: &Run) -> Result<String, String> {
     match run.items.first().map(String::as_str) {

@@ -54,6 +54,26 @@ impl Share {
             self.ensure_unreferenced(guids, true)?;
         }
 
+        let group_file = "ApplicationGroups.xml";
+        let mut groups = self.load_doc(group_file, "groups")?;
+        let mut changed_groups = false;
+        for group in &mut groups.children {
+            let Node::Element(group) = group else { continue };
+            if !group.name.eq_ignore_ascii_case("group") {
+                continue;
+            }
+            let before = group.children.len();
+            group.children.retain(|node| {
+                !matches!(node, Node::Element(member)
+                    if member.name.eq_ignore_ascii_case("member") && keys.contains(&guid_key(&member.text())))
+            });
+            changed_groups |= group.children.len() != before;
+        }
+        if changed_groups {
+            crate::xml::validate_element(&groups).map_err(Error::Invalid)?;
+            files.push((self.control_path(group_file), groups.write()));
+        }
+
         doc.children
             .retain(|node| !matches!(node, Node::Element(e) if e.name == "application" && is_target(e)));
         drop_dependencies(&mut doc, &keys);

@@ -52,9 +52,9 @@ function Get-RdtWipeDisks {
         $detail = $physical[[string]$disk.Index]
         [pscustomobject]@{
             Index = $disk.Index; Model = $disk.Model.Trim(); Size = [int64]$disk.Size; Identity = [string]$disk.PSObject.Properties['Identity']?.Value
-            Serial = ([string]$detail?.SerialNumber).Trim(' ', '.')
-            Bus = switch ([int]$detail?.BusType) { 17 { 'NVMe' } 11 { 'SATA' } 3 { 'ATA' } 7 { 'USB' } 8 { 'RAID' } 10 { 'SAS' } default { $disk.Bus } }
-            Media = switch ([int]$detail?.MediaType) { 3 { 'HDD' } 4 { 'SSD' } default { '' } }
+            Serial = ([string]${detail}?.SerialNumber).Trim(' ', '.')
+            Bus = switch ([int]${detail}?.BusType) { 17 { 'NVMe' } 11 { 'SATA' } 3 { 'ATA' } 7 { 'USB' } 8 { 'RAID' } 10 { 'SAS' } default { $disk.Bus } }
+            Media = switch ([int]${detail}?.MediaType) { 3 { 'HDD' } 4 { 'SSD' } default { '' } }
             Protected = Test-RdtPartitionTarget -DiskIndex $disk.Index -Disks $facts -MediaOwners $owners
         }
     }

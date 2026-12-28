@@ -352,7 +352,10 @@ it. The History page lists the kept summaries, and Monitoring links each finishe
 
 ### winget applications
 
-**Catalog > winget catalog** searches the public winget catalog. **Refresh catalog**
+**Catalog > winget catalog** searches the public winget catalog. A writable RDT server
+automatically downloads a missing catalog and refreshes it daily at 02:00 server time.
+The job waits for deployment activity to finish. Admins can change or disable the
+schedule under **Jobs > winget catalog refresh**. **Refresh catalog**
 downloads `https://cdn.winget.microsoft.com/cache/source2.msix` and caches its
 SQLite index in `Control\Winget\index.db` together with the download time and URL. Search matches id, name, publisher and moniker (max 100 hits).
 **Add applications** creates normal entries in `Control\Applications.xml` with the
