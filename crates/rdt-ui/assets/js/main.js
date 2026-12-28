@@ -147,10 +147,13 @@ const actions = {
     const sent = inputState(editor.parentElement);
     return withBusy(element, async () => {
       try {
-        await api(`/api/task-sequences/${enc(element.dataset.id)}/xml`, { method: 'PUT', body: { xml: editor.value, revision: editor.dataset.revision } });
+        const saved = await api(`/api/task-sequences/${enc(element.dataset.id)}/xml`, { method: 'PUT', body: { xml: editor.value, revision: editor.dataset.revision } });
         guardInput(editor.parentElement, sent);
         toast('Task sequence XML saved');
-        render();
+        // No longer one of the guided builder: its page would be the step editor now. Who edits XML stays there.
+        const xml = `#/task-sequences/${enc(element.dataset.id)}/xml`;
+        if (saved.editable || location.hash === xml) render();
+        else location.hash = xml;
       } catch (error) {
         toast(error.message, 'error');
       }
