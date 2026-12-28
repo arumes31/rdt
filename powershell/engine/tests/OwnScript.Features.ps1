@@ -1,4 +1,4 @@
-# A step with a script of its own: it runs as it is written, and leaves nothing for the steps after it.
+﻿# A step with a script of its own: it runs as it is written, and leaves nothing for the steps after it.
 $osDir = New-TempDir
 try {
     Write-TestFile (Join-Path $osDir 'Scripts/File.ps1') "Write-Output 'from the share'; exit 0"
