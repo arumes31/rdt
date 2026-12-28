@@ -30,13 +30,40 @@ imported ones.
 - Nothing is written before you save. RDT refuses a step without a name, success codes that are no numbers, broken XML,
   and an application or image that is not in the catalog. It also refuses when somebody else changed the sequence since
   you opened it.
+- **Run your own script** keeps a PowerShell script in the sequence itself. It runs in PowerShell 7 as it is written: `%` in it is
+  left alone. Values come in through **Parameters** and `param()`, such as `-Name "%OSDComputerName%"`. A script that
+  belongs to several sequences is better a file in `Scripts`, with **Run PowerShell script**. Do not write passwords into it.
+- **Also offer** at the step that installs Windows names more images. See [several images](#several-images-in-one-sequence).
+- An imported sequence opens here. **More** has its XML, its versions and the rest.
 - A sequence of the guided builder stays one as long as the builder has a field for every change.
+
+### Convert a sequence from MDT
+
+MDT writes most steps as calls of its scripts, with settings only MDT reads. They work as they are. **Convert** makes
+them steps like those of **Add step**: with a type, without what nothing reads, and without steps that do nothing in RDT
+(copy scripts, WinRE for Windows 7, migration file for USMT 3). Names, order, groups, conditions, phases and settings stay.
+Command lines and scripts that RDT does not know stay as they are. The dialog lists every change, and can also remove
+what is switched off. The result is in the editor, not on the share: look through it, undo it or save it.
+
+### Several images in one sequence
+
+Tick more images under **Also offer**, for example Pro and Enterprise in German and English. The wizard then asks for
+**Windows edition** and **Windows language** below the list of sequences, and Windows speaks the language of the image.
+Images that edition and language do not tell apart are listed by name.
+
+- The steps, applications and drivers are the same for all of them. **Built-in apps** has its choice for each image.
+- Edition and language come from the image. The rules or a machine record can choose with `WindowsEdition` and
+  `WindowsLanguage`: the wizard starts with that, and a deployment without the wizard uses it. It stops before the disk is
+  erased when the sequence does not offer what they ask for.
+- Sites get all images that a sequence released for them offers.
+- An older engine or boot image ignores the choice and installs the image under **Operating system**.
 
 A deployment that is running notices a changed sequence at its next restart and stops, as with every other edit.
 
 - `GET /api/task-sequences/{id}/steps` - The tree, its `revision` and the kinds of step
 - `PUT /api/task-sequences/{id}/steps` (admin only) - Save the edited tree. Each node names the element it came from in
   `ref`. 409 when the revision is no longer the current one
+- `GET /api/task-sequences/{id}/convert?removeOff=false` - The converted tree and the `changes`. It writes nothing
 
 ## Upload installers
 

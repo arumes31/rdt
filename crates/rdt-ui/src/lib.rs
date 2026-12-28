@@ -12,6 +12,7 @@ mod branding;
 mod builtinapps;
 mod compliance;
 pub mod config;
+mod convert;
 mod diagnostics;
 mod diff;
 pub mod driver_packs;
@@ -95,6 +96,7 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("conditions.js", include_str!("../assets/js/conditions.js")),
     ("partitions.js", include_str!("../assets/js/partitions.js")),
     ("stepeditor.js", include_str!("../assets/js/stepeditor.js")),
+    ("convert.js", include_str!("../assets/js/convert.js")),
     ("applications.js", include_str!("../assets/js/applications.js")),
     ("uploads.js", include_str!("../assets/js/uploads.js")),
     ("apptools.js", include_str!("../assets/js/apptools.js")),
@@ -356,6 +358,7 @@ pub fn router(state: AppState) -> Router<()> {
             "/task-sequences/{id}/duplicate",
             axum::routing::post(duplicate_task_sequence),
         )
+        .route("/task-sequences/{id}/convert", get(convert::get))
         .route(
             "/task-sequences/{id}/steps",
             get(steps::get)

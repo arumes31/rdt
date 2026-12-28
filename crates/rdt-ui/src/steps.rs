@@ -88,7 +88,7 @@ pub(crate) struct VariableNode {
     pub value: String,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct Tree {
     /// Hash of the TS.xml the edits started from.
@@ -641,6 +641,12 @@ pub(crate) async fn get(
         let detail = share.task_sequence(&id)?;
         let tree =
             read(&detail.xml).map_err(|e| Error::Conflict(format!("open it as XML and correct it first: {e}")))?;
+        // How much of an imported sequence the conversion would change.
+        let old = if detail.summary.editable {
+            0
+        } else {
+            crate::convert::convert(&mut tree.clone(), false).len()
+        };
         let types: Vec<Value> = steptypes::all()
             .into_iter()
             .map(|(id, node)| json!({ "id": id, "node": node }))
@@ -649,6 +655,8 @@ pub(crate) async fn get(
             "id": detail.summary.id,
             "tree": tree,
             "guided": detail.summary.editable,
+            "old": old,
+            "summary": detail.summary,
             "types": types,
         })))
     })

@@ -12,6 +12,8 @@ const stepKinds = {
   command: { group: 'General', label: 'Run command line', hint: 'Runs a program or script. Variables such as %SCRIPTROOT% are filled in.' },
   powershell: { group: 'General', label: 'Run PowerShell script', hint: 'Runs a script from the Scripts folder of the share.',
     fields: [['ScriptName', 'Script', 'text', 'File name in Scripts, or a path in the share.'], ['Parameters', 'Parameters', 'text', '-Name Value']] },
+  script: { group: 'General', label: 'Run your own script', hint: 'A PowerShell script that is part of this sequence.',
+    fields: [['ScriptText', 'Script', 'code', 'Runs in PowerShell 7. A code other than 0 or 3010 at the end (exit 1) counts as an error.'], ['Parameters', 'Parameters', 'text', 'For param() at the start of the script, such as -Name "%OSDComputerName%"']] },
   variable: { group: 'General', label: 'Set variable', hint: 'Later steps and conditions can use the variable.',
     fields: [['VariableName', 'Variable', 'text'], ['VariableValue', 'Value', 'value']] },
   restart: { group: 'General', label: 'Restart computer', hint: 'The deployment continues with the next step after the restart.' },
@@ -23,7 +25,8 @@ const stepKinds = {
   'disk-bios': { group: 'Disk', label: 'Format and partition disk (BIOS)', hint: 'Erases the disk.', fields: [['OSDDiskIndex', 'Disk number', 'text']] },
   wipe: { group: 'Disk', label: 'Wipe disk', hint: 'Overwrites every local disk. It only runs with the setting below, or WipeDisk=TRUE in the rules.', fields: [['WipeDisk', 'Wipe all disks', [['', 'As the rules say'], ['TRUE', 'Yes']]]] },
   configure: { group: 'Windows', label: 'Configure', hint: 'Fills in the answer file. It belongs before the image.' },
-  'install-os': { group: 'Windows', label: 'Install operating system', hint: 'Applies the Windows image.', fields: [['OSGUID', 'Operating system', 'os']] },
+  'install-os': { group: 'Windows', label: 'Install operating system', hint: 'Applies the Windows image.',
+    fields: [['OSGUID', 'Operating system', 'os'], ['ImageChoices', 'Also offer', 'os-list', 'The wizard then asks for edition and language. Without the wizard, the rules WindowsEdition and WindowsLanguage choose.']] },
   drivers: { group: 'Windows', label: 'Inject drivers', hint: 'Always installs the driver pack of the model. A selection profile adds registered drivers.', fields: [['DriverSelectionProfile', 'Driver selection profile', 'profile']] },
   'updates-offline': { group: 'Windows', label: 'Apply update packages', hint: 'Installs registered packages into the applied image.', fields: [['PackageSelectionProfile', 'Selection profile', 'text']] },
   cleanup: { group: 'Windows', label: 'Clean up after the image', hint: 'Removes the temporary account and the driver folder in the new Windows.' },
@@ -54,6 +57,18 @@ const stepKinds = {
   'winpe-stage': { group: 'Capture', label: 'Copy Windows PE to the disk', hint: 'So that the PC can start it for the capture.' },
   'winpe-boot': { group: 'Capture', label: 'Start Windows PE next', hint: 'Adds Windows PE to the boot menu for the next restart.' },
   capture: { group: 'Capture', label: 'Capture image', hint: 'Writes the disk to an image file.' },
+  'roles-remove': { group: 'Settings', label: 'Remove roles and features', hint: 'For Windows Server.',
+    fields: [['OSRoles', 'Roles', 'text'], ['OSRoleServices', 'Role services', 'text'], ['OSFeatures', 'Features', 'text']] },
+  'winpe-start': { group: 'Capture', label: 'Start Windows PE', hint: 'Puts Windows PE on the disk and starts it at the next restart, to replace the installed Windows.' },
+  oem: { group: 'Windows', label: 'Copy OEM folders', hint: 'Copies the $OEM$ folders of the share into the new Windows.' },
+  'bios-check': { group: 'General', label: 'Check BIOS', hint: 'Stops when the BIOS is on the list ZTIBIOSCheck.xml in Scripts.' },
+  // From MDT. `old`: named, but not offered under "Add step".
+  reporting: { group: 'Settings', old: true, label: 'Opt in to CEIP and WER', hint: 'Turns on the customer experience program and error reports of older Windows versions.' },
+  recovery: { group: 'Windows', old: true, label: 'Add Windows Recovery (WinRE)', hint: 'Does nothing on Windows 10 and 11: the image has its recovery. It can go.' },
+  'copy-scripts': { group: 'General', old: true, label: 'Copy scripts', hint: 'Does nothing in RDT, which brings its scripts by itself. It can go.' },
+  'migration-file': { group: 'User data', old: true, label: 'Generate application migration file', hint: 'Does nothing with the current USMT. It can go.' },
+  rollback: { group: 'Windows', old: true, label: 'Setup rollback', hint: 'Part of an upgrade with the Windows setup.' },
+  vhd: { group: 'Disk', old: true, label: 'Create virtual hard disk', hint: 'For a deployment into a VHD.' },
 };
 
 let stepEdit = null; // The open editor: { id, tree, saved, past, future, selected, closed, field, types, guided }
@@ -114,9 +129,11 @@ function kindOf(node) {
   const [file, options] = actionParts(node.action);
   if (file === 'ztidiskpart.wsf') return stepVariable(node, 'OSDPartitionStyle')?.value === 'GPT' ? 'disk-uefi' : 'disk-bios';
   if (node.type === 'BDD_InstallApplication' || file === 'ztiapplications.wsf') return stepVariable(node, 'ApplicationGUID')?.value ? 'application' : 'applications';
+  if (stepVariable(node, 'ScriptText')) return 'script';
   const known = stepEdit.types.filter(({ node: type }) => type.action);
   const same = known.find(({ node: type }) => { const parts = actionParts(type.action); return parts[0] === file && parts[1] === options; })
-    || known.find(({ node: type }) => type.type && type.type === node.type && !/RunCommandLine/.test(type.type));
+    || known.find(({ node: type }) => type.type && type.type === node.type && !/RunCommandLine/.test(type.type))
+    || (file.endsWith('.wsf') && known.find(({ node: type }) => actionParts(type.action)[0] === file));
   return same?.id || 'command';
 }
 
@@ -293,10 +310,11 @@ function deleteStep(key) {
 }
 
 function stepAddMenu(anchor) {
-  const groups = [...new Set(Object.values(stepKinds).map((kind) => kind.group))];
+  const offered = Object.entries(stepKinds).filter(([, kind]) => !kind.old);
+  const groups = [...new Set(offered.map(([, kind]) => kind.group))];
   openMenu(anchor, groups.map((group) => ({
     label: group,
-    sub: Object.entries(stepKinds).filter(([, kind]) => kind.group === group).map(([id, kind]) => ({ label: kind.label, run: () => addStepOf(id) })),
+    sub: offered.filter(([, kind]) => kind.group === group).map(([id, kind]) => ({ label: kind.label, run: () => addStepOf(id) })),
   })));
 }
 
@@ -332,6 +350,8 @@ function kindField(node, [name, label, kind, hint], number) {
   if (Array.isArray(kind)) return select(kind);
   if (kind === 'app') return select(state.apps.map((app) => [app.guid, [app.name, app.version].filter(Boolean).join(' ')]));
   if (kind === 'os') return select(state.os.map((os) => [os.guid, os.name]));
+  if (kind === 'os-list') return imageOffer(node, label, hint);
+  if (kind === 'code') return `<div class="row wide">${`<label for="${id}">${escapeHtml(label)}</label>`}<div class="val"><textarea ${attributes} class="code" rows="14" spellcheck="false">${escapeHtml(value)}</textarea><span class="hint">${escapeHtml(hint)}</span></div></div>`;
   if (kind === 'profile') return select([['Nothing', 'Vendor driver pack only'], ...(state.ui?.selectionProfiles || []).filter((profile) => profile !== 'Nothing').map((profile) => [profile, profile])]);
   const secret = kind === 'value' ? isSecretKey(stepVariable(node, 'VariableName')?.value || '') : isSecretKey(name);
   return sheetRow(label, `<input type="${secret ? 'password' : 'text'}" ${attributes} class="mono" value="${escapeHtml(value)}" autocomplete="off" spellcheck="false">`, { hint, id });
@@ -436,6 +456,7 @@ function editStepField(input) {
   else if ('xml' in input.dataset) changeSteps(() => { target.xml = input.value; }, id);
   else if (varName) changeSteps(() => { Object.assign(target.variables[varName], { name: input.value, property: input.value }); }, id);
   else if (varValue) changeSteps(() => { target.variables[varValue].value = input.value; }, id);
+  else if ('offer' in input.dataset) changeSteps(() => setImageOffer(target), id);
   else if (variable) {
     const app = variable === 'ApplicationGUID' && state.apps.find((entry) => entry.guid === input.value);
     const old = stepVariable(target, variable)?.value || '';
@@ -600,14 +621,28 @@ function stepPath() {
   return path;
 }
 
+// What an imported sequence has besides its steps. One of the guided builder has a page for that.
+function stepMoreMenu(anchor) {
+  const id = stepEdit.id;
+  openMenu(anchor, [
+    { label: 'Edit as XML', href: `#/task-sequences/${enc(id)}/xml` },
+    { label: 'Duplicate', need: 'admin', run: () => duplicateSequence(id, openSequence.name || id) },
+    { label: 'Versions', need: 'read', href: versionLink(`Control/${id}`) },
+    ...(siteContent.sites.length ? [{ label: 'Available at', need: 'admin', run: () => { if (leaveRecord()) releaseForm({ sequences: [openSequence] }); } }] : []),
+    '-',
+    { label: 'Delete', danger: true, need: 'admin', run: () => deleteSequence(id) },
+  ]);
+}
+
 async function viewStepEditor(id) {
   const again = stepEdit?.id === id && !routeMoved ? { path: stepPath(), closed: stepEdit.closed.size } : null;
-  const [data, apps, systems, ui] = await Promise.all([api(`/api/task-sequences/${enc(id)}/steps`), api('/api/applications'), api('/api/operating-systems'), api('/api/state')]);
+  const [data, apps, systems, ui] = await Promise.all([api(`/api/task-sequences/${enc(id)}/steps`), api('/api/applications'), api('/api/operating-systems'), api('/api/state'), loadSiteContent()]);
   state.apps = apps;
   state.os = systems;
   updateShell(ui);
   data.tree.nodes.forEach(adoptStep);
   stepEdit = { id: data.id, tree: data.tree, saved: JSON.stringify(data.tree), past: [], future: [], selected: 0, closed: new Set(), field: '', types: data.types, guided: data.guided };
+  openSequence = data.summary;
   if (again) {
     let list = data.tree.nodes;
     for (const index of again.path) {
@@ -616,18 +651,20 @@ async function viewStepEditor(id) {
       list = list[index].children;
     }
   }
-  setPage(data.tree.name || data.id, `Control/${data.id}/TS.xml`, `${tool('steps-save', 'check', 'Save steps', { main: true, need: 'admin' })}
+  setPage(data.summary.name || data.tree.name || data.id, `Control/${data.id}/TS.xml`, `${tool('steps-save', 'check', 'Save steps', { main: true, need: 'admin' })}
     ${tool('step-add', 'plus', 'Add step', { need: 'admin' })}
     ${tool('step-add-group', 'layers', 'Add group', { need: 'admin' })}
     ${tool('steps-undo', 'undo', 'Undo', { need: 'admin' })}
     ${tool('steps-redo', 'redo', 'Redo', { need: 'admin' })}
-    ${tool('', 'list', 'Back to the sequence', { href: `#/task-sequences/${enc(data.id)}` })}`);
+    ${data.guided ? tool('', 'list', 'Back to the sequence', { href: `#/task-sequences/${enc(data.id)}` }) : `${tool('steps-more', 'more', 'More')}${tool('', 'list', 'Back to list', { href: '#/task-sequences' })}`}`);
   setView(`<div class="step-editor">
     <section class="pane"><header><h2>Steps</h2><span class="grow"></span><span class="muted" id="step-count"></span></header>
       ${data.guided ? `<div class="banner info">${icon('list', 14)}<span>Made with the guided builder. If you change more here than the builder has fields for, only this editor and XML can edit the sequence afterwards.</span></div>` : ''}
+      <div id="convert-banner">${convertBanner(data.old)}</div>${data.guided ? '' : lintHost(data.id)}
       <div class="pane-body"><div id="step-tree" role="tree" aria-label="Steps" aria-describedby="step-keys"></div>
         <p id="step-keys" class="pad hint" ${stepsWritable() ? '' : 'hidden'}>Drag a step to move it, or press Alt and an arrow key. Delete removes it.</p></div></section>
     <section class="pane" id="step-pane"></section><span id="step-status" class="sr" role="status"></span></div>`);
+  if (!data.guided) showLint();
   wireStepTree($('#step-tree'));
   const pane = $('#step-pane');
   pane.oninput = (event) => editStepField(event.target);
@@ -635,6 +672,8 @@ async function viewStepEditor(id) {
   pane.onsubmit = (event) => event.preventDefault();
   // A kind or a name decides which fields and which mask apply.
   pane.onchange = (event) => {
+    // The own image leaves the list of the others.
+    if (event.target.matches('select[data-variable="OSGUID"]') && $('#image-offer')) setImageOffer(findStep(stepEdit.selected).node);
     // One of all the variables below the table of the partitions.
     if (event.target.matches('[data-var-value]') && $('#partitions')) drawPartitions(findStep(stepEdit.selected).node);
     if (event.target.matches('select[data-variable], [data-var-name], [data-variable="VariableName"], [data-field="type"]')) setTimeout(() => { if (!pane.contains(document.activeElement)) drawStepFields(); }); };
@@ -648,6 +687,7 @@ function stepProblem() {
     if (problem) return;
     if (node.kind === 'application' && !stepVariable(node, 'ApplicationGUID')?.value) problem = [node, 'choose an application'];
     if (node.kind === 'install-os' && !stepVariable(node, 'OSGUID')?.value) problem = [node, 'choose an operating system'];
+    if (node.kind === 'script' && !stepVariable(node, 'ScriptText')?.value.trim()) problem = [node, 'enter the script'];
     if (node.kind === 'command' && !node.action.trim()) problem = [node, 'enter a command line'];
     if (!node.xml && !node.name.trim()) problem = [node, 'enter a name'];
     if (!node.xml && node.variables.some((v) => !v.name.trim() && !v.property.trim())) problem = [node, 'enter a name for every variable, or remove it'];

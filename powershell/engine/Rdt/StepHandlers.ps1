@@ -153,7 +153,7 @@ function Get-RdtPowerShellStepPlan {
         $ScriptPath = Find-RdtFile -FileName $scriptName -Variables $Variables
     }
     $parameters = [string](Get-RdtVariable $Variables 'Parameters')
-    if (-not $scriptName -or -not $ScriptPath) {
+    if (-not $ScriptPath) {
         return [pscustomobject]@{
             ScriptName = $scriptName; ScriptPath = ''; Exists = $false; ErrorCode = 10901
             Parameters = $parameters; Program = $PowerShellPath; ArgumentList = @()
@@ -170,7 +170,13 @@ function Invoke-RdtPowerShellStep {
     param([Parameter(Mandatory)][hashtable]$Context)
 
     $hostPath = try { (Get-Process -Id $PID).Path } catch { 'pwsh' }
-    $plan = Get-RdtPowerShellStepPlan -Variables $Context.Variables -PowerShellPath $hostPath
+    $own = ''
+    if ($Context['StepScript']) {
+        $own = Join-Path ([IO.Path]::GetTempPath()) "RDT-step-$([guid]::NewGuid().ToString('N')).ps1"
+        # With a byte order mark, so that every PowerShell reads umlauts right.
+        if (-not $Context.Simulate) { [IO.File]::WriteAllText($own, ([string]$Context.StepScript).Replace("`r`n", "`n").Replace("`n", [Environment]::NewLine), [Text.UTF8Encoding]::new($true)) }
+    }
+    $plan = Get-RdtPowerShellStepPlan -Variables $Context.Variables -PowerShellPath $hostPath -ScriptPath $own
     if (-not $plan.Exists) {
         Write-RdtLog -Message "powershell: unable to locate script '$($plan.ScriptName)'" `
             -Level ERROR -Path $Context.LogPath
@@ -192,7 +198,7 @@ function Invoke-RdtPowerShellStep {
         Write-RdtLog -Message "powershell: launch failed: $($_.Exception.Message)" `
             -Level ERROR -Path $Context.LogPath
         return 1
-    }
+    } finally { if ($own) { Remove-Item -LiteralPath $own -Force -ErrorAction SilentlyContinue } }
 }
 
 function New-RdtCommand {

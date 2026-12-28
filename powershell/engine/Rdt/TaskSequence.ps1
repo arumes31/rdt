@@ -39,6 +39,8 @@ function Invoke-RdtStep {
         return
     }
 
+    # A script that is written in the step stays out of the variables: it is run as it is, and later steps do not inherit it.
+    $Context.StepScript = ''
     $defaultVars = $Step.SelectSingleNode('defaultVarList')
     if ($null -ne $defaultVars) {
         foreach ($variable in (Get-RdtChildElements $defaultVars)) {
@@ -46,6 +48,7 @@ function Invoke-RdtStep {
             $varName = $variable.GetAttribute('name')
             if (-not $varName) { $varName = $variable.GetAttribute('property') }
             if (Test-RdtImageChosen $varName $variables) { continue }
+            if ($varName -eq 'ScriptText') { $Context.StepScript = $variable.InnerText; continue }
             if ($varName) {
                 $variables[$varName] = Expand-RdtVariables -Text $variable.InnerText -Variables $variables
             }

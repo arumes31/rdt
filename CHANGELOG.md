@@ -7,6 +7,10 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- One task sequence can offer several Windows images. The wizard asks for **Windows edition** and **Windows language**, or the rules
+  `WindowsEdition` and `WindowsLanguage` choose. See `docs/editor.md`.
+- **Convert** turns the steps of a sequence from MDT into steps of the step editor, and shows every change before it is saved.
+- The step editor has a step for a script written in the console, and knows all steps of MDT.
 - `rdt-anywhere`, an agent for other sites: a small Linux box boots and deploys PCs there. It fetches what a deployment
   needs before the disk is erased, keeps it for 30 days, and works without the server when everything is there.
   The page **Sites** installs it with one command, and an admin approves it. See `docs/sites.md`.
@@ -92,6 +96,7 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Imported sequences open in the step editor instead of as XML. The XML is under **More**.
 - A server downloads the winget catalog on its own when it has none, and refreshes it daily at 02:00. Change or turn that off under
   **Jobs**; existing schedules stay.
 - The wizard takes the whole screen in Windows PE. Its fields, lists, scroll bars and buttons have one look, small fields stand

@@ -490,3 +490,64 @@ async fn branding_shows_before_the_sign_in_and_only_an_admin_changes_it() {
     assert_eq!(fetch("/branding.css").await.1, b"");
     assert_eq!(fetch("/logo.png").await, default);
 }
+
+#[tokio::test]
+async fn an_imported_sequence_is_converted_in_the_editor_and_offers_more_images() {
+    let dir = share();
+    let app = router(state(dir.path()));
+    sequence(&app, "OLD").await;
+    let more = json!({"name":"W11 English","platform":"x64","imageFile":"os.wim","imageIndex":"2"});
+    let more = ok(&app, "POST", "/api/operating-systems", more).await["guid"].clone();
+    let own = ok(&app, "GET", "/api/task-sequences/OLD", Value::Null).await["osGuid"].clone();
+    let old = format!(
+        r#"<?xml version="1.0"?>
+<sequence version="3.00" name="Old"><step type="BDD_InstallOS" name="Image"><defaultVarList><variable name="OSGUID" property="OSGUID">{}</variable></defaultVarList><action>cscript.exe "%SCRIPTROOT%\LTIApply.wsf"</action></step>
+<step name="Copy scripts"><action>cscript.exe "%SCRIPTROOT%\LTICopyScripts.wsf"</action></step>
+<step name="Tattoo"><defaultVarList><variable name="RunAsUser" property="RunAsUser">false</variable></defaultVarList><action>cscript.exe "%SCRIPTROOT%\ZTITatoo.wsf"</action></step></sequence>"#,
+        own.as_str().unwrap()
+    );
+    let opened = ok(&app, "GET", "/api/task-sequences/OLD", Value::Null).await;
+    let body = json!({"xml": old, "revision": opened["revision"]});
+    ok(&app, "PUT", "/api/task-sequences/OLD/xml", body).await;
+
+    let path = "/api/task-sequences/OLD/steps";
+    let opened = ok(&app, "GET", path, Value::Null).await;
+    assert_eq!((&opened["guided"], &opened["old"]), (&json!(false), &json!(2)));
+    let answer = ok(
+        &app,
+        "GET",
+        "/api/task-sequences/OLD/convert?removeOff=true",
+        Value::Null,
+    )
+    .await;
+    let what: Vec<_> = answer["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["step"].as_str().unwrap(), c["what"].as_str().unwrap()))
+        .collect();
+    assert_eq!(what, [("Copy scripts", "removed"), ("Tattoo", "renewed")]);
+    // Only shown so far.
+    assert_eq!(ok(&app, "GET", path, Value::Null).await["old"], 2);
+
+    let mut tree = answer["tree"].clone();
+    let choices = |value: &Value| json!({"name":"ImageChoices","property":"ImageChoices","value":value});
+    tree["nodes"][0]["variables"]
+        .as_array_mut()
+        .unwrap()
+        .push(choices(&json!("{11111111-2222-3333-4444-555555555555}")));
+    assert_eq!(
+        call(&app, "admin", "PUT", path, tree.clone()).await.0,
+        409,
+        "an image that is not in the catalog"
+    );
+    tree["nodes"][0]["variables"][1] = choices(&more);
+    ok(&app, "PUT", path, tree).await;
+    assert_eq!(ok(&app, "GET", path, Value::Null).await["old"], 0);
+    let used = format!("/api/operating-systems/{}", more.as_str().unwrap());
+    assert_eq!(
+        call(&app, "admin", "DELETE", &used, Value::Null).await.0,
+        409,
+        "the sequence offers it"
+    );
+}

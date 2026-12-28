@@ -6,7 +6,7 @@
 const routes = {
   dashboard: () => viewDashboard(),
   'new-task-sequence': () => viewSequenceForm(null),
-  'task-sequences': ([id, part]) => (part === 'steps' ? viewStepEditor(id) : id ? viewSequenceForm(id) : viewSequences()),
+  'task-sequences': ([id, part]) => (part === 'steps' ? viewStepEditor(id) : part === 'xml' ? viewSequenceXml(id) : id ? viewSequenceForm(id) : viewSequences()),
   machines: (rest) => viewMachines(rest),
   monitoring: (rest) => viewMonitoring(rest),
   history: () => viewHistory(),
@@ -161,6 +161,8 @@ const actions = {
   'steps-save': (element) => saveSteps(element),
   'steps-undo': () => travelSteps(stepEdit.past, stepEdit.future),
   'steps-redo': () => travelSteps(stepEdit.future, stepEdit.past),
+  'steps-convert': (element) => convertSteps(element),
+  'steps-more': (element) => stepMoreMenu(element),
   'step-add': (element) => stepAddMenu(element),
   'step-add-group': () => addGroup(),
 

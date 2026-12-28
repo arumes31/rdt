@@ -102,6 +102,18 @@ fn variable(catalog: &Catalog, place: &str, name: &str, value: &str, findings: &
             )
             .fix("Choose another operating system for the step."),
         ),
+        "imagechoices" => {
+            for id in list(value).filter(|id| !catalog.has(Kind::System, id)) {
+                findings.push(
+                    Finding::warn(
+                        "image-choice-unknown",
+                        place,
+                        format!("{name} offers the operating system {id}, which is not in the catalog"),
+                    )
+                    .fix("The wizard leaves it out. Take it off the step that installs Windows."),
+                );
+            }
+        }
         "tasksequenceid" if !catalog.has_sequence(value) => findings.push(
             Finding::error(
                 "sequence-unknown",
@@ -389,7 +401,7 @@ mod tests {
                 ),
                 (
                     "Control/W11/TS.xml",
-                    r#"<sequence><step name="Image" type="BDD_InstallOS"><defaultVarList><variable name="OSGUID">{gone}</variable></defaultVarList></step><step name="Off" disable="true"><defaultVarList><variable name="OSGUID">{gone}</variable></defaultVarList></step><step name="Drivers"><defaultVarList><variable name="DriverSelectionProfile">Lost</variable><variable name="DriverGroup001">Win\Lost</variable></defaultVarList></step></sequence>"#,
+                    r#"<sequence><step name="Image" type="BDD_InstallOS"><defaultVarList><variable name="OSGUID">{gone}</variable><variable name="ImageChoices">{gone};{1}</variable></defaultVarList></step><step name="Off" disable="true"><defaultVarList><variable name="OSGUID">{gone}</variable></defaultVarList></step><step name="Drivers"><defaultVarList><variable name="DriverSelectionProfile">Lost</variable><variable name="DriverGroup001">Win\Lost</variable></defaultVarList></step></sequence>"#,
                 ),
                 (
                     "Control/CustomSettings.ini",
@@ -423,6 +435,8 @@ mod tests {
             ("driver-group-unknown", "task sequence W11, step 'Drivers'"),
             ("group-member-unknown", r"Control\DriverGroups.xml"),
             ("guid-duplicate", r"Control\Applications.xml"),
+            ("image-choice-unknown", "task sequence W11, step 'Image'"),
+            ("image-choice-unknown", "task sequence W11, step 'Image'"),
             ("image-unknown", "task sequence W11, step 'Image'"),
             ("machine-duplicate", "machine record sn1"),
             ("profile-folder-unknown", "selection profile 'Net'"),
