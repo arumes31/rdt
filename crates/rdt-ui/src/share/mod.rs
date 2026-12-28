@@ -537,7 +537,7 @@ mod tests {
     }
 
     #[test]
-    fn application_availability_uses_the_configured_source() {
+    fn application_availability_uses_source_or_working_directory() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("Control")).unwrap();
         for folder in ["nested/installer", "short-name"] {
@@ -549,6 +549,8 @@ mod tests {
 <application guid="{1}"><ShortName>other-name</ShortName><Source>.\Applications\nested\installer</Source></application>
 <application guid="{2}"><ShortName>short-name</ShortName><Source>.\Applications\missing</Source></application>
 <application guid="{3}"><ShortName>short-name</ShortName></application>
+<application guid="{4}"><ShortName>other-name</ShortName><WorkingDirectory>.\Applications\nested\installer</WorkingDirectory></application>
+<application guid="{5}"><ShortName>short-name</ShortName><WorkingDirectory>.\Applications\missing</WorkingDirectory></application>
 </applications>"#,
         )
         .unwrap();
@@ -561,8 +563,38 @@ mod tests {
                 .iter()
                 .map(|app| app.folder_exists)
                 .collect::<Vec<_>>(),
-            [true, false, true]
+            [true, false, true, true, false]
         );
+    }
+
+    #[test]
+    fn removing_an_application_also_removes_its_folder_membership() {
+        let dir = tempfile::tempdir().unwrap();
+        let control = dir.path().join("Control");
+        fs::create_dir_all(&control).unwrap();
+        fs::write(
+            control.join("Applications.xml"),
+            r#"<applications><application guid="{1}"/><application guid="{2}"/></applications>"#,
+        )
+        .unwrap();
+        fs::write(
+            control.join("ApplicationGroups.xml"),
+            r#"<groups><group guid="{3}"><Name>Utilities</Name><Member>{1}</Member><Member>{2}</Member></group></groups>"#,
+        )
+        .unwrap();
+        let share = Share::new(dir.path()).unwrap();
+
+        share.delete_application("{1}").unwrap();
+
+        let groups = share.load_doc("ApplicationGroups.xml", "groups").unwrap();
+        let members: Vec<_> = groups
+            .children_named("group")
+            .next()
+            .unwrap()
+            .children_named("Member")
+            .map(Element::text)
+            .collect();
+        assert_eq!(members, ["{2}"]);
     }
 
     #[test]

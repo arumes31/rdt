@@ -20,11 +20,16 @@ impl Share {
     fn application_dto(&self, element: &Element) -> ApplicationDto {
         let short_name = element.child_text("ShortName");
         let source = element.child_text("Source");
-        let folder_exists = if source.trim().is_empty() && !short_name.is_empty() {
+        let working_directory = element.child_text("WorkingDirectory");
+        let folder_exists = if !source.trim().is_empty() {
+            self.resolve(&source).is_ok_and(|path| path.is_dir())
+        } else if working_directory.starts_with(".\\") {
+            self.resolve(&working_directory).is_ok_and(|path| path.is_dir())
+        } else if !short_name.is_empty() {
             self.resolve(&format!("{APPLICATIONS}/{short_name}"))
                 .is_ok_and(|path| path.is_dir())
         } else {
-            self.resolve(&source).is_ok_and(|path| path.is_dir())
+            false
         };
         let platforms: Vec<_> = element.children_named("SupportedPlatform").map(Element::text).collect();
         ApplicationDto {
@@ -37,7 +42,7 @@ impl Share {
             language: element.child_text("Language"),
             source,
             command_line: element.child_text("CommandLine"),
-            working_directory: element.child_text("WorkingDirectory"),
+            working_directory,
             uninstall_key: element.child_text("UninstallKey"),
             comments: element.child_text("Comments"),
             reboot: parse_bool(&element.child_text("Reboot")),
