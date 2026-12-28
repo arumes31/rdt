@@ -14,7 +14,7 @@ function convertList(changes) {
     const own = changes.filter((change) => change.what === what);
     if (!own.length) return '';
     return `<h3>${escapeHtml(words)} <span class="muted">${own.length}</span></h3><ul class="queue">${own.map((change) => `<li><span class="text"><b translate="no">${escapeHtml(change.step)}</b>
-      <span>${[change.place, change.what === 'renewed' && stepKinds[change.kind]?.label, change.detail].filter(Boolean).map((part) => `<span>${escapeHtml(part)}</span>`).join(' · ')}</span></span></li>`).join('')}</ul>`;
+      <span>${[change.place, change.what === 'renewed' && stepKinds[change.kind]?.label, ...change.detail.split(/\. /)].filter(Boolean).map((part) => `<span>${escapeHtml(part)}</span>`).join(' · ')}</span></span></li>`).join('')}</ul>`;
   }).join('');
 }
 
