@@ -166,6 +166,24 @@ function Get-RdtPowerShellStepPlan {
     }
 }
 
+function Get-RdtScriptErrorText {
+    <# What a script said last on its way out, as ": text" for the log and the failure screen. PowerShell puts it behind a bar, below the line of the script. #>
+    param([string[]]$Lines)
+    $text = @($Lines | Where-Object { $_ -match '^\s*\|\s*[^~\s]' } | ForEach-Object { ($_ -replace '^\s*\|\s*').Trim() }) -join ' '
+    if (-not $text -and $Lines) { $text = $Lines[-1].Trim() }
+    if ($text) { ": $text" }
+}
+
+function Get-RdtOwnScriptProblems {
+    <# Scripts written in a sequence that PowerShell cannot read: found before the disk is erased, not when their step is due. #>
+    param([Parameter(Mandatory)][xml]$Sequence)
+    foreach ($node in $Sequence.SelectNodes("//step$script:RdtEnabledStep/defaultVarList/variable[@name='ScriptText' or @property='ScriptText']")) {
+        $found = $null
+        $null = [Management.Automation.Language.Parser]::ParseInput($node.InnerText, [ref]$null, [ref]$found)
+        if ($found) { "The script of the step '$($node.ParentNode.ParentNode.GetAttribute('name'))' has an error in line $($found[0].Extent.StartLineNumber): $($found[0].Message)" }
+    }
+}
+
 function Invoke-RdtPowerShellStep {
     param([Parameter(Mandatory)][hashtable]$Context)
 
@@ -186,10 +204,16 @@ function Invoke-RdtPowerShellStep {
     if ($Context.Simulate) { return 0 }
     try {
         $arguments = @($plan.ArgumentList)
-        & $plan.Program @arguments 2>&1 | ForEach-Object { if ("$_") { Write-RdtLog -Message "[powershell] $_" -Path $Context.LogPath } }
+        $errors = [Collections.Generic.List[string]]::new()
+        & $plan.Program @arguments 2>&1 | ForEach-Object {
+            $line = "$_" -replace "`e\[[0-9;]*m"
+            if (-not $line.Trim()) { return }
+            if ($_ -is [Management.Automation.ErrorRecord]) { $errors.Add($line) }
+            Write-RdtLog -Message "[powershell] $line" -Path $Context.LogPath
+        }
         $exit = if ($null -ne $LASTEXITCODE) { [int]$LASTEXITCODE } else { 0 }
         if ($exit -ne 0) {
-            Write-RdtLog -Message "powershell: script exited $exit" -Level WARN -Path $Context.LogPath
+            Write-RdtLog -Message "powershell: script exited $exit$(Get-RdtScriptErrorText $errors)" -Level WARN -Path $Context.LogPath
             if ($exit -ne 3010) { Set-RdtStepError -Context $Context -Code $exit }
         }
         return $exit

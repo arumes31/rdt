@@ -23,4 +23,13 @@ if ($Name -eq 'BAD') { exit 7 }
     $file = [regex]::Match($good.Text, 'file: (.+\.ps1)').Groups[1].Value
     Assert-True ($file -and -not (Test-Path -LiteralPath $file)) 'its file is gone afterwards'
     Assert-Contains (& $run 'BAD').Text 'script exited 7' 'its exit code counts'
+
+    # What went wrong, in one line.
+    $say = { param([string[]]$lines) & (Get-Module Rdt) { param($l) Get-RdtScriptErrorText $l } $lines }
+    Assert-Equal ': Name is not valid. Use {}.' (& $say 'ParserError: x.ps1:3', 'Line |', '   3 | Write-Output', '     |   ~~~~~', '     | Name is not valid.', '     | Use {}.') 'the message of PowerShell without its frame'
+    Assert-Equal ': tool: no such file|' "$(& $say 'first', 'tool: no such file')|$(& $say @())" 'else the last line, or nothing'
+    $step = { param($text, $off) "<sequence><step name='Mine' disable='$off'><defaultVarList><variable name='ScriptText'>$text</variable></defaultVarList></step></sequence>" }
+    $problems = { param($xml) @(& (Get-Module Rdt) { param($x) Get-RdtOwnScriptProblems -Sequence ([xml]$x) } $xml) -join '|' }
+    Assert-Contains (& $problems (& $step ("Write-Output 1`n" + 'Write-Output &quot;$Name: x&quot;') 'false')) "step 'Mine' has an error in line 2" 'a script that cannot run is found before the deployment starts'
+    Assert-Equal '|' "$(& $problems (& $step 'exit 0' 'false'))|$(& $problems (& $step 'if (' 'true'))" 'a good one is no problem, and a step that is off does not count'
 } finally { Remove-Item -LiteralPath $osDir -Recurse -Force -ErrorAction SilentlyContinue }

@@ -32,7 +32,8 @@ imported ones.
   you opened it.
 - **Run your own script** keeps a PowerShell script in the sequence itself. It runs in PowerShell 7 as it is written: `%` in it is
   left alone. Values come in through **Parameters** and `param()`, such as `-Name "%OSDComputerName%"`. A script that
-  belongs to several sequences is better a file in `Scripts`, with **Run PowerShell script**. Do not write passwords into it.
+  belongs to several sequences is better a file in `Scripts`, with **Run PowerShell script**. A script that PowerShell cannot
+  read stops the deployment before the disk is erased. Do not write passwords into it.
 - **Also offer** at the step that installs Windows names more images. See [several images](#several-images-in-one-sequence).
 - An imported sequence opens here. **More** has its XML, its versions and the rest.
 - A sequence of the guided builder stays one as long as the builder has a field for every change.

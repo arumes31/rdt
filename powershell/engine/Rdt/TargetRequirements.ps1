@@ -221,6 +221,7 @@ function Get-RdtTaskSequenceTargetStatus {
     if (-not $minimum) { $minimum = $declared }
     $checks = [System.Collections.Generic.List[object]]::new()
     $reasons = [System.Collections.Generic.List[string]]::new()
+    foreach ($problem in Get-RdtOwnScriptProblems -Sequence $doc) { $reasons.Add($problem) }
 
     if ($minimum) {
         # The runner publishes MinimumTpmVersion as validated, so it must be the minimum checked here.
