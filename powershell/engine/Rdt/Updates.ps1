@@ -53,9 +53,13 @@ function Invoke-RdtInstallUpdatesOffline {
             $source = [string]$package.SelectSingleNode('Source')?.InnerText
             if (-not $source) { throw 'Package has no source folder' }
             $full = [IO.Path]::GetFullPath((Join-Path $shareRoot $source))
-            if (-not (Test-Path -LiteralPath $full -PathType Container)) { throw "Missing package folder $full" }
-            $files = @(Get-ChildItem -LiteralPath $full -Recurse -File -ErrorAction Stop | Where-Object Extension -in '.msu', '.cab' | Sort-Object FullName)
-            if (-not $files.Count) { throw "No CAB or MSU in $full" }
+            $item = Get-Item -LiteralPath $full -ErrorAction Stop
+            $files = @(if ($item.PSIsContainer) {
+                Get-ChildItem -LiteralPath $full -Recurse -File -ErrorAction Stop | Where-Object Extension -in '.msu', '.cab' | Sort-Object FullName
+            } elseif ($item.Extension -in '.msu', '.cab') {
+                $item
+            })
+            if (-not $files.Count) { throw "No CAB or MSU at $full" }
             $files
         })
         $commands = @(for ($i = 0; $i -lt $allFiles.Count; $i += 16) {

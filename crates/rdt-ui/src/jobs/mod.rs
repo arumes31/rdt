@@ -26,7 +26,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) use kinds::elevated;
 pub(crate) use routes::{routes, run_json};
 pub(crate) use schedule::clock;
-use schedule::{Here, Schedule};
+use schedule::{Every, Here, Schedule};
 
 use crate::{ApiError, AppState};
 
@@ -137,6 +137,9 @@ struct Saved {
     plans: BTreeMap<String, Plan>,
     /// Oldest first.
     runs: Vec<Record>,
+    /// Do not seed automatic jobs when existing settings could not be loaded.
+    #[serde(skip)]
+    unreadable: bool,
 }
 
 /// How far a running job is.
@@ -199,9 +202,16 @@ fn load(share: &Path) -> Saved {
                 path.display(),
                 aside.display()
             );
-            Saved::default()
+            Saved {
+                unreadable: true,
+                ..Saved::default()
+            }
         }),
-        Err(_) => Saved::default(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Saved::default(),
+        Err(_) => Saved {
+            unreadable: true,
+            ..Saved::default()
+        },
     }
 }
 
@@ -585,6 +595,7 @@ pub(crate) fn spawn(state: AppState) {
         return;
     }
     serve(&state);
+    schedule_winget(&state);
     std::thread::spawn(move || {
         let mut cleared = 0;
         loop {
@@ -596,6 +607,42 @@ pub(crate) fn spawn(state: AppState) {
             std::thread::sleep(TICK);
         }
     });
+}
+
+/// Give a writable web server a current WinGet catalog without an admin setting up the job first.
+fn schedule_winget(state: &AppState) {
+    let share = state.share.root();
+    let mut inner = state.jobs.inner(share);
+    if inner.saved.unreadable || inner.saved.plans.contains_key("winget") {
+        return;
+    }
+
+    let schedule = Schedule {
+        enabled: true,
+        every: Every::Daily,
+        weekday: 0,
+        days: 0,
+        time: "02:00".into(),
+        idle: true,
+        catch_up: true,
+    };
+    let now = now();
+    let next = if crate::winget::info(share).is_some() {
+        schedule.next(now, &Here)
+    } else {
+        Some(now)
+    };
+    inner.saved.plans.insert(
+        "winget".into(),
+        Plan {
+            schedule: Some(schedule),
+            next,
+            ..Plan::default()
+        },
+    );
+    if let Err(error) = state.jobs.save(share, &mut inner.saved) {
+        eprintln!("WARN jobs: {error}");
+    }
 }
 
 pub(crate) fn serve(state: &AppState) {

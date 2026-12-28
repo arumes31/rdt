@@ -2446,11 +2446,11 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     $updShare = Join-Path $temp 'upd-share'
     $updOs = Join-Path $temp 'upd-os'
     New-Item -ItemType Directory -Force -Path (Join-Path $updOs 'Windows\System32') | Out-Null
-    foreach ($file in 'Packages\Security\kb1.msu', 'Packages\Security\Old\kb0.cab', 'Packages\Security\readme.txt', 'Packages\Language\lp.cab') { Write-TestFile (Join-Path $updShare $file) 'x' }
+    foreach ($file in 'Packages\Security\kb1.msu', 'Packages\Security\Old\kb0.cab', 'Packages\Security\readme.txt', 'Packages\Language\lp.cab', 'Packages\Language\unselected.cab') { Write-TestFile (Join-Path $updShare $file) 'x' }
     Write-TestFile (Join-Path $updShare 'Control\Packages.xml') @'
 <packages>
 <package guid="{S}"><Name>Security</Name><Source>.\Packages\Security</Source></package>
-<package guid="{L}"><Name>Language</Name><Source>.\Packages\Language</Source></package>
+<package guid="{L}"><Name>Language</Name><Source>.\Packages\Language\lp.cab</Source></package>
 <package guid="{O}" enable="False"><Name>Off</Name><Source>.\Packages\Language</Source></package>
 </packages>
 '@
@@ -2479,6 +2479,7 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     $run = & $patches @{ DEPLOYROOT = $updShare; ImageMountPoint = $updOs; PackageSelectionProfile = 'All Packages' } 0
     Assert-Equal '0|1' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: All Packages and the ImageMountPoint fallback batch together'
     Assert-Contains ($run.Calls -join '|') 'lp.cab' 'offline updates: All Packages includes lp.cab'
+    Assert-True (-not ($run.Calls -join '|').Contains('unselected.cab')) 'offline updates: only the CAB named by an imported source is selected'
     $run = & $patches $upd 5
     Assert-Equal '5|1' "$($run.Exit)|$($run.Calls.Count)" 'offline updates: a failing dism.exe fails the step'
     $run = & $patches $upd 3010

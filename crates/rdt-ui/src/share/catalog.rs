@@ -127,7 +127,9 @@ impl Share {
             date: element.child_text("Date"),
             source: source.clone(),
             platforms: element.children_named("Platform").map(Element::text).collect(),
-            folder_exists: self.resolve(&source).map(|p| p.is_dir()).unwrap_or(false),
+            folder_exists: self.resolve(&source).is_ok_and(|path| {
+                path.is_dir() || (path.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("inf")))
+            }),
         }
     }
 
@@ -205,7 +207,14 @@ impl Share {
             language: element.child_text("Language"),
             version: element.child_text("Version"),
             source: source.clone(),
-            folder_exists: self.resolve(&source).map(|p| p.is_dir()).unwrap_or(false),
+            // MDT records the CAB itself. RDT-created entries use a folder.
+            folder_exists: self.resolve(&source).is_ok_and(|path| {
+                path.is_dir()
+                    || (path.is_file()
+                        && path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("cab") || ext.eq_ignore_ascii_case("msu")))
+            }),
         }
     }
 
