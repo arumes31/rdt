@@ -29,13 +29,14 @@ try {
 
     # The disks as Windows reports them. One without details counts too.
     $listed = & $swModule { param($list)
+        $kept = @{}; foreach ($name in 'Get-RdtDiskFacts', 'Get-RdtDeploymentMediaOwners', 'Test-RdtPartitionTarget') { $kept[$name] = (Get-Item "function:$name").ScriptBlock }
         function script:Get-RdtDiskFacts { [pscustomobject]@{ Index = 0; Model = 'Fast '; Size = 5GB; Bus = 'SCSI'; Identity = 'a' }; [pscustomobject]@{ Index = 1; Model = 'Other'; Size = 6GB; Bus = 'SCSI'; Identity = 'b' } }
         function script:Get-CimInstance { $null = $args; [pscustomobject]@{ DeviceId = '0'; SerialNumber = ' S-0. '; BusType = 17; MediaType = 4 } }
         function script:Get-RdtDeploymentMediaOwners { $null = $args; @() }
         function script:Test-RdtPartitionTarget { $null = $args; '' }
         try { & $list -Variables (New-RdtVariableTable -Initial @{}) } finally {
             Remove-Item function:Get-CimInstance
-            . (Join-Path $script:RdtEngineRoot 'Rdt/Disk.ps1'); . (Join-Path $script:RdtEngineRoot 'Rdt/DiskInventory.ps1')
+            foreach ($name in $kept.Keys) { Set-Item -Path "function:script:$name" -Value $kept[$name] }
         }
     } $real.Disks
     Assert-Equal 'S-0 NVMe SSD| SCSI ' (($listed | ForEach-Object { "$($_.Serial) $($_.Bus) $($_.Media)" }) -join '|') 'serial number, connection and kind of each disk'
