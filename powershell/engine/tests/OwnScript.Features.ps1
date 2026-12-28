@@ -31,5 +31,6 @@ if ($Name -eq 'BAD') { exit 7 }
     $step = { param($text, $off) "<sequence><step name='Mine' disable='$off'><defaultVarList><variable name='ScriptText'>$text</variable></defaultVarList></step></sequence>" }
     $problems = { param($xml) @(& (Get-Module Rdt) { param($x) Get-RdtOwnScriptProblems -Sequence ([xml]$x) } $xml) -join '|' }
     Assert-Contains (& $problems (& $step ("Write-Output 1`n" + 'Write-Output &quot;$Name: x&quot;') 'false')) "step 'Mine' has an error in line 2" 'a script that cannot run is found before the deployment starts'
-    Assert-Equal '|' "$(& $problems (& $step 'exit 0' 'false'))|$(& $problems (& $step 'if (' 'true'))" 'a good one is no problem, and a step that is off does not count'
+    $good = & $problems (& $step 'exit 0' 'false'); $off = & $problems (& $step 'if (' 'true')
+    Assert-Equal '|' "$good|$off" 'a good one is no problem, and a step that is off does not count'
 } finally { Remove-Item -LiteralPath $osDir -Recurse -Force -ErrorAction SilentlyContinue }
