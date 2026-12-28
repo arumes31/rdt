@@ -296,7 +296,7 @@ function Start-RdtDeployment {
     if (-not $Simulate -and -not $TaskSequencePath -and -not (Test-RdtYes $vars 'SkipWizard') -and
         [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) {
         $choices = Get-RdtWizardChoices -DeployRoot $deployRoot -Variables $vars
-        $wipe = Select-RdtSecureWipe -Choices $choices -DeployRoot $deployRoot -Variables $vars -Phase $Phase
+        $wipe = Select-RdtSecureWipe -Choices $choices -DeployRoot $deployRoot -Variables $vars -Phase $Phase -LogPath $startupLog
         if ($wipe) { $TaskSequenceId = $wipe; $wizardRan = 'secure wipe approved' }
         else { $wizardRan = Invoke-RdtDeploymentWizard -Variables $vars -TaskSequences $choices.TaskSequences -Applications $choices.Applications -Profiles $choices.Profiles -DisabledTaskSequences $choices.DisabledTaskSequences }
     }

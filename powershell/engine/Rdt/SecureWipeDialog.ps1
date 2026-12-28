@@ -77,13 +77,15 @@ function Read-RdtWipeApproval {
 
 function Select-RdtSecureWipe {
     <# The start menu before the deployment wizard, in WinPE: '' to go on with the wizard, or the ID of the wipe sequence after somebody approved it. #>
-    param([Parameter(Mandatory)]$Choices, [Parameter(Mandatory)][string]$DeployRoot, [Parameter(Mandatory)]$Variables, [string]$Phase)
+    param([Parameter(Mandatory)]$Choices, [Parameter(Mandatory)][string]$DeployRoot, [Parameter(Mandatory)]$Variables, [string]$Phase, [string]$LogPath)
     $wipes = @(Split-RdtWipeChoices -Choices $Choices -DeployRoot $DeployRoot)
     if (-not (Test-RdtStartMenu -Variables $Variables -Wipes $wipes -Phase $Phase)) { return '' }
     $picked = Show-RdtStartMenu -Variables $Variables -Wipes $wipes
     if ($picked -eq 'restart') { Restart-RdtFromMenu }
     if ($picked -notlike 'wipe:*') { return '' }
     $id = $picked.Substring(5)
+    # Windows PE can take a minute or two for this.
+    Write-RdtStatus 'Looking at the disks' -LogPath $LogPath
     $plan = @(Get-RdtWipePlan -Disks @(Get-RdtWipeDisks -Variables $Variables))
     if (-not @($plan | Where-Object { -not $_.Skip }).Count) { throw "This PC has no disk to erase: $((Format-RdtWipePlan $plan) -join '; ')" }
     $words = @(Get-RdtWipeWords -Variables $Variables -Disks @($plan | ForEach-Object Disk))
