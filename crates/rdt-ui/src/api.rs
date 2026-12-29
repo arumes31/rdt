@@ -6,6 +6,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::driver_use::DriverUse;
 use crate::model::{
     ApplicationDto, ApplicationInput, DriverDto, DriverInput, MachineDto, OperatingSystemDto, OperatingSystemInput,
     PackageDto, PackageInput, TaskSequenceDetail, TaskSequenceDto, TaskSequenceRequest, TaskSequenceXmlInput,
@@ -660,7 +661,15 @@ pub(crate) async fn hash_operating_system(
 
 pub(crate) async fn list_drivers(State(state): State<AppState>) -> Result<Json<Vec<DriverDto>>, ApiError> {
     let share = state.share.clone();
-    Ok(Json(blocking(move || Ok(share.drivers()?)).await?))
+    let list = move || {
+        let used = DriverUse::read(share.root());
+        let mut drivers = share.drivers()?;
+        for driver in &mut drivers {
+            driver.last_used = used.driver(&driver.guid);
+        }
+        Ok(drivers)
+    };
+    Ok(Json(blocking(list).await?))
 }
 
 pub(crate) async fn create_driver(

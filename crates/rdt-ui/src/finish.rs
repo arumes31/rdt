@@ -181,6 +181,7 @@ fn keep(state: &AppState, site: &str, mut upload: Upload) -> std::io::Result<Val
         let _lock = state.finish_lock.blocking_lock();
         store(state.share.root(), own, upload, now(), MAX_STORED)?
     };
+    crate::driver_use::record(state, now(), &summary);
     if new {
         crate::history::finished(state, site, &id, now(), &summary);
         crate::labels::finished(state, &id);

@@ -16,6 +16,7 @@ mod convert;
 mod diagnostics;
 mod diff;
 pub mod driver_packs;
+mod driver_use;
 mod errors;
 pub mod filehash;
 mod finish;

@@ -282,7 +282,7 @@ function Invoke-RdtVendorUpdate {
 }
 
 function Select-RdtDriverSources {
-    param($Drivers, [string]$Root, [string]$Architecture, [switch]$All, [string[]]$HardwareIds, $Notes)
+    param($Drivers, [string]$Root, [string]$Architecture, [switch]$All, [string[]]$HardwareIds, $Notes, $Used = [Collections.Generic.List[string]]::new())
 
     $sources = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $pnp = [Collections.Generic.HashSet[string]]::new([string[]]@($HardwareIds), [StringComparer]::OrdinalIgnoreCase)
@@ -290,7 +290,7 @@ function Select-RdtDriverSources {
         $source = ([string]$driver.SelectSingleNode('Source')?.InnerText) -replace '^\.\\', ''
         if (!$source) { continue }
         $full = Join-Path $Root $source
-        if ($sources.Contains($full)) { continue }
+        if ($sources.Contains($full)) { $Used.Add($driver.GetAttribute('guid')); continue }
         $name = [string]$driver.SelectSingleNode('Name')?.InnerText
         $rawPlatforms = @($driver.SelectNodes('Platform') | ForEach-Object InnerText)
         $platforms = @($rawPlatforms | ForEach-Object { ConvertTo-RdtArchitecture $_ } | Where-Object { $_ })
@@ -309,6 +309,7 @@ function Select-RdtDriverSources {
         if (!(Test-Path -LiteralPath $full)) { continue }
         if (!$All) { $Notes.Add("$name matches $match") }
         [void]$sources.Add($full)
+        $Used.Add($driver.GetAttribute('guid'))
         $full
     }
 }
@@ -329,6 +330,7 @@ function Get-RdtDriverPlan {
 
     $root = [string](Get-RdtVariable $Variables 'DEPLOYROOT')
     $notes = [System.Collections.Generic.List[string]]::new()
+    $used = [System.Collections.Generic.List[string]]::new()
     $modelRoot = [string](Get-RdtVariable $Variables 'DriverModelGroupRoot')
     $pack = Get-RdtDriverPackKey $Variables
     $packRoot = if ($modelRoot -and !(Get-RdtVariable $Variables 'DriverPack')) { "DriverPacks\$modelRoot" } else { 'DriverPacks' }
@@ -394,10 +396,10 @@ function Get-RdtDriverPlan {
         $arch = ConvertTo-RdtArchitecture (Get-RdtVariable $Variables 'ImageProcessor' (Get-RdtVariable $Variables 'Architecture'))
         $all = (Get-RdtVariable $Variables 'DriverInjectionMode') -eq 'ALL'
         if ((!$all -or $modelRoot) -and !$PSBoundParameters.ContainsKey('HardwareIds')) { $HardwareIds = @(Get-RdtHardwareIds) }
-        $sources = @(Select-RdtDriverSources -Drivers $selected -Root $root -Architecture $arch -All:$all -HardwareIds $HardwareIds -Notes $notes)
+        $sources = @(Select-RdtDriverSources -Drivers $selected -Root $root -Architecture $arch -All:$all -HardwareIds $HardwareIds -Notes $notes -Used $used)
         if ($modelRoot -and !$sources.Count) {
             $notes.Add('no matching model driver source; checking All Drivers by hardware ID')
-            $sources = @(Select-RdtDriverSources -Drivers $generalDrivers -Root $root -Architecture $arch -HardwareIds $HardwareIds -Notes $notes)
+            $sources = @(Select-RdtDriverSources -Drivers $generalDrivers -Root $root -Architecture $arch -HardwareIds $HardwareIds -Notes $notes -Used $used)
         }
     }
     if (!$modelRoot -and $hasPack) { $sources += $packDir }
@@ -405,6 +407,7 @@ function Get-RdtDriverPlan {
     [pscustomobject]@{
         Sources = @($sources)
         Notes   = @($notes)
+        Used    = @($used)
         Pack    = $pack
         PackDir = $packDir
         HasPack = [bool]$hasPack
@@ -493,6 +496,12 @@ function Invoke-RdtInjectDrivers {
         } catch {
             Write-RdtLog -Message "inject drivers: cannot request the pack in $list (read-only share?)" -Path $Context.LogPath
         }
+    }
+    # The console shows when a PC last needed each driver and pack.
+    if ($plan.Used) { $Context.Variables['RdtDriversUsed'] = @(@((Get-RdtVariable $Context.Variables 'RdtDriversUsed') -split ';') + $plan.Used | Where-Object { $_ } | Select-Object -Unique) -join ';' }
+    if ($plan.PackDir -and $plan.PackDir -in $plan.Sources) {
+        $packs = Join-Path (Get-RdtVariable $Context.Variables 'DEPLOYROOT') 'DriverPacks\'
+        if ($plan.PackDir.StartsWith($packs, [StringComparison]::OrdinalIgnoreCase)) { $Context.Variables['RdtDriverPackUsed'] = $plan.PackDir.Substring($packs.Length) }
     }
     if (-not $plan.Sources) {
         Write-RdtLog -Message 'inject drivers: no drivers to inject' -Level WARN -Path $Context.LogPath

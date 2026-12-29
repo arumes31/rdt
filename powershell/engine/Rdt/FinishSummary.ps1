@@ -88,6 +88,8 @@ function New-RdtFinishSummary {
         EngineVersion   = $script:RdtVersion
         OperatingSystem = $OperatingSystem
         DriverModel     = Get-RdtDriverModel $v
+        DriversUsed     = @((Get-RdtVariable $v 'RdtDriversUsed') -split ';' | Where-Object { $_ })
+        DriverPackUsed  = Get-RdtVariable $v 'RdtDriverPackUsed'
         Profile         = $ProfileName
         Result          = if ($Succeeded) { 'Success' } else { 'Failed' }
         ExitCode        = if ($ExitCode) { $ExitCode } else { $null }

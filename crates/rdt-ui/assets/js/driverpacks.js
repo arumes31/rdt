@@ -54,6 +54,7 @@ const packColumns = [
   { key: 'date', label: 'Pack date', width: 96, value: (p) => p.record?.date ?? '', html: (p) => p.record && `<span class="mono">${escapeHtml(p.record.date)}</span>` },
   { key: 'size', label: 'Size', width: 80, num: true, filter: false, value: (p) => p.record?.bytes ?? 0, html: (p) => (p.record?.bytes ? formatBytes(p.record.bytes) : '') },
   { key: 'modified', label: 'Downloaded', width: 150, filter: false, time: true, value: (p) => p.modified },
+  lastUsedColumn,
   { key: 'queued', label: 'In Models.txt', width: 96, filter: false, value: (p) => (p.queued ? 'Yes' : 'No'), html: (p) => (p.queued ? 'Yes' : '<span class="muted">No</span>') },
   { key: 'problem', label: 'Problem', width: 260, value: (p) => p.error?.text || p.record?.warnings.join(' ') || '', html: (p) => {
     const text = p.error?.text || p.record?.warnings.join(' ');
@@ -114,6 +115,7 @@ async function viewDriverPacks([part]) {
     chips: [
       { id: 'queue', label: 'In Models.txt', test: (p) => p.queued },
       { id: 'open', label: 'Needs attention', test: (p) => p.state !== 'Complete' || p.record?.warnings.length > 0 },
+      ...lastUsedChips,
     ],
     select: true,
     bulk: () => tool('packs-update', 'refresh', 'Update', { main: true, need: 'admin' }),

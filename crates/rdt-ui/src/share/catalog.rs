@@ -130,6 +130,7 @@ impl Share {
             folder_exists: self.resolve(&source).is_ok_and(|path| {
                 path.is_dir() || (path.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("inf")))
             }),
+            last_used: None,
         }
     }
 

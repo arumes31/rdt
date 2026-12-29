@@ -97,10 +97,12 @@ async function viewDrivers() {
     id: 'drivers',
     kind: 'driver',
     rows: drivers,
+    chips: lastUsedChips,
     cols: [
       { key: 'name', label: 'Name', width: 260, value: (d) => d.name, html: (d) => `<strong>${escapeHtml(d.name)}</strong>` },
       { key: 'source', label: 'Source', width: 380, value: (d) => d.source, html: (d) => codeCell(d.source) },
       { key: 'class', label: 'Class', width: 120, value: (d) => d.class },
+      lastUsedColumn,
       { key: 'state', label: 'State', width: 100, filter: false, value: (d) => (d.folderExists ? 'Available' : 'Missing'), html: (d) => stateCell(d.folderExists) },
     ],
     empty: {

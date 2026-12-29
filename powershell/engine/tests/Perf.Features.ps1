@@ -80,6 +80,26 @@ try {
     $kinds = & $drvKinds $false '10.0'
     Assert-Equal '3|0' "$($kinds.Calls.Count)|$($kinds.Warnings.Count)" 'a running Windows takes INF files and folders as well'
 
+    # The console shows when a PC last needed each driver and pack.
+    Write-TestFile (Join-Path $drvMixed 'Out-of-Box Drivers\Wifi\wifi.inf') "[Version]`n[Manufacturer]`n%M%=M,NTamd64`n[M.NTamd64]`n%D%=I,PCI\VEN_1&DEV_2"
+    $drvUsed = & $perfModule { param($s, $o)
+        Set-Item function:dism.exe { $global:LASTEXITCODE = 0 }
+        $old = ${function:Get-RdtHardwareIds}; Set-Item function:script:Get-RdtHardwareIds { 'PCI\VEN_1&DEV_2' }
+        try {
+            $v = @{ DEPLOYROOT = $s; OSDisk = $o; OSVersion = 'WinPE'; Make = 'LENOVO'; Model = '21XYCTO1WW'; RdtDriversUsed = '{d0}' }
+            foreach ($round in 1, 2) {
+                [void](Invoke-RdtInjectDrivers -Context @{ Variables = $v; LogPath = ''; Simulate = $false })
+                $summary = New-RdtFinishSummary -Variables $v -Succeeded
+                "$($summary.DriversUsed -join ',')|$($summary.DriverPackUsed)"
+                $marker = Join-Path $s 'DriverPacks\Lenovo\21XY\DriverPack.txt'
+                [void](New-Item -ItemType Directory -Force -Path (Split-Path $marker)); Set-Content -LiteralPath $marker 'Model=21XY'
+            }
+        } finally { Set-Item function:script:Get-RdtHardwareIds $old }
+    } $drvMixed $drvOs
+    Assert-Equal '{d0},{d2}|' $drvUsed[0] 'the summary names the drivers that matched, once, with those of an earlier step'
+    Assert-Equal '{d0},{d2}|Lenovo\21XY' $drvUsed[1] 'and the driver pack'
+    Assert-Equal 0 @((& $perfModule { New-RdtFinishSummary -Variables @{} -Succeeded }).DriversUsed).Count 'no driver, no entry'
+
     # Batched offline updates split at 16 files and preserve 3010 across chunks.
     $updShare = Join-Path $perfTemp 'updshare'
     $updDir = Join-Path $updShare 'Packages\Bulk'

@@ -193,6 +193,9 @@ pub struct DriverDto {
     pub platforms: Vec<String>,
     #[serde(default)]
     pub folder_exists: bool,
+    /// When a PC last needed it. Only the list says so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

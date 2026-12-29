@@ -7,6 +7,10 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The pages **Drivers** and **Driver packs** show how many days ago a PC last needed each entry, and filter what was not used for a long
+  time.
+- The step **Recover from domain** has fields for the domain and the organizational unit. Without a domain it is skipped. A domain in the
+  step counts more than `JoinWorkgroup` in the rules.
 - The wizard takes several customer profiles. The rule `ApplicationProfile` preselects one or more of them, for example a baseline
   for every PC, and the technician can clear it.
 - One task sequence can offer several Windows images. The wizard asks for **Windows edition** and **Windows language**, or the rules

@@ -118,6 +118,15 @@ const formatDay = (unixSeconds) => new Date(unixSeconds * 1000).toLocaleDateStri
 const formatCount = (n) => n.toLocaleString(dateLocale);
 // 2026-12-24 13:45, as people in Sweden write it: a spreadsheet reads that as a time in every language.
 const sheetTime = (unixSeconds) => (unixSeconds ? new Date(unixSeconds * 1000).toLocaleString('sv-SE', { dateStyle: 'short', timeStyle: 'short' }) : '');
+// The column of drivers and driver packs that says how many days ago a PC last needed them.
+const UNUSED_DAYS = 180;
+const lastUsedColumn = { key: 'used', label: 'Last used', width: 90, num: true, filter: false,
+  value: (d) => (d.lastUsed ? ageInDays(d.lastUsed) : ''),
+  html: (d) => (d.lastUsed ? `<span class="${ageInDays(d.lastUsed) > UNUSED_DAYS ? 'warn' : ''}" title="${escapeHtml(formatDate(d.lastUsed))}">${ageInDays(d.lastUsed)} d</span>` : '') };
+const lastUsedChips = [
+  { id: 'unused', label: `Not used for ${UNUSED_DAYS} days`, test: (d) => d.lastUsed && ageInDays(d.lastUsed) > UNUSED_DAYS },
+  { id: 'unknown', label: 'No use recorded', test: (d) => !d.lastUsed },
+];
 const ageInDays = (unixSeconds) => Math.max(0, Math.floor((Date.now() / 1000 - unixSeconds) / 86400));
 
 const authHeaders = () => ({

@@ -226,6 +226,12 @@ share is writable, it adds the model to `Models.txt` itself, so a scheduled sync
 (see [Jobs](jobs.md)) fetches it for the next
 deployment. Run `rdt media update` afterwards to carry new packs to offline media.
 
+**What is still needed.** The pages **Drivers** and **Driver packs** show under **Last used** how many days ago a PC last
+needed each entry, and filter what was not used for 180 days. A driver counts when it matched a device of the PC, a pack
+when it was given to Windows. The dates come from the finish summaries and stay when the deployments are deleted, in
+`.rdt-state\driver-use.json`. An entry without a date was not used since RDT began to record this. That alone does not
+mean that no PC needs it.
+
 **Vendor updates after setup.** Driver packs lag behind the vendor's latest
 drivers, BIOS and firmware. The step *Vendor driver and firmware updates*
 (type `RDTVendorUpdate`), which the task-sequence builder adds after the

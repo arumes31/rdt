@@ -202,6 +202,7 @@ async fn list(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
         let share = state.share.root();
         let runs = state.jobs.runs(share, SYNC);
         let packs = ops::scan_driver_packs(share);
+        let used = crate::driver_use::DriverUse::read(share);
         let queue = ops::read_model_queue(share, &packs)?;
         // The last word on a model, unless its pack was replaced since.
         let trouble = |name: &str, modified: u64| {
@@ -224,6 +225,7 @@ async fn list(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
                     "key": pack.key,
                     "complete": pack.complete,
                     "modified": pack.modified,
+                    "lastUsed": used.pack(&pack.make, &pack.key),
                     "managed": model(&name).is_some(),
                     "record": drivers::record(&folder.join(&pack.key)),
                     "error": trouble(&name, pack.modified),
