@@ -333,7 +333,7 @@ function updateShell(data) {
   state.rights = data.rights || [];
   hideForbidden();
   $('#version').textContent = `RDT ${data.version}`;
-  $('#share-menu').innerHTML = `<span>${escapeHtml(shareLabel(currentShare()))}, ${escapeHtml(data.user && !state.view ? data.user : t(data.roleName))}</span>${icon('down', 12)}`;
+  $('#share-menu').innerHTML = `<span>${escapeHtml(shareLabel(currentShare()))}, ${escapeHtml(state.view ? t(roleNames[state.view]) : data.user || t(data.roleName))}</span>${icon('down', 12)}`;
   updateTree();
   lockForms();
 }
