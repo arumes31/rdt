@@ -521,6 +521,7 @@ async fn status_roles_and_refused_calls() {
     let created = send(&app, "POST", "/api/machines", "tech-token", machine).await;
     assert_eq!(created.status(), 200);
     let undo = created.headers()["x-rdt-undo"].to_str().unwrap().to_string();
+    let mark = created.headers()["x-rdt-change"].to_str().unwrap().to_string();
     let refused = send(&app, "POST", "/api/applications", "tech-token", json!({"name":"X"})).await;
     assert_eq!(refused.status(), 403);
 
@@ -538,7 +539,14 @@ async fn status_roles_and_refused_calls() {
         (&status["locked"], &status["journalPending"]),
         (&json!(false), &json!(false))
     );
-    assert_eq!(get("tech-token", "/api/status").await["lastChange"], Value::Null);
+    let seen = get("tech-token", "/api/status").await;
+    assert_eq!(seen["lastChange"], Value::Null);
+    // Every page hears that something changed, and the one that did it knows its own.
+    assert_eq!(
+        (&seen["changeMark"], &status["changeMark"]),
+        (&json!(mark), &json!(mark))
+    );
+    assert!(!refused.headers().contains_key("x-rdt-change"));
 
     // A technician takes back their own change, never one of an admin.
     let app_created = send(&app, "POST", "/api/applications", "admin-token", json!({"name":"X"})).await;

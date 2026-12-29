@@ -118,6 +118,15 @@ const formatDay = (unixSeconds) => new Date(unixSeconds * 1000).toLocaleDateStri
 const formatCount = (n) => n.toLocaleString(dateLocale);
 // 2026-12-24 13:45, as people in Sweden write it: a spreadsheet reads that as a time in every language.
 const sheetTime = (unixSeconds) => (unixSeconds ? new Date(unixSeconds * 1000).toLocaleString('sv-SE', { dateStyle: 'short', timeStyle: 'short' }) : '');
+// The column of drivers and driver packs that says how many days ago a PC last needed them.
+const UNUSED_DAYS = 180;
+const lastUsedColumn = { key: 'used', label: 'Last used', width: 90, num: true, filter: false,
+  value: (d) => (d.lastUsed ? ageInDays(d.lastUsed) : ''),
+  html: (d) => (d.lastUsed ? `<span class="${ageInDays(d.lastUsed) > UNUSED_DAYS ? 'warn' : ''}" title="${escapeHtml(formatDate(d.lastUsed))}">${ageInDays(d.lastUsed)} d</span>` : '') };
+const lastUsedChips = [
+  { id: 'unused', label: `Not used for ${UNUSED_DAYS} days`, test: (d) => d.lastUsed && ageInDays(d.lastUsed) > UNUSED_DAYS },
+  { id: 'unknown', label: 'No use recorded', test: (d) => !d.lastUsed },
+];
 const ageInDays = (unixSeconds) => Math.max(0, Math.floor((Date.now() / 1000 - unixSeconds) / 86400));
 
 const authHeaders = () => ({
@@ -129,8 +138,21 @@ let pageLoad = new AbortController();
 // What the server can take back since the last toast; the next toast offers it.
 let undoIds = [];
 
+// What this page changed itself, by the mark the server gives a change. The status can name it before the answer is here.
+const ownMarks = new Set();
+let sending = 0;
+
 async function request(path, options = {}) {
-  const response = await fetch(base + path.slice(1), { ...options, headers: { ...authHeaders(), ...options.headers } });
+  const changes = !['GET', 'HEAD'].includes(options.method || 'GET');
+  if (changes) sending += 1;
+  let response;
+  try {
+    response = await fetch(base + path.slice(1), { ...options, headers: { ...authHeaders(), ...options.headers } });
+  } finally {
+    if (changes) sending -= 1;
+  }
+  const mark = response.headers.get('x-rdt-change');
+  if (mark) ownMarks.add(mark);
   if (response.status === 401) {
     clearToken();
     promptToken();
@@ -149,17 +171,33 @@ async function request(path, options = {}) {
   return response;
 }
 
+// Several people work at the same time. While somebody else saves, the server answers "share busy" before it changes
+// anything: the change waits for its turn and is sent again.
+const BUSY_WAIT = 180000;
+async function inTurn(send, signal) {
+  const until = Date.now() + BUSY_WAIT;
+  let told = false;
+  for (;;) {
+    try {
+      return await send();
+    } catch (error) {
+      if (error.status !== 503 || !error.message.startsWith('share busy') || Date.now() > until || signal?.aborted) throw error;
+      if (!told) toast('Somebody else is saving right now. Your change follows by itself.', 'info');
+      told = true;
+    }
+    await new Promise((resolve) => { setTimeout(resolve, 1000); });
+  }
+}
+
 async function api(path, options = {}) {
   const page = pageLoad.signal;
   const changes = options.method && options.method !== 'GET';
   const headers = { Accept: 'application/json' };
   if (options.body !== undefined) headers['Content-Type'] = 'application/json';
-  const response = await request(path, {
-    signal: changes ? options.signal : options.signal ? AbortSignal.any([page, options.signal]) : page,
-    method: options.method || 'GET',
-    headers,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-  });
+  const body = options.body === undefined ? undefined : JSON.stringify(options.body);
+  const signal = changes ? options.signal : options.signal ? AbortSignal.any([page, options.signal]) : page;
+  const send = () => request(path, { signal, method: options.method || 'GET', headers, body });
+  const response = await (changes ? inTurn(send, signal) : send());
   // `quiet`: a POST that only asks, such as a preview.
   if (changes && !options.quiet) {
     const undo = response.headers.get('x-rdt-undo');
@@ -351,10 +389,12 @@ function closeModal() {
 }
 
 // The one dialog for everything that is removed. With `also` the button waits for that tick.
-function confirmRemove({ title, body, also = '', run }) {
+// `also` has to be ticked before it goes on. `choice` is up to the user: `run` gets whether it is ticked.
+function confirmRemove({ title, body, also = '', choice = '', run }) {
   openModal(title, `<form id="confirm-form">
       <div class="confirm">${icon('warn', 26)}<div>${body}
-        ${also ? `<label class="check"><input type="checkbox" id="confirm-also"><span>${escapeHtml(also)}</span></label>` : ''}</div></div>
+        ${also ? `<label class="check"><input type="checkbox" id="confirm-also"><span>${escapeHtml(also)}</span></label>` : ''}
+        ${choice ? `<label class="check"><input type="checkbox" id="confirm-choice"><span>${escapeHtml(choice)}</span></label>` : ''}</div></div>
       <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Cancel</button>
         <button class="btn btn-err" type="submit" ${also ? 'disabled' : ''}>${escapeHtml(title)}</button></div>
     </form>`, false, true);
@@ -366,7 +406,7 @@ function confirmRemove({ title, body, also = '', run }) {
     event.preventDefault();
     withBusy(submit, async () => {
       try {
-        await run();
+        await run(Boolean($('#confirm-choice')?.checked));
         if (form.isConnected) closeModal();
       } catch (error) {
         toast(error.message, 'error');

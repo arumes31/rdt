@@ -54,6 +54,7 @@ const packColumns = [
   { key: 'date', label: 'Pack date', width: 96, value: (p) => p.record?.date ?? '', html: (p) => p.record && `<span class="mono">${escapeHtml(p.record.date)}</span>` },
   { key: 'size', label: 'Size', width: 80, num: true, filter: false, value: (p) => p.record?.bytes ?? 0, html: (p) => (p.record?.bytes ? formatBytes(p.record.bytes) : '') },
   { key: 'modified', label: 'Downloaded', width: 150, filter: false, time: true, value: (p) => p.modified },
+  lastUsedColumn,
   { key: 'queued', label: 'In Models.txt', width: 96, filter: false, value: (p) => (p.queued ? 'Yes' : 'No'), html: (p) => (p.queued ? 'Yes' : '<span class="muted">No</span>') },
   { key: 'problem', label: 'Problem', width: 260, value: (p) => p.error?.text || p.record?.warnings.join(' ') || '', html: (p) => {
     const text = p.error?.text || p.record?.warnings.join(' ');
@@ -114,9 +115,13 @@ async function viewDriverPacks([part]) {
     chips: [
       { id: 'queue', label: 'In Models.txt', test: (p) => p.queued },
       { id: 'open', label: 'Needs attention', test: (p) => p.state !== 'Complete' || p.record?.warnings.length > 0 },
+      ...lastUsedChips,
     ],
     select: true,
-    bulk: () => tool('packs-update', 'refresh', 'Update', { main: true, need: 'admin' }),
+    bulk: () => [
+      tool('packs-update', 'refresh', 'Update', { main: true, need: 'admin' }),
+      '<button type="button" class="btn err" data-need="admin" data-action="packs-remove">Remove</button>',
+    ].join(''),
     record: { title: packName, note: (p) => p.record?.model || '', html: packRecord, live: (body, p) => redrawRecord(body, packRecord(p)) },
     menu: (p) => [
       ...(p.managed ? [{ label: p.complete ? 'Update' : 'Download now', need: 'admin', run: () => updatePacks([p]) }] : []),
@@ -124,7 +129,7 @@ async function viewDriverPacks([part]) {
       '-',
       p.queued ? { label: 'Remove from Models.txt', danger: true, need: 'any', run: () => changeQueue(p.make, p.key, false) }
         : { label: 'Add to Models.txt', need: 'any', run: () => changeQueue(p.make, p.key, true) },
-      ...(p.managed && p.modified ? [{ label: 'Remove pack', danger: true, need: 'admin', run: () => removePack(p) }] : []),
+      ...(p.modified ? [{ label: 'Remove pack', danger: true, need: 'admin', run: () => removePacks([p]) }] : []),
     ],
     empty: {
       title: 'No models queued for rdt drivers sync.',
@@ -187,13 +192,28 @@ function updateAllPacks() {
   };
 }
 
-function removePack(p) {
+function removePacks(chosen) {
+  const packs = chosen.filter((p) => p.modified);
+  if (!packs.length) return toast('These models have no pack on the share', 'error');
+  const one = packs.length === 1;
+  const size = packs.reduce((sum, p) => sum + (p.record?.bytes || 0), 0);
   confirmRemove({
-    title: 'Remove pack',
-    body: `<p>The drivers of <b>${escapeHtml(packName(p))}</b> are deleted from the share, and the model leaves Models.txt. PCs of this model get no driver pack until you download it again.</p>`,
+    title: one ? 'Remove pack' : `Remove ${packs.length} packs`,
+    body: `<p><b>${escapeHtml(packs.slice(0, 10).map(packName).join(', '))}</b>${packs.length > 10 ? ` <span>and ${packs.length - 10} more</span>` : ''}${size ? ` <span class="muted">${formatBytes(size)}</span>` : ''}</p>
+      <p>The drivers are deleted from the share, and the models leave Models.txt. The next PC of such a model brings its pack back.</p>`,
     run: async () => {
-      await api('/api/driver-packs/remove', { method: 'POST', body: { make: p.make, key: p.key } });
-      toast(`${packName(p)} removed`);
+      const failed = [];
+      let removed = 0;
+      for (const p of packs) {
+        try {
+          await api('/api/driver-packs/remove', { method: 'POST', body: { make: p.make, key: p.key } });
+          removed += 1;
+        } catch (error) {
+          failed.push(`${packName(p)}: ${error.message}`);
+        }
+      }
+      if (removed) toast(one ? `${packName(packs[0])} removed` : `${removed} packs removed`);
+      if (failed.length) toast(failed.join(' '), 'error');
       render();
     },
   });

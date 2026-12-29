@@ -323,7 +323,7 @@ const currentShare = () => (state.ui?.shares || []).find((entry) => entry.id ===
 // ----- status bar ----------------------------------------------------------
 
 let refreshTimer, pollTimer; // Two, or a poll that ends just then would cancel the refresh after a change.
-const STATUS_EVERY = 15000;
+const STATUS_EVERY = 5000; // So long until a page shows what somebody else saved.
 
 function updateShell(data) {
   state.ui = data;
@@ -341,7 +341,31 @@ let statusMark = ''; // Tells whether something ended, failed or was changed, al
 let polls = 0;
 const FRAME_EVERY = 20; // Files that PCs add, and a technician's console, get no word of a change.
 
+let changeMark = null; // The last change this page knows of.
+let behind = false; // Somebody else changed something while this page holds unsaved input.
+
+// Lists show what others save, as soon as no dialog is open and nothing is selected. A page to edit is never drawn again by
+// itself, not even when it looks untouched: somebody could begin to type while it loads. There a note says so, and the
+// server refuses to save an entry that somebody else changed meanwhile.
+function followChanges(mark) {
+  // The answer to a change of this page is still on its way: look again next time.
+  if (sending) return;
+  const known = changeMark === null || changeMark === mark || ownMarks.has(mark);
+  changeMark = mark;
+  if (!known) behind = true;
+  if (!behind) return;
+  const toEdit = currentRoute().name === 'settings' || $('form, textarea, [data-guard], #step-tree', view);
+  if (toEdit) {
+    behind = false;
+    if (!known) toast('Somebody else saved something. Load this page again to see it.', 'info');
+  } else if (modalRoot.hidden && $('#bulk-actions').hidden && !view.contains(document.activeElement?.closest?.('input, select'))) {
+    behind = false;
+    render();
+  }
+}
+
 function updateStatus(status) {
+  followChanges(status.changeMark ?? '');
   writing = status.locked || status.journalPending;
   $('#sb-write').innerHTML = status.readOnly ? badge('Read-only', 'warn') : badge('Read-write', 'ok');
   $('#sb-lock').textContent = status.locked ? 'write.lock held' : 'write.lock free';

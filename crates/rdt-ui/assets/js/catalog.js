@@ -7,7 +7,7 @@ const stateCell = (present) => badge(present ? 'Available' : 'Missing', present 
 const codeCell = (text) => text && `<span class="mono truncate" title="${escapeHtml(text)}">${escapeHtml(text)}</span>`;
 
 // The pages of the three catalogs differ in their columns and texts only.
-function catalogGrid({ id, kind, rows, cols, empty, chips = [], actions = () => [] }) {
+function catalogGrid({ id, kind, rows, cols, empty, chips = [], actions = () => [], bulk = null, remove = (row) => removeEntry(kind, id, row) }) {
   setView(`<div id="${id}-list" class="fill"></div>`);
   const grid = createGrid($(`#${id}-list`), {
     id,
@@ -16,13 +16,14 @@ function catalogGrid({ id, kind, rows, cols, empty, chips = [], actions = () => 
     key: (row) => row.guid,
     cols,
     bar: $('#page-filters'),
+    ...(bulk ? { select: true, bulk } : {}),
     chips: [...chips, { id: 'missing', label: 'Missing on the share', test: (row) => !(row.exists ?? row.folderExists) }],
     menu: (row) => [
       { label: 'Copy row', run: () => copyRow(cols, row) },
       { label: 'Copy GUID', run: () => copyText(row.guid, 'GUID copied') },
       ...actions(row),
       '-',
-      { label: 'Remove', danger: true, need: 'admin', run: () => removeEntry(kind, id, row) },
+      { label: 'Remove', danger: true, need: 'admin', run: () => remove(row) },
     ],
     empty,
   });
@@ -97,16 +98,37 @@ async function viewDrivers() {
     id: 'drivers',
     kind: 'driver',
     rows: drivers,
+    chips: lastUsedChips,
+    bulk: () => '<button type="button" class="btn err" data-need="admin" data-action="driver-remove">Remove</button>',
+    remove: (driver) => removeDrivers([driver]),
     cols: [
       { key: 'name', label: 'Name', width: 260, value: (d) => d.name, html: (d) => `<strong>${escapeHtml(d.name)}</strong>` },
       { key: 'source', label: 'Source', width: 380, value: (d) => d.source, html: (d) => codeCell(d.source) },
       { key: 'class', label: 'Class', width: 120, value: (d) => d.class },
+      lastUsedColumn,
       { key: 'state', label: 'State', width: 100, filter: false, value: (d) => (d.folderExists ? 'Available' : 'Missing'), html: (d) => stateCell(d.folderExists) },
     ],
     empty: {
       title: 'No drivers registered',
       text: 'Copy a driver folder into Out-of-Box Drivers, then register it here. A selection profile in the task sequence decides which ones it injects.',
       action: '<button type="button" class="btn btn-primary" data-need="admin" data-action="driver-new">Register drivers</button>',
+    },
+  });
+}
+
+function removeDrivers(drivers) {
+  const one = drivers.length === 1;
+  confirmRemove({
+    title: one ? 'Remove driver' : `Remove ${drivers.length} drivers`,
+    body: `<p><b>${escapeHtml(drivers.slice(0, 10).map((driver) => driver.name).join(', '))}</b>${drivers.length > 10 ? ` <span>and ${drivers.length - 10} more</span>` : ''}</p>
+      <p>They leave the catalog and its groups. PCs do not get them any more.</p>`,
+    choice: 'Also delete their folders on the share. Folders that another driver uses stay.',
+    run: async (files) => {
+      const { deleted, problems } = await api('/api/drivers/remove', { method: 'POST', body: { guids: drivers.map((driver) => driver.guid), files } });
+      toast(one ? `${drivers[0].name} removed` : `${drivers.length} drivers removed`);
+      if (files) toast(`${plural(deleted, 'folder')} deleted`);
+      if (problems.length) toast(problems.join(' '), 'error');
+      render();
     },
   });
 }

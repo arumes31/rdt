@@ -50,7 +50,13 @@ function Invoke-RdtStep {
             if (Test-RdtImageChosen $varName $variables) { continue }
             if ($varName -eq 'ScriptText') { $Context.StepScript = $variable.InnerText; continue }
             if ($varName) {
-                $variables[$varName] = Expand-RdtVariables -Text $variable.InnerText -Variables $variables
+                $value = Expand-RdtVariables -Text $variable.InnerText -Variables $variables
+                if ($varName -eq 'JoinDomain') {
+                    # A domain in the step counts more than the workgroup of the rules. Without one the rules decide.
+                    if (-not $value) { continue }
+                    $variables['JoinWorkgroup'] = ''
+                }
+                $variables[$varName] = $value
             }
         }
     }

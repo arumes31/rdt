@@ -6,6 +6,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::driver_use::DriverUse;
 use crate::model::{
     ApplicationDto, ApplicationInput, DriverDto, DriverInput, MachineDto, OperatingSystemDto, OperatingSystemInput,
     PackageDto, PackageInput, TaskSequenceDetail, TaskSequenceDto, TaskSequenceRequest, TaskSequenceXmlInput,
@@ -660,7 +661,15 @@ pub(crate) async fn hash_operating_system(
 
 pub(crate) async fn list_drivers(State(state): State<AppState>) -> Result<Json<Vec<DriverDto>>, ApiError> {
     let share = state.share.clone();
-    Ok(Json(blocking(move || Ok(share.drivers()?)).await?))
+    let list = move || {
+        let used = DriverUse::read(share.root());
+        let mut drivers = share.drivers()?;
+        for driver in &mut drivers {
+            driver.last_used = used.driver(&driver.guid);
+        }
+        Ok(drivers)
+    };
+    Ok(Json(blocking(list).await?))
 }
 
 pub(crate) async fn create_driver(
@@ -702,6 +711,37 @@ pub(crate) async fn delete_driver(
     })
     .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+pub(crate) struct RemoveDrivers {
+    guids: Vec<String>,
+    /// Also delete their folders on the share.
+    #[serde(default)]
+    files: bool,
+}
+
+pub(crate) async fn remove_drivers(
+    State(state): State<AppState>,
+    Json(input): Json<RemoveDrivers>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    if input.files {
+        // Undo would bring back the entries, but not their files.
+        crate::undo::skip();
+    }
+    let (deleted, problems) = blocking(move || {
+        let folders = share.remove_drivers(&input.guids)?;
+        drop(lock);
+        Ok(if input.files {
+            share.delete_driver_folders(&folders)
+        } else {
+            (0, Vec::new())
+        })
+    })
+    .await?;
+    Ok(Json(json!({ "deleted": deleted, "problems": problems })))
 }
 
 pub(crate) async fn list_packages(State(state): State<AppState>) -> Result<Json<Vec<PackageDto>>, ApiError> {

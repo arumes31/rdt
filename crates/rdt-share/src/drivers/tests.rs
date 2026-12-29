@@ -171,7 +171,7 @@ fn driver_payload_pool_shares_only_identical_files_across_models() {
     };
     for (gone, left) in [(&first, 2), (&second, 1), (&different, 0)] {
         fs::remove_file(gone).unwrap();
-        prune_payloads(share);
+        prune_payloads(share, || crate::mutation::ShareLock::acquire(share));
         assert_eq!(pooled(), left, "{}", gone.display());
     }
 
@@ -258,7 +258,8 @@ fn a_file_with_a_long_path_arrives_and_is_reported() {
     assert_eq!(record(&fetched.dest).unwrap().warnings, fetched.warnings);
     // The files of the pool, the removal and the next update manage the length, too.
     fetch(Vendor::Lenovo, &share, tmp.path(), "21CB", &options(&catalog), &host).unwrap();
-    remove(&share, Vendor::Lenovo, "21cb").unwrap();
+    let aside = remove(&share, Vendor::Lenovo, "21cb").unwrap();
+    clear_away(&share, &aside).unwrap();
     assert!(!fetched.dest.exists());
     assert_eq!(fs::read_dir(share.join("DriverPacks/Lenovo")).unwrap().count(), 0);
     assert!(remove(&share, Vendor::Lenovo, "21CB").is_err());

@@ -36,6 +36,7 @@ const effects = {
   PeerCache: 'YES lets PCs that deploy at the same time fetch large files from each other.',
   PeerCachePort: 'Port for that, 47110 by default.',
   PeerCacheUploads: 'How many PCs one PC serves at the same time. 4 by default.',
+  DriverPackWaitMinutes: 'How long the driver step waits for a missing driver pack that the server downloads. 20 by default, 0 asks for nothing.',
   PeerCacheUploadMBps: 'Limit for what one PC sends, in MB per second. 0 for none.',
   RetryOptionalApplications: 'YES retries failed optional applications once by itself.',
   MinimumTpmVersion: 'A sequence can ask for another version.',

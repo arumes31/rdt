@@ -282,8 +282,28 @@ pub fn fetch(
 }
 
 /// Remove the pack of a model. The caller holds the share lock.
-pub fn remove(share: &Path, vendor: Vendor, key: &str) -> io::Result<()> {
+pub fn remove(share: &Path, vendor: Vendor, key: &str) -> io::Result<PathBuf> {
     install::remove(share, vendor, key)
+}
+
+/// The same for a pack in any folder below `DriverPacks`, for example one for a single Windows.
+pub fn remove_folder(share: &Path, folder: &Path) -> io::Result<PathBuf> {
+    install::remove_folder(share, folder)
+}
+
+/// Delete what [`remove`] or [`remove_folder`] took away, and the driver files that no pack uses any more. That takes a
+/// while for a large pack, so the caller holds no lock here.
+pub fn clear_away(share: &Path, aside: &Path) -> io::Result<()> {
+    install::clear_away(share, aside)
+}
+
+/// Delete a folder of the share, read-only files as well. It never follows a link.
+pub fn remove_tree(share: &Path, folder: &Path) -> io::Result<()> {
+    let relative = folder
+        .strip_prefix(share)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the folder is not in the share"))?;
+    crate::mutation::ensure_plain(share, relative)?;
+    install::remove_tree(folder)
 }
 
 /// Download the catalogs of `vendors` into the folder [`Options::keep_catalogs`] names.
@@ -519,10 +539,7 @@ pub fn update(
     }
     // Also what a pack deleted by hand, or an install that failed, left behind.
     if share.join("DriverPacks").join(PAYLOADS).is_dir() && !host.cancelled() {
-        match install::lock(share, host) {
-            Ok(_lock) => prune_payloads(share),
-            Err(error) => host.say(&format!("warning: could not look for unused driver files: {error}")),
-        }
+        prune_payloads(share, || install::lock(share, host));
     }
 }
 

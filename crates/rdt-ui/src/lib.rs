@@ -16,6 +16,8 @@ mod convert;
 mod diagnostics;
 mod diff;
 pub mod driver_packs;
+mod driver_request;
+mod driver_use;
 mod errors;
 pub mod filehash;
 mod finish;
@@ -394,6 +396,7 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/winget/versions", get(winget_versions))
         .route("/winget/update", axum::routing::post(winget_update))
         .route("/drivers", get(list_drivers).post(create_driver))
+        .route("/drivers/remove", axum::routing::post(remove_drivers))
         .route("/drivers/{guid}", axum::routing::delete(delete_driver))
         .route("/packages", get(list_packages).post(create_package))
         .route("/packages/{guid}", axum::routing::delete(delete_package))
@@ -486,6 +489,7 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/events/screen", get(screens::pc).post(screens::pc))
         .route("/events/passwords", axum::routing::post(passwords::pc))
         .route("/events/offline-join", axum::routing::post(odj::pc))
+        .route("/events/driver-pack", axum::routing::post(driver_request::pc))
         .route("/events/wipe", axum::routing::post(wipes::pc))
         // Reads its body only once the event token checks out, up to finish::UPLOAD_LIMIT.
         .route("/events/summary", axum::routing::post(finish::upload))

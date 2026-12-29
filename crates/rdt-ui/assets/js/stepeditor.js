@@ -37,7 +37,7 @@ const stepKinds = {
   roles: { group: 'Settings', label: 'Install roles and features', hint: 'For Windows Server.',
     fields: [['OSRoles', 'Roles', 'text'], ['OSRoleServices', 'Role services', 'text'], ['OSFeatures', 'Features', 'text']] },
   domain: { group: 'Settings', label: 'Recover from domain', hint: 'Checks that the PC joined the domain, and joins it when it did not.',
-    fields: [['DomainErrorRecovery', 'When it did not', [['AUTO', 'Join and restart'], ['MANUAL', 'Ask'], ['FAIL', 'Stop']]]] },
+    fields: [['JoinDomain', 'Domain', 'text', 'Empty: the domain of the rules. The step is skipped when there is none.'], ['MachineObjectOU', 'Organizational unit', 'text'], ['DomainErrorRecovery', 'When it did not', [['AUTO', 'Join and restart'], ['MANUAL', 'Ask'], ['FAIL', 'Stop']]]] },
   bitlocker: { group: 'Settings', label: 'Enable BitLocker', hint: 'Uses the BitLocker rules, such as BdeInstall.' },
   'bitlocker-suspend': { group: 'Settings', label: 'Suspend BitLocker', hint: 'For one restart, for example before a firmware update.' },
   network: { group: 'Settings', label: 'Apply network settings', hint: 'Sets static addresses from the rules.' },

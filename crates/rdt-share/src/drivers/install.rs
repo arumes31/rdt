@@ -385,7 +385,7 @@ pub(super) fn install(
     crate::mutation::write_atomic(&stage.path().join("DriverPack.txt"), marker.as_bytes())?;
     let checked = check_payloads(share, files.iter().map(|file| &file.hash));
     // Lock around pool publication and the final directory swap.
-    let _lock = lock(share, host)?;
+    let locked = lock(share, host)?;
     for file in files {
         let own = file
             .path
@@ -415,6 +415,8 @@ pub(super) fn install(
         return Err(error);
     }
     let _ = stage.keep();
+    // The new pack is in place. Deleting thousands of old files must not keep others from saving.
+    drop(locked);
     if replacing {
         if let Err(error) = remove_tree(&previous) {
             host.say(&format!(
@@ -422,7 +424,7 @@ pub(super) fn install(
                 previous.display()
             ));
         }
-        prune_payloads(share);
+        prune_payloads(share, || lock(share, host));
     }
     crate::progress::checkpoint(&dest);
     Ok(Fetched {
@@ -433,24 +435,35 @@ pub(super) fn install(
     })
 }
 
-/// Remove a model's pack. The caller holds the share lock.
-pub(super) fn remove(share: &Path, vendor: Vendor, key: &str) -> io::Result<()> {
-    let dest = pack_dir(share, vendor.make(), key)?;
-    crate::mutation::ensure_plain(share, dest.strip_prefix(share).unwrap())?;
+/// Take a model's pack away. The caller holds the share lock, and deletes the returned folder without it: [`clear_away`].
+pub(super) fn remove(share: &Path, vendor: Vendor, key: &str) -> io::Result<PathBuf> {
+    remove_folder(share, &pack_dir(share, vendor.make(), key)?)
+}
+
+pub(super) fn remove_folder(share: &Path, dest: &Path) -> io::Result<PathBuf> {
+    let relative = dest
+        .strip_prefix(share)
+        .ok()
+        .filter(|path| path.starts_with("DriverPacks") && path.components().count() >= 3)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "this is no folder of a driver pack"))?;
+    crate::mutation::ensure_plain(share, relative)?;
     if !dest.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            format!("there is no pack for {} {key}", vendor.make()),
+            format!("there is no driver pack in {}", relative.display()),
         ));
     }
     // Away in one step: a deployment sees the whole pack or none.
     let aside = tempfile::Builder::new()
         .prefix(STAGE)
         .tempdir_in(dest.parent().unwrap())?;
-    fs::rename(&dest, aside.path().join("pack")).map_err(in_use)?;
-    remove_tree(aside.path())?;
-    let _ = aside.keep();
-    prune_payloads(share);
+    fs::rename(dest, aside.path().join("pack")).map_err(in_use)?;
+    Ok(aside.keep())
+}
+
+pub(super) fn clear_away(share: &Path, aside: &Path) -> io::Result<()> {
+    remove_tree(aside)?;
+    prune_payloads(share, || ShareLock::acquire(share));
     Ok(())
 }
 
@@ -489,6 +502,33 @@ pub(super) fn remove_tree(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_folder_of_a_pack_can_be_removed() {
+        let share = tempfile::tempdir().unwrap();
+        let root = share.path();
+        let pack = root
+            .join("DriverPacks")
+            .join("Windows 11 x64")
+            .join("Lenovo")
+            .join("21CB");
+        fs::create_dir_all(&pack).unwrap();
+        fs::write(pack.join("DriverPack.txt"), "x").unwrap();
+        fs::create_dir_all(root.join("Control")).unwrap();
+        for wrong in [
+            "Control",
+            "DriverPacks",
+            "DriverPacks/Lenovo",
+            "DriverPacks/../Control/x",
+            "DriverPacks/Lenovo/21CC",
+        ] {
+            assert!(remove_folder(root, &root.join(wrong)).is_err(), "{wrong}");
+        }
+        let aside = remove_folder(root, &pack).unwrap();
+        assert!(!pack.exists() && aside.is_dir(), "deployments do not see it any more");
+        clear_away(root, &aside).unwrap();
+        assert!(!aside.exists() && root.join("Control").is_dir());
+    }
 
     fn files(paths: &[String]) -> Vec<Copied> {
         paths

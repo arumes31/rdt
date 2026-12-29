@@ -1626,6 +1626,21 @@ Set-Content -LiteralPath '$postApplyMarker' -Value 'ran'
     $joinWorkgroup = Get-RdtDomainJoinPlan -Variables @{ JoinWorkgroup = 'WORKGROUP'; JoinDomain = 'contoso.com' }
     Assert-Equal 'None' $joinWorkgroup.Action 'JoinWorkgroup skips domain join'
 
+    # The step itself: its domain counts more than the workgroup of the rules, and without a domain nothing happens.
+    $joinShare = Join-Path $temp 'join-step'
+    $joinLog = Join-Path $joinShare 'join.log'
+    foreach ($case in @('', 'fabrikam.com', "verifying membership in 'fabrikam.com'", 'the domain of the step wins over the workgroup of the rules'),
+        @('', '', 'JoinWorkgroup = WORKGROUP', 'a step without a domain leaves the workgroup'),
+        @('contoso.com', '', "verifying membership in 'contoso.com'", 'an empty field keeps the domain of the rules')) {
+        Write-TestFile (Join-Path $joinShare 'ts.xml') "<sequence version=`"3.00`" name=`"x`"><step type=`"BDD_RecoverDomainJoin`" name=`"Join`"><defaultVarList><variable name=`"JoinDomain`" property=`"JoinDomain`">$($case[1])</variable></defaultVarList><action>cscript.exe ZTIDomainJoin.wsf</action></step></sequence>"
+        Remove-Item -LiteralPath $joinLog -ErrorAction SilentlyContinue
+        $joinVars = @{ DEPLOYROOT = $joinShare; OSVersion = '10.0' }
+        if ($case[0]) { $joinVars.JoinDomain = $case[0] } else { $joinVars.JoinWorkgroup = 'WORKGROUP' }
+        $null = Invoke-RdtTaskSequence -Path (Join-Path $joinShare 'ts.xml') -Variables $joinVars -LogPath $joinLog -StatePath (Join-Path $joinShare 'state') -Simulate
+        $joinText = Get-Content -LiteralPath $joinLog -Raw
+        Assert-True ($joinText.Contains($case[2]) -and $joinText -notmatch '\[(WARN|ERROR)\]') $case[3]
+    }
+
     $joinNone = Get-RdtDomainJoinPlan -Variables @{}
     Assert-Equal 'None' $joinNone.Action 'no JoinDomain does nothing'
 
