@@ -194,7 +194,7 @@ async function showArchives() {
   const host = $('#archive-list');
   if (!host) return;
   const rows = archives.map((a) => `<tr><td>${escapeHtml(formatDate(a.created))}</td><td class="wrap">${a.items.map((i) => escapeHtml(i.path)).join('<br>')}</td>${sizeCell(a.items.reduce((sum, i) => sum + i.bytes, 0))}
-    <td class="right"><button type="button" class="btn" data-need="jobs:write settings:write" data-action="archive-restore" data-id="${escapeHtml(a.id)}">Put back</button></td></tr>`);
+    <td class="right"><button type="button" class="btn" data-need="jobs:write settings:write sequences:write apps:write drivers:write images:write" data-action="archive-restore" data-id="${escapeHtml(a.id)}">Put back</button></td></tr>`);
   host.innerHTML = pane('Archive', archives.length ? '<button type="button" class="btn" data-need="jobs:write delete" data-action="archive-purge">Delete old content</button>' : '',
     toolTable(['Moved', 'Content', 'Size', ''], rows, 'Nothing is in the archive.'));
 }

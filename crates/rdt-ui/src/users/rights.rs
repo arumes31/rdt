@@ -243,6 +243,9 @@ const MANAGER: Rights = LOOK
     .and(JOBS)
     .and(DELETE);
 
+/// Rules and all catalogs.
+const EVERYTHING: Rights = SETTINGS.and(SEQUENCES).and(APPS).and(DRIVERS).and(IMAGES).and(MACHINES);
+
 pub(crate) const ADMIN: &str = "admin";
 pub(crate) const PROFILES: [BuiltIn; 5] = [
     BuiltIn {
@@ -308,6 +311,27 @@ const OPEN: [&str; 25] = [
 /// The rights that `(method, path)` needs. The path has no `/api` in front.
 pub(crate) fn needed(method: &Method, path: &str) -> Rights {
     let parts: Vec<&str> = path.split('/').skip(1).collect();
+    // A handler gets its part of the address decoded, so `clean%75p` must not look like something else here.
+    let decoded: Vec<String> = parts.iter().map(|part| decode(part)).collect();
+    let decoded: Vec<&str> = decoded.iter().map(String::as_str).collect();
+    of_parts(method, &parts).and(of_parts(method, &decoded))
+}
+
+fn decode(part: &str) -> String {
+    let bytes = part.as_bytes();
+    let (mut out, mut at) = (Vec::new(), 0);
+    while at < bytes.len() {
+        let hex = bytes.get(at + 1..at + 3).and_then(|hex| std::str::from_utf8(hex).ok());
+        let coded = hex
+            .filter(|_| bytes[at] == b'%')
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        out.push(coded.unwrap_or(bytes[at]));
+        at += if coded.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn of_parts(method: &Method, parts: &[&str]) -> Rights {
     let (section, rest) = parts
         .split_first()
         .map_or(("", &[][..]), |(first, rest)| (*first, rest));
@@ -347,12 +371,14 @@ fn change(deletes: bool, section: &str, rest: &[&str]) -> Rights {
         ("task-sequences", _) => catalog(SEQUENCES),
         ("tools", ["jobs", "cleanup" | "purge"]) => JOBS.and(DELETE),
         // They replace the rules and the catalog.
-        ("tools", ["jobs", "mdt-import"] | ["archives", _, "restore"]) => JOBS.and(SETTINGS),
-        ("jobs" | "tools", _) => JOBS,
+        ("tools", ["jobs", "mdt-import"] | ["archives", _, "restore"]) => JOBS.and(EVERYTHING),
+        ("tools", ["jobs", "doctor" | "storage" | "backup" | "mdt-analysis"]) | ("jobs", _) => JOBS,
+        // A version can hold any file of the catalog.
+        ("versions", _) => EVERYTHING,
         // Asks only.
         ("settings", ["simulate"]) => SETTINGS_READ,
         ("labels", ["preview"]) => VIEW,
-        ("settings" | "labels" | "branding" | "domain-join" | "versions", _) => SETTINGS,
+        ("settings" | "labels" | "branding" | "domain-join", _) => SETTINGS,
         // It leaves the server.
         ("finish", [_, "ai"]) => SETTINGS,
         ("sites" | "site-content", _) => SITES,
@@ -483,6 +509,24 @@ mod tests {
         }
         let no_delete = manager.without(DELETE);
         assert!(may(no_delete, "PUT /applications/1") && !may(no_delete, "DELETE /applications/1"));
+        // However the address is written.
+        for call in [
+            "POST /tools/jobs/mdt%2Dimport",
+            "POST /tools/jobs/mdt-import",
+            "POST /tools/jobs/new",
+            "POST /versions/1/restore",
+        ] {
+            assert!(!may(manager, call), "{call}");
+        }
+        for call in [
+            "POST /tools/jobs/clean%75p",
+            "POST /tools/jobs/purg%65",
+            "DELETE /%61pplications/1",
+        ] {
+            assert!(!may(no_delete, call), "{call}");
+        }
+        assert!(may(manager, "PUT /machines/%7Babc%7D") && may(manager, "POST /tools/jobs/backup"));
+        assert_eq!(decode("a%2"), "a%2");
         // A call nobody thought of is for admins only.
         for call in ["GET /new", "POST /new", "PATCH /machines"] {
             assert!(

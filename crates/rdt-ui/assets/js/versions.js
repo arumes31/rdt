@@ -98,8 +98,8 @@ async function showVersion(id) {
     const { files } = await api(`/api/versions/${id}`);
     if (!pane.isConnected || versionOpen !== id) return;
     pane.innerHTML = `<header><h2>${escapeHtml(versionAction(entry))}</h2><span class="muted truncate">${formatDate(entry.time)}</span><span class="grow"></span>
-        <button type="button" class="btn" data-need="settings:write" data-restore="before">Restore the state before</button>
-        <button type="button" class="btn" data-need="settings:write" data-restore="after">Restore the state after</button></header>
+        <button type="button" class="btn" data-need="settings:write sequences:write apps:write drivers:write images:write" data-restore="before">Restore the state before</button>
+        <button type="button" class="btn" data-need="settings:write sequences:write apps:write drivers:write images:write" data-restore="after">Restore the state after</button></header>
       <div class="pane-body">${files.map(diffHtml).join('')}</div>`;
     pane.onclick = (event) => {
       const { restore } = event.target.closest('[data-restore]')?.dataset || {};

@@ -203,6 +203,9 @@ struct NewToken {
     name: String,
     days: u64,
     rights: Vec<String>,
+    /// Asked again, so that an open browser is not enough for a token that lasts longer than it.
+    #[serde(default)]
+    password: String,
 }
 
 async fn add_token(
@@ -211,6 +214,8 @@ async fn add_token(
     Json(input): Json<NewToken>,
 ) -> Result<Json<Value>, ApiError> {
     let (accounts, user, _) = person(&state, caller)?;
+    let turn = accounts.clone();
+    let _turn = turn.checks.acquire().await;
     blocking(move || {
         let name = super::clean_display(&input.name, "");
         if name.is_empty() {
@@ -225,6 +230,9 @@ async fn add_token(
         let rights = Rights::parse(&input.rights).map_err(bad)?;
         if !user.rights.has(rights) || rights.has(USERS) {
             return Err(bad("a token can do no more than you, and never manage users"));
+        }
+        if user.kind == LOCAL {
+            confirm_password(&accounts, &user, &input.password)?;
         }
         let token = accounts.add_token(user.id, &name, rights, input.days)?;
         note(

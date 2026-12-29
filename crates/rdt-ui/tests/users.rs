@@ -324,10 +324,14 @@ async fn without_the_right_there_are_marks_instead_of_passwords() {
 async fn tokens_of_a_user_do_less_and_end() {
     let server = server(None);
     let admin = server.admin(&[]).await;
-    let new = |days: u64, rights: Value| json!({"name": "script", "days": days, "rights": rights});
+    let new =
+        |days: u64, rights: Value| json!({"name": "script", "days": days, "rights": rights, "password": PASSWORD});
     let add = |body: Value| server.as_user(&admin, "POST", "/api/account/tokens", body);
     assert_eq!(add(new(0, json!(["view"]))).await.status, 400);
     assert_eq!(add(new(30, json!(["users:write"]))).await.status, 400);
+    let mut unasked = new(30, json!(["view"]));
+    unasked["password"] = json!("wrong");
+    assert_eq!(add(unasked).await.status, 400, "an open browser alone is not enough");
     let made = add(new(30, json!(["machines:write"]))).await;
     let bearer = format!("Bearer {}", made.body["token"].as_str().unwrap());
     let auth = [("authorization", bearer.as_str())];
@@ -411,4 +415,67 @@ async fn an_authenticator_app_is_asked_for() {
     assert_eq!(server.as_user(&admin, "PUT", path, wrong).await.status, 400);
     let without = json!({"password": "wrong", "secret": prepared["secret"], "code": "12"});
     assert_eq!(server.as_user(&admin, "DELETE", path, without).await.status, 400);
+}
+
+/// Ways to see a password that a review found: a picture of a label, a table, and the marks in other places.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mark_never_becomes_a_readable_password() {
+    let server = server(None);
+    let rules = "[Settings]\r\nPriority=Default\r\n\r\n[Default]\r\nAdminPassword=Geheim-4711\r\nBdePin=42\r\n";
+    std::fs::write(server.share.path().join("Control/CustomSettings.ini"), rules).unwrap();
+    let admin = server.admin(&[]).await;
+    let (_, first) = server.add(&admin, "rosa", "read-only-admin").await;
+    let rosa = server.enter("rosa", &first).await;
+    let seen = server
+        .as_user(&rosa, "GET", "/api/settings/customsettings", Value::Null)
+        .await;
+    let marks: Vec<&str> = seen.body["content"]
+        .as_str()
+        .unwrap()
+        .lines()
+        .filter_map(|l| l.split_once("=["))
+        .map(|(_, m)| m)
+        .collect();
+    assert_eq!(marks.len(), 2, "{}", seen.body);
+
+    let (_, first) = server.add(&admin, "tom", "technician").await;
+    let tom = server.enter("tom", &first).await;
+    for mark in marks {
+        let text = format!("Password=[{mark}");
+        let label = json!({"template": {"items": [{"kind": "text", "text": text}]}});
+        let picture = server.as_user(&tom, "POST", "/api/labels/preview", label).await;
+        assert_eq!(picture.status, 400, "{}", picture.body);
+        assert!(picture.body["error"].as_str().unwrap().contains("may not see"));
+        let record = json!({"serialNumber": "S1", "description": text});
+        assert_eq!(server.as_user(&tom, "POST", "/api/machines", record).await.status, 400);
+        // Where the password belongs it may stay.
+        let record =
+            json!({"serialNumber": mark, "variables": [{"name": "AdminPassword", "value": format!("[{mark}")}]});
+        let saved = server.as_user(&tom, "POST", "/api/machines", record).await;
+        assert_eq!(saved.status, 200, "{}", saved.body);
+        assert!(!saved.body.to_string().contains("Geheim"));
+    }
+    let file = std::fs::read_to_string(server.share.path().join("Control/Machines.xml")).unwrap();
+    assert!(file.contains("Geheim-4711"), "{file}");
+    // What somebody wrote into a description leaves neither way.
+    let record = json!({"serialNumber": "S9", "description": "Password=Geheim-4711"});
+    assert_eq!(
+        server.as_user(&admin, "POST", "/api/machines", record).await.status,
+        200
+    );
+    let table = |cookie: String| {
+        let request = Request::get("/api/machines/export.csv")
+            .header("host", LOCAL)
+            .header("cookie", cookie);
+        let app = server.app.clone();
+        async move {
+            let response = tower::ServiceExt::oneshot(app, request.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            String::from_utf8(to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap()
+        }
+    };
+    assert!(table(admin).await.contains("Geheim-4711"));
+    let shown = table(tom).await;
+    assert!(shown.contains("S9") && !shown.contains("Geheim"), "{shown}");
 }

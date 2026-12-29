@@ -220,13 +220,17 @@ pub(crate) async fn guard(State(state): State<AppState>, mut request: Request, n
     without_passwords(&state, next.run(request).await).await
 }
 
-fn is_json(headers: &HeaderMap) -> bool {
-    text(headers, "content-type").is_some_and(|kind| kind.starts_with("application/json"))
+fn is_kind(headers: &HeaderMap, kind: &str) -> bool {
+    text(headers, "content-type").is_some_and(|given| given.starts_with(kind))
 }
 
 /// Take the passwords out of an answer. A mark takes the place of each.
 async fn without_passwords(state: &AppState, response: Response) -> Response {
-    if !is_json(response.headers()) {
+    let headers = response.headers();
+    let (json, page) = (is_kind(headers, "application/json"), is_kind(headers, "text/html"));
+    let (other, stream) = (is_kind(headers, "text/"), is_kind(headers, "text/event-stream"));
+    // The stream of the deployments never ends, and has nothing but their progress.
+    if !json && !page && (!other || stream) {
         return response;
     }
     let (mut parts, body) = response.into_parts();
@@ -235,8 +239,23 @@ async fn without_passwords(state: &AppState, response: Response) -> Response {
     };
     let masks = state.masks.clone();
     let shown = tokio::task::spawn_blocking(move || {
-        let value: Value = serde_json::from_slice(&bytes).ok()?;
-        Some(masks.hide(&value).to_string())
+        if json {
+            let value: Value = serde_json::from_slice(&bytes).ok()?;
+            return Some(masks.hide(&value).to_string());
+        }
+        let text = String::from_utf8(bytes.to_vec()).ok()?;
+        let known = masks.hide_known_text(&text);
+        if page {
+            return Some(known);
+        }
+        // A table: each cell by itself, or a password would take the rest of its row along.
+        let mut shown = String::with_capacity(known.len());
+        for part in known.split_inclusive([',', '"', '\n']) {
+            let cell = part.trim_end_matches([',', '"', '\r', '\n']);
+            shown.push_str(&masks.hide_in_text(cell));
+            shown.push_str(&part[cell.len()..]);
+        }
+        Some(shown)
     });
     let Some(shown) = shown.await.ok().flatten() else {
         return refuse(
@@ -251,17 +270,30 @@ async fn without_passwords(state: &AppState, response: Response) -> Response {
 /// Put them back into what is saved: a sequence can be edited without seeing the passwords in it. Refused when a
 /// mark stands where no password was.
 async fn with_passwords(state: &AppState, request: Request) -> Result<Request, Response> {
-    if !is_json(request.headers()) || matches!(*request.method(), Method::GET | Method::HEAD) {
+    if !is_kind(request.headers(), "application/json") || matches!(*request.method(), Method::GET | Method::HEAD) {
         return Ok(request);
     }
+    // Only what saves a text with passwords in it. Anything else could show them, such as the picture of a label.
+    let section = request.uri().path().split('/').nth(1).unwrap_or_default().to_string();
+    let saves = matches!(
+        section.as_str(),
+        "settings" | "task-sequences" | "applications" | "machines"
+    );
     let (mut parts, body) = request.into_parts();
     let bytes = axum::body::to_bytes(body, MAX_BODY)
         .await
         .map_err(|_| refuse(StatusCode::PAYLOAD_TOO_LARGE, "too large"))?;
     let marked = |value: &Value| state.masks.has_mark(value);
     let body = match serde_json::from_slice::<Value>(&bytes) {
+        Ok(value) if marked(&value) && !saves => {
+            return Err(refuse(
+                StatusCode::BAD_REQUEST,
+                "this holds a password that you may not see",
+            ));
+        }
         Ok(value) if marked(&value) => {
-            let restored = state.masks.restore_safely(&value);
+            // Records of PCs also leave as a table, where nothing tells a password from other text.
+            let restored = state.masks.restore_safely(&value, section == "machines");
             let restored = restored.map_err(|why| refuse(StatusCode::BAD_REQUEST, why))?;
             parts.headers.remove(header::CONTENT_LENGTH);
             Body::from(restored.to_string())

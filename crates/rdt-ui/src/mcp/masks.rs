@@ -56,6 +56,23 @@ fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
+/// Without what is the whole value of a field for passwords.
+fn hide_fields(value: &Value, stand_in: &str) -> Value {
+    match value {
+        Value::Array(list) => list.iter().map(|v| hide_fields(v, stand_in)).collect(),
+        Value::Object(fields) => {
+            let named = fields.get("name").and_then(Value::as_str).is_some_and(is_secret_name);
+            let hidden =
+                |key: &str, value: &Value| value == stand_in && (is_secret_name(key) || named && key == "value");
+            let left = fields.iter().filter(|(key, value)| !hidden(key, value));
+            left.map(|(key, value)| (key.clone(), hide_fields(value, stand_in)))
+                .collect::<serde_json::Map<_, _>>()
+                .into()
+        }
+        other => other.clone(),
+    }
+}
+
 /// Whether one of the values stands somewhere in it.
 fn holds(value: &Value, wanted: &[String]) -> bool {
     match value {
@@ -155,7 +172,8 @@ impl Masks {
         }
     }
 
-    fn hide_known_text(&self, text: &str) -> String {
+    /// Only what is known to be a password, for text that has a form of its own.
+    pub fn hide_known_text(&self, text: &str) -> String {
         let mut known: Vec<(String, usize)> = {
             let values = self.values.lock().unwrap_or_else(PoisonError::into_inner);
             let long = |v: &&String| v.trim().len() >= MIN_KNOWN;
@@ -334,20 +352,21 @@ impl Masks {
     }
 
     /// [`Self::restore`] for a server that forgets the marks with its next start: no password may end up where its
-    /// name does not give it away, not even next to where it was.
-    pub fn restore_safely(&self, value: &Value) -> Result<Value, String> {
+    /// name does not give it away, not even next to where it was. `whole`: only as the whole value of a field for
+    /// passwords, for what is also shown outside of JSON.
+    pub fn restore_safely(&self, value: &Value, whole: bool) -> Result<Value, String> {
         let restored = self.put_back(value)?;
-        let text = value.to_string();
-        let used: Vec<String> = {
-            let values = self.values.lock().unwrap_or_else(PoisonError::into_inner);
-            let marked = |at: usize| text.contains(&format!("{}{}]", self.open, at + 1));
-            let numbered = values.iter().enumerate();
-            numbered
-                .filter(|(at, v)| marked(*at) && v.trim().len() >= MIN_KNOWN)
-                .map(|(_, v)| v.clone())
-                .collect()
+        // Every mark by itself: what stands in its place now has to be hidden by where it is.
+        let stand_in = format!("Xq{}", rdt_agent::util::random_hex(12));
+        let replaced = self.with_stand_ins(value, &stand_in);
+        let shown = if whole {
+            hide_fields(&replaced, &stand_in)
+        } else {
+            Masks::default().hide_named(&replaced)
         };
-        if holds(&Masks::default().hide_named(&restored), &used) {
+        // And what was put back, too: a value with a blank or a quote can reach over the end of its place.
+        let shown_again = Masks::default().hide_named(&restored);
+        if holds(&shown, &[stand_in]) || holds(&shown_again, &self.used_in(value)) {
             return Err(format!(
                 "a password of this entry would be readable in another place. Leave each {}...] mark where it is; \
                  otherwise only somebody who may see passwords can save this",
@@ -355,6 +374,39 @@ impl Masks {
             ));
         }
         Ok(restored)
+    }
+
+    fn with_stand_ins(&self, value: &Value, stand_in: &str) -> Value {
+        match value {
+            Value::String(text) => {
+                let mut parts = text.split(self.open);
+                let mut out = parts.next().unwrap_or_default().to_string();
+                for part in parts {
+                    out.push_str(stand_in);
+                    out.push_str(part.split_once(']').map_or(part, |(_, rest)| rest));
+                }
+                Value::String(out)
+            }
+            Value::Array(list) => list.iter().map(|v| self.with_stand_ins(v, stand_in)).collect(),
+            Value::Object(fields) => fields
+                .iter()
+                .map(|(key, value)| (key.clone(), self.with_stand_ins(value, stand_in)))
+                .collect::<serde_json::Map<_, _>>()
+                .into(),
+            other => other.clone(),
+        }
+    }
+
+    /// The passwords whose marks are in it. Short ones appear anywhere by chance.
+    fn used_in(&self, value: &Value) -> Vec<String> {
+        let text = value.to_string();
+        let values = self.values.lock().unwrap_or_else(PoisonError::into_inner);
+        let marked = |at: usize| text.contains(&format!("{}{}]", self.open, at + 1));
+        let numbered = values.iter().enumerate();
+        numbered
+            .filter(|(at, v)| marked(*at) && v.trim().len() >= MIN_KNOWN)
+            .map(|(_, v)| v.clone())
+            .collect()
     }
 
     fn put_back(&self, value: &Value) -> Result<Value, String> {

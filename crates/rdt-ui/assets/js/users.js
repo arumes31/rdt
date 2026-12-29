@@ -20,6 +20,7 @@ const userColumns = [
   { key: 'state', label: 'State', width: 190, value: (u) => userState(u)[0], html: (u) => badge(...userState(u)) },
   { key: 'app', label: 'Authenticator', width: 110, value: (u) => (u.authenticator ? 'On' : u.kind === 'entra' ? 'Microsoft' : 'Off'), html: (u) => (u.authenticator ? badge('On', 'ok') : `<span class="muted">${u.kind === 'entra' ? 'Microsoft' : 'Off'}</span>`) },
   { key: 'sessions', label: 'Sessions', width: 80, num: true, value: (u) => u.sessions },
+  { key: 'tokens', label: 'API tokens', width: 90, num: true, value: (u) => u.tokens },
   { key: 'last', label: 'Last sign-in', width: 160, filter: false, time: true, value: (u) => u.lastSignIn || 0 },
 ];
 
@@ -42,6 +43,7 @@ async function viewUsers([part] = []) {
     menu: (u) => [
       { label: 'Edit', need: 'users:write', run: () => userForm(u) },
       { label: 'Show sessions', run: () => showSessions(u) },
+      ...(u.tokens ? [{ label: 'Remove API tokens', need: 'users:write', run: () => removeTokens(u) }] : []),
       ...(u.id === userData.me ? [] : [
         ...(u.kind === 'local' ? [{ label: 'New first password', need: 'users:write', run: () => resetPassword(u) }] : []),
         ...(u.authenticator ? [{ label: 'Remove authenticator app', need: 'users:write', run: () => resetAuthenticator(u) }] : []),
@@ -102,11 +104,23 @@ const showFirstPassword = (name, password) => showOnce(`First password of ${name
 function resetPassword(user) {
   confirmRemove({
     title: 'New first password',
-    body: `<p><b>${escapeHtml(user.name)}</b> gets a new password for the next sign-in. The old one stops working at once, and all sessions end.</p>`,
+    body: `<p><b>${escapeHtml(user.name)}</b> gets a new password for the next sign-in. The old one stops working at once. All sessions end, and the API tokens are removed.</p>`,
     run: async () => {
       const { password } = await api(`/api/users/${user.id}/password`, { method: 'POST' });
       await render();
       showFirstPassword(user.name, password);
+    },
+  });
+}
+
+function removeTokens(user) {
+  confirmRemove({
+    title: 'Remove API tokens',
+    body: `<p>Scripts with an API token of <b>${escapeHtml(user.name)}</b> stop working at once.</p>`,
+    run: async () => {
+      await api(`/api/users/${user.id}/tokens`, { method: 'DELETE' });
+      toast('API tokens removed');
+      render();
     },
   });
 }
@@ -222,7 +236,7 @@ function viewSignIn() {
   const check = (id, on, label, hint) => `<label class="check"><input type="checkbox" id="${id}" ${on ? 'checked' : ''}><span>${label}<small>${hint}</small></span></label>`;
   setView(`<form id="signin-settings" class="stack" data-edit="users:write">
     ${pane('Access', '', `<div class="pad">
-      ${field('si-address', 'Public address of the console', signIn.address, 'class="mono" placeholder="https://rdt.example.org"', 'Passwords are only taken over https, or on the server itself.')}
+      ${field('si-address', 'Public address of the console', signIn.address || (location.protocol === 'https:' ? location.origin : ''), 'class="mono" placeholder="https://rdt.example.org"', 'Passwords are only taken over https, or on the server itself.')}
       ${check('si-tokens', signIn.tokens, 'The access tokens of the server also work in the browser', 'Turn it off once everybody has an account. Scripts, the PowerShell module and PCs keep working.')}</div>`)}
     ${pane('Microsoft Entra', '', `<div class="pad">
       ${check('si-entra', entra.on, 'Sign in with Microsoft', 'One tenant. Each role of the app registration gives a profile here. Nobody gets in without one.')}

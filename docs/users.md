@@ -22,8 +22,8 @@ From the first user on who can manage users, everybody has to sign in, also on t
 
 ## Sign-in needs https
 
-The server takes a password only over https, or on its own computer. It believes a proxy that sends `X-Forwarded-Proto`. For
-a proxy that does not, enter the address of the console under **Users > Sign-in > Public address of the console**.
+The server takes a password only over https, or on its own computer. The browser says how the page was opened, so this works
+behind any proxy with TLS. Entra also needs the address of the console: **Users > Sign-in > Public address of the console**.
 
 A session ends after 12 hours. After five wrong passwords an account has to wait 30 seconds, then longer each time, up to 15
 minutes.
@@ -59,7 +59,8 @@ Nobody can take away the last user who can manage users.
 - Without **Add users at their first sign-in** an admin adds each user before, by their sign-in address.
 - `RDT.Admin`, and every profile that manages users, only counts with **Entra may also make somebody an admin**.
 - The role decides at every sign-in, unless **Keep this profile** is on for a user. A role that was taken away in Entra
-  counts at the next sign-in, after 12 hours at the latest. To end a session at once, use **Show sessions**.
+  ends the session after 12 hours at the latest, and [API tokens](#api-tokens) after 30 days. To end both at once, disable
+  the user here.
 - The server keeps which account in Entra belongs to which user, and no token of Microsoft. Microsoft looks after the
   password and the second factor. Note when the client secret expires.
 - Keep one local admin for the day Entra cannot be reached.
@@ -71,7 +72,9 @@ In the share menu: change the password, set up an authenticator app, see and end
 ### API tokens
 
 A token for a script or an AI assistant works in your name. Choose what it may do and how long, at most a year. It never does
-more than you, never manages users, and stops with your account. It is used like `RDT_TOKEN`:
+more than you, never manages users, and stops with your account. An admin sees under **Users** who has some and can remove
+them; a new first password removes them as well. Tokens of somebody from Entra rest when that user did not sign in for 30
+days, and are gone when a sign-in shows that the role was taken away. A token is used like `RDT_TOKEN`:
 
 ```powershell
 Connect-RdtServer https://rdt.example.org -Token (Read-Host 'Token' -AsSecureString)

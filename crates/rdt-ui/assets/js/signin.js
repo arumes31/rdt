@@ -53,6 +53,8 @@ async function askSignIn() {
   asksSignIn = true;
   const ways = await signInCall('auth').catch(() => ({ tokens: true, private: true }));
   asksSignIn = false;
+  // A proxy does not always tell the server that the way to it is encrypted. The browser knows.
+  if (location.protocol === 'https:') ways.private = true;
   closeModal();
   const person = !ways.users ? '' : !ways.private
     ? `<div class="banner warn">${icon('warn', 14, 2.2)}<span>Sign in over https: here others on the network could read your password.${ways.address ? ` <a href="${escapeHtml(ways.address)}/">${escapeHtml(ways.address)}</a>` : ''}</span></div>`
@@ -234,9 +236,9 @@ function addToken() {
   askForm('New API token', `<div class="form-grid">
       <div class="field"><label for="token-name">What it is for</label><input type="text" id="token-name" maxlength="80" required placeholder="Inventory script"></div>
       <div class="field"><label for="token-days">Good for</label><select id="token-days"><option value="30">30 days</option><option value="90" selected>90 days</option><option value="365">365 days</option></select></div></div>
-      <fieldset><legend>May do</legend><div class="choices">${own.map((right) => `<label class="check"><input type="checkbox" name="right" value="${right}" ${right === 'view' ? 'checked disabled' : ''}><span class="mono">${right}</span></label>`).join('')}</div></fieldset>`, 'Create', async (form) => {
+      <fieldset><legend>May do</legend><div class="choices">${own.map((right) => `<label class="check"><input type="checkbox" name="right" value="${right}" ${right === 'view' ? 'checked disabled' : ''}><span class="mono">${right}</span></label>`).join('')}</div></fieldset>${accountData.user.kind === 'local' ? passwordField : ''}`, 'Create', async (form) => {
     const rights = $$('[name="right"]:checked', form).map((box) => box.value);
-    const { token } = await api('/api/account/tokens', { method: 'POST', body: { name: $('#token-name').value, days: Number($('#token-days').value), rights } });
+    const { token } = await api('/api/account/tokens', { method: 'POST', body: { name: $('#token-name').value, days: Number($('#token-days').value), rights, password: $('#ask-password')?.value } });
     render();
     showOnce('API token created', 'Copy it now: it is shown only this once.', token);
   });

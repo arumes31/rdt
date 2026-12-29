@@ -23,6 +23,7 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/{id}/password", post(reset_password))
         .route("/{id}/authenticator", delete(reset_authenticator))
         .route("/{id}/sessions", get(sessions).delete(end_sessions))
+        .route("/{id}/tokens", delete(remove_tokens))
 }
 
 fn bad(message: impl Into<String>) -> ApiError {
@@ -58,8 +59,10 @@ async fn list(State(state): State<AppState>, Extension(caller): Extension<Caller
         let mut users = Vec::new();
         for user in accounts.users()? {
             let sessions = accounts.sessions(user.id)?.len();
+            let tokens = accounts.tokens(user.id)?.len();
             let mut user = json!(user);
             user["sessions"] = json!(sessions);
+            user["tokens"] = json!(tokens);
             users.push(user);
         }
         Ok(Json(json!({
@@ -205,6 +208,22 @@ async fn end_sessions(
         Ok((
             StatusCode::NO_CONTENT,
             format!("ended {count} sessions of {}", user.name),
+        ))
+    });
+    done.await
+}
+
+async fn remove_tokens(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Path(id): Path<i64>,
+) -> Result<StatusCode, ApiError> {
+    let done = work(state, caller, move |accounts, _| {
+        let user = accounts.user(id)?;
+        let count = accounts.remove_tokens(id)?;
+        Ok((
+            StatusCode::NO_CONTENT,
+            format!("removed {count} API tokens of {}", user.name),
         ))
     });
     done.await

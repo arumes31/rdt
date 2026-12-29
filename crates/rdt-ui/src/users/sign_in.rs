@@ -65,29 +65,45 @@ fn header_of<'a>(headers: &'a HeaderMap, name: &str) -> &'a str {
     headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or_default()
 }
 
-/// Whether a password may travel this way: at this computer, or over https as far as the proxy. A browser cannot
-/// be made to send a wrong header, so this keeps people from typing one into a page without encryption.
+/// Whether the way to the browser is encrypted. `None` when nothing tells. A browser cannot be made to send a wrong
+/// header, so this keeps people from typing a password into a page that others can read.
+fn is_encrypted(headers: &HeaderMap) -> Option<bool> {
+    let first = |name: &str| {
+        header_of(headers, name)
+            .split(',')
+            .next()
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    };
+    // The browser says itself how the page came that sends this.
+    if first("origin").starts_with("https://") {
+        return Some(true);
+    }
+    let (proxy, origin) = (first("x-forwarded-proto"), first("origin"));
+    if !proxy.is_empty() {
+        return Some(proxy.eq_ignore_ascii_case("https"));
+    }
+    // A page of this computer proves nothing about the network, and needs none.
+    let page = origin.strip_prefix("http://")?;
+    (!is_loopback_host(page)).then_some(false)
+}
+
+/// Whether a password may travel this way: encrypted, or at this computer.
 fn is_private(headers: &HeaderMap, address: &str) -> bool {
+    if let Some(encrypted) = is_encrypted(headers) {
+        return encrypted;
+    }
     let host = header_of(headers, "host");
-    if is_loopback_host(host) {
-        return true;
-    }
-    match header_of(headers, "x-forwarded-proto").split(',').next().map(str::trim) {
-        Some("") | None => {}
-        Some(kind) => return kind.eq_ignore_ascii_case("https"),
-    }
     // A proxy that says nothing about it: the public address leads to it, the port of this server does not.
     let known = address.strip_prefix("https://").unwrap_or_default();
-    !known.is_empty() && host.eq_ignore_ascii_case(known.trim_end_matches('/'))
+    is_loopback_host(host) || !known.is_empty() && host.eq_ignore_ascii_case(known.trim_end_matches('/'))
 }
 
 fn set_cookie(name: &str, value: &str, age: u64, same_site: &str, headers: &HeaderMap) -> HeaderValue {
     // At this computer there is no https.
-    let secure = if is_loopback_host(header_of(headers, "host")) {
-        ""
-    } else {
-        "; Secure"
-    };
+    let local = is_loopback_host(header_of(headers, "host")) && is_encrypted(headers) != Some(true);
+    let secure = if local { "" } else { "; Secure" };
     let text = format!("{name}={value}; Path=/; Max-Age={age}; HttpOnly; SameSite={same_site}{secure}");
     HeaderValue::from_str(&text).unwrap_or_else(|_| HeaderValue::from_static(""))
 }
@@ -287,6 +303,7 @@ fn enter(
     let profiles = accounts.profiles().map_err(broken)?;
     let role = settings.entra.profile_for(&person.roles, &profiles);
     let Some(profile) = role else {
+        accounts.lost_role(&person).map_err(broken)?;
         return Err(("role", format!("{} has no app role that RDT knows", person.name)));
     };
     let user = accounts
@@ -346,11 +363,33 @@ mod tests {
         for (headers, address, expected) in [
             (from(&[("host", "127.0.0.1:8080")]), "", true),
             (from(&[("host", "localhost")]), "", true),
+            (
+                from(&[("host", "localhost:8080"), ("origin", "http://localhost:8080")]),
+                "",
+                true,
+            ),
+            // A proxy that calls this server by the name of its own computer.
+            (
+                from(&[("host", "127.0.0.1:8080"), ("origin", "http://rdt.example.org")]),
+                "",
+                false,
+            ),
+            (
+                from(&[("host", "127.0.0.1:8080"), ("x-forwarded-proto", "http")]),
+                "",
+                false,
+            ),
             (from(&[("host", "server:8080")]), "", false),
             (from(&[("host", "server:8080")]), public, false),
             (from(&[("host", "rdt.example.org:8080")]), public, false),
             (from(&[("host", "RDT.example.org")]), public, true),
             (from(&[("host", "x"), ("x-forwarded-proto", "https")]), "", true),
+            (
+                from(&[("host", "x:8080"), ("origin", "https://rdt.example.org")]),
+                "",
+                true,
+            ),
+            (from(&[("host", "x:8080"), ("origin", "http://x:8080")]), "", false),
             (
                 from(&[("host", "rdt.example.org"), ("x-forwarded-proto", "http")]),
                 public,

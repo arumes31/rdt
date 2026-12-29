@@ -17,7 +17,7 @@ use super::{Accounts, Problem, Profile, User, ENTRA};
 const MICROSOFT: &str = "https://login.microsoftonline.com";
 /// How long somebody may take at Microsoft.
 pub(super) const MINUTES: u64 = 10;
-const MAX_FLOWS: usize = 500;
+const MAX_FLOWS: usize = 5000;
 /// Clocks differ.
 const SKEW: u64 = 300;
 
@@ -156,7 +156,12 @@ impl Flows {
         let mut list = self.list();
         list.retain(|_, flow| flow.begun.elapsed() < Duration::from_secs(MINUTES * 60));
         if list.len() >= MAX_FLOWS {
-            list.clear();
+            // Whoever fills it does not take the place of all others.
+            let oldest = list
+                .iter()
+                .min_by_key(|(_, flow)| flow.begun)
+                .map(|(key, _)| key.clone());
+            list.remove(&oldest.unwrap_or_default());
         }
         list.insert(state.clone(), flow);
         let address = format!("{MICROSOFT}/{}/oauth2/v2.0/authorize?{query}", settings.entra.tenant);
@@ -300,6 +305,19 @@ fn person_of(token: &str, settings: &SignIn, nonce: &str, now: u64) -> Result<Pe
 }
 
 impl Accounts {
+    /// Entra no longer lets somebody in: what they still have here ends as well.
+    pub(super) fn lost_role(&self, person: &Person) -> super::Result<()> {
+        self.edit(|db| {
+            for table in ["sessions", "tokens"] {
+                db.execute(
+                    &format!("DELETE FROM {table} WHERE user IN (SELECT id FROM users WHERE object = ?1)"),
+                    [&person.object],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
     /// The account of somebody who comes from Entra, up to date. `None` when there is none, or a disabled one.
     pub(super) fn entra_user(&self, person: &Person, profile: &str, add: bool) -> super::Result<Option<User>> {
         let name = super::clean_name(&person.name)?;
@@ -480,6 +498,24 @@ mod tests {
         let again = accounts.entra_user(&renamed, "manager", false).unwrap().unwrap();
         assert_eq!((again.id, again.name.as_str()), (user.id, "eva.new@example.org"));
         assert_eq!(again.profile, "technician");
+        // Without a role there, a token from here ends too. It also does when nobody signed in for long.
+        let token = accounts.add_token(user.id, "t", rights::VIEW, 300).unwrap();
+        accounts
+            .db()
+            .execute("UPDATE users SET last_sign_in = ?1", [now()])
+            .unwrap();
+        assert!(accounts.token_owner(&token).unwrap().is_some());
+        accounts
+            .db()
+            .execute("UPDATE users SET last_sign_in = ?1", [now() - super::super::AWAY - 1])
+            .unwrap();
+        assert!(accounts.token_owner(&token).unwrap().is_none());
+        accounts
+            .db()
+            .execute("UPDATE users SET last_sign_in = ?1", [now()])
+            .unwrap();
+        accounts.lost_role(&renamed).unwrap();
+        assert!(accounts.token_owner(&token).unwrap().is_none() && accounts.tokens(user.id).unwrap().is_empty());
         // Somebody else gets the old name there.
         let other = Person {
             object: format!("{TENANT}/other"),

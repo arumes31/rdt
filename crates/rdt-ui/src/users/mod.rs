@@ -77,6 +77,9 @@ const SESSION: u64 = 12 * 3600;
 const SEEN_EVERY: u64 = 60;
 /// Somebody else saw this password: it is only good for the first sign-in.
 const ONCE: u64 = 7 * 24 * 3600;
+/// API tokens of somebody from Entra rest when they did not sign in for so long: only a sign-in shows that Entra
+/// still lets them in.
+const AWAY: u64 = 30 * 24 * 3600;
 const LOCAL: &str = "local";
 const ENTRA: &str = "entra";
 
@@ -224,11 +227,14 @@ fn with_rights(db: &Connection, mut user: User) -> rusqlite::Result<User> {
     Ok(user)
 }
 
-/// Accounts that can sign in and look after the others.
-fn admins(db: &Connection) -> rusqlite::Result<usize> {
-    let mut query = db.prepare("SELECT profile FROM users WHERE active = 1")?;
+/// Accounts that look after the others. `ready`: only those that get in right now, not somebody who was only added.
+fn admins(db: &Connection, ready: bool) -> rusqlite::Result<usize> {
+    let mut query = db.prepare(
+        "SELECT profile FROM users WHERE active = 1 AND (NOT ?1 OR object IS NOT NULL
+         OR kind = 'local' AND coalesce(once_until, ?2) >= ?2)",
+    )?;
     let profiles: Vec<String> = query
-        .query_map([], |row| row.get(0))?
+        .query_map(params![ready, now()], |row| row.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     let mut count = 0;
     for profile in profiles {
@@ -313,9 +319,9 @@ impl Accounts {
     fn edit<T>(&self, change: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
         let mut db = self.db();
         let work = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let before = admins(&work)?;
+        let before = admins(&work, true)?;
         let done = change(&work)?;
-        if before > 0 && admins(&work)? == 0 {
+        if before > 0 && admins(&work, true)? == 0 {
             return refuse("this is the last user who can manage users: give somebody else that right first");
         }
         work.commit()?;
@@ -324,7 +330,7 @@ impl Accounts {
 
     pub(crate) fn has_admin(&self) -> bool {
         // Not readable: act as if there was one, which keeps the door closed.
-        admins(&self.db()).map_or(true, |count| count > 0)
+        admins(&self.db(), false).map_or(true, |count| count > 0)
     }
 
     pub(crate) fn users(&self) -> Result<Vec<User>> {
@@ -422,7 +428,8 @@ impl Accounts {
         })
     }
 
-    /// A new password for the first sign-in. Whoever was signed in with the old one is not any more.
+    /// A new password for the first sign-in. Whoever was signed in with the old one is not any more, and the API
+    /// tokens end: somebody else could have made one.
     pub(crate) fn reset_password(&self, id: i64) -> Result<String> {
         let once = secret::once();
         let hash = secret::hash(&once);
@@ -435,6 +442,7 @@ impl Accounts {
                 return refuse("Microsoft keeps the password of this user");
             }
             db.execute("DELETE FROM sessions WHERE user = ?1", [id])?;
+            db.execute("DELETE FROM tokens WHERE user = ?1", [id])?;
             Ok(())
         })?;
         Ok(once)
@@ -587,7 +595,7 @@ impl Accounts {
         Ok(value)
     }
 
-    fn tokens(&self, user: i64) -> Result<Vec<Token>> {
+    pub(crate) fn tokens(&self, user: i64) -> Result<Vec<Token>> {
         let db = self.db();
         let mut query =
             db.prepare("SELECT id, name, rights, created, expires, used FROM tokens WHERE user = ?1 ORDER BY name")?;
@@ -615,6 +623,10 @@ impl Accounts {
         }
     }
 
+    pub(crate) fn remove_tokens(&self, user: i64) -> Result<usize> {
+        Ok(self.db().execute("DELETE FROM tokens WHERE user = ?1", [user])?)
+    }
+
     /// Whose token this is. It can never do more than its owner, and never look after users.
     pub(crate) fn token_owner(&self, value: &str) -> Result<Option<User>> {
         let hash = secret::digest(value);
@@ -639,6 +651,9 @@ impl Accounts {
         let Some(user) = user else { return Ok(None) };
         if used.is_none_or(|at| now().saturating_sub(at) >= SEEN_EVERY) {
             db.execute("UPDATE tokens SET used = ?2 WHERE hash = ?1", params![hash, now()])?;
+        }
+        if user.kind == ENTRA && user.last_sign_in.is_none_or(|at| now().saturating_sub(at) > AWAY) {
+            return Ok(None);
         }
         let mut user = with_rights(&db, user)?;
         user.rights = user.rights.only(parse_kept(&rights)).without(USERS);

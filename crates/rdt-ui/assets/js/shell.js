@@ -155,7 +155,7 @@ const menus = {
     { label: 'Update offline media', hint: 'rdt media update', run: commands.media },
     { label: 'Boot images', hint: 'WinPE for network boot', href: '#/boot-images', need: 'settings:read' },
     { label: 'Install new rdt-anywhere agent', hint: 'another site', run: () => actions['site-new'](), need: 'sites:write' },
-    { label: 'Import from MDT', hint: 'an existing share', href: '#/mdt-import', need: 'jobs:write settings:write' },
+    { label: 'Import from MDT', hint: 'an existing share', href: '#/mdt-import', need: 'jobs:write settings:write sequences:write apps:write drivers:write images:write' },
     ...accountItems(),
   ],
   Deploy: () => [
@@ -215,7 +215,7 @@ function shareMenu() {
     })),
     ...(state.ui?.canView ? ['-', { heading: 'View as' }, ...viewItems()] : []),
     ...languageItems(),
-    ...(state.token ? ['-', { label: 'Lock this browser', icon: 'lock', run: lockBrowser }] : []),
+    ...accountItems(),
   ];
 }
 
@@ -439,7 +439,7 @@ const paletteCommands = () => [
   { label: 'Queue a model for driver sync', hint: 'Models.txt', icon: 'chip', run: () => queueForm(), need: 'machines:write' },
   { label: 'Simulate rules', hint: 'CustomSettings.ini', icon: 'play', run: () => openSimulator({}), need: 'settings:read' },
   { label: 'Install new rdt-anywhere agent', hint: 'Sites', icon: 'server', run: () => actions['site-new'](), need: 'sites:write' },
-  { label: 'Import from MDT', hint: 'An existing deployment share', icon: 'download', href: '#/mdt-import', need: 'jobs:write settings:write' },
+  { label: 'Import from MDT', hint: 'An existing deployment share', icon: 'download', href: '#/mdt-import', need: 'jobs:write settings:write sequences:write apps:write drivers:write images:write' },
   { label: 'Refresh winget catalog', hint: 'Control\\Winget', icon: 'refresh', run: () => actions['winget-refresh'](), need: 'apps:write' },
   { label: 'Update driver packs', hint: 'rdt drivers sync', icon: 'refresh', run: commands.drivers },
   { label: 'Update Windows images', hint: 'rdt os update', icon: 'copy', run: commands.images },
