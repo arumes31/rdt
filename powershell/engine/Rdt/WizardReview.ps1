@@ -51,13 +51,16 @@ function Get-RdtWizardReviewLines {
             continue
         }
         if ($name -eq 'ApplicationProfile') {
-            $pidStr = if ($Answers.ContainsKey($name)) { [string]$Answers[$name] } else { [string](Get-RdtVariable $Variables $name) }
-            if ($pidStr) {
-                $match = $ProfileChoices | Where-Object Value -EQ $pidStr | Select-Object -First 1
-                $pText = if ($match) { "$($match.Label) ($(Get-RdtText '{0} apps' @($match.PSObject.Properties['Members']?.Value).Count))" } else { $pidStr }
-                & $add 'Customer profile' $pText
+            $selected = if ($Answers.ContainsKey($name)) { [string]$Answers[$name] } else { Get-RdtVariable $Variables $name }
+            $profiles = @(foreach ($id in (Split-RdtApplicationProfiles $selected)) {
+                $match = $ProfileChoices | Where-Object Value -EQ $id | Select-Object -First 1
+                if ($match) { "$($match.Label) ($(Get-RdtText '{0} apps' @($match.PSObject.Properties['Members']?.Value).Count))" }
+                else { $id }
+            })
+            if ($profiles.Count) {
+                & $add 'Customer profiles' ($profiles -join ', ')
             } else {
-                & $add 'Customer profile' '(none)'
+                & $add 'Customer profiles' '(none)'
             }
             continue
         }

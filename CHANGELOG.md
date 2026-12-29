@@ -7,6 +7,8 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The wizard takes several customer profiles. The rule `ApplicationProfile` preselects one or more of them, for example a baseline
+  for every PC, and the technician can clear it.
 - One task sequence can offer several Windows images. The wizard asks for **Windows edition** and **Windows language**, or the rules
   `WindowsEdition` and `WindowsLanguage` choose. See `docs/editor.md`.
 - **Convert** turns the steps of a sequence from MDT into steps of the step editor, and shows every change before it is saved.
@@ -133,6 +135,10 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Drivers of the share that name an INF file, as those from MDT do, are added to the new Windows again. DISM refused each one with error 87.
+- A driver pack from the console or `rdt drivers` is found by sequences with `DriverModelGroupRoot`, when it is for the same Windows.
+- Fewer false warnings: updates that wait for the restart of another one, a report that gets no answer once, a missing driver pack when
+  other drivers match, and the driver step before Windows is applied.
 - The secure wipe starts: it stopped with an error before it could list the disks. Wipe certificates, passwords kept on the server, BitLocker
   keys and prepared domain joins reach the server again instead of failing with "does not answer".
 - Imported MDT entries are no longer shown as missing when their files are there: drivers that name an INF file, packages that name

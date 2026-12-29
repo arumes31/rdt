@@ -55,6 +55,12 @@ try {
         Assert-Contains (Get-Content -LiteralPath $diagLog -Raw) 'no token of its own for this PC (HTTP 409)' 'a refused exchange is a warning'
         Assert-Contains (Get-Content -LiteralPath $diagLog -Raw) 'authenticated report failed (HTTP 403)' 'a refused report is a warning'
         Assert-Equal 1 @(& $report (& $newContext) @(, 'no route')).Count 'without an answer the report is not tried as well'
+        Remove-Item -LiteralPath $diagLog -ErrorAction SilentlyContinue
+        $context = & $newContext
+        1..2 | ForEach-Object { $null = & $report $context @(, 'no route') }
+        Assert-True (-not (Select-String -LiteralPath $diagLog -SimpleMatch '[WARN]')) 'two lost reports are only noted'
+        $null = & $report $context @(, 'no route')
+        Assert-Equal 1 @(Select-String -LiteralPath $diagLog -SimpleMatch '[WARN]').Count 'the third in a row is a warning'
         $context = & $newContext; $context.Simulate = $true
         Assert-True (& $diagModule { param($c) $script:diagCalls.Clear(); (Request-RdtReportToken -Context $c) -and $script:diagCalls.Count -eq 0 } $context) 'a simulation asks nobody'
     } finally { & $diagModule { Remove-Item function:Invoke-WebRequest; Remove-Variable -Scope Script diagCalls, diagAnswers } }

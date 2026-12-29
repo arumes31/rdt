@@ -2426,6 +2426,13 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     $scopedPack = Join-Path $selShare 'DriverPacks\ModelRoot\Lenovo\99XX'
     Write-TestFile (Join-Path $scopedPack 'DriverPack.txt') 'synthetic model pack'
     Assert-Equal '99XX' (& $names $model $modelIds) 'an OS-scoped vendor pack takes precedence over the generic catalog'
+    Remove-Item -LiteralPath $scopedPack -Recurse
+    $consolePack = Join-Path $selShare 'DriverPacks\Lenovo\99XX\DriverPack.txt'
+    $osModel = $model + @{}; $osModel.DriverModelGroupRoot = 'Windows 11 x64'
+    Write-TestFile $consolePack "Model=99XX`r`nOS=win11`r`n"
+    Assert-Equal '99XX' (& $names $osModel $modelIds) 'a pack from the console is used with model folders when it is for the same Windows'
+    Write-TestFile $consolePack "Model=99XX`r`nOS=win10`r`n"
+    Assert-Equal 'Nic' (& $names $osModel $modelIds) 'a pack for another Windows is not'
     Assert-Equal $packDir $plan.Sources[1] 'pack folder of the machine type'
     $drvLog = Join-Path $temp 'drivers-pack.log'
     $rc = & $mod { param($v, $l) Invoke-RdtInjectDrivers -Context @{ Variables = $v; LogPath = $l; Simulate = $true } } $vars $drvLog
@@ -2550,6 +2557,12 @@ WifiId = "PCI\VEN_AAAA&DEV_0002"
     $wuOff = @{ WindowsUpdate = 'NO' }
     Assert-True ((& $wuRun $wuOff @{ Search = { throw 'must not search' } }) -eq 0 -and -not $wuOff['WindowsUpdateRound']) 'WindowsUpdate=NO turns the step off'
     Assert-Equal 0 (& $wuRun @{ WindowsUpdateRound = '8' } @{ RebootPending = { throw 'must not run' } }) 'after 8 rounds the sequence goes on'
+    $wuWait = @{}
+    Remove-Item -LiteralPath $wuLog
+    [void](& $wuRun $wuWait @{ RebootPending = { $false }; Search = { , @([pscustomobject]@{ Title = 'Late'; Identity = [pscustomobject]@{ UpdateID = 'late' } }) }
+            Install = { @{ RebootRequired = $true; Updates = @(@{ Id = 'late'; Title = 'Late'; ResultCode = 4; HResult = -2145124330; Stage = 'install' }) } } })
+    Assert-Equal '{}|true' "$($wuWait['WindowsUpdateFailures'])|$($wuWait['SMSTSRetryRequested'])" 'an update that waits for the restart of another one is no failure'
+    Assert-True (-not (Select-String -LiteralPath $wuLog -SimpleMatch '[WARN]')) 'and no warning'
     # What the Windows Update Agent answers: one result per update. One that fails twice is left out.
     $wuUpdate = [pscustomobject]@{ Title = 'Bad'; Identity = [pscustomobject]@{ UpdateID = 'bad' } }
     $wuResult = { param($stage, $reboot) @{ RebootRequired = $reboot; Updates = @(@{ Id = 'bad'; Title = 'Bad'; ResultCode = 4; HResult = -1; Stage = $stage }) } }

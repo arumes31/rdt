@@ -54,7 +54,11 @@ function Request-RdtReportToken {
 }
 
 function Send-RdtAuthenticatedReport {
-    <# One report with the token of this deployment. After a 401 the server has forgotten it: exchange EventToken again, once. #>
+    <#
+        One report with the token of this deployment. After a 401 the server has forgotten it: exchange EventToken again, once.
+        A report that gets no answer is only a warning when it keeps happening: the network comes and goes with restarts and
+        new network drivers, and the next report says it all again.
+    #>
     param([Parameter(Mandatory)][hashtable]$Context, [Parameter(Mandatory)][string]$Service, [Parameter(Mandatory)][string]$Body)
     $problem = 'no answer'
     foreach ($try in 1, 2) {
@@ -63,10 +67,12 @@ function Send-RdtAuthenticatedReport {
             $answer = Invoke-WebRequest -Method Post -Uri "$Service/events" -Headers @{ Authorization = "Bearer $(Get-RdtReportToken $Context.Variables)" } `
                 -ContentType 'application/json; charset=utf-8' -Body $Body -MaximumRedirection 0 -TimeoutSec 5 -SkipHttpErrorCheck -ErrorAction Stop
         } catch { break }
-        if ($answer.StatusCode -ge 200 -and $answer.StatusCode -lt 300) { return }
+        if ($answer.StatusCode -ge 200 -and $answer.StatusCode -lt 300) { $Context['ReportsLost'] = 0; return }
         $problem = "HTTP $([int]$answer.StatusCode)"
         if ($try -gt 1 -or $answer.StatusCode -ne 401 -or -not (Get-RdtVariable $Context.Variables 'RdtReportToken')) { break }
         $Context.Variables['RdtReportToken'] = ''
     }
-    Write-RdtLog -Message "monitoring: authenticated report failed ($problem)" -Level WARN -Path $Context.LogPath
+    $lost = if ($problem -eq 'no answer') { [int]$Context['ReportsLost'] + 1 } else { 3 }
+    $Context['ReportsLost'] = if ($lost -ge 3) { 0 } else { $lost }
+    Write-RdtLog -Message "monitoring: authenticated report failed ($problem)" -Level $(if ($lost -ge 3) { 'WARN' } else { 'INFO' }) -Path $Context.LogPath
 }

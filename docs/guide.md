@@ -471,9 +471,10 @@ with `SkipWizard=YES` a deployment starts by itself. `SkipStartMenu=YES` goes st
 secure wipe is offered. `StartMenuCommandPrompt=NO` takes the command prompt off the menu.
 
 The graphical wizard shows its pages in a sidebar: Windows, This PC (computer name, drivers, the disk to erase when more
-than one fits, language and keyboard), Customer (a search box over the customer profiles and the
-applications the chosen profile brings) and Apps (the catalog on the left, what this PC gets on the right; profile
-and mandatory applications cannot be removed). Every other page the rules leave on follows in the sidebar.
+than one fits, language and keyboard), Customer (searchable checkboxes for profiles and a preview of their
+applications) and Apps (individual applications to add to that selection). Clear a customer checkbox to remove its
+applications from the selection. Mandatory applications from the rules still install.
+Every other page the rules leave on follows in the sidebar.
 The wizard takes the whole screen in Windows PE. Problems and the disk question show on the page,
 above the buttons, not in a pop-up: when Deploy erases a disk, the first click lists the disk and its volumes and
 turns the button into a red Erase disk and deploy; only that second click goes on, and Back keeps the disk. WinPE
@@ -490,7 +491,7 @@ the named applications as they install.
 | Wizard page | Variable | Default | Hide the page with |
 |---|---|---|---|
 | Operating system | `TaskSequenceID` (listed by the operating system each sequence installs) | first entry | `SkipTaskSequence=YES` |
-| Applications: customer profile | `ApplicationProfile` (GUID of a profile) | no profile | `SkipApplications=YES` |
+| Applications: customer profiles | `ApplicationProfile` (one GUID or a comma-separated list) | no profile unless set by rules | `SkipApplications=YES` |
 | Applications: additional applications | `Applications001`... | none | `SkipApplications=YES` |
 | Updates | `WindowsUpdate` (`YES` or `NO`) | `YES` | `SkipWindowsUpdate=YES` |
 | Drivers | `InstallDrivers` (`YES` or `NO`); the page names the detected vendor and model | `YES` | `SkipDriverSelection=YES` |
@@ -500,6 +501,9 @@ the named applications as they install.
 
 A customer profile is an application that only lists other applications. Create one on the Applications page of
 the web UI ("New customer profile") or by posting `dependencies` to `/api/applications`.
+To preselect a baseline profile, put its GUID in `ApplicationProfile` in CustomSettings.ini, for example in
+`[Default]`. The technician can clear that profile and select other profiles or individual apps.
+If several profiles are selected, they install in selection order, and a shared application is installed once.
 
 The Windows Update step repeats until no update is left. It stops with a warning after 8 rounds, or when the
 updates that are left cannot be installed, so one bad update neither keeps a PC restarting nor fails the deployment.

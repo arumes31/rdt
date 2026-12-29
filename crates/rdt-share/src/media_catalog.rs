@@ -234,7 +234,10 @@ fn filter_machine_xml(
             if value.is_empty() {
                 continue;
             }
-            if name.eq_ignore_ascii_case("MandatoryApplications") || name.eq_ignore_ascii_case("Applications") {
+            if ["MandatoryApplications", "Applications", "ApplicationProfile"]
+                .iter()
+                .any(|key| name.eq_ignore_ascii_case(key))
+            {
                 let values: Vec<_> = value
                     .split([',', ';'])
                     .map(str::trim)
@@ -254,9 +257,7 @@ fn filter_machine_xml(
                     edits.push((node.range(), replacement));
                 }
             } else if (name.eq_ignore_ascii_case("TaskSequenceID") && !sequences.contains(&value.to_ascii_lowercase()))
-                || (["ApplicationGUID", "ApplicationProfile"]
-                    .iter()
-                    .any(|key| name.eq_ignore_ascii_case(key))
+                || (name.eq_ignore_ascii_case("ApplicationGUID")
                     && value
                         .split([',', ';'])
                         .map(str::trim)

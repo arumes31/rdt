@@ -51,6 +51,35 @@ try {
     } $drvShare $drvOs
     Assert-Equal '0|3' "$($drvFallback.Exit)|$($drvFallback.Calls.Count)" 'failed offline driver batch retries each source individually'
 
+    # DISM refuses /Recurse together with an INF file (error 87): files and folders get calls of their own.
+    Write-TestFile (Join-Path $drvShare 'Out-of-Box Drivers\Wifi\wifi.inf') '[Version]'
+    Write-TestFile (Join-Path $drvShare 'Out-of-Box Drivers\Audio\audio.INF') '[Version]'
+    $drvMixed = Join-Path $perfTemp 'drvmixed'
+    Write-TestFile (Join-Path $drvMixed 'Control\Drivers.xml') @'
+<drivers>
+  <driver guid="{d1}" enable="True"><Name>Net</Name><Source>.\Out-of-Box Drivers\Net</Source></driver>
+  <driver guid="{d2}" enable="True"><Name>Wifi</Name><Source>.\Out-of-Box Drivers\Wifi\wifi.inf</Source></driver>
+  <driver guid="{d3}" enable="True"><Name>Audio</Name><Source>.\Out-of-Box Drivers\Audio\audio.INF</Source></driver>
+</drivers>
+'@
+    Copy-Item -LiteralPath (Join-Path $drvShare 'Out-of-Box Drivers') -Destination $drvMixed -Recurse
+    $drvKinds = { param($broken, $os) & $perfModule { param($s, $o, $broken, $os)
+            $calls = [System.Collections.Generic.List[string]]::new()
+            $tool = { $flat = @($args | ForEach-Object { $_ }); $calls.Add(($flat -join '|')); $global:LASTEXITCODE = if ($broken -and $calls.Count -eq 1) { 2 } elseif (($flat -match '\.inf$' -notmatch '\*') -and ($flat -contains '/Recurse' -or $flat -contains '/subdirs')) { 87 } else { 0 } }
+            Set-Item function:dism.exe $tool; Set-Item function:pnputil.exe $tool
+            $log = Join-Path $o 'kinds.log'; Remove-Item -LiteralPath $log -ErrorAction SilentlyContinue
+            [void](Invoke-RdtInjectDrivers -Context @{ Variables = @{ DEPLOYROOT = $s; OSDisk = $o; OSVersion = $os; DriverInjectionMode = 'ALL' }; LogPath = $log; Simulate = $false })
+            [pscustomobject]@{ Calls = @($calls); Warnings = @(Get-Content -LiteralPath $log | Where-Object { $_ -match '\[WARN\]' }) }
+        } $drvMixed $drvOs $broken $os }
+    $kinds = & $drvKinds $false 'WinPE'
+    Assert-Equal '2|0' "$($kinds.Calls.Count)|$($kinds.Warnings.Count)" 'INF files and folders are added without an error'
+    Assert-True ($kinds.Calls[0] -match 'wifi\.inf.*audio\.INF' -and $kinds.Calls[0] -notmatch '/Recurse' -and $kinds.Calls[1] -match '\\Net\|/Recurse') 'only the call with folders searches them'
+    Assert-True (-not ($kinds.Calls -match '\|\|')) 'no empty argument reaches DISM'
+    $kinds = & $drvKinds $true 'WinPE'
+    Assert-Equal '4|1' "$($kinds.Calls.Count)|$($kinds.Warnings.Count)" 'the retry of a failed batch adds each file the same way'
+    $kinds = & $drvKinds $false '10.0'
+    Assert-Equal '3|0' "$($kinds.Calls.Count)|$($kinds.Warnings.Count)" 'a running Windows takes INF files and folders as well'
+
     # Batched offline updates split at 16 files and preserve 3010 across chunks.
     $updShare = Join-Path $perfTemp 'updshare'
     $updDir = Join-Path $updShare 'Packages\Bulk'
