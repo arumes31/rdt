@@ -644,9 +644,15 @@ fn ui_serve(share: &str, bind: Option<&str>) -> ExitCode {
 fn user_admin(name: &str) -> ExitCode {
     match rdt_ui::users::rescue(name) {
         Ok(password) => {
-            println!("{name} is an admin. Password for the first sign-in, good for 7 days:\n\n  {password}\n");
-            println!("The web UI then asks for a new one. An authenticator app has to be set up again.");
-            ExitCode::SUCCESS
+            // For whoever sits in front of it, and nowhere else: without this line nobody could sign in.
+            let text = format!(
+                "{name} is an admin. Password for the first sign-in, good for 7 days:\n\n  {password}\n\n\
+                 The web UI then asks for a new one. An authenticator app has to be set up again.\n"
+            );
+            match std::io::Write::write_all(&mut std::io::stdout(), text.as_bytes()) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::FAILURE,
+            }
         }
         Err(e) => {
             eprintln!("rdt: {e}");

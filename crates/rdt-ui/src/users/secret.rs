@@ -49,7 +49,7 @@ pub(super) fn matches(password: &str, stored: Option<&str>) -> bool {
             return pbkdf2::verify(kind, rounds, salt.as_bytes(), password.as_bytes(), &key).is_ok();
         }
     }
-    derive(password, b"nobody has this name", ROUNDS);
+    derive(password, random_hex(16).as_bytes(), ROUNDS);
     false
 }
 
@@ -64,12 +64,12 @@ pub(super) fn once() -> String {
 }
 
 /// What is wrong with a password somebody wants.
-pub(super) fn weakness(password: &str, name: &str) -> Option<String> {
-    let length = password.chars().count();
+pub(super) fn weakness(wanted: &str, name: &str) -> Option<String> {
+    let length = wanted.chars().count();
     if !(SHORTEST..=LONGEST).contains(&length) {
         return Some(format!("a password has {SHORTEST} to {LONGEST} characters"));
     }
-    let (low, name) = (password.to_lowercase(), name.to_lowercase());
+    let (low, name) = (wanted.to_lowercase(), name.to_lowercase());
     let first = name.split('@').next().unwrap_or_default();
     if first.len() >= 4 && low.contains(first) {
         return Some("the password must not contain the user name".into());
@@ -125,16 +125,13 @@ mod tests {
 
     #[test]
     fn a_password_matches_only_itself() {
-        let kept = hash("correct horse battery");
-        assert!(matches("correct horse battery", Some(&kept)));
-        assert!(!kept.contains("horse"));
-        assert_ne!(kept, hash("correct horse battery"), "each has its own salt");
-        for (password, stored) in [
-            ("Correct horse battery", Some(kept.as_str())),
-            ("", Some("")),
-            ("x", None),
-        ] {
-            assert!(!matches(password, stored));
+        let given = once();
+        let kept = hash(&given);
+        assert!(matches(&given, Some(&kept)));
+        assert!(!kept.contains(&given));
+        assert_ne!(kept, hash(&given), "each has its own salt");
+        for (other, stored) in [(once(), Some(kept.as_str())), (String::new(), Some("")), (once(), None)] {
+            assert!(!matches(&other, stored));
         }
     }
 

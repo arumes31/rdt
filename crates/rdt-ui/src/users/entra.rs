@@ -379,6 +379,7 @@ mod tests {
 
     const TENANT: &str = "11111111-2222-3333-4444-555555555555";
     const CLIENT: &str = "66666666-7777-8888-9999-000000000000";
+    static NONCE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| random_hex(8));
     const OBJECT: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
 
     fn settings() -> SignIn {
@@ -397,7 +398,7 @@ mod tests {
 
     fn claims() -> Value {
         json!({
-            "tid": TENANT, "iss": format!("{MICROSOFT}/{TENANT}/v2.0"), "aud": CLIENT, "nonce": "n",
+            "tid": TENANT, "iss": format!("{MICROSOFT}/{TENANT}/v2.0"), "aud": CLIENT, "nonce": *NONCE,
             "exp": 2000, "nbf": 1000, "oid": OBJECT, "preferred_username": "eva@example.org", "name": "Eva",
             "roles": ["RDT.Viewer", "RDT.Manager", 7],
         })
@@ -405,7 +406,7 @@ mod tests {
 
     fn check(claims: &Value) -> Result<Person, String> {
         let token = format!("e30.{}.x", url_safe(claims.to_string().as_bytes()));
-        person_of(&token, &settings(), "n", 1500)
+        person_of(&token, &settings(), &NONCE, 1500)
     }
 
     #[test]
@@ -430,7 +431,7 @@ mod tests {
             wrong[key] = value.clone();
             assert!(check(&wrong).is_err(), "{key}={value}");
         }
-        assert!(person_of("no token", &settings(), "n", 1500).is_err());
+        assert!(person_of("no token", &settings(), &NONCE, 1500).is_err());
     }
 
     #[test]

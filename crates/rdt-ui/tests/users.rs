@@ -1,5 +1,7 @@
 //! People who sign in: accounts, profiles, sessions and API tokens, as a browser and a script see them.
 
+use std::sync::LazyLock;
+
 use axum::body::{to_bytes, Body};
 use axum::http::Request;
 use rdt_ui::{router, AppState, Router};
@@ -19,7 +21,12 @@ struct Reply {
 }
 
 const LOCAL: &str = "127.0.0.1:8080";
-const PASSWORD: &str = "a long enough one";
+/// Of everybody here, new in each run.
+static PASSWORD: LazyLock<String> = LazyLock::new(random);
+
+fn random() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
 
 fn server(token: Option<&str>) -> Server {
     let (share, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -81,7 +88,7 @@ impl Server {
             reply.body
         );
         let cookie = value_of(&reply);
-        let change = json!({"current": first, "new": PASSWORD});
+        let change = json!({"current": first, "new": *PASSWORD});
         let changed = self.as_user(&cookie, "POST", "/api/account/password", change).await;
         assert_eq!(changed.status, 204, "{}", changed.body);
         cookie
@@ -139,7 +146,7 @@ async fn the_first_admin_closes_the_door_and_comes_back_in() {
         (&audit[0]["user"], &audit[0]["path"]),
         (&json!("Anna"), &json!("/api/machines"))
     );
-    assert!(!audit.to_string().contains(PASSWORD));
+    assert!(!audit.to_string().contains(PASSWORD.as_str()));
 
     let out = server
         .send("POST", "/auth/out", &[("cookie", &cookie)], Value::Null)
@@ -156,7 +163,7 @@ async fn passwords_need_https_and_guessing_has_an_end() {
     let server = server(Some("server-token"));
     let token = ("authorization", "Bearer server-token");
     server.admin(&[token]).await;
-    let body = json!({"name": "anna", "password": PASSWORD});
+    let body = json!({"name": "anna", "password": *PASSWORD});
     let plain = server
         .send("POST", "/auth/password", &[("host", "server:8080")], body.clone())
         .await;
@@ -168,14 +175,14 @@ async fn passwords_need_https_and_guessing_has_an_end() {
         assert!(reply.cookies[0].contains(part), "{part}: {}", reply.cookies[0]);
     }
 
-    let wrong = server.sign_in("anna", "wrong", "").await;
-    let nobody = server.sign_in("nobody", "wrong", "").await;
+    let wrong = server.sign_in("anna", &random(), "").await;
+    let nobody = server.sign_in("nobody", &random(), "").await;
     assert_eq!((wrong.status, &wrong.body), (401, &nobody.body), "both look the same");
     for name in ["anna", "nobody"] {
         for _ in 0..4 {
-            server.sign_in(name, "wrong", "").await;
+            server.sign_in(name, &random(), "").await;
         }
-        assert_eq!(server.sign_in(name, PASSWORD, "").await.status, 429, "{name}");
+        assert_eq!(server.sign_in(name, &PASSWORD, "").await.status, 429, "{name}");
     }
 }
 
@@ -247,7 +254,7 @@ async fn a_changed_profile_counts_at_once() {
         204
     );
     assert_eq!(server.as_user(&tom, "GET", "/api/state", Value::Null).await.status, 401);
-    assert_eq!(server.sign_in("tom", PASSWORD, "").await.status, 401);
+    assert_eq!(server.sign_in("tom", &PASSWORD, "").await.status, 401);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -325,12 +332,12 @@ async fn tokens_of_a_user_do_less_and_end() {
     let server = server(None);
     let admin = server.admin(&[]).await;
     let new =
-        |days: u64, rights: Value| json!({"name": "script", "days": days, "rights": rights, "password": PASSWORD});
+        |days: u64, rights: Value| json!({"name": "script", "days": days, "rights": rights, "password": *PASSWORD});
     let add = |body: Value| server.as_user(&admin, "POST", "/api/account/tokens", body);
     assert_eq!(add(new(0, json!(["view"]))).await.status, 400);
     assert_eq!(add(new(30, json!(["users:write"]))).await.status, 400);
     let mut unasked = new(30, json!(["view"]));
-    unasked["password"] = json!("wrong");
+    unasked["password"] = json!(random());
     assert_eq!(add(unasked).await.status, 400, "an open browser alone is not enough");
     let made = add(new(30, json!(["machines:write"]))).await;
     let bearer = format!("Bearer {}", made.body["token"].as_str().unwrap());
@@ -411,9 +418,9 @@ async fn an_authenticator_app_is_asked_for() {
         .as_str()
         .unwrap()
         .starts_with("data:image/svg+xml;base64,"));
-    let wrong = json!({"password": PASSWORD, "secret": prepared["secret"], "code": "12"});
+    let wrong = json!({"password": *PASSWORD, "secret": prepared["secret"], "code": "12"});
     assert_eq!(server.as_user(&admin, "PUT", path, wrong).await.status, 400);
-    let without = json!({"password": "wrong", "secret": prepared["secret"], "code": "12"});
+    let without = json!({"password": random(), "secret": prepared["secret"], "code": "12"});
     assert_eq!(server.as_user(&admin, "DELETE", path, without).await.status, 400);
 }
 
