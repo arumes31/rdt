@@ -135,6 +135,10 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Drivers of the share that name an INF file, as those from MDT do, are added to the new Windows again. DISM refused each one with error 87.
+- A driver pack from the console or `rdt drivers` is found by sequences with `DriverModelGroupRoot`, when it is for the same Windows.
+- Fewer false warnings: updates that wait for the restart of another one, a report that gets no answer once, a missing driver pack when
+  other drivers match, and the driver step before Windows is applied.
 - The secure wipe starts: it stopped with an error before it could list the disks. Wipe certificates, passwords kept on the server, BitLocker
   keys and prepared domain joins reach the server again instead of failing with "does not answer".
 - Imported MDT entries are no longer shown as missing when their files are there: drivers that name an INF file, packages that name

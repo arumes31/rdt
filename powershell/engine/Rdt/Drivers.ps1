@@ -334,6 +334,14 @@ function Get-RdtDriverPlan {
     $packRoot = if ($modelRoot -and !(Get-RdtVariable $Variables 'DriverPack')) { "DriverPacks\$modelRoot" } else { 'DriverPacks' }
     $packDir = if ($pack) { Join-Path $root "$packRoot\$($pack.Make)\$($pack.Key)" } else { '' }
     $hasPack = $packDir -and (Test-Path -LiteralPath (Join-Path $packDir 'DriverPack.txt') -PathType Leaf)
+    if ($modelRoot -and $pack -and !$hasPack) {
+        # The console and rdt drivers know no model folders. Their pack fits when it is for the same Windows.
+        $general = Join-Path $root "DriverPacks\$($pack.Make)\$($pack.Key)"
+        $marker = Join-Path $general 'DriverPack.txt'
+        if ((Test-Path -LiteralPath $marker -PathType Leaf) -and ((Get-Content -LiteralPath $marker -Raw) -match '(?m)^OS=win(\d+)\s*$') -and $modelRoot -match "(?i)\bwindows $($Matches[1])\b") {
+            $packDir = $general; $hasPack = $true
+        }
+    }
     $sources = @()
     $driversPath = Join-Path $root 'Control\Drivers.xml'
     if ($modelRoot -and $hasPack) {
@@ -405,6 +413,29 @@ function Get-RdtDriverPlan {
     }
 }
 
+function Get-RdtDriverBatches {
+    <#
+        The commands that add the driver sources. A source is a folder or one INF file. DISM refuses /Recurse together
+        with a file (error 87), so files and folders never share a call.
+    #>
+    param([string[]]$Sources, [bool]$Offline, [string]$Target, [int]$Size = 20)
+    foreach ($files in $true, $false) {
+        $same = @($Sources | Where-Object { ($_ -match '(?i)\.inf$') -eq $files })
+        if (-not $Offline) {
+            foreach ($source in $same) {
+                $what = if ($files) { @($source) } else { @("$source\*.inf", '/subdirs') }
+                [pscustomobject]@{ Sources = @($source); Command = @('pnputil.exe', '/add-driver') + $what + @('/install') }
+            }
+            continue
+        }
+        for ($i = 0; $i -lt $same.Count; $i += $Size) {
+            $batch = @($same[$i..([Math]::Min($i + $Size, $same.Count) - 1)])
+            $deep = @(if (-not $files) { '/Recurse' })
+            [pscustomobject]@{ Sources = $batch; Command = @('dism.exe', "/Image:$Target\", '/Add-Driver') + @($batch | ForEach-Object { "/Driver:$_" }) + $deep + @("/ScratchDir:$Target\Windows\Temp") }
+        }
+    }
+}
+
 function Invoke-RdtInjectDrivers {
     <#
         Adds the planned drivers: with DISM to the applied OS in WinPE, with
@@ -418,11 +449,17 @@ function Invoke-RdtInjectDrivers {
         Write-RdtLog -Message 'inject drivers: turned off (InstallDrivers=NO)' -Path $Context.LogPath
         return 0
     }
+    $target = ([string](Get-RdtVariable $Context.Variables 'OSDisk')).TrimEnd('\')
+    if ((Get-RdtVariable $Context.Variables 'OSVersion') -eq 'WinPE' -and (-not $target -or -not (Test-Path -LiteralPath "$target\Windows\System32"))) {
+        # The Preinstall step runs before the OS is applied; the Postinstall one injects.
+        Write-RdtLog -Message "inject drivers: no applied OS on '$target' yet, skipped" -Path $Context.LogPath
+        return 0
+    }
     $plan = Get-RdtDriverPlan $Context.Variables
     foreach ($n in $plan.Notes) { Write-RdtLog -Message "inject drivers: $n" -Path $Context.LogPath }
     if ($plan.Pack) {
         $packNote = if ($plan.HasPack) { "using $($plan.PackDir)" } else { "none in the share ($($plan.PackDir); add it with: rdt drivers)" }
-        Write-RdtLog -Message "inject drivers: driver pack for $($plan.Pack.Make) $($plan.Pack.Key): $packNote" -Level $(if ($plan.HasPack) { 'INFO' } else { 'WARN' }) -Path $Context.LogPath
+        Write-RdtLog -Message "inject drivers: driver pack for $($plan.Pack.Make) $($plan.Pack.Key): $packNote" -Level $(if ($plan.HasPack -or $plan.Sources) { 'INFO' } else { 'WARN' }) -Path $Context.LogPath
     }
     if ($plan.Pack -and -not $plan.HasPack -and $plan.Pack.Make -in 'Lenovo', 'Dell', 'HP' -and -not $Context['Simulate']) {
         # Ask for the pack: rdt drivers sync downloads the models listed here.
@@ -462,28 +499,11 @@ function Invoke-RdtInjectDrivers {
         return 0
     }
 
-    $target = $plan.Target.TrimEnd('\')
-    if ($plan.Offline -and (-not $target -or -not (Test-Path -LiteralPath "$target\Windows\System32"))) {
-        # The Preinstall step runs before the OS is applied; the Postinstall one injects.
-        Write-RdtLog -Message "inject drivers: no applied OS on '$target' yet, skipped" -Path $Context.LogPath
-        return 0
-    }
     if ($plan.Offline -and $plan.PackDir -in $plan.Sources) {
         $copy = Receive-RdtPeerContent -Context $Context -Path $plan.PackDir -Drive $target -FreeAfter 10GB
         if ($copy) { $plan.Sources = @($plan.Sources | ForEach-Object { if ($_ -eq $plan.PackDir) { $copy } else { $_ } }) }
     }
-    $batches = @(if ($plan.Offline) {
-        for ($i = 0; $i -lt $plan.Sources.Count; $i += 20) {
-            $end = [Math]::Min($i + 19, $plan.Sources.Count - 1)
-            $batch = @($plan.Sources[$i..$end])
-            $argsList = @('dism.exe', "/Image:$target\", '/Add-Driver') + @($batch | ForEach-Object { "/Driver:$_" }) + @('/Recurse', "/ScratchDir:$target\Windows\Temp")
-            [pscustomobject]@{ Sources = $batch; Command = $argsList }
-        }
-    } else {
-        foreach ($source in $plan.Sources) {
-            [pscustomobject]@{ Sources = @($source); Command = @('pnputil.exe', '/add-driver', "$source\*.inf", '/subdirs', '/install') }
-        }
-    })
+    $batches = @(Get-RdtDriverBatches -Sources $plan.Sources -Offline $plan.Offline -Target $target)
 
     $runOne = {
         param([string[]]$cmd)
@@ -510,10 +530,10 @@ function Invoke-RdtInjectDrivers {
         elseif ($code -notin 0, 3010 -and -not ($command[0] -eq 'pnputil.exe' -and $code -eq 259)) {
             if ($plan.Offline -and $entry.Sources.Count -gt 1) {
                 Write-RdtLog -Message "inject drivers: batch exited $code; retrying $($entry.Sources.Count) source(s) individually" -Level WARN -Path $Context.LogPath
-                foreach ($src in $entry.Sources) {
-                    $singleCode = & $runOne @('dism.exe', "/Image:$target\", '/Add-Driver', "/Driver:$src", '/Recurse', "/ScratchDir:$target\Windows\Temp")
+                foreach ($single in Get-RdtDriverBatches -Sources $entry.Sources -Offline $true -Target $target -Size 1) {
+                    $singleCode = & $runOne $single.Command
                     if ($singleCode -notin -1, 0, 3010) {
-                        Write-RdtLog -Message "inject drivers: dism.exe exited $singleCode for $src; driver skipped" -Level WARN -Path $Context.LogPath
+                        Write-RdtLog -Message "inject drivers: dism.exe exited $singleCode for $($single.Sources[0]); driver skipped" -Level WARN -Path $Context.LogPath
                     }
                 }
             } else {

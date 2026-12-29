@@ -312,6 +312,11 @@ function Invoke-RdtWindowsUpdate {
             & $log "download and installation took $([Math]::Round($timer.Elapsed.TotalMinutes, 1)) min"
             foreach ($result in $r.Updates) {
                 if ($result.ResultCode -eq 2) { [void]$failures.Remove($result.Id); continue }
+                if ($r.RebootRequired -and $result.HResult -eq 0x80240016) {
+                    # Another update of this round needs the restart first. That is no failure: the next round installs it.
+                    & $log "$($result.Title) follows after the restart"
+                    continue
+                }
                 $count = [int]$failures[$result.Id] + 1
                 $failures[$result.Id] = $count
                 & $log "$($result.Stage) failed for update $($result.Id) ($($result.Title)), attempt $count, HRESULT $($result.HResult)" 'WARN'
