@@ -3,50 +3,13 @@
 // Beside the settings: who may do what, integrations and the rule simulator.
 // Classic scripts loaded in order by index.html: they share one global scope.
 
-// Mirrors technician_allowed() in audit.rs, which decides. This table only explains it.
-const permissions = [
-  ['Read inventory, monitoring and history', 'GET /api/*', 1, 1, 0],
-  ['Read the audit trail', 'GET /api/audit', 1, 0, 0],
-  ['Compare and restore versions', '/api/versions', 1, 0, 0],
-  ['Manage pre-staged machines', '/api/machines', 1, 1, 0],
-  ['Import and export machine CSV', '/api/machines/import', 1, 1, 0],
-  ['Queue models in Models.txt', '/api/ops/models', 1, 1, 0],
-  ['Dismiss monitoring rows', 'DELETE /api/monitoring', 1, 1, 0],
-  ['Undo an own change', 'POST /api/undo', 1, 1, 0],
-  ['Print labels', 'POST /api/labels/print', 1, 1, 0],
-  ['Set up label printers and templates', '/api/labels', 1, 0, 0],
-  ['Build and publish boot images', '/api/boot', 1, 0, 0],
-  ['View and control a PC during its deployment', '/api/monitoring/{id}/screen, /control', 1, 0, 0],
-  ['Edit rules and simulate them', '/api/settings', 1, 0, 0],
-  ['Update and remove driver packs', '/api/driver-packs', 1, 0, 0],
-  ['Run and schedule jobs', '/api/jobs', 1, 0, 0],
-  ['Add, change and block sites', '/api/sites', 1, 0, 0],
-  ['Set up alerts and the AI summary', '/api/server/alerts, /api/server/ai', 1, 0, 0],
-  ['Download a support bundle, draft a cause', '/api/finish/{id}/bundle, /ai', 1, 0, 0],
-  ['Prepare offline domain joins', '/api/domain-join', 1, 0, 0],
-  ['Choose built-in apps, offer secure wipe', '/api/built-in-apps, /api/wipes', 1, 0, 0],
-  ['Keep passwords on the server and replace them', '/api/passwords', 1, 0, 0],
-  ['Change tokens and the webhook', '/api/server', 1, 0, 0],
-  ['Check, clean up, back up and import', '/api/tools', 1, 0, 0],
-  ['Edit task sequences', '/api/task-sequences', 1, 0, 0],
-  ['Edit applications, images, drivers', '/api/applications …', 1, 0, 0],
-  ['Upload installers', '/api/uploads', 1, 0, 0],
-  ['Report deployment progress', 'POST /events', 0, 0, 1],
-];
-
-function accessPane() {
-  const cell = (on) => `<td class="center ${on ? 'ok' : 'muted'}">${icon(on ? 'check' : 'x', 13, on ? 2.6 : 1.6)}<span class="sr">${on ? 'Allowed' : 'Refused'}</span></td>`;
-  return pane('Access by token', '', `<table class="g"><thead><tr><th>Permission</th><th class="center" title="RDT_TOKEN">Admin</th><th class="center" title="RDT_TECH_TOKEN">Technician</th><th class="center" title="RDT_EVENT_TOKEN">Reporter</th></tr></thead>
-    <tbody>${permissions.map(([name, path, ...roles]) => `<tr><td title="${escapeHtml(path)}">${escapeHtml(name)}</td>${roles.map(cell).join('')}</tr>`).join('')}</tbody></table>`);
-}
-
 function integrationsPane(winget) {
   const service = [...iniValues(settingsDraft.ini.customsettings.saved).values()].find((line) => line.key.toLowerCase() === 'eventservice')?.value;
   const hook = serverSetting('RDT_WEBHOOK_URL');
   const off = '<span class="muted">Off</span>';
   const rows = [
     ['Event service', service || 'EventService is not set', service ? badge('On', 'ok') : off, 'EventService in CustomSettings.ini'],
-    ['winget catalog', winget ? `${formatCount(winget.packages)} packages, ${formatDate(winget.downloaded)}` : 'Not downloaded yet', '<button type="button" class="btn" data-need="admin" data-action="winget-refresh">Refresh</button>', 'Control\\Winget'],
+    ['winget catalog', winget ? `${formatCount(winget.packages)} packages, ${formatDate(winget.downloaded)}` : 'Not downloaded yet', '<button type="button" class="btn" data-need="apps:write" data-action="winget-refresh">Refresh</button>', 'Control\\Winget'],
     ['Intune Autopilot', `${plural(state.ops?.autopilotCount ?? 0, 'hash file')} ready`, '<a class="btn" href="#/autopilot">Open</a>', 'GET /api/autopilot/all.csv'],
     ['MCP server', `rdt mcp ${quoted(share())}`, '<button type="button" class="btn" data-action="copy-mcp">Copy</button>', 'Standard input and output, for local clients'],
     ['Failure webhook', hook.set ? hook.value : 'RDT_WEBHOOK_URL is not set', hook.pending ? badge('After a restart', 'warn') : hook.set ? '<button type="button" class="btn" data-action="webhook-test">Send test</button>' : off, 'Posts when a deployment fails or goes quiet'],

@@ -16,10 +16,10 @@ async function viewPasswords() {
   const readable = data.places.filter((place) => place.readable).length;
   const usable = data.enabled && !data.problem;
   setPage('Passwords', data.enabled ? `kept in ${data.folder}` : 'readable in the files of the share', [
-    usable ? '' : data.enabled ? '' : tool('passwords-on', 'lock', 'Keep them on the server', { main: true, need: 'admin' }),
-    usable && readable ? tool('passwords-move', 'lock', `Move ${plural(readable, 'readable password')}`, { main: true, need: 'admin' }) : '',
-    usable ? tool('passwords-off', 'refresh', 'Put them back into the files', { need: 'admin' }) : '',
-    data.problem ? tool('passwords-abandon', 'trash', 'Turn it off without the passwords', { need: 'admin' }) : '',
+    usable ? '' : data.enabled ? '' : tool('passwords-on', 'lock', 'Keep them on the server', { main: true, need: 'server:write' }),
+    usable && readable ? tool('passwords-move', 'lock', `Move ${plural(readable, 'readable password')}`, { main: true, need: 'server:write' }) : '',
+    usable ? tool('passwords-off', 'refresh', 'Put them back into the files', { need: 'server:write' }) : '',
+    data.problem ? tool('passwords-abandon', 'trash', 'Turn it off without the passwords', { need: 'server:write' }) : '',
   ].join(''));
   const notes = [
     data.problem && banner('error', `${data.problem}. PCs cannot deploy before the folder is back: restore it from your backup.`),
@@ -37,7 +37,7 @@ async function viewPasswords() {
     bar: $('#page-filters'),
     open: (p) => passwordForm(p),
     menu: (p) => [
-      { label: 'Replace', need: 'admin', run: () => passwordForm(p) },
+      { label: 'Replace', need: 'server:write', run: () => passwordForm(p) },
       { label: 'Copy row', run: () => copyRow(passwordColumns, p) },
     ],
     empty: { title: 'No passwords', text: 'The rules, machine records and answer files of this share have none.' },
@@ -45,7 +45,7 @@ async function viewPasswords() {
 }
 
 function passwordForm(place) {
-  if (!allowed({ need: 'admin' })) return;
+  if (!allowed({ need: 'server:write' })) return;
   if (!place.stored) return toast(passwordData.enabled ? 'Move the readable passwords first.' : 'This password is in its file. Edit it there, or keep the passwords on the server.', 'info');
   openModal('Replace password', `<form id="password-form">
       <p class="mono">${escapeHtml(place.label)}</p><p class="hint">${escapeHtml(place.file)}. The current value is never shown.</p>

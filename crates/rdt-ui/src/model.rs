@@ -9,7 +9,14 @@ pub struct StateDto {
     pub share: String,
     pub ok: bool,
     pub read_only: bool,
-    pub role: &'static str,
+    /// The profile of the user, or whose token it is.
+    pub role: String,
+    pub role_name: String,
+    /// May look at the console the way others see it.
+    pub can_view: bool,
+    pub rights: Vec<&'static str>,
+    /// The name of whoever signed in. `None` with a token of the server.
+    pub user: Option<String>,
     pub version: String,
     pub counts: Counts,
     pub checks: Vec<CheckDto>,

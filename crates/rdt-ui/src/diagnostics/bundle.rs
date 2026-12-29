@@ -7,7 +7,6 @@ use std::path::Path as FsPath;
 use axum::extract::{Path, State};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Extension;
 use rdt_share::passwords::{control_files, is_filtered};
 use rdt_share::settings::decode_text;
 use serde_json::{json, Value};
@@ -15,7 +14,7 @@ use zip::write::SimpleFileOptions;
 
 use super::redact::{self, Redactor, Removed};
 use crate::model::MachineDto;
-use crate::{audit, blocking, finish, share, ApiError, AppState};
+use crate::{blocking, finish, share, ApiError, AppState};
 
 const RULES: [&str; 2] = ["CustomSettings.ini", "Bootstrap.ini"];
 const NOTE: &str = "\
@@ -243,12 +242,7 @@ fn collect(state: &AppState, received: u64, summary: &Value, log: &str) -> Resul
     Ok(bundle)
 }
 
-pub(crate) async fn download(
-    State(state): State<AppState>,
-    Extension(role): Extension<audit::Role>,
-    Path(id): Path<String>,
-) -> Result<Response, ApiError> {
-    super::admin_only(role)?;
+pub(crate) async fn download(State(state): State<AppState>, Path(id): Path<String>) -> Result<Response, ApiError> {
     let (stored, log) = finish::load(&state, id, None)
         .await
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "this run is no longer kept"))?;

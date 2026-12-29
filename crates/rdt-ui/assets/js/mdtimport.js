@@ -39,12 +39,12 @@ async function viewMdtImport() {
 function drawMdtForm() {
   const host = $('#mdt-form');
   if (!host) return;
-  host.innerHTML = `<form id="mdt-look" class="pad" data-edit="admin"><div class="form-grid">
+  host.innerHTML = `<form id="mdt-look" class="pad" data-edit="jobs:write settings:write sequences:write apps:write drivers:write images:write"><div class="form-grid">
       <div class="field"><label for="mdt-source">MDT share</label><input type="text" id="mdt-source" class="mono" required value="${escapeHtml(mdtSource.source)}" placeholder="\\\\old01\\DeploymentShare$">
         <span class="hint">A folder on this server or an address. The account of the RDT server must be able to read it.</span></div>
       <div class="field"><label for="mdt-address">Address of this share for the PCs</label><input type="text" id="mdt-address" class="mono" value="${escapeHtml(mdtSource.address)}" placeholder="From Bootstrap.ini">
         <span class="hint">Takes the place of the old address in command lines and rules.</span></div></div>
-    <button type="submit" class="btn" data-need="admin">Look at it</button></form>`;
+    <button type="submit" class="btn" data-need="jobs:write settings:write sequences:write apps:write drivers:write images:write">Look at it</button></form>`;
   $('#mdt-look').onsubmit = (event) => {
     event.preventDefault();
     mdtSource = { source: $('#mdt-source').value.trim(), address: $('#mdt-address').value.trim() };
@@ -67,7 +67,7 @@ function mdtHtml({ source, entries, rules }) {
   }).join('');
   const changes = Object.entries(rules).filter(([, lines]) => lines.length).map(([file, lines]) => pane(`${file}: lines that change`, '', toolTable(['Line', 'Section', 'Name', 'Result', 'Why'],
     lines.map((line) => `<tr><td class="num">${line.line}</td><td>${escapeHtml(line.section)}</td><td>${escapeHtml(line.key)}</td><td>${line.action === 'off' ? 'Becomes a comment' : 'Changed'}</td><td class="wrap">${escapeHtml(line.why)}</td></tr>`), ''))).join('');
-  return `<div class="pad inline-actions"><button type="button" class="btn btn-primary" data-need="admin" data-action="mdt-import">Import selected</button>
+  return `<div class="pad inline-actions"><button type="button" class="btn btn-primary" data-need="jobs:write settings:write sequences:write apps:write drivers:write images:write" data-action="mdt-import">Import selected</button>
       <label class="check"><input type="checkbox" id="mdt-replace"><span>Replace what this share has already</span></label>
       <span id="mdt-sum" class="muted" role="status"></span><span class="grow"></span><span class="mono muted">${escapeHtml(source)}</span></div>${groups}${changes}`;
 }

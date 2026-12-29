@@ -19,7 +19,7 @@ async function viewWipes() {
   const [wipes, sequences] = await Promise.all([api('/api/wipes'), api('/api/task-sequences')]);
   const ready = sequences.some((ts) => ts.steps.some((step) => step.kind === 'wipe'));
   setPage('Wipe certificates', 'in Logs\\WipeCertificates, kept for good', [
-    ready ? '' : tool('wipe-sequence', 'plus', 'Offer secure wipe on PCs', { main: true, need: 'admin' }),
+    ready ? '' : tool('wipe-sequence', 'plus', 'Offer secure wipe on PCs', { main: true, need: 'wipe:write' }),
     tool('grid-export', 'download', 'Export grid'),
   ].join(''));
   setView('<div id="wipe-list" class="fill"></div>');

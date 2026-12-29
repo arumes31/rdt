@@ -104,9 +104,7 @@ svg { flex: none; }
 .truncate { display: block; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .link { padding: 0; border: 0; background: none; color: var(--act); text-decoration: underline; }
 
-/* What the role or a read-only share does not allow is not offered. The server decides anyway. */
-.technician [data-need="admin"], .technician [data-need="read"], .read-only [data-need]:not([data-need="read"]) { display: none !important; }
-.technician [data-edit="admin"] .app-order-actions, .read-only [data-edit] .app-order-actions { visibility: hidden; }
+.locked .app-order-actions { visibility: hidden; }
 
 /* ----- frame ----- */
 .app { display: grid; grid-template-rows: 32px 34px minmax(0, 1fr) 24px; height: 100vh; height: 100dvh; }
@@ -677,3 +675,17 @@ legend { padding: 0 4px; }
 .label-row { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; margin-top: 4px; }
 .label-row input[type="number"] { display: block; width: 72px; }
 .label-row select { display: block; }
+
+/* ----- users and sign-in ----- */
+.stack { display: grid; gap: 8px; padding: 8px; align-content: start; overflow: auto; }
+.scroll { overflow: auto; }
+.matrix { width: auto; min-width: 60%; }
+.matrix thead th { position: sticky; top: 0; vertical-align: bottom; }
+.matrix .group th { text-align: left; background: var(--head); }
+.signin-way { margin-bottom: 12px; }
+.signin-way .btn { width: 100%; justify-content: center; }
+#signin-ways details { margin-top: 10px; }
+#signin-problem:empty, #np-problem:empty, #ask-problem:empty { display: none; }
+.qr { display: flex; align-items: center; gap: 14px; margin: 8px 0; }
+.qr img { border: 1px solid var(--line); }
+.stack .check { display: flex; margin-bottom: 6px; }

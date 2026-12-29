@@ -20,7 +20,6 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::audit::Role;
 use crate::readable::Mask;
 use crate::undo::Change;
 use crate::{blocking, config, diff, share, shares, ApiError, AppState};
@@ -128,9 +127,9 @@ impl AppState {
 
 /// Called with every change that went through. The change is made by then: a history that cannot be
 /// written is a warning in the log, not an error for whoever saved.
-pub(crate) async fn remember(state: &AppState, role: Role, action: String, changes: &[Change]) {
-    let (state, changes) = (state.clone(), changes.to_vec());
-    let written = tokio::task::spawn_blocking(move || keep(&state, role.as_str(), &action, &changes));
+pub(crate) async fn remember(state: &AppState, who: &str, action: String, changes: &[Change]) {
+    let (state, who, changes) = (state.clone(), who.to_string(), changes.to_vec());
+    let written = tokio::task::spawn_blocking(move || keep(&state, &who, &action, &changes));
     if let Err(error) = written.await {
         eprintln!("WARN version history: {error}");
     }

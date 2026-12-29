@@ -202,7 +202,7 @@ try {
     # A technician
     Connect-RdtServer $address -Token (ConvertTo-TestSecret 'test-tech-token')
     Assert-Equal 'technician' (Get-RdtServerStatus).Role 'a technician connects'
-    Assert-Throw { Set-RdtRule X 1 } '*admin token required*' 'and stays within the limits of that role'
+    Assert-Throw { Set-RdtRule X 1 } '*your profile does not allow this*' 'and stays within the limits of that role'
     Disconnect-RdtServer
     Assert-Throw { Get-RdtSite } 'Not connected*' 'the connection ends'
 

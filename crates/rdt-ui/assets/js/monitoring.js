@@ -99,16 +99,16 @@ function liveMenu(d) {
   return [
     { label: 'Show event log', run: () => { rememberOpen('monitoring', d.id); currentRoute().name === 'monitoring' ? render() : location.hash = '#/monitoring'; } },
     ...(summary ? [{ label: 'Open run and log', href: `#/run/${summary}` }] : []),
-    ...(summary ? [{ label: 'Open finish summary', run: () => openFinishSummary(summary) }, { label: 'Print label', need: 'any', run: () => printLabel({ id: summary, computerName: d.computerName, site: d.site }) }] : []),
-    ...(canViewScreen(d) ? [{ label: 'View screen', need: 'read', run: () => viewScreen(d) }] : []),
+    ...(summary ? [{ label: 'Open finish summary', run: () => openFinishSummary(summary) }, { label: 'Print label', need: 'machines:write', run: () => printLabel({ id: summary, computerName: d.computerName, site: d.site }) }] : []),
+    ...(canViewScreen(d) ? [{ label: 'View screen', need: 'screen:use', run: () => viewScreen(d) }] : []),
     { label: 'Open machine record', run: () => openMachineOf(d) },
     { label: 'Copy row', run: () => copyRow(liveColumns, d) },
     '-',
     ...(d.taskSequence ? [{ label: 'Filter by this sequence', run: () => filterPage('monitoring', 'monitoring', 'sequence', d.taskSequence) }] : []),
     ...(d.model ? [{ label: 'Filter by this model', run: () => filterPage('monitoring', 'monitoring', 'model', d.model) }] : []),
     '-',
-    { label: 'Simulate rules', need: 'read', run: () => openSimulator({ Model: d.model, MacAddress001: d.macAddress }) },
-    { label: 'Dismiss from monitoring', danger: true, need: 'any', run: async () => {
+    { label: 'Simulate rules', need: 'settings:read', run: () => openSimulator({ Model: d.model, MacAddress001: d.macAddress }) },
+    { label: 'Dismiss from monitoring', danger: true, need: 'machines:write', run: async () => {
       try {
         await api(`/api/monitoring/${enc(d.id)}`, { method: 'DELETE' });
         toast(`${d.computerName || d.id} dismissed. It returns with its next report.`);
@@ -147,7 +147,7 @@ function liveRecord(d) {
     ['Status', badge(...deploymentStatus(d))],
     ['Reports', d.authenticated ? badge('Authenticated', 'ok') : badge('Legacy · unverified', 'warn')],
     ['Site', d.site && `<a href="#/sites">${escapeHtml(d.site)}</a>`],
-    ...(canViewScreen(d) && isAdmin() ? [['Screen', `<button type="button" class="btn" data-action="screen-view" data-id="${escapeHtml(d.id)}">View screen</button>`]] : []),
+    ...(canViewScreen(d) && can('screen:use') ? [['Screen', `<button type="button" class="btn" data-action="screen-view" data-id="${escapeHtml(d.id)}">View screen</button>`]] : []),
     ['Current step', escapeHtml(d.stepName)],
     ...(d.failure ? [['Error', failureHtml(d.failure)]] : []),
     ...(d.canFinish ? [['Can be finished', '<span translate="yes">At the PC: "Finish RDT deployment" on its desktop repeats failed steps or runs the rest.</span>']] : []),
@@ -197,7 +197,7 @@ async function viewMonitoring([id]) {
     empty: {
       title: 'No deployments reporting',
       text: `Set EventService=${location.origin}${base.replace(/\/$/, '')} in CustomSettings.ini. For authenticated reporting, configure EventToken and RDT_EVENT_TOKEN.`,
-      action: isAdmin() ? '<a class="btn btn-primary" href="#/settings">Edit settings</a>' : '',
+      action: can('settings:read') ? '<a class="btn btn-primary" href="#/settings">Edit settings</a>' : '',
     },
   });
   exportGrid = () => grid.export('rdt-deployments.csv');
@@ -272,7 +272,7 @@ async function viewHistory() {
       { label: 'Open run and log', href: `#/run/${s.id}` },
       { label: 'Open finish summary', run: () => openFinishSummary(s.id) },
       ...(s.earlier || []).map((id, i, all) => ({ label: `Open earlier part ${all.length - i}`, href: `#/run/${id}` })),
-      { label: 'Print label', need: 'any', run: () => printLabel(s) },
+      { label: 'Print label', need: 'machines:write', run: () => printLabel(s) },
       { label: 'Copy row', run: () => copyRow(historyColumns, s) },
       '-',
       { label: 'Filter by this computer', run: () => filterPage('history', 'history', 'computer', s.computerName) },

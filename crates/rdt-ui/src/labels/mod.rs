@@ -24,6 +24,22 @@ use crate::{blocking, finish, ApiError, AppState};
 use open::Open;
 
 pub(crate) const JOB: &str = "labels";
+
+/// A QR code as SVG. `None` when the text is too long for one.
+pub(crate) fn qr_picture(text: &str) -> Option<String> {
+    const QUIET: usize = 4;
+    let code = qr::encode(text)?;
+    let size = code.size + 2 * QUIET;
+    let mut dark = String::new();
+    for (x, y) in (0..code.size).flat_map(|y| (0..code.size).map(move |x| (x, y))) {
+        if code.dark(x, y) {
+            dark.push_str(&format!("M{} {}h1v1h-1z", x + QUIET, y + QUIET));
+        }
+    }
+    Some(format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {size} {size}" shape-rendering="crispEdges"><path fill="#fff" d="M0 0h{size}v{size}H0z"/><path d="{dark}"/></svg>"##
+    ))
+}
 const FILE: &str = "Labels.json";
 const MAX_FILE: usize = 512 * 1024;
 const TRIES: u32 = 3;

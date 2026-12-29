@@ -1,8 +1,9 @@
 # Web UI and API
 
 Run `rdt serve ./share` with an existing directory. Open http://127.0.0.1:8080.
-Set `RDT_TOKEN` before using a non-loopback bind. In the browser enter the token
-at the prompt. It stays in that tab only; **Lock this browser** in the share menu removes it at once.
+Set `RDT_TOKEN` before using a non-loopback bind, or add an admin with `rdt user admin <name>`. People sign in with
+[an account of their own](users.md), scripts with a token. A token that is entered in the browser stays in that tab only;
+**Lock this browser** in the share menu removes it at once.
 
 ## The console
 
@@ -183,7 +184,7 @@ below `C:\ProgramData\RDT`, on Linux and in the container below `/var/lib/rdt`:
 
 | Variable | What it sets | Guide |
 | --- | --- | --- |
-| `RDT_STATE_DIR` | Folder for monitoring, statistics, alerts and report tokens | [Statistics](statistics.md), [alerts](diagnostics.md) |
+| `RDT_STATE_DIR` | Folder for users, monitoring, statistics, alerts and report tokens | [Users](users.md), [statistics](statistics.md), [alerts](diagnostics.md) |
 | `RDT_PASSWORDS_DIR` | Folder for passwords on request. Without it no PC can deploy | [Passwords](identity.md) |
 | `RDT_VERSIONS_DIR`, `_KEEP`, `_DAYS` | Folder and limits of the version history | [Editing](editor.md) |
 | `RDT_BACKUP_DIR`, `_KEEP` | Folder and number of backups | [Share tools](share-tools.md) |
@@ -313,9 +314,10 @@ A cleanup answers `409` while a PC deploys. `cleanup`, `purge` and `mdt-import` 
 
 ## Technician role and audit trail
 
-Set `RDT_TECH_TOKEN` alongside `RDT_TOKEN` to issue a scoped technician bearer token (`GET /api/state` returns `"role": "technician"`). Technicians may read inventory, monitoring, finish history, operations status, and Autopilot CSVs, manage pre-staged machines (including CSV import/export), queue/remove `DriverPacks\Models.txt` entries, and dismiss monitoring rows. Settings (including simulation), task-sequence/application/OS edits, and the audit log require the admin `RDT_TOKEN` (`403` otherwise). Non-loopback binds still require `RDT_TOKEN`.
+What somebody may do depends on their [profile](users.md#profiles). `RDT_TOKEN` has the profile Admin. Set `RDT_TECH_TOKEN` alongside it for a token with the profile Technician (`GET /api/state` returns `"role": "technician"` and the `rights`). Technicians read inventory, monitoring, finish history, operations status and Autopilot CSVs, manage pre-staged machines (including CSV import/export), queue/remove `DriverPacks\Models.txt` entries, print labels and dismiss monitoring rows. Everything else answers `403`. Without the right to see passwords an answer has `[locked-1]` in their place; sent back with an edit, the mark becomes the password again.
 
-An admin can choose **View as technician** in the share menu. The browser then sends `X-RDT-View: technician` and the server
-applies the technician's limits to that request. The header never adds rights.
+An admin can look at the console as somebody with another profile: **View as** in the share menu. The browser then sends
+`X-RDT-View: technician`, for example, and the server applies the limits of that profile to the request. The header never
+adds rights.
 
-- `GET /api/audit` (admin only) returns up to 200 recent state-changing API calls from `Logs\audit.jsonl`, and up to 200 notes of what PCs and site agents did, such as reading passwords, from `Logs\audit-pcs.jsonl` (role `agent`). Both rotate at 2 MiB (they record time, role, method, path, and status only—never headers, tokens, or bodies).
+- `GET /api/audit` returns up to 200 recent state-changing API calls from `Logs\audit.jsonl`, and up to 200 notes of what PCs and site agents did, such as reading passwords, from `Logs\audit-pcs.jsonl` (role `agent`). Both rotate at 2 MiB (they record time, user, profile, method, path, and status only—never headers, tokens, or bodies).

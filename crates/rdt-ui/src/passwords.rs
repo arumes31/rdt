@@ -10,7 +10,7 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::{Extension, Json};
 use rdt_agent::protocol::SecretsReply;
 use rdt_agent::util::{deployment_token, same_secret};
 use rdt_share::passwords::{list, outside_shares, Changes, Listed, Store, MARKER};
@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 
 use crate::diagnostics::tokens::bearer;
 use crate::share::{self, Share};
+use crate::users::caller::Caller;
 use crate::{blocking, model, shares, sites, undo, ApiError, AppState};
 
 /// Part of the engine that asks for the passwords. An older engine would deploy with empty ones.
@@ -145,7 +146,11 @@ pub(crate) struct Switch {
 }
 
 /// Turn it on, move passwords that became readable again, or put all of them back into the files.
-pub(crate) async fn switch(State(state): State<AppState>, Json(input): Json<Switch>) -> Result<Json<Value>, ApiError> {
+pub(crate) async fn switch(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    Json(input): Json<Switch>,
+) -> Result<Json<Value>, ApiError> {
     let lock = state.writable().await?;
     blocking(move || {
         let _lock = lock;
@@ -167,7 +172,7 @@ pub(crate) async fn switch(State(state): State<AppState>, Json(input): Json<Swit
                     ));
                 }
                 plain(&Store::abandon(share.root())).map_err(io)?;
-                sites::admin_note(&state, "", "gave up the lost store of the passwords");
+                sites::person_note(&state, &caller, "", "gave up the lost store of the passwords");
                 return Ok(Json(describe(&state)?));
             }
             store => store?,
@@ -191,8 +196,9 @@ pub(crate) async fn switch(State(state): State<AppState>, Json(input): Json<Swit
                 };
                 let changes = store.collect().map_err(io)?;
                 store.publish(|| plain(&changes)).map_err(io)?;
-                sites::admin_note(
+                sites::person_note(
                     &state,
+                    &caller,
                     "",
                     "moved the passwords of the share into the store of the server",
                 );
@@ -200,7 +206,12 @@ pub(crate) async fn switch(State(state): State<AppState>, Json(input): Json<Swit
             (false, Some(store)) => {
                 plain(&store.give_back().map_err(io)?).map_err(io)?;
                 store.delete().map_err(io)?;
-                sites::admin_note(&state, "", "put the passwords back into the files of the share");
+                sites::person_note(
+                    &state,
+                    &caller,
+                    "",
+                    "put the passwords back into the files of the share",
+                );
             }
             (false, None) => {}
         }

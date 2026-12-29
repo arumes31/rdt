@@ -8,7 +8,7 @@
 
 mod actions;
 mod build;
-mod masks;
+pub(crate) mod masks;
 mod rules;
 mod tools;
 

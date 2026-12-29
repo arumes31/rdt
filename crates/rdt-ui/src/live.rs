@@ -5,16 +5,17 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use axum::extract::State;
-use axum::http::{HeaderName, StatusCode};
+use axum::http::{HeaderMap, HeaderName, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::IntoResponse;
-use axum::Json;
+use axum::{Extension, Json};
 use serde::Serialize;
 use tokio::sync::{watch, OwnedSemaphorePermit};
 use tokio::time::Instant;
 
 use crate::monitor::Deployment;
 use crate::statistics::Usual;
+use crate::users::caller::{session_cookie, still_allowed, Caller};
 use crate::{ApiError, AppState};
 
 /// Open pages at the same time, for each share. More of them ask every few seconds.
@@ -23,6 +24,8 @@ pub(crate) const MAX_STREAMS: usize = 64;
 const PAUSE: Duration = Duration::from_secs(1);
 /// A sign of life for the browser and for proxies that close quiet connections.
 const ALIVE: Duration = Duration::from_secs(15);
+/// Somebody whose sessions were ended sees nothing more after this time.
+const RECHECK: Duration = Duration::from_secs(30);
 
 /// A deployment, and how long its running step usually takes.
 #[derive(Serialize)]
@@ -64,6 +67,9 @@ struct Viewer {
     revision: u64,
     known: HashSet<String>,
     sent: Option<Instant>,
+    /// Who looks, and with which session: it can end while the page is open.
+    caller: Caller,
+    cookie: Option<String>,
     _place: OwnedSemaphorePermit,
 }
 
@@ -71,8 +77,17 @@ impl Viewer {
     /// Waits for the next message. `None` ends the stream: the server stops.
     async fn next(&mut self) -> Option<Message> {
         if let Some(sent) = self.sent {
-            self.changes.changed().await.ok()?;
+            loop {
+                match tokio::time::timeout(RECHECK, self.changes.changed()).await {
+                    Ok(changed) => break changed.ok()?,
+                    Err(_) if still_allowed(&self.state, &self.caller, self.cookie.as_deref()) => {}
+                    Err(_) => return None,
+                }
+            }
             tokio::time::sleep_until(sent + PAUSE).await;
+        }
+        if !still_allowed(&self.state, &self.caller, self.cookie.as_deref()) {
+            return None;
         }
         if self.state.monitor.is_closing() {
             return None;
@@ -92,7 +107,11 @@ impl Viewer {
 }
 
 /// The token is checked like that of every API call, so the browser reads this with `fetch`.
-pub(crate) async fn stream(State(state): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+pub(crate) async fn stream(
+    State(state): State<AppState>,
+    Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse, ApiError> {
     let place = state.streams.clone().try_acquire_owned().map_err(|_| {
         ApiError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -105,6 +124,8 @@ pub(crate) async fn stream(State(state): State<AppState>) -> Result<impl IntoRes
         revision: 0,
         known: HashSet::new(),
         sent: None,
+        caller,
+        cookie: session_cookie(&headers),
         _place: place,
     };
     let messages = futures_util::stream::unfold(viewer, |mut viewer| async {

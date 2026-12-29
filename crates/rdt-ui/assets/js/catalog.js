@@ -23,7 +23,7 @@ function catalogGrid({ id, kind, rows, cols, empty, chips = [], actions = () => 
       { label: 'Copy GUID', run: () => copyText(row.guid, 'GUID copied') },
       ...actions(row),
       '-',
-      { label: 'Remove', danger: true, need: 'admin', run: () => remove(row) },
+      { label: 'Remove', danger: true, need: `${id === 'drivers' ? 'drivers:write' : 'images:write'} delete`, run: () => remove(row) },
     ],
     empty,
   });
@@ -62,8 +62,8 @@ async function viewOperatingSystems() {
   const files = new Map((ops?.osServicing || []).map((file) => [catalogKey(file.guid), file]));
   const rows = systems.map((system) => ({ ...system, file: files.get(catalogKey(system.guid)) }));
   setPage('Operating systems', 'in Control\\OperatingSystems.xml', [
-    tool('os-import', 'disc', 'Import from ISO', { main: true, need: 'admin' }),
-    tool('os-new', 'plus', 'Register image', { need: 'admin' }),
+    tool('os-import', 'disc', 'Import from ISO', { main: true, need: 'images:write' }),
+    tool('os-new', 'plus', 'Register image', { need: 'images:write' }),
     tool('image-update', 'refresh', 'Update images'),
     tool('grid-export', 'download', 'Export grid'),
   ].join(''));
@@ -71,7 +71,7 @@ async function viewOperatingSystems() {
     id: 'operating-systems',
     kind: 'operating system',
     rows,
-    actions: (o) => (o.exists ? [{ label: 'Record file hash', need: 'admin', run: () => recordHash(o) }] : []),
+    actions: (o) => (o.exists ? [{ label: 'Record file hash', need: 'images:write', run: () => recordHash(o) }] : []),
     chips: [{ id: 'old', label: `Older than ${OLD_IMAGE_DAYS} days`, test: (o) => o.exists && o.file && ageInDays(o.file.modified) > OLD_IMAGE_DAYS }],
     cols: [
       { key: 'name', label: 'Name', width: 260, value: (o) => o.name, html: (o) => `<strong>${escapeHtml(o.name)}</strong>` },
@@ -86,20 +86,20 @@ async function viewOperatingSystems() {
     empty: {
       title: 'No operating systems registered',
       text: 'Take the editions out of a Windows setup ISO, or register a WIM or VHD image that already exists in the share.',
-      action: '<button type="button" class="btn btn-primary" data-need="admin" data-action="os-import">Import from ISO</button> <button type="button" class="btn" data-need="admin" data-action="os-new">Register image</button>',
+      action: '<button type="button" class="btn btn-primary" data-need="images:write" data-action="os-import">Import from ISO</button> <button type="button" class="btn" data-need="images:write" data-action="os-new">Register image</button>',
     },
   });
 }
 
 async function viewDrivers() {
   const drivers = await api('/api/drivers');
-  setPage('Drivers', 'folders in Control\\Drivers.xml', `${tool('driver-new', 'plus', 'Register drivers', { main: true, need: 'admin' })}${tool('grid-export', 'download', 'Export grid')}`);
+  setPage('Drivers', 'folders in Control\\Drivers.xml', `${tool('driver-new', 'plus', 'Register drivers', { main: true, need: 'drivers:write' })}${tool('grid-export', 'download', 'Export grid')}`);
   catalogGrid({
     id: 'drivers',
     kind: 'driver',
     rows: drivers,
     chips: lastUsedChips,
-    bulk: () => '<button type="button" class="btn err" data-need="admin" data-action="driver-remove">Remove</button>',
+    bulk: () => '<button type="button" class="btn err" data-need="drivers:write delete" data-action="driver-remove">Remove</button>',
     remove: (driver) => removeDrivers([driver]),
     cols: [
       { key: 'name', label: 'Name', width: 260, value: (d) => d.name, html: (d) => `<strong>${escapeHtml(d.name)}</strong>` },
@@ -111,7 +111,7 @@ async function viewDrivers() {
     empty: {
       title: 'No drivers registered',
       text: 'Copy a driver folder into Out-of-Box Drivers, then register it here. A selection profile in the task sequence decides which ones it injects.',
-      action: '<button type="button" class="btn btn-primary" data-need="admin" data-action="driver-new">Register drivers</button>',
+      action: '<button type="button" class="btn btn-primary" data-need="drivers:write" data-action="driver-new">Register drivers</button>',
     },
   });
 }
@@ -135,7 +135,7 @@ function removeDrivers(drivers) {
 
 async function viewPackages() {
   const packages = await api('/api/packages');
-  setPage('Updates & packages', 'in Control\\Packages.xml', `${tool('package-new', 'plus', 'Register package', { main: true, need: 'admin' })}${tool('grid-export', 'download', 'Export grid')}`);
+  setPage('Updates & packages', 'in Control\\Packages.xml', `${tool('package-new', 'plus', 'Register package', { main: true, need: 'images:write' })}${tool('grid-export', 'download', 'Export grid')}`);
   catalogGrid({
     id: 'packages',
     kind: 'package',
@@ -151,7 +151,7 @@ async function viewPackages() {
     empty: {
       title: 'No packages registered',
       text: 'Register a folder with CAB or MSU files that is already on the share. A sequence applies them when its option is on.',
-      action: '<button type="button" class="btn btn-primary" data-need="admin" data-action="package-new">Register package</button>',
+      action: '<button type="button" class="btn btn-primary" data-need="images:write" data-action="package-new">Register package</button>',
     },
   });
 }

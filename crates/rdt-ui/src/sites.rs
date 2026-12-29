@@ -18,6 +18,7 @@ use rdt_agent::site::config::{host_name, with_port, MASTER_PORT};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::users::caller::Caller;
 use crate::{audit, blocking, config, finish, monitor, ApiError, AppState};
 
 pub(crate) struct Sites {
@@ -119,23 +120,27 @@ fn take(state: &AppState, site: &str, report: Report) -> Result<Value, (u16, Str
 
 /// What a PC or an agent did, for the log and the audit trail. An empty site is this server.
 pub(crate) fn note(state: &AppState, site: &str, action: &str) {
-    write_note(state, None, site, action);
-}
-
-/// The same for what an admin did.
-pub(crate) fn admin_note(state: &AppState, site: &str, action: &str) {
-    write_note(state, Some(audit::Role::Admin), site, action);
-}
-
-fn write_note(state: &AppState, role: Option<audit::Role>, site: &str, action: &str) {
     let site = if site.is_empty() { "server" } else { site };
-    println!("site {site}: {action}");
+    write_entry(state, &audit::AuditEntry::note(site, action));
+}
+
+/// The same for what somebody did.
+pub(crate) fn person_note(state: &AppState, caller: &Caller, site: &str, action: &str) {
+    let site = if site.is_empty() { "server" } else { site };
+    write_entry(
+        state,
+        &audit::AuditEntry::of(&caller.role, caller.name.clone(), site, action),
+    );
+}
+
+/// Blocks.
+pub(crate) fn write_entry(state: &AppState, entry: &audit::AuditEntry) {
+    println!("{}: {}", entry.method, entry.path);
     if state.read_only {
         return;
     }
     let _lock = state.audit_lock.blocking_lock();
-    let entry = audit::AuditEntry::note(role, site, action);
-    if let Err(error) = audit::append(state.share.root(), &entry) {
+    if let Err(error) = audit::append(state.share.root(), entry) {
         eprintln!("WARN audit trail: {error}");
     }
 }

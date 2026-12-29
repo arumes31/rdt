@@ -15,7 +15,7 @@ use axum::routing::{get, post};
 use axum::Router;
 
 use self::store::Store;
-use crate::{audit, config, ApiError, AppState};
+use crate::{config, ApiError, AppState};
 
 /// `1` refuses reports with the shared `EventToken`: every PC must have a token of its own.
 pub(crate) const REQUIRE: &str = "RDT_REQUIRE_PC_TOKEN";
@@ -60,15 +60,6 @@ pub(crate) fn routes() -> Router<AppState> {
         .route("/finish/{id}/details", get(logview::details))
         .route("/finish/{id}/bundle", get(bundle::download))
         .route("/finish/{id}/ai", get(ai::preview).post(ai::ask))
-}
-
-/// For what holds rules or leaves the server. Paths below `/finish` are open to technicians otherwise.
-fn admin_only(role: audit::Role) -> Result<(), ApiError> {
-    if role == audit::Role::Admin {
-        Ok(())
-    } else {
-        Err(ApiError::new(StatusCode::FORBIDDEN, "admin token required"))
-    }
 }
 
 /// Every secret this server knows of, to take it out of what leaves it.

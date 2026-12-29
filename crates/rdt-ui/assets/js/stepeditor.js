@@ -154,7 +154,7 @@ function stepRow({ node, level }) {
     <span class="name truncate">${escapeHtml(stepTitle(node))}</span><span class="grow"></span>${marks}</div>`;
 }
 
-const stepsWritable = () => allowed({ need: 'admin' });
+const stepsWritable = () => allowed({ need: 'sequences:write' });
 
 // While somebody types in a field, the page must not move: on a phone the tree lies above the fields.
 function drawStepTree(focus = false, scroll = true) {
@@ -386,7 +386,7 @@ function drawStepFields() {
   const head = (title, tools = '') => `<header><h2 class="truncate">${escapeHtml(title)}</h2><span class="grow"></span>${stepsWritable() ? tools : ''}</header>`;
   if (!at) {
     const { tree } = stepEdit;
-    pane.innerHTML = `${head('Sequence')}<div class="pane-body"><form id="step-form" class="sheet" data-edit="admin">
+    pane.innerHTML = `${head('Sequence')}<div class="pane-body"><form id="step-form" class="sheet" data-edit="sequences:write">
         ${stepText('step-name', 'Name', tree.name, { source: 'tree' })}${stepText('step-description', 'Description', tree.description, { source: 'tree', placeholder: 'Optional' })}
         ${sheetHead('Variables of the whole sequence', variableCount(tree.variables))}${variableTable(tree.variables, 'Set before the first step runs.')}</form></div>`;
     return lockForms();
@@ -396,7 +396,7 @@ function drawStepFields() {
   const about = stepKinds[kind];
   const tools = `${button('up', 'up', 'Move up')}${button('down', 'down', 'Move down')}${button('copy', 'copy', 'Duplicate')}${button('delete', 'trash', 'Delete')}`;
   if (node.xml) {
-    pane.innerHTML = `${head(stepTitle(node), tools)}<div class="pane-body pad"><form id="step-form" data-edit="admin" class="xml">
+    pane.innerHTML = `${head(stepTitle(node), tools)}<div class="pane-body pad"><form id="step-form" data-edit="sequences:write" class="xml">
       <p class="hint">Edited as XML. Save the sequence to use its fields again.</p>
       <textarea class="code" data-xml spellcheck="false" aria-label="XML of the step">${escapeHtml(node.xml)}</textarea>
       <div class="inline-actions"><button type="button" class="btn" data-step="xml-drop">Discard the XML edit</button></div></form></div>`;
@@ -411,7 +411,7 @@ function drawStepFields() {
   if (!(node.runIn in phaseNames)) phases.push([node.runIn, node.runIn]);
   const shown = fields.map(([name]) => name);
   const variables = () => variableTable(node.variables, 'Set when the step starts, for this and all later steps.', shown);
-  pane.innerHTML = `${head(node.group ? 'Group' : about.label, tools)}<div class="pane-body"><form id="step-form" class="sheet" data-edit="admin">
+  pane.innerHTML = `${head(node.group ? 'Group' : about.label, tools)}<div class="pane-body"><form id="step-form" class="sheet" data-edit="sequences:write">
       ${about?.hint ? `<p class="lead">${escapeHtml(about.hint)}</p>` : ''}
       ${stepText('step-name', 'Name', node.name)}${stepText('step-description', 'Description', node.description, { placeholder: 'Optional' })}
       ${fields.map((field, number) => kindField(node, field, number)).join('')}${command ? action : ''}
@@ -626,11 +626,11 @@ function stepMoreMenu(anchor) {
   const id = stepEdit.id;
   openMenu(anchor, [
     { label: 'Edit as XML', href: `#/task-sequences/${enc(id)}/xml` },
-    { label: 'Duplicate', need: 'admin', run: () => duplicateSequence(id, openSequence.name || id) },
-    { label: 'Versions', need: 'read', href: versionLink(`Control/${id}`) },
-    ...(siteContent.sites.length ? [{ label: 'Available at', need: 'admin', run: () => { if (leaveRecord()) releaseForm({ sequences: [openSequence] }); } }] : []),
+    { label: 'Duplicate', need: 'sequences:write', run: () => duplicateSequence(id, openSequence.name || id) },
+    { label: 'Versions', need: 'audit:read', href: versionLink(`Control/${id}`) },
+    ...(siteContent.sites.length ? [{ label: 'Available at', need: 'sites:write', run: () => { if (leaveRecord()) releaseForm({ sequences: [openSequence] }); } }] : []),
     '-',
-    { label: 'Delete', danger: true, need: 'admin', run: () => deleteSequence(id) },
+    { label: 'Delete', danger: true, need: 'sequences:write delete', run: () => deleteSequence(id) },
   ]);
 }
 
@@ -651,11 +651,11 @@ async function viewStepEditor(id) {
       list = list[index].children;
     }
   }
-  setPage(data.summary.name || data.tree.name || data.id, `Control/${data.id}/TS.xml`, `${tool('steps-save', 'check', 'Save steps', { main: true, need: 'admin' })}
-    ${tool('step-add', 'plus', 'Add step', { need: 'admin' })}
-    ${tool('step-add-group', 'layers', 'Add group', { need: 'admin' })}
-    ${tool('steps-undo', 'undo', 'Undo', { need: 'admin' })}
-    ${tool('steps-redo', 'redo', 'Redo', { need: 'admin' })}
+  setPage(data.summary.name || data.tree.name || data.id, `Control/${data.id}/TS.xml`, `${tool('steps-save', 'check', 'Save steps', { main: true, need: 'sequences:write' })}
+    ${tool('step-add', 'plus', 'Add step', { need: 'sequences:write' })}
+    ${tool('step-add-group', 'layers', 'Add group', { need: 'sequences:write' })}
+    ${tool('steps-undo', 'undo', 'Undo', { need: 'sequences:write' })}
+    ${tool('steps-redo', 'redo', 'Redo', { need: 'sequences:write' })}
     ${data.guided ? tool('', 'list', 'Back to the sequence', { href: `#/task-sequences/${enc(data.id)}` }) : `${tool('steps-more', 'more', 'More')}${tool('', 'list', 'Back to list', { href: '#/task-sequences' })}`}`);
   setView(`<div class="step-editor">
     <section class="pane"><header><h2>Steps</h2><span class="grow"></span><span class="muted" id="step-count"></span></header>

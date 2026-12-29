@@ -13,14 +13,14 @@ const mediaText = (media) => (media.length ? `${media.width} × ${media.length} 
 async function viewLabels() {
   labelData = await api('/api/labels');
   setPage('Labels', 'printed when a deployment succeeds', [
-    tool('label-printer-new', 'plus', 'New printer', { main: true, need: 'admin' }),
-    tool('label-template-new', 'plus', 'New template', { need: 'admin' }),
-    ...(isAdmin() ? [tool('', 'clock', 'Job', { href: '#/jobs/labels' })] : []),
+    tool('label-printer-new', 'plus', 'New printer', { main: true, need: 'settings:write' }),
+    tool('label-template-new', 'plus', 'New template', { need: 'settings:write' }),
+    ...(can('settings:read') ? [tool('', 'clock', 'Job', { href: '#/jobs/labels' })] : []),
   ].join(''));
   setView('<div class="labels"></div>');
   const draw = () => {
     const running = labelData.runs.filter((run) => run.outcome === 'running');
-    $('.labels', view).innerHTML = `${running.map((run) => (isAdmin() ? runBar('labels', run) : banner('info', run.progress?.text || 'Printing'))).join('')}
+    $('.labels', view).innerHTML = `${running.map((run) => (can('settings:read') ? runBar('labels', run) : banner('info', run.progress?.text || 'Printing'))).join('')}
       ${pane('Printers', '', `<table class="g"><thead><tr><th>Name</th><th>Address</th><th>Sites</th><th>Template</th><th>By itself</th><th></th></tr></thead><tbody>${labelData.printers.map(printerRow).join('')
         || '<tr class="none"><td colspan="6">No printer yet. Add the label printer of each site: PCs then get their label as soon as they are finished.</td></tr>'}</tbody></table>`)}
       ${pane('Templates', '', `<table class="g"><thead><tr><th>Name</th><th>Size</th><th>Elements</th><th></th></tr></thead><tbody>${labelData.templates.map(templateRow).join('')}</tbody></table>`)}
@@ -55,17 +55,17 @@ function printerRow(printer) {
   return `<tr><td><strong>${escapeHtml(printer.name)}</strong></td><td class="mono">${escapeHtml(printer.address)}</td>
     <td>${escapeHtml(printer.sites.join(', ') || 'All')}</td><td>${escapeHtml(templateOf(printer.template)?.name || '')}</td>
     <td>${printer.automatic ? badge('On', 'ok') : '<span class="muted">Off</span>'}</td>
-    <td class="num"><button type="button" class="btn" data-need="admin" data-action="label-test" data-id="${id}">Print test</button>
-      <button type="button" class="btn" data-need="admin" data-action="label-printer" data-id="${id}">Edit</button>
-      <button type="button" class="btn" data-need="admin" data-action="label-printer-remove" data-id="${id}">Remove</button></td></tr>`;
+    <td class="num"><button type="button" class="btn" data-need="settings:write" data-action="label-test" data-id="${id}">Print test</button>
+      <button type="button" class="btn" data-need="settings:write" data-action="label-printer" data-id="${id}">Edit</button>
+      <button type="button" class="btn" data-need="settings:write" data-action="label-printer-remove" data-id="${id}">Remove</button></td></tr>`;
 }
 
 function templateRow(template) {
   const id = escapeHtml(template.id);
   return `<tr><td><strong>${escapeHtml(template.name)}</strong></td><td class="mono">${Number(template.width)} × ${Number(template.height)} mm</td>
     <td>${escapeHtml(template.items.map((item) => item.text).filter(Boolean).join('  '))}</td>
-    <td class="num"><button type="button" class="btn" data-need="admin" data-action="label-template" data-id="${id}">Edit</button>
-      <button type="button" class="btn" data-need="admin" data-action="label-template-remove" data-id="${id}">Remove</button></td></tr>`;
+    <td class="num"><button type="button" class="btn" data-need="settings:write" data-action="label-template" data-id="${id}">Edit</button>
+      <button type="button" class="btn" data-need="settings:write" data-action="label-template-remove" data-id="${id}">Remove</button></td></tr>`;
 }
 
 // Sends everything: the server refuses it when somebody else saved meanwhile.
@@ -135,7 +135,7 @@ async function printLabel(entry) {
           closeModal();
           toast('Printing the label', 'info');
           // The log of a job is for admins. A technician sees the result on the page Labels.
-          if (isAdmin()) followRun(answer);
+          if (can('settings:read')) followRun(answer);
         } catch (error) {
           toast(error.message, 'error');
         }

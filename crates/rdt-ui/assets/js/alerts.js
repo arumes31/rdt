@@ -15,8 +15,8 @@ const alertEvents = [
   ['offline', 'A site agent is offline', 'After 10 minutes, and again when it answers'],
 ];
 
-const alertsPane = () => pane('Alerts', '<button type="button" class="btn" data-need="admin" data-action="alert-mail">Mail server</button><button type="button" class="btn" data-need="admin" data-action="alert-new">Add target</button>', '<div id="alerts-pane"><p class="pad muted">Loading</p></div>')
-  + pane('AI summary of failed runs', '<button type="button" class="btn" data-need="admin" data-action="ai-settings">Set up</button>', '<div id="ai-pane"></div>');
+const alertsPane = () => pane('Alerts', '<button type="button" class="btn" data-need="server:write" data-action="alert-mail">Mail server</button><button type="button" class="btn" data-need="server:write" data-action="alert-new">Add target</button>', '<div id="alerts-pane"><p class="pad muted">Loading</p></div>')
+  + pane('AI summary of failed runs', '<button type="button" class="btn" data-need="server:write" data-action="ai-settings">Set up</button>', '<div id="ai-pane"></div>');
 
 // The panes fill themselves: a server without them must not keep the settings from opening.
 async function loadAlerts() {
@@ -45,7 +45,7 @@ function drawAlerts() {
   if (!host) return;
   host.innerHTML = `${alertData.available ? '' : banner('warn', 'Only a running server keeps these settings.')}<table class="g"><tbody>${alertData.targets.map((target) => `<tr data-id="${escapeHtml(target.id)}">
       <td class="wide"><button type="button" class="open" data-alert="edit"><strong>${escapeHtml(target.name)}</strong></button> <span class="mono muted">${escapeHtml(target.kind === 'email' ? target.to.join(', ') : target.host)}</span><br><span class="muted truncate" title="${escapeHtml(targetNote(target))}">${escapeHtml(targetNote(target))}</span></td>
-      <td>${targetState(target)}</td><td class="right"><button type="button" class="btn" data-need="admin" data-alert="test">Send test</button></td></tr>`).join('') || '<tr class="none"><td>No targets yet. Add an e-mail address or a webhook.</td></tr>'}</tbody></table>`;
+      <td>${targetState(target)}</td><td class="right"><button type="button" class="btn" data-need="server:write" data-alert="test">Send test</button></td></tr>`).join('') || '<tr class="none"><td>No targets yet. Add an e-mail address or a webhook.</td></tr>'}</tbody></table>`;
   host.onclick = (event) => {
     const button = event.target.closest('[data-alert]');
     const target = button && alertData.targets.find((entry) => entry.id === button.closest('tr').dataset.id);
@@ -116,7 +116,7 @@ async function alertForm(target = null) {
       <p class="hint span-2">What happens in quiet hours comes afterwards in one summary. On the server it is ${escapeHtml(alertData.serverTime)} now.</p>
       <div class="field"><label for="alert-limit">Messages an hour, at most</label><input type="number" id="alert-limit" min="1" max="60" required value="${Number(t.maxPerHour) || 12}"><span class="hint">More events than that come in a summary.</span></div>
       <label class="check"><input type="checkbox" id="alert-on" ${t.enabled ? 'checked' : ''}><span>Turned on</span></label></div>
-    <div class="modal-foot">${target ? '<button class="btn" type="button" id="alert-remove">Remove</button><span class="grow"></span>' : ''}<button class="btn" type="button" data-action="close-modal">Cancel</button><button class="btn btn-primary" type="submit" data-need="admin">Save</button></div></form>`, true);
+    <div class="modal-foot">${target ? '<button class="btn" type="button" id="alert-remove">Remove</button><span class="grow"></span>' : ''}<button class="btn" type="button" data-action="close-modal">Cancel</button><button class="btn btn-primary" type="submit" data-need="server:write">Save</button></div></form>`, true);
   const form = $('#alert-form');
   const kind = $('#alert-kind');
   const show = () => $$('[data-kind]', form).forEach((field) => { field.hidden = field.dataset.kind !== kind.value; });
@@ -165,7 +165,7 @@ function mailForm() {
       <div class="field"><label for="mail-password">Password</label><input type="password" id="mail-password" autocomplete="new-password" placeholder="${mail.passwordSet ? 'set, not shown' : 'not set'}"></div>
       <div class="field span-2"><label for="mail-fingerprint">SHA-256 of its certificate (optional)</label><input type="text" id="mail-fingerprint" class="mono" spellcheck="false" value="${escapeHtml(mail.fingerprint)}"><span class="hint">Only for a server whose certificate no public authority signed. A failed test names the fingerprint.</span></div></div>
     <p class="hint">Without encryption nothing is sent.</p>
-    <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Cancel</button><button class="btn btn-primary" type="submit" data-need="admin">Save</button></div></form>`);
+    <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Cancel</button><button class="btn btn-primary" type="submit" data-need="server:write">Save</button></div></form>`);
   onSave($('#mail-form'), () => saveAlerts((next) => {
     next.mail = {
       host: $('#mail-host').value.trim(),
@@ -188,7 +188,7 @@ function aiForm() {
       <div class="field"><label for="ai-model">Model</label><input type="text" id="ai-model" class="mono" autocomplete="off" spellcheck="false" value="${escapeHtml(aiData.model || 'claude-opus-5-6')}"></div>
       <div class="field"><label for="ai-key">API key</label><input type="password" id="ai-key" autocomplete="off" placeholder="${aiData.keySet ? 'set, not shown' : 'not set'}"></div>
       <div class="field span-2"><label for="ai-url">Address</label><input type="text" id="ai-url" class="mono" spellcheck="false" value="${escapeHtml(aiData.url)}"><span class="hint">The Anthropic API, or a server that takes the same requests at /v1/messages. The provider bills each request.</span></div></div>
-    <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Cancel</button><button class="btn btn-primary" type="submit" data-need="admin">Save</button></div></form>`);
+    <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Cancel</button><button class="btn btn-primary" type="submit" data-need="server:write">Save</button></div></form>`);
   onSave($('#ai-form'), async () => {
     aiData = await api('/api/server/ai', { method: 'PUT', body: {
       enabled: $('#ai-on').checked, model: $('#ai-model').value.trim(), key: $('#ai-key').value.trim(), url: $('#ai-url').value.trim() } });

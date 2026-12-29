@@ -84,7 +84,7 @@ function showGaps(gaps) {
   if (!gaps?.length) return;
   openModal('Applications missing at a site', `<p>It is saved. These applications are not available at sites that need them, so PCs there would go without:</p>
     ${gapRows(gaps)}
-    <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Leave it</button><button class="btn btn-primary" type="button" id="gaps-close" data-need="admin">Release these applications too</button></div>`, true);
+    <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Leave it</button><button class="btn btn-primary" type="button" id="gaps-close" data-need="sites:write">Release these applications too</button></div>`, true);
   $('#gaps-close').onclick = (event) => withBusy(event.currentTarget, async () => {
     try {
       await closeGaps(gaps);
@@ -135,7 +135,7 @@ function siteReceives(site) {
       ${row('Task sequences', got.sequences)}${row('Applications', got.applications)}${row('Operating systems', got.systems)}</tbody></table>
     <p class="hint">Choose under "Available at" in an application or task sequence. Images follow the sequences.</p>
     ${gaps.length ? `${banner('warn', t('Something this site gets needs applications that it does not get.'))}${gapRows(gaps)}
-      <button type="button" class="btn btn-primary" data-need="admin" data-action="site-gaps" data-id="${escapeHtml(site.id)}">Release these applications too</button>` : ''}`;
+      <button type="button" class="btn btn-primary" data-need="sites:write" data-action="site-gaps" data-id="${escapeHtml(site.id)}">Release these applications too</button>` : ''}`;
 }
 
 async function closeSiteGaps(id, button) {

@@ -197,7 +197,7 @@ cargo run --release --locked --bin rdt -- serve ./share
 | Variable | Default | Required | Description |
 | --- | --- | --- | --- |
 | `RDT_BIND` | `127.0.0.1:8080` | No | The container listens on `0.0.0.0:8080` internally. |
-| `RDT_TOKEN` | Unset | Outside loopback | Bearer token for the API. Required in Docker. |
+| `RDT_TOKEN` | Unset | Outside loopback, without users | Bearer token for the API. Required in Docker. |
 | `RDT_READ_ONLY` | `0` | No | Set to `1` to prevent share edits. |
 | `RDT_ISO_DIR` | `<share>/ISO` | No | Windows ISO files for **Import from ISO** (`RDT_7Z`: path of 7-Zip). |
 
@@ -207,7 +207,7 @@ Read the [security policy](SECURITY.md) before sharing access. Before rebuilding
 ## Documentation
 
 - [Prepare shares, boot media and driver packs](docs/guide.md), or [deploy at other sites](docs/sites.md)
-- [Use the browser and HTTP API](docs/04-WEB-UI.md), or [connect a local MCP client](docs/guide.md#mcp-server)
+- [Use the browser and HTTP API](docs/04-WEB-UI.md), [add users and sign in with Entra](docs/users.md), or [connect a local MCP client](docs/guide.md#mcp-server)
 - [All guides](docs/README.md): jobs, recovery, statistics, alerts, passwords, share tools, editing, releases, PowerShell
 
 ## Contributing

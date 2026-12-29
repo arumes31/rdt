@@ -32,6 +32,8 @@ const routes = {
   autopilot: () => viewAutopilot(),
   audit: () => viewAudit(),
   versions: (rest) => viewVersions(rest),
+  users: (rest) => viewUsers(rest),
+  account: () => viewAccount(),
   ...shareToolRoutes,
 };
 const pageTitles = {
@@ -40,7 +42,7 @@ const pageTitles = {
   'driver-packs': 'Driver packs', packages: 'Updates & packages', jobs: 'Jobs', labels: 'Labels', 'boot-images': 'Boot images', sites: 'Sites', settings: 'Settings', autopilot: 'Autopilot hashes', audit: 'Audit trail',
   run: 'Deployment run', hardware: 'Hardware',
   ...shareToolTitles,
-  versions: 'Version history', passwords: 'Passwords', 'built-in-apps': 'Built-in apps', 'domain-join': 'Offline domain join', compliance: 'Compliance', wipes: 'Wipe certificates',
+  versions: 'Version history', passwords: 'Passwords', 'built-in-apps': 'Built-in apps', 'domain-join': 'Offline domain join', compliance: 'Compliance', wipes: 'Wipe certificates', users: 'Users', account: 'My account',
 };
 
 const reported = (work) => work.catch(showError);
@@ -182,6 +184,9 @@ const actions = {
   'passwords-abandon': () => passwordsAbandon(),
   'passwords-move': (element) => withBusy(element, () => reported(switchPasswords({ on: true }, 'Passwords moved to the server'))),
 
+  ...userActions,
+  ...accountActions,
+
   'sim-run': () => runSimulation(),
   'settings-save': (element) => saveSettings(element),
   'settings-discard': () => discardSettings(),
@@ -238,10 +243,10 @@ document.addEventListener('keydown', (event) => {
     event.preventDefault();
     // Not over a dialog: it would throw away what was typed there.
     if (modalRoot.hidden || $('.palette', modalRoot)) openPalette();
-  } else if (command && key === ',' && isAdmin() && modalRoot.hidden) {
+  } else if (command && key === ',' && can('settings:read') && modalRoot.hidden) {
     event.preventDefault();
     location.hash = '#/settings';
-  } else if (event.altKey && !command && key === 'n' && isAdmin() && modalRoot.hidden) {
+  } else if (event.altKey && !command && key === 'n' && can('sequences:write') && modalRoot.hidden) {
     event.preventDefault();
     location.hash = '#/new-task-sequence';
   }
@@ -287,6 +292,7 @@ $('#palette-open').innerHTML = `${icon('search', 13)}<span>Search or run</span><
 loadBrand();
 // The first page waits for its language, so that it does not change under the eyes.
 loadLanguage().finally(() => {
+  afterEntra();
   refreshShell();
   render();
 });

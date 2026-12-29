@@ -3,7 +3,7 @@
 // Version history of the control files: who changed what, the difference, and the way back.
 // Classic scripts loaded in order by index.html: they share one global scope.
 
-const versionRoles = { admin: 'Admin', technician: 'Technician', outside: 'Outside RDT', job: 'Job' };
+const versionRoles = { ...roleNames, outside: 'Outside RDT' };
 
 // What a call did, in words. An unknown one shows its method and path.
 const versionActions = [
@@ -98,8 +98,8 @@ async function showVersion(id) {
     const { files } = await api(`/api/versions/${id}`);
     if (!pane.isConnected || versionOpen !== id) return;
     pane.innerHTML = `<header><h2>${escapeHtml(versionAction(entry))}</h2><span class="muted truncate">${formatDate(entry.time)}</span><span class="grow"></span>
-        <button type="button" class="btn" data-need="admin" data-restore="before">Restore the state before</button>
-        <button type="button" class="btn" data-need="admin" data-restore="after">Restore the state after</button></header>
+        <button type="button" class="btn" data-need="settings:write sequences:write apps:write drivers:write images:write" data-restore="before">Restore the state before</button>
+        <button type="button" class="btn" data-need="settings:write sequences:write apps:write drivers:write images:write" data-restore="after">Restore the state after</button></header>
       <div class="pane-body">${files.map(diffHtml).join('')}</div>`;
     pane.onclick = (event) => {
       const { restore } = event.target.closest('[data-restore]')?.dataset || {};

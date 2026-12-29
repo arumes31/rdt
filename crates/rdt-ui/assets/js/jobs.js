@@ -91,15 +91,15 @@ async function viewJobs([id]) {
     record: {
       title: (j) => j.name,
       note: scheduleText,
-      actions: (j) => `<button type="button" class="btn" data-need="admin" data-action="job-schedule" data-id="${escapeHtml(j.id)}">Set schedule</button>
-        <button type="button" class="btn btn-primary" data-need="admin" data-action="job-run" data-id="${escapeHtml(j.id)}">Run now</button>`,
+      actions: (j) => `<button type="button" class="btn" data-need="jobs:write" data-action="job-schedule" data-id="${escapeHtml(j.id)}">Set schedule</button>
+        <button type="button" class="btn btn-primary" data-need="jobs:write" data-action="job-run" data-id="${escapeHtml(j.id)}">Run now</button>`,
       html: jobRecord,
       wire: (record, job) => live($('.record-body', record), job),
       live,
     },
     menu: (j) => [
-      { label: 'Run now', need: 'admin', run: () => runJob(j) },
-      { label: 'Set schedule', need: 'admin', run: () => scheduleForm(j) },
+      { label: 'Run now', need: 'jobs:write', run: () => runJob(j) },
+      { label: 'Set schedule', need: 'jobs:write', run: () => scheduleForm(j) },
       { label: 'Copy row', run: () => copyRow(jobColumns, j) },
     ],
   });

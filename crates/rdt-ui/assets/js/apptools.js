@@ -79,8 +79,8 @@ async function drawInstallers(panel, app) {
         <td>${badge(...installerStates[file.state])}</td><td class="num mono">${file.size ? formatBytes(file.size) : ''}</td>
         <td class="mono muted" title="${escapeHtml(file.sha256)}">${escapeHtml(file.sha256.slice(0, 12))}</td></tr>`).join('')
         || `<tr class="none"><td>No installer in ${escapeHtml(folder || 'a folder of its own')}.</td></tr>`}</tbody></table>
-      ${files.length ? `<div class="pad"><button type="button" class="btn" data-need="admin" data-action="pins-record-one" data-guid="${escapeHtml(app.guid)}">Record hashes</button>
-        ${known ? `<button type="button" class="btn" data-need="admin" data-action="pins-remove-one" data-guid="${escapeHtml(app.guid)}">Remove records</button>` : ''}
+      ${files.length ? `<div class="pad"><button type="button" class="btn" data-need="apps:write" data-action="pins-record-one" data-guid="${escapeHtml(app.guid)}">Record hashes</button>
+        ${known ? `<button type="button" class="btn" data-need="apps:write" data-action="pins-remove-one" data-guid="${escapeHtml(app.guid)}">Remove records</button>` : ''}
         <p class="hint">A PC compares recorded files right before it runs the application and does not start one that was changed. Record them again after you replaced an installer.</p></div>` : ''}`;
   } catch (error) {
     if (panel.isConnected && recordTab === 'files' && error.name !== 'AbortError') panel.innerHTML = banner('error', error.message);

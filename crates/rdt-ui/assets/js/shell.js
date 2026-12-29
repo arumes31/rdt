@@ -6,12 +6,14 @@
 // ----- popup menus: the menu bar, the share menu and the row menus --------
 // An item: { label, hint, icon, href | run, sub: [items], need, danger } or '-' for a line.
 
-const allowed = (item) => !item.need || (item.need === 'read' ? isAdmin() : !state.ui?.readOnly && (item.need === 'any' || isAdmin()));
+const allowed = (item) => !item.need || item.need.split(' ').every(can);
 
-// A form the role cannot save is for reading only.
+// A form somebody cannot save is for reading only.
 function lockForms() {
   for (const form of $$('[data-edit]')) {
-    if (!allowed({ need: form.dataset.edit })) $$('input, select, textarea', form).forEach((field) => { field.disabled = true; });
+    const locked = !allowed({ need: form.dataset.edit });
+    form.classList.toggle('locked', locked);
+    if (locked) $$('input, select, textarea', form).forEach((field) => { field.disabled = true; });
   }
 }
 
@@ -138,28 +140,28 @@ const commands = {
   update: () => showCommand('Update scripts', `rdt share update ${quoted(share())} --templates <template directory>`, 'Copies the engine and the scripts of this RDT version into the share.'),
   compare: () => showCommand('Compare with another share', `rdt share sync ${quoted(share())} <dest-share> --dry-run`, 'Lists what differs. Without --dry-run the other share is brought up to date.'),
   media: () => showCommand('Update offline media', `rdt media update ${quoted(share())} <media-dir>`, 'Copies the share, or one selection profile of it, to a USB or offline medium.'),
-  drivers: () => allowed({ need: 'admin' }) ? updateAllPacks() : showCommand('Sync driver packs', `rdt drivers sync ${quoted(share())}`, 'Refreshes every driver pack and downloads the models queued in DriverPacks\\Models.txt.'),
-  images: () => allowed({ need: 'admin' }) ? imageUpdateForm() : showCommand('Update Windows images', `rdt os update ${quoted(share())}`, 'Installs the newest cumulative update into every Windows image. Needs an elevated terminal.'),
+  drivers: () => allowed({ need: 'jobs:write' }) ? updateAllPacks() : showCommand('Sync driver packs', `rdt drivers sync ${quoted(share())}`, 'Refreshes every driver pack and downloads the models queued in DriverPacks\\Models.txt.'),
+  images: () => allowed({ need: 'jobs:write' }) ? imageUpdateForm() : showCommand('Update Windows images', `rdt os update ${quoted(share())}`, 'Installs the newest cumulative update into every Windows image. Needs an elevated terminal.'),
 };
 
 const menus = {
   Share: () => [
-    { label: 'Settings', hint: 'Ctrl ,', href: '#/settings', need: 'read' },
-    { label: 'Simulate rules', run: () => openSimulator({}), need: 'read' },
-    { label: 'Audit trail', href: '#/audit', need: 'read' },
+    { label: 'Settings', hint: 'Ctrl ,', href: '#/settings', need: 'settings:read' },
+    { label: 'Simulate rules', run: () => openSimulator({}), need: 'settings:read' },
+    { label: 'Audit trail', href: '#/audit', need: 'audit:read' },
     '-',
     { label: 'Update scripts', hint: 'rdt share update', run: commands.update },
     { label: 'Compare with another share', hint: 'dry run', run: commands.compare },
     { label: 'Update offline media', hint: 'rdt media update', run: commands.media },
-    { label: 'Boot images', hint: 'WinPE for network boot', href: '#/boot-images', need: 'read' },
-    { label: 'Install new rdt-anywhere agent', hint: 'another site', run: () => actions['site-new'](), need: 'admin' },
-    { label: 'Import from MDT', hint: 'an existing share', href: '#/mdt-import', need: 'admin' },
-    ...(state.token ? ['-', { label: 'Lock this browser', run: lockBrowser }] : []),
+    { label: 'Boot images', hint: 'WinPE for network boot', href: '#/boot-images', need: 'settings:read' },
+    { label: 'Install new rdt-anywhere agent', hint: 'another site', run: () => actions['site-new'](), need: 'sites:write' },
+    { label: 'Import from MDT', hint: 'an existing share', href: '#/mdt-import', need: 'jobs:write settings:write sequences:write apps:write drivers:write images:write' },
+    ...accountItems(),
   ],
   Deploy: () => [
-    { label: 'New task sequence', hint: 'Alt N', href: '#/new-task-sequence', need: 'admin' },
-    { label: 'New machine', run: () => withMachines(() => machineForm(null)), need: 'any' },
-    { label: 'Import machines from CSV', run: () => machineImportModal(), need: 'any' },
+    { label: 'New task sequence', hint: 'Alt N', href: '#/new-task-sequence', need: 'sequences:write' },
+    { label: 'New machine', run: () => withMachines(() => machineForm(null)), need: 'machines:write' },
+    { label: 'Import machines from CSV', run: () => machineImportModal(), need: 'machines:write' },
     { label: 'Export machines as CSV', run: () => actions['machine-export']() },
     '-',
     { label: 'Autopilot CSV for Intune', hint: plural(state.ops?.autopilotCount ?? 0, 'file'), href: '#/autopilot' },
@@ -170,16 +172,16 @@ const menus = {
     { label: 'Drivers', hint: state.ui?.counts.drivers, href: '#/drivers' },
     { label: 'Updates & packages', hint: state.ui?.counts.packages, href: '#/packages' },
     '-',
-    { label: 'Add application', need: 'admin', sub: [
+    { label: 'Add application', need: 'apps:write', sub: [
       { label: 'Installer from the share', run: () => appForm() },
       { label: 'Upload an installer', run: () => uploadForm() },
       { label: 'From the winget catalog', href: '#/winget' },
       { label: 'Customer profile', hint: 'bundle', run: () => withApps(() => profileForm()) },
     ] },
-    { label: 'Import from ISO', run: () => osImportForm(), need: 'admin' },
-    { label: 'Queue model for driver sync', run: () => queueForm(), need: 'any' },
+    { label: 'Import from ISO', run: () => osImportForm(), need: 'images:write' },
+    { label: 'Queue model for driver sync', run: () => queueForm(), need: 'machines:write' },
     '-',
-    { label: 'Refresh winget catalog', run: () => actions['winget-refresh'](), need: 'admin' },
+    { label: 'Refresh winget catalog', run: () => actions['winget-refresh'](), need: 'apps:write' },
     { label: 'Update driver packs', hint: 'rdt drivers sync', run: commands.drivers },
     { label: 'Update Windows images', hint: 'rdt os update', run: commands.images },
   ],
@@ -188,7 +190,7 @@ const menus = {
     { label: 'Deployment history', href: '#/history' },
     { label: 'Statistics', href: '#/statistics' },
     { label: 'Hardware of deployed PCs', href: '#/hardware' },
-    { label: 'Audit trail', href: '#/audit', need: 'read' },
+    { label: 'Audit trail', href: '#/audit', need: 'audit:read' },
     '-',
     { label: 'Contact timeout', sub: contactMinutes.map((n) => ({
       label: `${n} min`,
@@ -198,19 +200,11 @@ const menus = {
   ],
 };
 
-// The reload also drops what the page still shows and holds of the share.
-function lockBrowser() {
-  clearToken();
-  location.reload();
-}
-
 const shareLabel = (entry) => entry?.name || String(state.ui?.share || '').split(/[\\/]/).filter(Boolean).at(-1) || 'Share';
 
 function shareMenu() {
   const shares = state.ui?.shares || [];
   const root = base.replace(/s\/[^/]+\/$/, '');
-  // Only an admin token can look at the technician's console; the real role stays the server's decision.
-  const roles = isAdmin() || state.view === 'technician';
   return [
     { heading: 'Deployment share' },
     ...(shares.length ? shares : [{ id: '', path: share() }]).map((entry) => ({
@@ -219,11 +213,9 @@ function shareMenu() {
       checked: entry.id === (state.ui?.currentShare || ''),
       href: shares.length > 1 ? `${root}${entry.id ? `s/${enc(entry.id)}/` : ''}` : undefined,
     })),
-    ...(roles ? ['-', { heading: 'View as' },
-      { label: 'Admin', hint: 'RDT_TOKEN', checked: !state.view, run: () => viewAs('') },
-      { label: 'Technician', hint: 'RDT_TECH_TOKEN', checked: state.view === 'technician', run: () => viewAs('technician') }] : []),
+    ...(state.ui?.canView ? ['-', { heading: 'View as' }, ...viewItems()] : []),
     ...languageItems(),
-    ...(state.token ? ['-', { label: 'Lock this browser', icon: 'lock', run: lockBrowser }] : []),
+    ...accountItems(),
   ];
 }
 
@@ -233,8 +225,10 @@ async function viewAs(role) {
   if (role) sessionStorage.setItem('rdt-view', role);
   else sessionStorage.removeItem('rdt-view');
   await refreshShell();
-  // A page the technician has no access to would only show an error.
-  if (role && ['settings', 'passwords', 'audit', 'jobs', 'boot-images', 'versions', 'new-task-sequence', ...Object.keys(shareToolRoutes)].includes(currentRoute().name)) location.hash = '#/dashboard';
+  // A page that profile has no access to would only show an error.
+  const { name } = currentRoute();
+  const item = treeItems.find((entry) => entry.page === name);
+  if (item ? !allowed(item) : name === 'new-task-sequence' && !can('sequences:write')) location.hash = '#/dashboard';
   else render();
 }
 
@@ -275,17 +269,20 @@ const treeItems = [
   { label: 'Updates & packages', icon: 'layers', page: 'packages', count: () => state.ui?.counts.packages },
   { group: 'Share' },
   { label: 'Sites', icon: 'server', page: 'sites' },
-  { label: 'Boot images', icon: 'disc', page: 'boot-images', need: 'read' },
-  { label: 'Jobs', icon: 'clock', page: 'jobs', need: 'read' },
-  { label: 'Share check', icon: 'check', page: 'check', need: 'read' },
-  { label: 'Storage & cleanup', icon: 'box', page: 'storage', need: 'read' },
-  { label: 'Backups', icon: 'download', page: 'backups', need: 'read' },
+  { label: 'Boot images', icon: 'disc', page: 'boot-images', need: 'settings:read' },
+  { label: 'Jobs', icon: 'clock', page: 'jobs', need: 'settings:read' },
+  { label: 'Share check', icon: 'check', page: 'check', need: 'settings:read' },
+  { label: 'Storage & cleanup', icon: 'box', page: 'storage', need: 'settings:read' },
+  { label: 'Backups', icon: 'download', page: 'backups', need: 'settings:read' },
   { label: 'Labels', icon: 'copy', page: 'labels' },
-  { label: 'Settings', icon: 'sliders', page: 'settings', need: 'read', dot: () => (settingsDirty() ? 'info' : attention('settings')) },
-  { label: 'Passwords', page: 'passwords', child: true, need: 'read' },
+  { label: 'Settings', icon: 'sliders', page: 'settings', need: 'settings:read', dot: () => (settingsDirty() ? 'info' : attention('settings')) },
+  { label: 'Passwords', page: 'passwords', child: true, need: 'settings:read' },
   { label: 'Autopilot hashes', icon: 'key', page: 'autopilot', count: () => state.ops?.autopilotCount },
-  { label: 'Audit trail', icon: 'eye', page: 'audit', need: 'read' },
-  { label: 'Version history', icon: 'clock', page: 'versions', need: 'read' },
+  { label: 'Users', icon: 'user', page: 'users', need: 'audit:read' },
+  { label: 'Profiles', page: 'users/profiles', child: true, need: 'audit:read' },
+  { label: 'Sign-in', page: 'users/sign-in', child: true, need: 'audit:read' },
+  { label: 'Audit trail', icon: 'eye', page: 'audit', need: 'audit:read' },
+  { label: 'Version history', icon: 'clock', page: 'versions', need: 'audit:read' },
 ];
 const closedGroups = new Set(JSON.parse(localStorage.getItem('rdt-tree') || '[]'));
 const dotTitles = { error: 'Needs attention', warn: 'Needs attention', info: 'Unsaved draft' };
@@ -318,6 +315,12 @@ function updateTree() {
   if (focused) $(focused.nav ? `[data-nav="${focused.nav}"]` : `[data-group="${focused.group}"]`, tree)?.focus();
 }
 
+// What somebody may not do is not offered, wherever a page puts it. The server decides anyway.
+function hideForbidden() {
+  const style = $('#forbidden') || document.head.appendChild(Object.assign(document.createElement('style'), { id: 'forbidden' }));
+  style.textContent = `${allRights.filter((right) => !can(right)).map((right) => `[data-need~="${right}"]`).join(', ') || '#none'} { display: none !important; }`;
+}
+
 const currentShare = () => (state.ui?.shares || []).find((entry) => entry.id === state.ui.currentShare);
 
 // ----- status bar ----------------------------------------------------------
@@ -327,11 +330,10 @@ const STATUS_EVERY = 5000; // So long until a page shows what somebody else save
 
 function updateShell(data) {
   state.ui = data;
-  state.role = data.role || 'admin';
-  document.body.classList.toggle('technician', !isAdmin());
-  document.body.classList.toggle('read-only', data.readOnly);
+  state.rights = data.rights || [];
+  hideForbidden();
   $('#version').textContent = `RDT ${data.version}`;
-  $('#share-menu').innerHTML = `<span>${escapeHtml(shareLabel(currentShare()))}, ${isAdmin() ? 'Admin' : 'Technician'}</span>${icon('down', 12)}`;
+  $('#share-menu').innerHTML = `<span>${escapeHtml(shareLabel(currentShare()))}, ${escapeHtml(state.view ? t(roleNames[state.view]) : data.user || t(data.roleName))}</span>${icon('down', 12)}`;
   updateTree();
   lockForms();
 }
@@ -372,7 +374,7 @@ function updateStatus(status) {
   $('#sb-journal').innerHTML = status.journalPending ? badge('Journal pending', 'warn') : 'Journal clean';
   const last = status.lastChange;
   statusMark = [status.running, status.failed, last?.time, last?.path].join();
-  $('#sb-change').textContent = last ? `Last change ${ageInDays(last.time) ? formatDate(last.time) : formatTime(last.time)}, ${last.role}` : '';
+  $('#sb-change').textContent = last ? `Last change ${ageInDays(last.time) ? formatDate(last.time) : formatTime(last.time)}, ${last.user || last.role}` : '';
   $('#sb-change').title = last ? `${last.method} ${last.path}` : '';
   $('#sb-running').textContent = `${status.running} running`;
 }
@@ -427,18 +429,18 @@ const go = (label, page, iconName, need) => ({ group: 'Go to', label, hint: `#/$
 
 const paletteCommands = () => [
   ...treeItems.filter((item) => item.page).map((item) => go(item.label, item.page, item.icon || 'right', item.need)),
-  { label: 'New task sequence', hint: 'Guided builder', icon: 'plus', href: '#/new-task-sequence', need: 'admin' },
-  { label: 'New machine', hint: 'Machines.xml', icon: 'laptop', run: () => withMachines(() => machineForm(null)), need: 'any' },
-  { label: 'New application', hint: 'Installer from the share', icon: 'box', run: () => appForm(), need: 'admin' },
-  { label: 'Upload an installer', hint: 'New application', icon: 'upload', run: () => uploadForm(), need: 'admin' },
-  { label: 'New customer profile', hint: 'Bundle', icon: 'layers', run: () => withApps(() => profileForm()), need: 'admin' },
-  { label: 'Import machines from CSV', hint: 'Machines.xml', icon: 'laptop', run: () => machineImportModal(), need: 'any' },
-  { label: 'Import operating system from ISO', hint: 'RDT_ISO_DIR', icon: 'disc', run: () => osImportForm(), need: 'admin' },
-  { label: 'Queue a model for driver sync', hint: 'Models.txt', icon: 'chip', run: () => queueForm(), need: 'any' },
-  { label: 'Simulate rules', hint: 'CustomSettings.ini', icon: 'play', run: () => openSimulator({}), need: 'read' },
-  { label: 'Install new rdt-anywhere agent', hint: 'Sites', icon: 'server', run: () => actions['site-new'](), need: 'admin' },
-  { label: 'Import from MDT', hint: 'An existing deployment share', icon: 'download', href: '#/mdt-import', need: 'admin' },
-  { label: 'Refresh winget catalog', hint: 'Control\\Winget', icon: 'refresh', run: () => actions['winget-refresh'](), need: 'admin' },
+  { label: 'New task sequence', hint: 'Guided builder', icon: 'plus', href: '#/new-task-sequence', need: 'sequences:write' },
+  { label: 'New machine', hint: 'Machines.xml', icon: 'laptop', run: () => withMachines(() => machineForm(null)), need: 'machines:write' },
+  { label: 'New application', hint: 'Installer from the share', icon: 'box', run: () => appForm(), need: 'apps:write' },
+  { label: 'Upload an installer', hint: 'New application', icon: 'upload', run: () => uploadForm(), need: 'apps:write' },
+  { label: 'New customer profile', hint: 'Bundle', icon: 'layers', run: () => withApps(() => profileForm()), need: 'apps:write' },
+  { label: 'Import machines from CSV', hint: 'Machines.xml', icon: 'laptop', run: () => machineImportModal(), need: 'machines:write' },
+  { label: 'Import operating system from ISO', hint: 'RDT_ISO_DIR', icon: 'disc', run: () => osImportForm(), need: 'images:write' },
+  { label: 'Queue a model for driver sync', hint: 'Models.txt', icon: 'chip', run: () => queueForm(), need: 'machines:write' },
+  { label: 'Simulate rules', hint: 'CustomSettings.ini', icon: 'play', run: () => openSimulator({}), need: 'settings:read' },
+  { label: 'Install new rdt-anywhere agent', hint: 'Sites', icon: 'server', run: () => actions['site-new'](), need: 'sites:write' },
+  { label: 'Import from MDT', hint: 'An existing deployment share', icon: 'download', href: '#/mdt-import', need: 'jobs:write settings:write sequences:write apps:write drivers:write images:write' },
+  { label: 'Refresh winget catalog', hint: 'Control\\Winget', icon: 'refresh', run: () => actions['winget-refresh'](), need: 'apps:write' },
   { label: 'Update driver packs', hint: 'rdt drivers sync', icon: 'refresh', run: commands.drivers },
   { label: 'Update Windows images', hint: 'rdt os update', icon: 'copy', run: commands.images },
 ].filter(allowed).map((item) => ({ group: 'Do', ...item }));

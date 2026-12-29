@@ -118,11 +118,11 @@ async function viewApplications([part]) {
     else rememberOpen('applications', apps.find((app) => catalogKey(app.guid) === catalogKey(part))?.guid);
   }
   setPage('Applications', '', [
-    tool('app-new', 'plus', 'New', { main: true, need: 'admin' }),
-    tool('app-upload', 'upload', 'Upload installer', { need: 'admin' }),
-    tool('', 'box', 'Add from winget', { need: 'admin', href: '#/winget' }),
-    tool('profile-new', 'layers', 'New customer profile', { need: 'admin' }),
-    tool('winget-refresh', 'refresh', 'Refresh catalog', { need: 'admin' }),
+    tool('app-new', 'plus', 'New', { main: true, need: 'apps:write' }),
+    tool('app-upload', 'upload', 'Upload installer', { need: 'apps:write' }),
+    tool('', 'box', 'Add from winget', { need: 'apps:write', href: '#/winget' }),
+    tool('profile-new', 'layers', 'New customer profile', { need: 'apps:write' }),
+    tool('winget-refresh', 'refresh', 'Refresh catalog', { need: 'apps:write' }),
     tool('grid-export', 'download', 'Export grid'),
   ].join(''));
   setView('<div id="app-list" class="fill"></div>');
@@ -146,37 +146,37 @@ async function viewApplications([part]) {
       availableChip,
     ],
     bulk: () => [
-      tool('app-update', 'refresh', 'Update from winget', { main: true, need: 'admin' }),
-      tool('app-sequence', 'list', 'Add to sequence', { need: 'admin' }),
-      tool('app-bundle', 'layers', 'Bundle as customer profile', { need: 'admin' }),
-      tool('pins-record', 'check', 'Record hashes', { need: 'admin' }),
-      tool('cache-set', 'disc', 'Keep on share', { need: 'admin' }),
-      ...(siteContent.sites.length ? [tool('app-release', 'server', 'Available at', { need: 'admin' })] : []),
+      tool('app-update', 'refresh', 'Update from winget', { main: true, need: 'apps:write' }),
+      tool('app-sequence', 'list', 'Add to sequence', { need: 'sequences:write' }),
+      tool('app-bundle', 'layers', 'Bundle as customer profile', { need: 'apps:write' }),
+      tool('pins-record', 'check', 'Record hashes', { need: 'apps:write' }),
+      tool('cache-set', 'disc', 'Keep on share', { need: 'apps:write' }),
+      ...(siteContent.sites.length ? [tool('app-release', 'server', 'Available at', { need: 'sites:write' })] : []),
       tool('app-export', 'download', 'Export rows'),
-      '<button type="button" class="btn err" data-need="admin" data-action="app-remove">Remove</button>',
+      '<button type="button" class="btn err" data-need="apps:write delete" data-action="app-remove">Remove</button>',
     ].join(''),
     menu: (app) => [
       { label: 'Open record', run: () => appGrid.openRow(app) },
-      { label: 'Add to sequence', need: 'admin', run: () => addToSequences([app]) },
-      ...(siteContent.sites.length ? [{ label: 'Available at', need: 'admin', run: () => releaseForm({ applications: [app] }) }] : []),
-      ...(isProfile(app) ? [] : [{ label: 'Upload files', need: 'admin', run: () => uploadForm(app) }]),
-      ...(app.folderExists ? [{ label: 'Suggest a command line', need: 'admin', run: () => suggestCommand(app) }] : []),
-      ...(canUpdate(app) ? [{ label: 'Update from winget', need: 'admin', run: () => updateFromWinget([app]) }] : []),
-      ...(isWinget(app) ? [{ label: 'Keep installer on the share', need: 'admin', run: () => wingetCacheForm([app]) }] : []),
-      ...(pinOf(app)?.files ? [{ label: 'Record installer hashes', need: 'admin', run: () => pinInstallers([app], true) }] : []),
-      ...(isProfile(app) ? [] : [{ label: 'Replace by another application', need: 'admin', run: () => replaceForm(app) }]),
+      { label: 'Add to sequence', need: 'sequences:write', run: () => addToSequences([app]) },
+      ...(siteContent.sites.length ? [{ label: 'Available at', need: 'sites:write', run: () => releaseForm({ applications: [app] }) }] : []),
+      ...(isProfile(app) ? [] : [{ label: 'Upload files', need: 'apps:write', run: () => uploadForm(app) }]),
+      ...(app.folderExists ? [{ label: 'Suggest a command line', need: 'apps:write', run: () => suggestCommand(app) }] : []),
+      ...(canUpdate(app) ? [{ label: 'Update from winget', need: 'apps:write', run: () => updateFromWinget([app]) }] : []),
+      ...(isWinget(app) ? [{ label: 'Keep installer on the share', need: 'apps:write', run: () => wingetCacheForm([app]) }] : []),
+      ...(pinOf(app)?.files ? [{ label: 'Record installer hashes', need: 'apps:write', run: () => pinInstallers([app], true) }] : []),
+      ...(isProfile(app) ? [] : [{ label: 'Replace by another application', need: 'apps:write', run: () => replaceForm(app) }]),
       '-',
       ...(app.commandLine ? [{ label: 'Copy command line', run: () => copyText(app.commandLine, 'Command line copied') }] : []),
       { label: 'Copy row', run: () => copyRow(appColumns, app) },
       '-',
-      { label: 'Remove', danger: true, need: 'admin', run: () => removeApps([app]) },
+      { label: 'Remove', danger: true, need: 'apps:write delete', run: () => removeApps([app]) },
     ],
     record: {
       title: (app) => app.name,
       note: (app) => app.guid,
-      actions: (app) => `${isProfile(app) ? '' : `<button type="button" class="btn" data-need="admin" data-action="app-files" data-guid="${escapeHtml(app.guid)}">Upload files</button>`}
-        <button type="button" class="btn" data-need="admin" data-action="app-delete" data-guid="${escapeHtml(app.guid)}">Remove</button>
-        <button type="submit" class="btn btn-primary" data-need="admin" form="app-record">Save</button>`,
+      actions: (app) => `${isProfile(app) ? '' : `<button type="button" class="btn" data-need="apps:write" data-action="app-files" data-guid="${escapeHtml(app.guid)}">Upload files</button>`}
+        <button type="button" class="btn" data-need="apps:write delete" data-action="app-delete" data-guid="${escapeHtml(app.guid)}">Remove</button>
+        <button type="submit" class="btn btn-primary" data-need="apps:write" form="app-record">Save</button>`,
       html: appRecord,
       wire: wireAppRecord,
       dirty: recordChanged,
@@ -184,7 +184,7 @@ async function viewApplications([part]) {
     empty: {
       title: 'No applications yet',
       text: 'Register an application, then add it to a task sequence. Payloads live in the Applications folder of the share.',
-      action: '<button type="button" class="btn btn-primary" data-need="admin" data-action="app-new">New application</button>',
+      action: '<button type="button" class="btn btn-primary" data-need="apps:write" data-action="app-new">New application</button>',
     },
   });
   exportGrid = () => appGrid.export('rdt-applications.csv');
@@ -198,7 +198,7 @@ const formText = (form) => new URLSearchParams(new FormData(form)).toString();
 const recordChanged = () => {
   if (stepsDirty() || changedInputs().length) return true;
   const form = $('#app-record');
-  return Boolean(form) && allowed({ need: 'admin' }) && formText(form) !== form.dataset.saved;
+  return Boolean(form) && allowed({ need: 'apps:write' }) && formText(form) !== form.dataset.saved;
 };
 // False to stay, else what to call when the action fails and the text stays on the screen after all.
 function leaveRecord() {
@@ -306,7 +306,7 @@ let recordTab = 'used';
 function appRecord(app) {
   const use = usesOf(app);
   const count = use.sequences.length + use.profiles.length + use.machines.length;
-  return `<div class="record-cols wide-left"><form id="app-record" class="dense" data-edit="admin">${isProfile(app) ? profileFields(app, app.dependencies, 'record') : appFields(app, 'record', false)}</form>
+  return `<div class="record-cols wide-left"><form id="app-record" class="dense" data-edit="apps:write">${isProfile(app) ? profileFields(app, app.dependencies, 'record') : appFields(app, 'record', false)}</form>
     <div class="tabs"><div role="tablist" aria-label="Details">${[['used', `Used by ${count}`], ['versions', 'Versions'], ['files', 'Installers'], ['xml', 'XML']]
       .map(([id, label]) => `<button type="button" role="tab" id="tab-${id}" data-tab="${id}" aria-controls="tab-panel" aria-selected="${recordTab === id}" tabindex="${recordTab === id ? 0 : -1}">${label}</button>`).join('')}</div>
       <div id="tab-panel" role="tabpanel" aria-labelledby="tab-${recordTab}"></div></div></div>`;
@@ -354,7 +354,7 @@ async function drawTab(panel, app, id) {
     const latest = latestVersion(app, appContext.versions);
     panel.innerHTML = `<table class="g"><tbody><tr><td>On the share</td><td class="mono">${escapeHtml(app.version || 'not recorded')}</td></tr>
         <tr><td>winget catalog</td><td class="mono">${escapeHtml(latest || (isWinget(app) ? 'not listed' : 'not from winget'))}</td></tr>${cachePart(app)}</tbody></table>
-      ${canUpdate(app) ? `<div class="pad"><button type="button" class="btn btn-primary" data-need="admin" data-action="app-update-one" data-guid="${escapeHtml(app.guid)}">Update to ${escapeHtml(latest)}</button>
+      ${canUpdate(app) ? `<div class="pad"><button type="button" class="btn btn-primary" data-need="apps:write" data-action="app-update-one" data-guid="${escapeHtml(app.guid)}">Update to ${escapeHtml(latest)}</button>
         <p class="hint">Records the version and moves a pinned --version. Without a pin the PC installs the newest package anyway.</p></div>` : ''}`;
   } else if (id === 'files') {
     await drawInstallers(panel, app);
