@@ -219,6 +219,8 @@ impl Masks {
         if xml {
             return match self.hide_in_xml(text) {
                 Some(shown) => self.hide_switches(&self.hide_assignments(&shown)),
+                // A name that a PC reported can begin like XML. Nothing in it gives a password away.
+                None if !text.split(|c| !is_word(c)).any(is_secret_name) => text.to_string(),
                 None => "[not shown: this XML is damaged, so passwords in it cannot be found]".to_string(),
             };
         }
@@ -449,6 +451,20 @@ impl Masks {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_broken_xml_that_may_hold_a_password_is_kept_back() {
+        let masks = Masks::default();
+        let name = "<img src=x onerror=alert(1)>";
+        assert_eq!(masks.hide_in_text(name), name);
+        for text in [
+            "<a><AdminPassword>x</a>",
+            "<a Password=x",
+            "<variable name=\"UserPassword\">x",
+        ] {
+            assert!(masks.hide_in_text(text).starts_with("[not shown"), "{text}");
+        }
+    }
 
     fn round_trip(text: &str, secrets: &[&str]) -> String {
         let masks = Masks::default();
