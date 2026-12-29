@@ -138,8 +138,21 @@ let pageLoad = new AbortController();
 // What the server can take back since the last toast; the next toast offers it.
 let undoIds = [];
 
+// What this page changed itself, by the mark the server gives a change. The status can name it before the answer is here.
+const ownMarks = new Set();
+let sending = 0;
+
 async function request(path, options = {}) {
-  const response = await fetch(base + path.slice(1), { ...options, headers: { ...authHeaders(), ...options.headers } });
+  const changes = !['GET', 'HEAD'].includes(options.method || 'GET');
+  if (changes) sending += 1;
+  let response;
+  try {
+    response = await fetch(base + path.slice(1), { ...options, headers: { ...authHeaders(), ...options.headers } });
+  } finally {
+    if (changes) sending -= 1;
+  }
+  const mark = response.headers.get('x-rdt-change');
+  if (mark) ownMarks.add(mark);
   if (response.status === 401) {
     clearToken();
     promptToken();
@@ -176,8 +189,6 @@ async function inTurn(send, signal) {
   }
 }
 
-let ownChange = false; // Since the last look at the status.
-
 async function api(path, options = {}) {
   const page = pageLoad.signal;
   const changes = options.method && options.method !== 'GET';
@@ -191,7 +202,6 @@ async function api(path, options = {}) {
   if (changes && !options.quiet) {
     const undo = response.headers.get('x-rdt-undo');
     if (undo) undoIds.push(undo);
-    ownChange = true;
     refreshShellSoon();
   }
   if (response.status === 204) return null;

@@ -21,9 +21,7 @@ pub(crate) async fn status(
     })
     .await?;
     // Every open page hears that something changed. Only an admin may read the audit trail itself.
-    let mark = last.as_ref().map(|last| {
-        rdt_agent::util::sha256(format!("{} {} {}", last.time, last.method, last.path).as_bytes())[..12].to_string()
-    });
+    let mark = last.as_ref().map(audit::AuditEntry::mark);
     let last = last.filter(|_| role == Role::Admin);
     Ok(Json(json!({
         "readOnly": state.read_only,

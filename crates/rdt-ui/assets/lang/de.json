@@ -132,7 +132,7 @@
   "Undo": "Rückgängig",
   "Redo": "Wiederholen",
   "Somebody else is saving right now. Your change follows by itself.": "Gerade speichert jemand anderes. Ihre Änderung folgt von selbst.",
-  "Somebody else saved something. This page shows it as soon as you are done.": "Jemand anderes hat etwas gespeichert. Diese Seite zeigt es, sobald Sie fertig sind.",
+  "Somebody else saved something. Load this page again to see it.": "Jemand anderes hat etwas gespeichert. Laden Sie diese Seite neu, um es zu sehen.",
   "Change undone": "Änderung rückgängig gemacht",
   "Loading": "Wird geladen",
   "Loading…": "Wird geladen …",

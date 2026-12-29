@@ -71,7 +71,15 @@ impl AuditEntry {
             status: 200,
         }
     }
+
+    /// Names a change without telling what it was. Open pages learn from it that somebody else changed something.
+    pub(crate) fn mark(&self) -> String {
+        rdt_agent::util::sha256(format!("{} {} {}", self.time, self.method, self.path).as_bytes())[..12].to_string()
+    }
 }
+
+/// The mark of a change, for the page that made it. The status has the one of the newest change.
+pub(crate) const CHANGE_HEADER: &str = "x-rdt-change";
 
 /// Check whether a technician bearer token may invoke `(method, stripped_api_path)`.
 pub fn technician_allowed(method: &Method, api_path: &str) -> bool {
@@ -170,7 +178,7 @@ pub(crate) async fn middleware(State(state): State<AppState>, request: Request, 
     let method = request.method().clone();
     let api_path = request.uri().path().to_string();
     let role = request.extensions().get::<Actor>().map_or(Role::Admin, |actor| actor.0);
-    let response = next.run(request).await;
+    let mut response = next.run(request).await;
     // Mouse and keyboard of a remote session: its start is recorded.
     let input = api_path.starts_with("/monitoring/") && api_path.ends_with("/input");
     // Pieces of an upload: its start and its publication are recorded.
@@ -180,15 +188,25 @@ pub(crate) async fn middleware(State(state): State<AppState>, request: Request, 
         && !matches!(api_path.as_str(), "/settings/simulate" | "/labels/preview")
         && response.status() != StatusCode::UNAUTHORIZED;
     if should_log {
-        record(&state, role, &method, &api_path, response.status()).await;
+        let mark = record(&state, role, &method, &api_path, response.status()).await;
+        if let Some(mark) = mark.and_then(|mark| axum::http::HeaderValue::from_str(&mark).ok()) {
+            response.headers_mut().insert(CHANGE_HEADER, mark);
+        }
     }
     response
 }
 
-/// Append one call. `require_token` uses it too, for changes it refuses a technician.
-pub(crate) async fn record(state: &AppState, role: Role, method: &Method, api_path: &str, status: StatusCode) {
+/// Append one call. `require_token` uses it too, for changes it refuses a technician. Returns the mark of a change that
+/// went through.
+pub(crate) async fn record(
+    state: &AppState,
+    role: Role,
+    method: &Method,
+    api_path: &str,
+    status: StatusCode,
+) -> Option<String> {
     if state.read_only || !matches!(*method, Method::POST | Method::PUT | Method::DELETE) {
-        return;
+        return None;
     }
     let entry = AuditEntry {
         time: now(),
@@ -197,6 +215,7 @@ pub(crate) async fn record(state: &AppState, role: Role, method: &Method, api_pa
         path: format!("/api{api_path}"),
         status: status.as_u16(),
     };
+    let mark = (entry.status < 400).then(|| entry.mark());
     let lock = state.audit_lock.clone().lock_owned().await;
     let share = state.share.root().to_path_buf();
     let _ = tokio::task::spawn_blocking(move || {
@@ -204,6 +223,7 @@ pub(crate) async fn record(state: &AppState, role: Role, method: &Method, api_pa
         let _ = append(&share, &entry);
     })
     .await;
+    mark
 }
 
 pub(crate) async fn list(State(state): State<AppState>) -> Json<Vec<AuditEntry>> {

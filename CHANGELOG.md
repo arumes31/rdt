@@ -10,8 +10,8 @@ and uses [Semantic Versioning](https://semver.org/).
 - A PC without a driver pack asks the server for it when its deployment starts. The server downloads it while Windows is installed, and
   the driver step waits for it, for `DriverPackWaitMinutes` at most.
 - Drivers and driver packs can be removed in the console, several at once, drivers with their folders.
-- Several people can work in the console at the same time. A change waits for its turn while somebody else saves, and open pages show within
-  seconds what others saved. Unsaved input is never replaced.
+- Several people can work in the console at the same time. A change waits for its turn while somebody else saves, and open lists show within
+  seconds what others saved. A page to edit only says so and is never replaced.
 - The pages **Drivers** and **Driver packs** show how many days ago a PC last needed each entry, and filter what was not used for a long
   time.
 - The step **Recover from domain** has fields for the domain and the organizational unit. Without a domain it is skipped. A domain in the

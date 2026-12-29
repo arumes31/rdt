@@ -344,20 +344,23 @@ const FRAME_EVERY = 20; // Files that PCs add, and a technician's console, get n
 let changeMark = null; // The last change this page knows of.
 let behind = false; // Somebody else changed something while this page holds unsaved input.
 
-// Pages show what others save. Unsaved input, an open dialog and a selection are never taken away: then a note says so,
-// and the page follows as soon as it is free. Saving an entry that somebody else changed meanwhile is refused by the server.
+// Lists show what others save, as soon as no dialog is open and nothing is selected. A page to edit is never drawn again by
+// itself, not even when it looks untouched: somebody could begin to type while it loads. There a note says so, and the
+// server refuses to save an entry that somebody else changed meanwhile.
 function followChanges(mark) {
-  const known = changeMark === null || changeMark === mark || ownChange;
+  // The answer to a change of this page is still on its way: look again next time.
+  if (sending) return;
+  const known = changeMark === null || changeMark === mark || ownMarks.has(mark);
   changeMark = mark;
-  ownChange = false;
   if (!known) behind = true;
   if (!behind) return;
-  const free = modalRoot.hidden && !recordChanged() && $('#bulk-actions').hidden && !view.contains(document.activeElement?.closest?.('input, textarea, select'));
-  if (free) {
+  const toEdit = currentRoute().name === 'settings' || $('form, textarea, [data-guard], #step-tree', view);
+  if (toEdit) {
+    behind = false;
+    if (!known) toast('Somebody else saved something. Load this page again to see it.', 'info');
+  } else if (modalRoot.hidden && $('#bulk-actions').hidden && !view.contains(document.activeElement?.closest?.('input, select'))) {
     behind = false;
     render();
-  } else if (!known) {
-    toast('Somebody else saved something. This page shows it as soon as you are done.', 'info');
   }
 }
 
