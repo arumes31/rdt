@@ -385,7 +385,7 @@ pub(super) fn install(
     crate::mutation::write_atomic(&stage.path().join("DriverPack.txt"), marker.as_bytes())?;
     let checked = check_payloads(share, files.iter().map(|file| &file.hash));
     // Lock around pool publication and the final directory swap.
-    let _lock = lock(share, host)?;
+    let locked = lock(share, host)?;
     for file in files {
         let own = file
             .path
@@ -415,6 +415,8 @@ pub(super) fn install(
         return Err(error);
     }
     let _ = stage.keep();
+    // The new pack is in place. Deleting thousands of old files must not keep others from saving.
+    drop(locked);
     if replacing {
         if let Err(error) = remove_tree(&previous) {
             host.say(&format!(
@@ -422,7 +424,7 @@ pub(super) fn install(
                 previous.display()
             ));
         }
-        prune_payloads(share);
+        prune_payloads(share, || lock(share, host));
     }
     crate::progress::checkpoint(&dest);
     Ok(Fetched {
@@ -433,12 +435,12 @@ pub(super) fn install(
     })
 }
 
-/// Remove a model's pack. The caller holds the share lock.
-pub(super) fn remove(share: &Path, vendor: Vendor, key: &str) -> io::Result<()> {
+/// Take a model's pack away. The caller holds the share lock, and deletes the returned folder without it: [`clear_away`].
+pub(super) fn remove(share: &Path, vendor: Vendor, key: &str) -> io::Result<PathBuf> {
     remove_folder(share, &pack_dir(share, vendor.make(), key)?)
 }
 
-pub(super) fn remove_folder(share: &Path, dest: &Path) -> io::Result<()> {
+pub(super) fn remove_folder(share: &Path, dest: &Path) -> io::Result<PathBuf> {
     let relative = dest
         .strip_prefix(share)
         .ok()
@@ -456,9 +458,12 @@ pub(super) fn remove_folder(share: &Path, dest: &Path) -> io::Result<()> {
         .prefix(STAGE)
         .tempdir_in(dest.parent().unwrap())?;
     fs::rename(dest, aside.path().join("pack")).map_err(in_use)?;
-    remove_tree(aside.path())?;
-    let _ = aside.keep();
-    prune_payloads(share);
+    Ok(aside.keep())
+}
+
+pub(super) fn clear_away(share: &Path, aside: &Path) -> io::Result<()> {
+    remove_tree(aside)?;
+    prune_payloads(share, || ShareLock::acquire(share));
     Ok(())
 }
 
@@ -519,8 +524,10 @@ mod tests {
         ] {
             assert!(remove_folder(root, &root.join(wrong)).is_err(), "{wrong}");
         }
-        remove_folder(root, &pack).unwrap();
-        assert!(!pack.exists() && root.join("Control").is_dir());
+        let aside = remove_folder(root, &pack).unwrap();
+        assert!(!pack.exists() && aside.is_dir(), "deployments do not see it any more");
+        clear_away(root, &aside).unwrap();
+        assert!(!aside.exists() && root.join("Control").is_dir());
     }
 
     fn files(paths: &[String]) -> Vec<Copied> {

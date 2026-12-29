@@ -323,7 +323,7 @@ const currentShare = () => (state.ui?.shares || []).find((entry) => entry.id ===
 // ----- status bar ----------------------------------------------------------
 
 let refreshTimer, pollTimer; // Two, or a poll that ends just then would cancel the refresh after a change.
-const STATUS_EVERY = 15000;
+const STATUS_EVERY = 5000; // So long until a page shows what somebody else saved.
 
 function updateShell(data) {
   state.ui = data;
@@ -341,7 +341,28 @@ let statusMark = ''; // Tells whether something ended, failed or was changed, al
 let polls = 0;
 const FRAME_EVERY = 20; // Files that PCs add, and a technician's console, get no word of a change.
 
+let changeMark = null; // The last change this page knows of.
+let behind = false; // Somebody else changed something while this page holds unsaved input.
+
+// Pages show what others save. Unsaved input, an open dialog and a selection are never taken away: then a note says so,
+// and the page follows as soon as it is free. Saving an entry that somebody else changed meanwhile is refused by the server.
+function followChanges(mark) {
+  const known = changeMark === null || changeMark === mark || ownChange;
+  changeMark = mark;
+  ownChange = false;
+  if (!known) behind = true;
+  if (!behind) return;
+  const free = modalRoot.hidden && !recordChanged() && $('#bulk-actions').hidden && !view.contains(document.activeElement?.closest?.('input, textarea, select'));
+  if (free) {
+    behind = false;
+    render();
+  } else if (!known) {
+    toast('Somebody else saved something. This page shows it as soon as you are done.', 'info');
+  }
+}
+
 function updateStatus(status) {
+  followChanges(status.changeMark ?? '');
   writing = status.locked || status.journalPending;
   $('#sb-write').innerHTML = status.readOnly ? badge('Read-only', 'warn') : badge('Read-write', 'ok');
   $('#sb-lock').textContent = status.locked ? 'write.lock held' : 'write.lock free';

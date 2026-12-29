@@ -158,21 +158,40 @@ async function request(path, options = {}) {
   return response;
 }
 
+// Several people work at the same time. While somebody else saves, the server answers "share busy" before it changes
+// anything: the change waits for its turn and is sent again.
+const BUSY_WAIT = 180000;
+async function inTurn(send, signal) {
+  const until = Date.now() + BUSY_WAIT;
+  let told = false;
+  for (;;) {
+    try {
+      return await send();
+    } catch (error) {
+      if (error.status !== 503 || !error.message.startsWith('share busy') || Date.now() > until || signal?.aborted) throw error;
+      if (!told) toast('Somebody else is saving right now. Your change follows by itself.', 'info');
+      told = true;
+    }
+    await new Promise((resolve) => { setTimeout(resolve, 1000); });
+  }
+}
+
+let ownChange = false; // Since the last look at the status.
+
 async function api(path, options = {}) {
   const page = pageLoad.signal;
   const changes = options.method && options.method !== 'GET';
   const headers = { Accept: 'application/json' };
   if (options.body !== undefined) headers['Content-Type'] = 'application/json';
-  const response = await request(path, {
-    signal: changes ? options.signal : options.signal ? AbortSignal.any([page, options.signal]) : page,
-    method: options.method || 'GET',
-    headers,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-  });
+  const body = options.body === undefined ? undefined : JSON.stringify(options.body);
+  const signal = changes ? options.signal : options.signal ? AbortSignal.any([page, options.signal]) : page;
+  const send = () => request(path, { signal, method: options.method || 'GET', headers, body });
+  const response = await (changes ? inTurn(send, signal) : send());
   // `quiet`: a POST that only asks, such as a preview.
   if (changes && !options.quiet) {
     const undo = response.headers.get('x-rdt-undo');
     if (undo) undoIds.push(undo);
+    ownChange = true;
     refreshShellSoon();
   }
   if (response.status === 204) return null;

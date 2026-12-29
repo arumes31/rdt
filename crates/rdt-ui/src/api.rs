@@ -727,9 +727,18 @@ pub(crate) async fn remove_drivers(
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let lock = state.writable().await?;
     let share = state.share.clone();
+    if input.files {
+        // Undo would bring back the entries, but not their files.
+        crate::undo::skip();
+    }
     let (deleted, problems) = blocking(move || {
-        let _lock = lock;
-        Ok(share.remove_drivers(&input.guids, input.files)?)
+        let folders = share.remove_drivers(&input.guids)?;
+        drop(lock);
+        Ok(if input.files {
+            share.delete_driver_folders(&folders)
+        } else {
+            (0, Vec::new())
+        })
     })
     .await?;
     Ok(Json(json!({ "deleted": deleted, "problems": problems })))

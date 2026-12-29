@@ -17,13 +17,14 @@ pub(crate) async fn status(
     let share = state.share.clone();
     let (lock, last) = blocking(move || {
         let lock = rdt_share::mutation::lock_state(share.root()).map_err(share::Error::from)?;
-        // Only an admin may read the audit trail.
-        let last = (role == Role::Admin)
-            .then(|| audit::last_change(share.root()))
-            .flatten();
-        Ok((lock, last))
+        Ok((lock, audit::last_change(share.root())))
     })
     .await?;
+    // Every open page hears that something changed. Only an admin may read the audit trail itself.
+    let mark = last.as_ref().map(|last| {
+        rdt_agent::util::sha256(format!("{} {} {}", last.time, last.method, last.path).as_bytes())[..12].to_string()
+    });
+    let last = last.filter(|_| role == Role::Admin);
     Ok(Json(json!({
         "readOnly": state.read_only,
         "locked": lock.held,
@@ -31,5 +32,6 @@ pub(crate) async fn status(
         "running": running,
         "failed": failed,
         "lastChange": last,
+        "changeMark": mark,
     })))
 }

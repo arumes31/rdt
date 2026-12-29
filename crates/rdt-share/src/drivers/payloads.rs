@@ -4,8 +4,10 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+
+use crate::mutation::ShareLock;
 
 /// Identical files of all packs, by content. Every file in it is a link to one in a pack.
 pub(crate) const PAYLOADS: &str = ".rdt-payloads";
@@ -134,18 +136,34 @@ fn link_count(path: &Path) -> io::Result<u64> {
 
 /// Delete what no pack uses any more, or every refresh of a pack would leave the old one behind.
 /// Only a name in the pool goes: a pack never loses a file. Call it under the share lock.
-pub(super) fn prune_payloads(share: &Path) {
-    if let Err(error) = prune(share) {
+/// Looking at every file of a large pool takes a while, so that happens without the share lock. `lock` is asked for only
+/// when there is something to remove, and what got used in between stays.
+pub(super) fn prune_payloads(share: &Path, lock: impl FnOnce() -> io::Result<ShareLock>) {
+    let pruned = unused(share).and_then(|files| {
+        if files.is_empty() {
+            return Ok(());
+        }
+        let _lock = lock()?;
+        for path in files {
+            if link_count(&path)? == 1 {
+                crate::share::make_writable(&path)?;
+                fs::remove_file(&path)?;
+            }
+        }
+        Ok(())
+    });
+    if let Err(error) = pruned {
         eprintln!("rdt: warning: could not remove driver files that no pack uses: {error}");
     }
 }
 
-fn prune(share: &Path) -> io::Result<()> {
+fn unused(share: &Path) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
     let relative = Path::new("DriverPacks").join(PAYLOADS).join("sha256");
     crate::mutation::ensure_plain(share, &relative)?;
     let pool = share.join(relative);
     if !pool.try_exists()? {
-        return Ok(());
+        return Ok(found);
     }
     for folder in fs::read_dir(pool)? {
         let folder = folder?;
@@ -155,10 +173,9 @@ fn prune(share: &Path) -> io::Result<()> {
         for file in fs::read_dir(folder.path())? {
             let path = file?.path();
             if fs::symlink_metadata(&path)?.is_file() && link_count(&path)? == 1 {
-                crate::share::make_writable(&path)?;
-                fs::remove_file(&path)?;
+                found.push(path);
             }
         }
     }
-    Ok(())
+    Ok(found)
 }

@@ -199,9 +199,9 @@ impl Share {
         self.save_doc("Drivers.xml", &doc)
     }
 
-    /// Take drivers out of the catalog and its groups. With `files` their folders go too, except for those that another
-    /// driver still uses. Returns how many folders were deleted and what could not be.
-    pub fn remove_drivers(&self, guids: &[String], files: bool) -> Result<(usize, Vec<String>)> {
+    /// Take drivers out of the catalog and its groups. Returns their folders, except for those that another driver still
+    /// uses: [`Self::delete_driver_folders`] deletes them, without the share lock.
+    pub fn remove_drivers(&self, guids: &[String]) -> Result<Vec<String>> {
         let gone: std::collections::BTreeSet<String> = guids.iter().map(|guid| guid_key(guid)).collect();
         let mut doc = self.load_doc("Drivers.xml", "drivers")?;
         let mut sources = Vec::new();
@@ -233,10 +233,6 @@ impl Share {
             writes.push((group_path.as_path(), Some(groups.as_bytes())));
         }
         self.write_control(&writes)?;
-        if !files {
-            return Ok((0, Vec::new()));
-        }
-
         // The folder of a driver: an entry from MDT names an INF file in it.
         let folder = |source: &str| -> Option<String> {
             let source = source.trim().trim_start_matches(".\\").replace('/', "\\");
@@ -262,15 +258,15 @@ impl Share {
         let mut wanted: Vec<String> = sources.iter().filter_map(|source| folder(source)).collect();
         wanted.sort_by_key(|path| path.to_lowercase());
         wanted.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        wanted.retain(|folder| !kept.iter().any(|other| inside(other, folder) || inside(folder, other)));
+        Ok(wanted)
+    }
+
+    /// Returns how many folders were deleted and what could not be.
+    pub fn delete_driver_folders(&self, folders: &[String]) -> (usize, Vec<String>) {
         let (mut deleted, mut problems) = (0, Vec::new());
-        for folder in wanted {
-            if kept
-                .iter()
-                .any(|other| inside(other, &folder) || inside(&folder, other))
-            {
-                continue;
-            }
-            match self.resolve(&folder) {
+        for folder in folders {
+            match self.resolve(folder) {
                 Ok(path) if path.is_dir() => match rdt_share::drivers::remove_tree(self.root(), &path) {
                     Ok(()) => deleted += 1,
                     Err(error) => problems.push(format!("{folder}: {error}")),
@@ -279,7 +275,7 @@ impl Share {
                 Err(error) => problems.push(format!("{folder}: {error}")),
             }
         }
-        Ok((deleted, problems))
+        (deleted, problems)
     }
 
     fn package_dto(&self, element: &Element) -> PackageDto {
@@ -410,26 +406,24 @@ mod tests {
         let there = |path: &str| root.join(path).exists();
         let guids = |list: &[&str]| list.iter().map(|guid| format!("{{{guid}}}")).collect::<Vec<_>>();
 
-        // Without the choice every file stays.
-        assert_eq!(share.remove_drivers(&guids(&["d", "e"]), false).unwrap().0, 0);
+        let remove = |list: &[&str]| share.delete_driver_folders(&share.remove_drivers(&guids(list)).unwrap());
+        // The folder above the others and one outside the drivers stay.
+        assert_eq!(remove(&["d", "e"]).0, 0);
         assert!(there("Out-of-Box Drivers/Net/one") && there("Applications/Tool"));
         let groups = std::fs::read_to_string(root.join("Control/DriverGroups.xml")).unwrap();
         // The folder `two` is still used by the driver c.
-        let (deleted, problems) = share.remove_drivers(&guids(&["A", "b", "gone"]), true).unwrap();
+        let (deleted, problems) = remove(&["A", "b", "gone"]);
         assert_eq!((deleted, problems.len()), (1, 0));
         assert!(!there("Out-of-Box Drivers/Net/one") && there("Out-of-Box Drivers/Net/two/first.inf"));
         let after = std::fs::read_to_string(root.join("Control/DriverGroups.xml")).unwrap();
         assert!(groups.contains("<Member>") && !after.contains("<Member>") && after.contains("<Name>Net</Name>"));
-        assert_eq!(share.remove_drivers(&guids(&["c", "f"]), true).unwrap().0, 2);
+        assert_eq!(remove(&["c", "f"]).0, 2);
         assert!(
             there("Out-of-Box Drivers/Net")
                 && !there("Out-of-Box Drivers/Net/two")
                 && !there("Out-of-Box Drivers/Video/card")
         );
         assert!(share.drivers().unwrap().is_empty());
-        assert!(
-            share.remove_drivers(&guids(&["c"]), true).is_err(),
-            "nothing of it is there"
-        );
+        assert!(share.remove_drivers(&guids(&["c"])).is_err(), "nothing of it is there");
     }
 }

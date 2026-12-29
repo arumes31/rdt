@@ -304,7 +304,7 @@ async fn remove(
     let lock = state.writable().await?;
     let own = state.clone();
     blocking(move || {
-        let _lock = lock;
+        let lock = lock;
         let share = own.share.root();
         let busy = own.jobs.runs(share, SYNC).iter().any(|(run, _)| {
             run.outcome == Outcome::Running
@@ -331,6 +331,11 @@ async fn remove(
                     drivers::remove_folder(share, &base.join(&pack.key))
                 }),
         };
+        // Gone for everybody. Deleting its files takes a while and keeps nobody from working.
+        let removed = removed.and_then(|aside| {
+            drop(lock);
+            drivers::clear_away(share, &aside)
+        });
         removed.map_err(|error| {
             let status = match error.kind() {
                 std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
