@@ -74,13 +74,13 @@ function siteRecord(site) {
     return `<div class="site-record">${banner('warn', 'This agent waits for your approval. It gets no files and no passwords before that.')}
       ${siteFacts(site)}
       <p>Approve it only if you or a colleague just installed it there.</p>
-      <button type="button" class="btn btn-primary" data-need="admin" data-action="site-approve" data-id="${escapeHtml(site.id)}">Approve</button></div>`;
+      <button type="button" class="btn btn-primary" data-need="sites:write" data-action="site-approve" data-id="${escapeHtml(site.id)}">Approve</button></div>`;
   }
   const cache = [...status.cache].sort((a, b) => b.bytes - a.bytes);
   const hour = (id, value) => `<input type="number" id="${id}" min="0" max="24" value="${value}">`;
   return `<div class="site-record">${status.problems.map((text) => banner('warn', text)).join('')}
     ${status.preloadMissingBytes ? banner('info', `${formatBytes(status.preloadMissingBytes)} of the preload and the pinned content are still to be downloaded.`) : ''}
-    <form id="site-form" data-edit="admin"><div class="form-grid">
+    <form id="site-form" data-edit="sites:write"><div class="form-grid">
       <div class="field"><label for="site-limit">Bandwidth limit (KB/s, 0 for none)</label><input type="number" id="site-limit" min="0" value="${settings.limitKbps}"></div>
       <div class="field"><label for="site-from">Limit from hour</label>${hour('site-from', settings.limitFrom)}</div>
       <div class="field"><label for="site-to">Limit until hour</label>${hour('site-to', settings.limitTo)}<span class="hint">Equal hours: always</span></div>
@@ -90,7 +90,7 @@ function siteRecord(site) {
       ${siteUpdateField(site)}
       <div class="field"><label for="site-preload">Preload: fetch now, before a PC asks for it</label><textarea id="site-preload" class="code" rows="3" placeholder="Operating Systems\\Windows 11">${escapeHtml(settings.preload.join('\n'))}</textarea></div>
       <div class="field"><label for="site-pins">Pinned: always present and never removed</label><textarea id="site-pins" class="code" rows="3" placeholder="DriverPacks\\Lenovo\\21AB">${escapeHtml(settings.pins.join('\n'))}</textarea><span class="hint">One folder or file of the share per line.</span></div>
-      <button type="submit" class="btn btn-primary" data-need="admin">Save</button>
+      <button type="submit" class="btn btn-primary" data-need="sites:write">Save</button>
     </form>
     ${siteReceives(site)}
     <table class="g mt"><thead><tr><th>Cached content</th><th class="num">Size</th><th>Last new deployment</th><th>Kept until</th></tr></thead>
@@ -260,7 +260,7 @@ async function viewSites([id]) {
     setPage('Sites', 'rdt-anywhere agents at other places');
     return setView(emptyState('rdt-anywhere is off', 'An rdt-anywhere agent is a small Linux box that boots and deploys PCs at another place. Set RDT_SITES_BIND, for example to 0.0.0.0:8443, and restart the server.'));
   }
-  setPage('Sites', siteIndexText(siteData), tool('site-new', 'plus', 'Install new rdt-anywhere agent', { main: true, need: 'admin' }));
+  setPage('Sites', siteIndexText(siteData), tool('site-new', 'plus', 'Install new rdt-anywhere agent', { main: true, need: 'sites:write' }));
   const { index } = siteData;
   const notes = [
     !siteData.bootConfigured && 'RDT_SITES_BOOT is not set: agents get no boot files, and PCs cannot start from the network there.',
@@ -279,19 +279,19 @@ async function viewSites([id]) {
     chips: [{ id: 'trouble', label: 'Needs attention', test: (s) => siteState(s)[1] !== 'ok' }],
     record: { title: (s) => s.name, note: (s) => (s.status.version ? `rdt ${s.status.version}` : ''), html: siteRecord, wire: wireSite, dirty: recordChanged },
     menu: (s) => [
-      ...(s.approved ? [] : [{ label: 'Approve', need: 'admin', run: () => approveSite(s).then(render) }]),
+      ...(s.approved ? [] : [{ label: 'Approve', need: 'sites:write', run: () => approveSite(s).then(render) }]),
       { label: 'Copy row', run: () => copyRow(siteColumns, s) },
       '-',
-      { label: s.blocked ? 'Unblock agent' : 'Block agent', danger: !s.blocked, need: 'admin', run: () => blockSite(s) },
-      { label: 'Remove', danger: true, need: 'admin', run: () => removeSite(s) },
+      { label: s.blocked ? 'Unblock agent' : 'Block agent', danger: !s.blocked, need: 'sites:write', run: () => blockSite(s) },
+      { label: 'Remove', danger: true, need: 'sites:write', run: () => removeSite(s) },
     ],
     empty: {
       title: 'No sites yet',
       text: 'Install an rdt-anywhere agent at another site. It joins this server with a one-time code and then keeps rules, scripts and boot files current by itself.',
-      action: '<button type="button" class="btn btn-primary" data-need="admin" data-action="site-new">Install new rdt-anywhere agent</button>',
+      action: '<button type="button" class="btn btn-primary" data-need="sites:write" data-action="site-new">Install new rdt-anywhere agent</button>',
     },
   });
-  if (id === 'new' && routeMoved && isAdmin()) siteForm();
+  if (id === 'new' && routeMoved && can('sites:write')) siteForm();
   refreshSites = async () => {
     const next = await api('/api/sites');
     if (!$('#site-list')) return;

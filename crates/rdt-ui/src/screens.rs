@@ -17,7 +17,8 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::diagnostics::tokens;
-use crate::{audit, blocking, monitor, sites, ApiError, AppState};
+use crate::users::caller::Caller;
+use crate::{blocking, monitor, sites, ApiError, AppState};
 
 /// How long the question of a PC is held.
 const HOLD: Duration = Duration::from_secs(20);
@@ -30,11 +31,8 @@ pub(crate) struct Have {
     have: u64,
 }
 
-/// The deployment behind an ID of the page "Monitoring", if an admin may look at its PC.
-fn find(state: &AppState, role: audit::Role, id: &str) -> Result<(monitor::Deployment, String), ApiError> {
-    if role != audit::Role::Admin {
-        return Err(ApiError::new(StatusCode::FORBIDDEN, "admin token required"));
-    }
+/// The deployment behind an ID of the page "Monitoring", if somebody may look at its PC.
+fn find(state: &AppState, id: &str) -> Result<(monitor::Deployment, String), ApiError> {
     let deployment = state
         .monitor
         .get(id)
@@ -59,11 +57,11 @@ fn over() -> ApiError {
 /// The current picture. Asking is what makes the PC send it, so the browser asks all the time.
 pub(crate) async fn look(
     State(state): State<AppState>,
-    Extension(role): Extension<audit::Role>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     Query(query): Query<Have>,
 ) -> Result<Json<Value>, ApiError> {
-    let (deployment, unique) = find(&state, role, &id)?;
+    let (deployment, unique) = find(&state, &id)?;
     blocking(move || {
         let online = sites::online(&state, &deployment.site)?;
         let look = state
@@ -71,8 +69,8 @@ pub(crate) async fn look(
             .look(&deployment.site, &unique, query.have)
             .ok_or_else(over)?;
         if look.started {
-            let action = format!("an administrator looks at the screen of {}", deployment.computer_name);
-            sites::admin_note(&state, &deployment.site, &action);
+            let action = format!("looks at the screen of {}", deployment.computer_name);
+            sites::person_note(&state, &caller, &deployment.site, &action);
         }
         Ok(Json(json!({
             "number": look.number,
@@ -95,11 +93,11 @@ pub(crate) struct Control {
 /// Begin or end the control of a PC somebody looks at. The audit trail has this call, not each key.
 pub(crate) async fn control(
     State(state): State<AppState>,
-    Extension(role): Extension<audit::Role>,
+    Extension(caller): Extension<Caller>,
     Path(id): Path<String>,
     Json(input): Json<Control>,
 ) -> Result<StatusCode, ApiError> {
-    let (deployment, unique) = find(&state, role, &id)?;
+    let (deployment, unique) = find(&state, &id)?;
     if !state.screens.take(&deployment.site, &unique, input.on) {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -107,9 +105,9 @@ pub(crate) async fn control(
         ));
     }
     if input.on {
-        let action = format!("an administrator controls {}", deployment.computer_name);
+        let action = format!("controls {}", deployment.computer_name);
         blocking(move || {
-            sites::admin_note(&state, &deployment.site, &action);
+            sites::person_note(&state, &caller, &deployment.site, &action);
             Ok(())
         })
         .await?;
@@ -120,11 +118,10 @@ pub(crate) async fn control(
 /// Mouse and keyboard, in order.
 pub(crate) async fn input(
     State(state): State<AppState>,
-    Extension(role): Extension<audit::Role>,
     Path(id): Path<String>,
     Json(inputs): Json<Vec<Input>>,
 ) -> Result<StatusCode, ApiError> {
-    let (deployment, unique) = find(&state, role, &id)?;
+    let (deployment, unique) = find(&state, &id)?;
     if inputs.len() > MAX_INPUTS || !inputs.iter().all(Input::is_valid) {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "not a valid input"));
     }

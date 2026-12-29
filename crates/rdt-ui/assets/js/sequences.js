@@ -20,7 +20,7 @@ const sequenceColumns = [
 
 async function viewSequences() {
   [state.sequences, state.machines] = await Promise.all([api('/api/task-sequences'), optional('/api/machines', []), loadSiteContent()]);
-  setPage('Task sequences', 'in Control\\TaskSequences.xml', `${tool('', 'plus', 'New task sequence', { main: true, need: 'admin', href: '#/new-task-sequence' })}${tool('grid-export', 'download', 'Export grid')}`);
+  setPage('Task sequences', 'in Control\\TaskSequences.xml', `${tool('', 'plus', 'New task sequence', { main: true, need: 'sequences:write', href: '#/new-task-sequence' })}${tool('grid-export', 'download', 'Export grid')}`);
   setView('<div id="sequence-list" class="fill"></div>');
   const grid = createGrid($('#sequence-list'), {
     id: 'task-sequences',
@@ -29,7 +29,7 @@ async function viewSequences() {
     key: (ts) => ts.id,
     cols: sequenceColumns,
     select: siteContent.sites.length > 0,
-    bulk: () => tool('ts-release', 'server', 'Available at', { main: true, need: 'admin' }),
+    bulk: () => tool('ts-release', 'server', 'Available at', { main: true, need: 'sites:write' }),
     bar: $('#page-filters'),
     chips: [
       { id: 'raw', label: 'Raw XML', test: (ts) => ts.exists && !ts.parseable },
@@ -38,19 +38,19 @@ async function viewSequences() {
     ],
     menu: (ts) => [
       { label: 'Open', href: `#/task-sequences/${enc(ts.id)}` },
-      ...(ts.parseable ? [{ label: 'Edit steps', need: 'admin', href: `#/task-sequences/${enc(ts.id)}/steps` }] : []),
+      ...(ts.parseable ? [{ label: 'Edit steps', need: 'sequences:write', href: `#/task-sequences/${enc(ts.id)}/steps` }] : []),
       { label: 'Copy row', run: () => copyRow(sequenceColumns, ts) },
       { label: 'Show its deployments', run: () => filterPage('monitoring', 'monitoring', 'sequence', ts.id) },
-      { label: 'Duplicate', need: 'admin', run: () => duplicateSequence(ts.id, ts.name) },
-      ...(siteContent.sites.length ? [{ label: 'Available at', need: 'admin', run: () => releaseForm({ sequences: [ts] }) }] : []),
-      { label: 'Versions', need: 'read', href: versionLink(`Control/${ts.id}`) },
+      { label: 'Duplicate', need: 'sequences:write', run: () => duplicateSequence(ts.id, ts.name) },
+      ...(siteContent.sites.length ? [{ label: 'Available at', need: 'sites:write', run: () => releaseForm({ sequences: [ts] }) }] : []),
+      { label: 'Versions', need: 'audit:read', href: versionLink(`Control/${ts.id}`) },
       '-',
-      { label: 'Delete', danger: true, need: 'admin', run: () => deleteSequence(ts.id) },
+      { label: 'Delete', danger: true, need: 'sequences:write delete', run: () => deleteSequence(ts.id) },
     ],
     empty: {
       title: 'No task sequences yet',
       text: 'Create a task sequence from an operating system, drivers, updates and applications. The result is a standard TS XML file.',
-      action: '<a class="btn btn-primary" data-need="admin" href="#/new-task-sequence">New task sequence</a>',
+      action: '<a class="btn btn-primary" data-need="sequences:write" href="#/new-task-sequence">New task sequence</a>',
     },
   });
   exportGrid = () => grid.export('rdt-task-sequences.csv');
@@ -250,7 +250,7 @@ async function viewSequenceForm(id) {
   setPage(
     isNew ? 'New task sequence' : detail.name || detail.id,
     isNew ? 'Guided builder · standard task sequence' : `Control/${detail.id}/TS.xml`,
-    `<button class="btn btn-primary" type="submit" form="sequence-form" data-need="admin" ${systems.length ? '' : 'disabled'}>${icon('check', 13)}${isNew ? 'Create task sequence' : 'Save changes'}</button>
+    `<button class="btn btn-primary" type="submit" form="sequence-form" data-need="sequences:write" ${systems.length ? '' : 'disabled'}>${icon('check', 13)}${isNew ? 'Create task sequence' : 'Save changes'}</button>
      ${isNew ? '' : sequenceTools(detail)}
      ${tool('', 'list', 'Back to list', { href: '#/task-sequences' })}`,
   );
@@ -280,7 +280,7 @@ async function viewSequenceForm(id) {
       <header><h2>${isNew ? 'Build a task sequence' : 'Sequence settings'}</h2><span class="grow"></span>${isNew ? '' : badge(detail.id)}</header>
       <div class="pane-body">
         ${systems.length ? '' : banner('warn', 'Register an operating system before creating a task sequence.')}
-        <form id="sequence-form" class="sheet" data-edit="admin">
+        <form id="sequence-form" class="sheet" data-edit="sequences:write">
           ${sheetRow('Name', `<input id="ts-name" name="name" type="text" required maxlength="120" value="${escapeHtml(request.name)}" placeholder="Windows 11 Standard">`, { id: 'ts-name' })}
           ${sheetRow('Task sequence ID', `<input id="ts-id" name="id" type="text" ${isNew ? '' : 'disabled'} value="${escapeHtml(detail ? detail.id : request.id)}" placeholder="Generated from the name">`, { id: 'ts-id', hint: 'Folder name under Control\\.' })}
           ${sheetRow('Description', `<input id="ts-description" name="description" type="text" maxlength="300" value="${escapeHtml(request.description)}" placeholder="Optional">`, { id: 'ts-description' })}
@@ -359,18 +359,18 @@ async function viewSequenceForm(id) {
 
 let openSequence = null; // The one shown as XML, whose sites have a dialog of their own.
 
-const sequenceTools = (detail) => `${detail.parseable ? tool('', 'sliders', 'Edit steps', { need: 'read', href: `#/task-sequences/${enc(detail.id)}/steps` }) : ''}
-  ${tool('duplicate-ts', 'copy', 'Duplicate', { need: 'admin' })}
-  ${tool('', 'clock', 'Versions', { need: 'read', href: versionLink(`Control/${detail.id}`) })}
-  ${detail.request || !siteContent.sites.length ? '' : tool('ts-available', 'server', 'Available at', { need: 'admin' })}
-  ${tool('delete-ts', 'trash', 'Delete sequence', { need: 'admin' })}`;
+const sequenceTools = (detail) => `${detail.parseable ? tool('', 'sliders', 'Edit steps', { need: 'settings:read', href: `#/task-sequences/${enc(detail.id)}/steps` }) : ''}
+  ${tool('duplicate-ts', 'copy', 'Duplicate', { need: 'sequences:write' })}
+  ${tool('', 'clock', 'Versions', { need: 'audit:read', href: versionLink(`Control/${detail.id}`) })}
+  ${detail.request || !siteContent.sites.length ? '' : tool('ts-available', 'server', 'Available at', { need: 'sites:write' })}
+  ${tool('delete-ts', 'trash', 'Delete sequence', { need: 'sequences:write delete' })}`;
 
 const stepsPane = (detail) => pane('Steps', badge(plural(detail.steps.filter((step) => step.kind !== 'group').length, 'step')), lintHost(detail.id) + stepsList(detail.steps));
 
 function xmlEditor(detail) {
   return pane('Raw XML', `${badge(detail.parseable ? 'Standard TS XML' : 'Custom expressions', detail.parseable ? 'ok' : 'warn')}
-    <button class="btn" type="button" data-need="admin" data-action="conditions">Edit conditions</button>
-    <button class="btn" type="button" data-need="admin" data-action="save-xml" data-id="${escapeHtml(detail.id)}">Save XML</button>`, `<div class="xml pad" data-edit="admin">
+    <button class="btn" type="button" data-need="sequences:write" data-action="conditions">Edit conditions</button>
+    <button class="btn" type="button" data-need="sequences:write" data-action="save-xml" data-id="${escapeHtml(detail.id)}">Save XML</button>`, `<div class="xml pad" data-edit="sequences:write">
       <p class="hint">Every sequence can be edited as XML. RDT only changes in it what you edit.</p>
       <textarea id="ts-xml" data-revision="${escapeHtml(detail.revision)}" class="code" spellcheck="false" aria-label="Task sequence XML">${escapeHtml(detail.xml)}</textarea></div>`);
 }
@@ -386,7 +386,7 @@ async function viewRawSequence(detail) {
   setPage(
     detail.name || detail.id,
     `Control/${detail.id}/TS.xml`,
-    `<button class="btn btn-primary" type="button" data-need="admin" data-action="save-xml" data-id="${escapeHtml(detail.id)}">${icon('check', 13)}Save XML</button>
+    `<button class="btn btn-primary" type="button" data-need="sequences:write" data-action="save-xml" data-id="${escapeHtml(detail.id)}">${icon('check', 13)}Save XML</button>
      ${sequenceTools(detail)}
      ${tool('', 'list', 'Back to list', { href: '#/task-sequences' })}`,
   );

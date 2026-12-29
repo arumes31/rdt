@@ -168,7 +168,7 @@ function storageHtml({ report, plan }) {
   const item = (u) => `<tr><td class="tick"><input type="checkbox" name="unused" value="${escapeHtml(u.path)}" aria-label="Select ${escapeHtml(u.path)}"></td><td class="wrap">${escapeHtml(u.path)}</td>${sizeCell(u.bytes)}<td class="wrap">${escapeHtml(u.why)}</td></tr>`;
   const kept = (u) => `<tr><td></td><td class="wrap">${escapeHtml(u.path)}</td>${sizeCell(u.bytes)}<td class="wrap">${badge('Stays for now', 'warn')} ${escapeHtml(u.why)}</td></tr>`;
   return `<dl class="kpis"><div><dt>In the share</dt><dd>${formatBytes(report.bytes)}</dd></div><div><dt>Files</dt><dd>${formatCount(report.files)}</dd></div><div><dt>Unused</dt><dd>${formatBytes(unused)}</dd></div></dl>
-    ${pane('Unused content', '<button type="button" class="btn" data-need="admin" data-action="storage-archive">Move selected to the archive</button>',
+    ${pane('Unused content', '<button type="button" class="btn" data-need="jobs:write delete" data-action="storage-archive">Move selected to the archive</button>',
     `${toolTable(['', 'Folder', 'Size', 'Why'], [...plan.take.map(item), ...plan.kept.map(kept)], 'Everything is in use, or may be.')}
       ${plan.notes.map((note) => `<p class="hint pad wrap">${escapeHtml(note)}</p>`).join('')}`)}
     ${report.idle.length ? pane('In the catalog, but used by nothing', '', toolTable(['Name', 'Folder', 'Size', 'Why'], report.idle.map((i) => `<tr><td>${escapeHtml(i.name)}</td><td class="wrap">${escapeHtml(i.path)}</td>${sizeCell(i.bytes)}<td class="wrap">${escapeHtml(i.why)}</td></tr>`), '')) : ''}
@@ -194,8 +194,8 @@ async function showArchives() {
   const host = $('#archive-list');
   if (!host) return;
   const rows = archives.map((a) => `<tr><td>${escapeHtml(formatDate(a.created))}</td><td class="wrap">${a.items.map((i) => escapeHtml(i.path)).join('<br>')}</td>${sizeCell(a.items.reduce((sum, i) => sum + i.bytes, 0))}
-    <td class="right"><button type="button" class="btn" data-need="admin" data-action="archive-restore" data-id="${escapeHtml(a.id)}">Put back</button></td></tr>`);
-  host.innerHTML = pane('Archive', archives.length ? '<button type="button" class="btn" data-need="admin" data-action="archive-purge">Delete old content</button>' : '',
+    <td class="right"><button type="button" class="btn" data-need="jobs:write settings:write" data-action="archive-restore" data-id="${escapeHtml(a.id)}">Put back</button></td></tr>`);
+  host.innerHTML = pane('Archive', archives.length ? '<button type="button" class="btn" data-need="jobs:write delete" data-action="archive-purge">Delete old content</button>' : '',
     toolTable(['Moved', 'Content', 'Size', ''], rows, 'Nothing is in the archive.'));
 }
 
@@ -278,9 +278,9 @@ function drawLint({ hits, ignored }) {
   const text = (title, note) => `<span class="text"><b>${escapeHtml(title)}</b><span>${escapeHtml(note)}</span></span>`;
   host.innerHTML = hits.length || ignored.length ? `<ul class="queue">${hits.map((hit) => `<li><span class="${hit.severity}">${icon(signs[hit.severity], 13, 2.4)}</span>
       ${text(`Step "${hit.step}": ${hit.title}`, hit.explanation)}
-      <button type="button" class="btn" data-need="admin" data-action="lint-ignore" data-rule="${escapeHtml(hit.rule)}">Ignore here</button></li>`).join('')}
+      <button type="button" class="btn" data-need="sequences:write" data-action="lint-ignore" data-rule="${escapeHtml(hit.rule)}">Ignore here</button></li>`).join('')}
     ${ignored.map(([id, title]) => `<li><span class="muted">${icon('eye', 13)}</span>${text(title || id, 'Not checked for this task sequence.')}
-      <button type="button" class="btn" data-need="admin" data-action="lint-check" data-rule="${escapeHtml(id)}">Check again</button></li>`).join('')}</ul>` : '';
+      <button type="button" class="btn" data-need="sequences:write" data-action="lint-check" data-rule="${escapeHtml(id)}">Check again</button></li>`).join('')}</ul>` : '';
 }
 
 async function showLint() {

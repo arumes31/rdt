@@ -7,8 +7,8 @@ async function viewBuiltInApps([guid]) {
   const { images } = await api('/api/built-in-apps');
   const image = images.find((entry) => entry.guid === guid) || images[0];
   setPage('Built-in apps', 'in Control\\BuiltInApps.json', image ? [
-    tool('apps-save', 'check', 'Save', { main: true, need: 'admin' }),
-    tool('apps-scan', 'search', 'Read the image', { need: 'admin' }),
+    tool('apps-save', 'check', 'Save', { main: true, need: 'images:write' }),
+    tool('apps-scan', 'search', 'Read the image', { need: 'images:write' }),
   ].join('') : '');
   if (!image) {
     setView(emptyState('No operating systems yet', 'Register a Windows image first. Then choose here which of its apps go.', '<a class="btn" href="#/operating-systems">Operating systems</a>'));
@@ -16,7 +16,7 @@ async function viewBuiltInApps([guid]) {
   }
   const row = (app) => `<label class="check"><input type="checkbox" name="remove" value="${escapeHtml(app.name)}" ${app.remove ? 'checked' : ''} ${app.protected ? 'disabled' : ''}>
     <span>${escapeHtml(app.title || app.name)}<small class="mono">${escapeHtml(app.name)}${app.protected ? ' · Windows or other apps need it' : app.present ? '' : ' · not in this image'}</small></span></label>`;
-  setView(`<div class="pad"><form id="apps-form" data-edit="admin" data-guid="${escapeHtml(image.guid)}">
+  setView(`<div class="pad"><form id="apps-form" data-edit="images:write" data-guid="${escapeHtml(image.guid)}">
       <div class="field"><label for="apps-image">Windows image</label><select id="apps-image" data-free>${images.map((entry) => `<option value="${escapeHtml(entry.guid)}" ${entry === image ? 'selected' : ''}>${escapeHtml(entry.name)}</option>`).join('')}</select></div>
       ${image.scanned ? `<p class="hint">Read from the image on ${escapeHtml(formatDate(image.scanned))}.</p>` : banner('info', 'This image was not read yet: the list shows the usual apps of Windows 11. Read the image to see its own.')}
       <p>Ticked apps are removed from the image after it was applied. Turn on "Remove built-in apps" in the task sequence to run the step.</p>

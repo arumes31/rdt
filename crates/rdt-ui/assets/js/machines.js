@@ -61,8 +61,8 @@ function removeMachine(machine) {
 async function viewMachines([guid]) {
   await loadMachines();
   setPage('Machines', 'pre-staged in Control\\Machines.xml', [
-    tool('machine-new', 'plus', 'New machine', { main: true, need: 'any' }),
-    tool('machine-import', 'laptop', 'Import CSV', { need: 'any' }),
+    tool('machine-new', 'plus', 'New machine', { main: true, need: 'machines:write' }),
+    tool('machine-import', 'laptop', 'Import CSV', { need: 'machines:write' }),
     tool('machine-export', 'download', 'Export CSV'),
   ].join(''));
   setView('<div id="machine-list" class="fill"></div>');
@@ -80,16 +80,16 @@ async function viewMachines([guid]) {
     open: (m) => machineForm(m),
     menu: (m) => [
       { label: 'Open record', run: () => machineForm(m) },
-      { label: 'Simulate rules', need: 'read', run: () => openSimulator({ SerialNumber: m.serialNumber, MacAddress001: m.macAddresses[0], AssetTag: m.assetTag, UUID: m.uuid }) },
+      { label: 'Simulate rules', need: 'settings:read', run: () => openSimulator({ SerialNumber: m.serialNumber, MacAddress001: m.macAddresses[0], AssetTag: m.assetTag, UUID: m.uuid }) },
       { label: 'Copy row', run: () => copyRow(machineColumns, m) },
-      { label: 'Prepare offline domain join', need: 'admin', run: () => { location.hash = `#/domain-join/${enc(machineVar(m, 'OSDComputerName'))}`; } },
+      { label: 'Prepare offline domain join', need: 'settings:write', run: () => { location.hash = `#/domain-join/${enc(machineVar(m, 'OSDComputerName'))}`; } },
       '-',
-      { label: 'Remove', danger: true, need: 'any', run: () => removeMachine(m) },
+      { label: 'Remove', danger: true, need: 'machines:write', run: () => removeMachine(m) },
     ],
     empty: {
       title: 'No machines yet',
       text: 'Pre-stage a PC by serial number, UUID or MAC address. When it deploys, its record supplies the computer name, task sequence, applications and other settings.',
-      action: '<button type="button" class="btn btn-primary" data-need="any" data-action="machine-new">New machine</button>',
+      action: '<button type="button" class="btn btn-primary" data-need="machines:write" data-action="machine-new">New machine</button>',
     },
   });
   const wanted = routeMoved && guid && state.machines.find((m) => m.guid === guid);
@@ -199,7 +199,7 @@ function machineForm(machine) {
 
   openModal(
     isNew ? 'New machine' : `Edit ${machineVar(value, 'OSDComputerName') || value.description || 'machine'}`,
-    `<form id="machine-form" data-edit="any">
+    `<form id="machine-form" data-edit="machines:write">
       <fieldset><legend>Identifiers</legend>
         <p class="hint">At least one. The engine matches the serial number, UUID or any MAC address of the PC.</p>
         <div class="form-grid">
@@ -227,9 +227,9 @@ function machineForm(machine) {
         <button class="btn" type="button" data-action="machine-var-add">Add variable</button>
       </fieldset>
       <div class="modal-foot">
-        ${isNew ? '' : `<button class="btn err" type="button" data-need="any" data-action="machine-delete" data-guid="${escapeHtml(value.guid)}">Remove</button>`}
+        ${isNew ? '' : `<button class="btn err" type="button" data-need="machines:write" data-action="machine-delete" data-guid="${escapeHtml(value.guid)}">Remove</button>`}
         <button class="btn" type="button" data-action="close-modal">Cancel</button>
-        <button class="btn btn-primary" type="submit" data-need="any">${isNew ? 'Create' : 'Save'}</button>
+        <button class="btn btn-primary" type="submit" data-need="machines:write">${isNew ? 'Create' : 'Save'}</button>
       </div>
     </form>`,
     true,

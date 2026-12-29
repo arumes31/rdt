@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::{Extension, Json};
+use axum::Json;
 use rdt_agent::util::sha256;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use super::redact::Redactor;
 use super::store::Store;
 use super::{bundle, logview};
-use crate::{audit, blocking, finish, webhook, ApiError, AppState};
+use crate::{blocking, finish, webhook, ApiError, AppState};
 
 const FILE: &str = "ai";
 const DEFAULT_URL: &str = "https://api.anthropic.com";
@@ -276,8 +276,7 @@ fn build(settings: Settings, redactor: &Redactor, summary: &Value, log: &str) ->
     }
 }
 
-async fn request(state: &AppState, role: audit::Role, id: String) -> Result<Request, ApiError> {
-    super::admin_only(role)?;
+async fn request(state: &AppState, id: String) -> Result<Request, ApiError> {
     let settings = state.diagnostics.ai.settings();
     if !settings.enabled {
         return Err(ApiError::new(
@@ -296,12 +295,8 @@ async fn request(state: &AppState, role: audit::Role, id: String) -> Result<Requ
 }
 
 /// What `ask` would send, to the letter.
-pub(crate) async fn preview(
-    State(state): State<AppState>,
-    Extension(role): Extension<audit::Role>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, ApiError> {
-    let request = request(&state, role, id).await?;
+pub(crate) async fn preview(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<Value>, ApiError> {
+    let request = request(&state, id).await?;
     Ok(Json(json!({
         "request": request.id(),
         "address": format!("{}/v1/messages", request.settings.url),
@@ -371,11 +366,10 @@ pub(crate) struct Confirmed {
 
 pub(crate) async fn ask(
     State(state): State<AppState>,
-    Extension(role): Extension<audit::Role>,
     Path(id): Path<String>,
     Json(input): Json<Confirmed>,
 ) -> Result<Json<Value>, ApiError> {
-    let request = request(&state, role, id).await?;
+    let request = request(&state, id).await?;
     if input.request != request.id() {
         return Err(ApiError::new(
             StatusCode::CONFLICT,

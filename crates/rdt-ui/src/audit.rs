@@ -1,5 +1,4 @@
-//! Role-based access control (`RDT_TECH_TOKEN`) and persistent change audit log
-//! (`Logs\audit.jsonl`).
+//! Persistent change audit log (`Logs\audit.jsonl`). Who may do what is in `users::rights`.
 //!
 //! Middleware layered inside `Router::nest("/api", api)` observes paths with the
 //! `/api` prefix stripped (e.g. `"/machines"`, `"/settings/customsettings"`).
@@ -16,6 +15,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use crate::monitor::now;
+use crate::users::caller::Caller;
 use crate::AppState;
 
 /// The log and the one before it, for what people do.
@@ -29,43 +29,37 @@ const MAX_LIST: usize = 200;
 /// Role of PCs and site agents.
 const AGENT: &str = "agent";
 
-/// Authenticated API caller role.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Role {
-    Admin,
-    Technician,
-}
-
-/// Whose token it was, also while an admin looks at the console as a technician.
-#[derive(Clone, Copy)]
-pub(crate) struct Actor(pub Role);
-
-impl Role {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Role::Admin => "admin",
-            Role::Technician => "technician",
-        }
-    }
-}
-
 /// One recorded state-changing API call (never includes headers, tokens, or bodies).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AuditEntry {
     pub time: u64,
+    /// The profile of the user, or whose token it was.
     pub role: String,
+    /// The user name. Tokens of the server have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
     pub method: String,
     pub path: String,
     pub status: u16,
 }
 
 impl AuditEntry {
-    /// Something that is no API call. `role`: `None` for a PC or a site agent.
-    pub(crate) fn note(role: Option<Role>, site: &str, action: &str) -> Self {
+    /// Something that is no API call, by a PC or a site agent.
+    pub(crate) fn note(site: &str, action: &str) -> Self {
+        Self::of(AGENT, None, site, action)
+    }
+
+    /// The same for what somebody did.
+    pub(crate) fn person(role: &str, user: &str, site: &str, action: &str) -> Self {
+        Self::of(role, Some(user.into()), site, action)
+    }
+
+    pub(crate) fn of(role: &str, user: Option<String>, site: &str, action: &str) -> Self {
         AuditEntry {
             time: now(),
-            role: role.map_or(AGENT, Role::as_str).into(),
+            role: role.into(),
+            user,
             method: site.into(),
             path: action.into(),
             status: 200,
@@ -80,39 +74,6 @@ impl AuditEntry {
 
 /// The mark of a change, for the page that made it. The status has the one of the newest change.
 pub(crate) const CHANGE_HEADER: &str = "x-rdt-change";
-
-/// Check whether a technician bearer token may invoke `(method, stripped_api_path)`.
-pub fn technician_allowed(method: &Method, api_path: &str) -> bool {
-    match *method {
-        Method::GET | Method::HEAD => {
-            api_path != "/audit"
-                && api_path != "/server"
-                && !api_path.starts_with("/jobs")
-                && !api_path.starts_with("/server/")
-                && api_path != "/boot"
-                && !api_path.starts_with("/boot/")
-                && !api_path.starts_with("/audit/")
-                && api_path != "/passwords"
-                && api_path != "/settings"
-                && api_path != "/versions"
-                && !api_path.starts_with("/versions/")
-                && api_path != "/uploads"
-                && !api_path.starts_with("/uploads/")
-                && !api_path.starts_with("/settings/")
-                && !api_path.starts_with("/tools/")
-        }
-        // Undo takes back a change of the same caller: its ID is only known to who made it.
-        Method::POST => {
-            matches!(
-                api_path,
-                "/machines" | "/machines/import" | "/ops/models" | "/ops/models/remove" | "/labels/print"
-            ) || api_path.starts_with("/undo/")
-        }
-        Method::PUT => api_path.starts_with("/machines/"),
-        Method::DELETE => api_path.starts_with("/machines/") || api_path.starts_with("/monitoring/"),
-        _ => false,
-    }
-}
 
 /// Append one audit record to the log of its kind, rotating at 2 MiB.
 pub fn append(share: &FsPath, entry: &AuditEntry) -> io::Result<()> {
@@ -177,7 +138,7 @@ pub(crate) fn last_change(share: &FsPath) -> Option<AuditEntry> {
 pub(crate) async fn middleware(State(state): State<AppState>, request: Request, next: Next) -> Response {
     let method = request.method().clone();
     let api_path = request.uri().path().to_string();
-    let role = request.extensions().get::<Actor>().map_or(Role::Admin, |actor| actor.0);
+    let caller = request.extensions().get::<Caller>().cloned();
     let mut response = next.run(request).await;
     // Mouse and keyboard of a remote session: its start is recorded.
     let input = api_path.starts_with("/monitoring/") && api_path.ends_with("/input");
@@ -187,8 +148,8 @@ pub(crate) async fn middleware(State(state): State<AppState>, request: Request, 
         && !piece
         && !matches!(api_path.as_str(), "/settings/simulate" | "/labels/preview")
         && response.status() != StatusCode::UNAUTHORIZED;
-    if should_log {
-        let mark = record(&state, role, &method, &api_path, response.status()).await;
+    if let Some(caller) = caller.filter(|_| should_log) {
+        let mark = record(&state, &caller, &method, &api_path, response.status()).await;
         if let Some(mark) = mark.and_then(|mark| axum::http::HeaderValue::from_str(&mark).ok()) {
             response.headers_mut().insert(CHANGE_HEADER, mark);
         }
@@ -196,11 +157,11 @@ pub(crate) async fn middleware(State(state): State<AppState>, request: Request, 
     response
 }
 
-/// Append one call. `require_token` uses it too, for changes it refuses a technician. Returns the mark of a change that
+/// Append one call. `users::caller::guard` uses it too, for changes it refuses. Returns the mark of a change that
 /// went through.
 pub(crate) async fn record(
     state: &AppState,
-    role: Role,
+    caller: &Caller,
     method: &Method,
     api_path: &str,
     status: StatusCode,
@@ -210,7 +171,8 @@ pub(crate) async fn record(
     }
     let entry = AuditEntry {
         time: now(),
-        role: role.as_str().to_string(),
+        role: caller.role.clone(),
+        user: caller.name.clone(),
         method: method.to_string(),
         path: format!("/api{api_path}"),
         status: status.as_u16(),
@@ -239,72 +201,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn technician_rbac_matrix() {
-        assert!(technician_allowed(&Method::GET, "/state"));
-        assert!(technician_allowed(&Method::GET, "/machines"));
-        assert!(technician_allowed(&Method::GET, "/machines/export.csv"));
-        assert!(technician_allowed(&Method::GET, "/ops/status"));
-        assert!(technician_allowed(&Method::GET, "/autopilot/all.csv"));
-        assert!(technician_allowed(&Method::GET, "/finish"));
-        assert!(technician_allowed(&Method::GET, "/status"));
-        assert!(technician_allowed(&Method::POST, "/undo/some-id"));
-        assert!(!technician_allowed(&Method::GET, "/server"));
-        assert!(!technician_allowed(&Method::GET, "/server/alerts"));
-        assert!(!technician_allowed(&Method::PUT, "/server"));
-        assert!(!technician_allowed(&Method::POST, "/server/webhook-test"));
-        assert!(!technician_allowed(&Method::POST, "/applications/remove"));
-        assert!(!technician_allowed(&Method::POST, "/applications/sequences"));
-        assert!(technician_allowed(&Method::GET, "/driver-packs/report"));
-        assert!(!technician_allowed(&Method::POST, "/driver-packs/update"));
-        assert!(!technician_allowed(&Method::POST, "/driver-packs/remove"));
-        assert!(technician_allowed(&Method::POST, "/labels/print"));
-        assert!(!technician_allowed(&Method::PUT, "/labels"));
-        assert!(!technician_allowed(&Method::POST, "/applications/pins"));
-        assert!(!technician_allowed(&Method::POST, "/winget/cache"));
-        assert!(!technician_allowed(&Method::GET, "/jobs"));
-        assert!(!technician_allowed(&Method::PUT, "/jobs/drivers"));
-        assert!(!technician_allowed(&Method::GET, "/audit"));
-        assert!(!technician_allowed(&Method::GET, "/audit/recent"));
-        assert!(!technician_allowed(&Method::GET, "/tools/jobs/doctor"));
-        assert!(!technician_allowed(&Method::POST, "/tools/jobs/backup"));
-        assert!(technician_allowed(&Method::GET, "/task-sequences/WIN11/lint"));
-        assert!(!technician_allowed(&Method::PUT, "/task-sequences/WIN11/lint"));
-        assert!(!technician_allowed(&Method::GET, "/versions"));
-        assert!(!technician_allowed(&Method::GET, "/versions/1"));
-        assert!(!technician_allowed(&Method::GET, "/uploads"));
-        assert!(!technician_allowed(&Method::PUT, "/uploads/1/files/0"));
-        assert!(!technician_allowed(&Method::POST, "/versions/1/restore"));
-        assert!(!technician_allowed(&Method::GET, "/settings"));
-        assert!(!technician_allowed(&Method::GET, "/settings/customsettings"));
-        assert!(!technician_allowed(&Method::GET, "/settings/bootstrap"));
-        assert!(!technician_allowed(&Method::GET, "/passwords"));
-        assert!(!technician_allowed(&Method::PUT, "/passwords"));
-
-        assert!(technician_allowed(&Method::POST, "/machines"));
-        assert!(technician_allowed(&Method::POST, "/machines/import"));
-        assert!(technician_allowed(&Method::POST, "/ops/models"));
-        assert!(technician_allowed(&Method::POST, "/ops/models/remove"));
-        assert!(!technician_allowed(&Method::POST, "/settings/simulate"));
-        assert!(!technician_allowed(&Method::POST, "/task-sequences"));
-        assert!(!technician_allowed(&Method::POST, "/applications"));
-        assert!(!technician_allowed(&Method::POST, "/os-import"));
-
-        assert!(technician_allowed(&Method::PUT, "/machines/{abc}"));
-        assert!(!technician_allowed(&Method::PUT, "/settings/customsettings"));
-        assert!(!technician_allowed(&Method::PUT, "/task-sequences/WIN11"));
-
-        assert!(technician_allowed(&Method::DELETE, "/machines/{abc}"));
-        assert!(technician_allowed(&Method::DELETE, "/monitoring/id1"));
-        assert!(!technician_allowed(&Method::DELETE, "/task-sequences/WIN11"));
-        assert!(!technician_allowed(&Method::DELETE, "/applications/{abc}"));
-    }
-
-    #[test]
     fn append_rotates_and_recent_returns_newest_first() {
         let dir = tempfile::tempdir().unwrap();
         let make = |i: u64| AuditEntry {
             time: i,
             role: "technician".into(),
+            user: None,
             method: "POST".into(),
             path: format!("/api/machines/{i}"),
             status: 200,
@@ -339,21 +241,25 @@ mod tests {
     #[test]
     fn many_pcs_do_not_hide_who_changed_the_share() {
         let dir = tempfile::tempdir().unwrap();
-        let entry = |role: Option<Role>, time: u64, path: &str| AuditEntry {
+        let entry = |person: bool, time: u64, path: &str| AuditEntry {
             time,
-            ..AuditEntry::note(role, "server", path)
+            ..if person {
+                AuditEntry::person("admin", "max", "server", path)
+            } else {
+                AuditEntry::note("server", path)
+            }
         };
         // An older version wrote both kinds into one file.
-        let old = serde_json::to_string(&entry(None, 1, "old")).unwrap();
+        let old = serde_json::to_string(&entry(false, 1, "old")).unwrap();
         fs::create_dir_all(dir.path().join("Logs")).unwrap();
         fs::write(dir.path().join(PEOPLE[0]), old + "\n").unwrap();
-        append(dir.path(), &entry(Some(Role::Admin), 2, "/api/machines")).unwrap();
-        append(dir.path(), &entry(Some(Role::Admin), 3, "looks at the screen of PC-1")).unwrap();
-        append(dir.path(), &entry(None, 4, "PC-1")).unwrap();
+        append(dir.path(), &entry(true, 2, "/api/machines")).unwrap();
+        append(dir.path(), &entry(true, 3, "looks at the screen of PC-1")).unwrap();
+        append(dir.path(), &entry(false, 4, "PC-1")).unwrap();
         let times = |limit| recent(dir.path(), limit).iter().map(|e| e.time).collect::<Vec<_>>();
         assert_eq!(times(10), [4, 3, 2, 1]);
         for time in 5..305 {
-            append(dir.path(), &entry(None, time, "a PC read the passwords of the rules")).unwrap();
+            append(dir.path(), &entry(false, time, "a PC read the passwords of the rules")).unwrap();
         }
         assert_eq!(times(1), [304, 3]);
         assert_eq!(times(1000).len(), MAX_LIST + 2);

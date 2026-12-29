@@ -12,8 +12,8 @@ Only trusted administrators should be able to write to it. Treat imported
 scripts, packages, templates and command lines as executable code.
 
 Keep HTTP on loopback. For remote access, use an authenticated TLS proxy on
-a restricted management network. Set a random bearer token and rotate it if
-exposed. The browser keeps this token in session storage until the tab is closed. Read-only mode still
+a restricted management network. Give people [accounts of their own](docs/users.md) with a profile that fits, over
+https. Set a random bearer token for programs and rotate it if exposed. The browser keeps this token in session storage until the tab is closed. Read-only mode still
 allows access to sensitive settings. With `RDT_ENV_FILE` an admin can replace the tokens in that file from the
 browser; leave it unset if the console must not change them. A webhook address often holds a secret: treat it like a token. Legacy progress reports can be forged. Set `RDT_LEGACY_EVENTS=0` to disable them.
 Use a separate `RDT_EVENT_TOKEN` for reports over TLS. The shared reporting token

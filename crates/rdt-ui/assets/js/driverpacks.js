@@ -31,7 +31,7 @@ function runBar(job, run) {
   return `<div class="run-bar" role="status">${badge(run.progress ? 'Running' : 'Starting', 'info')}
     ${total ? `<span class="meter info" role="progressbar" aria-label="Progress of this download" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}"><span style="width:${percent}%"></span></span>` : ''}
     <span class="truncate" title="${escapeHtml(text)}">${escapeHtml(text)}</span><span class="mono">${escapeHtml(size)}</span><span class="grow"></span>
-    <button type="button" class="btn" data-need="admin" data-action="run-cancel" data-job="${escapeHtml(job)}" data-run="${escapeHtml(run.id)}">Cancel</button></div>`;
+    <button type="button" class="btn" data-need="jobs:write" data-action="run-cancel" data-job="${escapeHtml(job)}" data-run="${escapeHtml(run.id)}">Cancel</button></div>`;
 }
 
 async function cancelRun(element) {
@@ -98,10 +98,10 @@ async function viewDriverPacks([part]) {
   let data = await api('/api/driver-packs');
   if (routeMoved && part === 'queue') rememberOpen('driver-packs', null, 'queue');
   setPage('Driver packs', `for ${data.os} up to ${data.release}`, [
-    tool('model-queue', 'plus', 'Add model', { main: true, need: 'any' }),
+    tool('model-queue', 'plus', 'Add model', { main: true, need: 'machines:write' }),
     tool('driver-sync', 'refresh', 'Update all'),
     tool('', 'eye', 'Coverage', { href: '#/driver-packs/coverage' }),
-    ...(isAdmin() ? [tool('', 'clock', 'Schedule', { href: '#/jobs/drivers' })] : []),
+    ...(can('settings:read') ? [tool('', 'clock', 'Schedule', { href: '#/jobs/drivers' })] : []),
     tool('grid-export', 'download', 'Export grid'),
   ].join(''));
   setView('<div id="pack-run"></div><div id="pack-list" class="fill"></div>');
@@ -119,22 +119,22 @@ async function viewDriverPacks([part]) {
     ],
     select: true,
     bulk: () => [
-      tool('packs-update', 'refresh', 'Update', { main: true, need: 'admin' }),
-      '<button type="button" class="btn err" data-need="admin" data-action="packs-remove">Remove</button>',
+      tool('packs-update', 'refresh', 'Update', { main: true, need: 'drivers:write' }),
+      '<button type="button" class="btn err" data-need="drivers:write delete" data-action="packs-remove">Remove</button>',
     ].join(''),
     record: { title: packName, note: (p) => p.record?.model || '', html: packRecord, live: (body, p) => redrawRecord(body, packRecord(p)) },
     menu: (p) => [
-      ...(p.managed ? [{ label: p.complete ? 'Update' : 'Download now', need: 'admin', run: () => updatePacks([p]) }] : []),
+      ...(p.managed ? [{ label: p.complete ? 'Update' : 'Download now', need: 'drivers:write', run: () => updatePacks([p]) }] : []),
       { label: 'Copy row', run: () => copyRow(packColumns, p) },
       '-',
-      p.queued ? { label: 'Remove from Models.txt', danger: true, need: 'any', run: () => changeQueue(p.make, p.key, false) }
-        : { label: 'Add to Models.txt', need: 'any', run: () => changeQueue(p.make, p.key, true) },
-      ...(p.modified ? [{ label: 'Remove pack', danger: true, need: 'admin', run: () => removePacks([p]) }] : []),
+      p.queued ? { label: 'Remove from Models.txt', danger: true, need: 'machines:write', run: () => changeQueue(p.make, p.key, false) }
+        : { label: 'Add to Models.txt', need: 'machines:write', run: () => changeQueue(p.make, p.key, true) },
+      ...(p.modified ? [{ label: 'Remove pack', danger: true, need: 'drivers:write delete', run: () => removePacks([p]) }] : []),
     ],
     empty: {
       title: 'No models queued for rdt drivers sync.',
       text: 'Add the models you deploy. The server downloads the driver pack of each from Lenovo, Dell or HP.',
-      action: '<button type="button" class="btn btn-primary" data-need="any" data-action="model-queue">Add model</button>',
+      action: '<button type="button" class="btn btn-primary" data-need="machines:write" data-action="model-queue">Add model</button>',
     },
   });
   exportGrid = () => grid.export('rdt-driver-packs.csv');
@@ -236,7 +236,7 @@ async function changeQueue(make, key, add) {
 }
 
 function queueForm() {
-  const admin = allowed({ need: 'admin' });
+  const admin = allowed({ need: 'drivers:write' });
   openModal('Add model', `<form id="model-add-form">
     <div class="form-grid">
       <div class="field"><label for="model-make">Manufacturer</label><select id="model-make"><option>Lenovo</option><option>Dell</option><option>HP</option></select></div>
@@ -286,8 +286,8 @@ async function viewCoverage() {
   let data = await api('/api/driver-packs/report');
   const wanted = data.rows.filter(downloadable);
   setPage('Driver pack coverage', catalogText(data), [
-    tool('coverage-load', 'download', `Download ${wanted.length || 'missing'}`, { main: true, need: 'admin' }),
-    tool('coverage-refresh', 'refresh', 'Read catalogs', { need: 'admin' }),
+    tool('coverage-load', 'download', `Download ${wanted.length || 'missing'}`, { main: true, need: 'drivers:write' }),
+    tool('coverage-refresh', 'refresh', 'Read catalogs', { need: 'drivers:write' }),
     tool('', 'chip', 'Driver packs', { href: '#/driver-packs' }),
     tool('coverage-csv', 'download', 'Export CSV'),
   ].join(''));
@@ -308,17 +308,17 @@ async function viewCoverage() {
     bar: $('#page-filters'),
     chips: Object.entries(coverageStates).map(([id, [label]]) => ({ id, label, group: 'state', test: (r) => r.state === id })),
     select: true,
-    bulk: (rows) => tool('coverage-load', 'download', `Download ${plural(rows.filter(downloadable).length, 'pack')}`, { main: true, need: 'admin' }),
+    bulk: (rows) => tool('coverage-load', 'download', `Download ${plural(rows.filter(downloadable).length, 'pack')}`, { main: true, need: 'drivers:write' }),
     menu: (r) => [
-      ...(downloadable(r) ? [{ label: 'Download pack', need: 'admin', run: () => updatePacks([r]) }] : []),
-      ...(downloadable(r) && !r.sources.includes('queue') ? [{ label: 'Add to Models.txt', need: 'any', run: () => changeQueue(r.make, r.key, true) }] : []),
+      ...(downloadable(r) ? [{ label: 'Download pack', need: 'drivers:write', run: () => updatePacks([r]) }] : []),
+      ...(downloadable(r) && !r.sources.includes('queue') ? [{ label: 'Add to Models.txt', need: 'machines:write', run: () => changeQueue(r.make, r.key, true) }] : []),
       ...(r.page ? [{ label: 'Open the vendor page', run: () => window.open(r.page, '_blank', 'noopener,noreferrer') }] : []),
       { label: 'Copy row', run: () => copyRow(coverageColumns, r) },
     ],
     empty: {
       title: 'No models known yet',
       text: 'Models come from machine records, finished deployments, DriverPacks\\Models.txt and the packs in the share.',
-      action: '<button type="button" class="btn btn-primary" data-need="any" data-action="model-queue">Add model</button>',
+      action: '<button type="button" class="btn btn-primary" data-need="machines:write" data-action="model-queue">Add model</button>',
     },
   });
   keepLoading(async () => {

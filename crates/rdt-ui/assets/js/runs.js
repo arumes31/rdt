@@ -58,8 +58,8 @@ async function viewRun([id, line]) {
   setPage(`${name}, ${failed ? 'failed' : 'finished'} run`, `${summary.TaskSequence || ''} · ${formatDate(run.received)}`, [
     tool('run-summary', 'eye', 'Finish summary'),
     tool('run-log', 'download', 'Download log'),
-    isAdmin() ? tool('run-bundle', 'box', 'Support bundle') : '',
-    isAdmin() && failed ? tool('run-ai', 'search', 'Draft a cause (AI)') : '',
+    can('settings:read') ? tool('run-bundle', 'box', 'Support bundle') : '',
+    can('settings:write') && failed ? tool('run-ai', 'search', 'Draft a cause (AI)') : '',
   ].join(''));
   setView(`<div class="run">
     <div class="run-side">

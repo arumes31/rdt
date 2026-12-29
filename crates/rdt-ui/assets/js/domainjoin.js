@@ -15,8 +15,8 @@ const joinColumns = [
 async function viewDomainJoin([computer]) {
   [joinData, state.machines] = await Promise.all([api('/api/domain-join'), optional('/api/machines', [])]);
   setPage('Offline domain join', 'each is used once and then deleted', [
-    joinData.canProvision ? tool('join-new', 'plus', 'Prepare', { main: true, need: 'admin' }) : '',
-    tool('join-upload', 'copy', 'Upload a djoin file', { main: !joinData.canProvision, need: 'admin' }),
+    joinData.canProvision ? tool('join-new', 'plus', 'Prepare', { main: true, need: 'settings:write' }) : '',
+    tool('join-upload', 'copy', 'Upload a djoin file', { main: !joinData.canProvision, need: 'settings:write' }),
   ].join(''));
   setView('<div id="join-list" class="fill"></div>');
   createGrid($('#join-list'), {
@@ -29,7 +29,7 @@ async function viewDomainJoin([computer]) {
     menu: (j) => [
       { label: 'Copy row', run: () => copyRow(joinColumns, j) },
       '-',
-      { label: 'Delete', danger: true, need: 'admin', run: () => confirmRemove({
+      { label: 'Delete', danger: true, need: 'settings:write', run: () => confirmRemove({
         title: 'Delete prepared join',
         body: `<p><b>${escapeHtml(j.computer)}</b> can no longer join offline. Its account in the domain stays.</p>`,
         run: async () => { await api(`/api/domain-join/${enc(j.computer)}`, { method: 'DELETE' }); toast('Deleted'); render(); },

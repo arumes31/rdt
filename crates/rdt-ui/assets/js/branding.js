@@ -28,7 +28,7 @@ function whiteContrast(color) {
   return 1.05 / (0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2] + 0.05);
 }
 
-const brandingPane = (branding) => pane('Branding', '<button type="submit" class="btn" form="brand-form" data-need="admin">Save</button>', `<form id="brand-form" class="pad" data-edit="admin">
+const brandingPane = (branding) => pane('Branding', '<button type="submit" class="btn" form="brand-form" data-need="settings:write">Save</button>', `<form id="brand-form" class="pad" data-edit="settings:write">
   <div class="field"><label for="brand-name">Name</label><input type="text" id="brand-name" maxlength="40" value="${escapeHtml(branding.name)}" placeholder="RDT"></div>
   <div class="field"><label for="brand-accent">Accent colour</label><span class="brand-color"><input type="color" id="brand-color" aria-label="Choose the accent colour" value="${escapeHtml(branding.accent || branding.defaultAccent)}">
     <input type="text" id="brand-accent" class="mono" maxlength="7" pattern="#[0-9a-fA-F]{6}" value="${escapeHtml(branding.accent)}" placeholder="${escapeHtml(branding.defaultAccent)}"><span id="brand-contrast" role="status"></span></span></div>

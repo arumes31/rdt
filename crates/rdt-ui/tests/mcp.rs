@@ -296,7 +296,10 @@ async fn a_running_server_knows_deployments_and_history() {
     // The server decides about the role, and a wrong token is told as such.
     let rule = json!({ "file": "customsettings", "section": "Default", "name": "X", "value": "1" });
     let client = Client(Session::on_server(&address, Some("tech-token".into())).unwrap());
-    assert!(client.refused("set_rule", rule).await.contains("admin token required"));
+    assert!(client
+        .refused("set_rule", rule)
+        .await
+        .contains("your profile does not allow this"));
     let client = Client(Session::on_server(&address, None).unwrap());
     assert!(client
         .refused("list_deployments", json!({}))

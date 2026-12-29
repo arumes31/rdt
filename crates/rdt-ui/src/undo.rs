@@ -18,7 +18,10 @@ use axum::middleware::Next;
 use axum::response::Response;
 use axum::Extension;
 
-use crate::audit::{Actor, Role};
+use crate::users::{
+    caller::Caller,
+    rights::{needed, Rights},
+};
 use crate::{blocking, share, ApiError, AppState};
 
 pub(crate) const HEADER: &str = "x-rdt-undo";
@@ -127,7 +130,9 @@ pub(crate) fn skip() {
 
 struct Entry {
     id: String,
-    role: Role,
+    caller: Caller,
+    /// What the change needed: taking it back needs the same.
+    needed: Rights,
     at: Instant,
     changes: Arc<Vec<Change>>,
 }
@@ -144,12 +149,13 @@ pub(crate) struct Undo(Mutex<VecDeque<Entry>>);
 
 impl Undo {
     /// `None` when the change is too large to keep.
-    fn push(&self, role: Role, changes: Vec<Change>) -> Option<String> {
+    fn push(&self, caller: Caller, needed: Rights, changes: Vec<Change>) -> Option<String> {
         let id = uuid::Uuid::new_v4().to_string();
         let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
         entries.push_back(Entry {
             id: id.clone(),
-            role,
+            caller,
+            needed,
             at: Instant::now(),
             changes: Arc::new(changes),
         });
@@ -162,12 +168,15 @@ impl Undo {
         (!entries.is_empty()).then_some(id)
     }
 
-    /// A technician only takes back technician changes.
-    fn find(&self, id: &str, role: Role) -> Option<Arc<Vec<Change>>> {
+    /// People take back what they changed themselves. An admin also takes back changes of others.
+    fn find(&self, id: &str, caller: &Caller) -> Option<Arc<Vec<Change>>> {
         let entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let entry = entries
-            .iter()
-            .find(|e| e.id == id && e.at.elapsed() <= KEEP && (role == Role::Admin || e.role == Role::Technician))?;
+        let entry = entries.iter().find(|e| {
+            e.id == id
+                && e.at.elapsed() <= KEEP
+                && caller.can(e.needed)
+                && (caller.can(Rights::ALL) || e.caller.is(caller))
+        })?;
         Some(entry.changes.clone())
     }
 
@@ -180,19 +189,21 @@ pub(crate) async fn middleware(State(state): State<AppState>, request: Request, 
     if !matches!(*request.method(), Method::POST | Method::PUT | Method::DELETE) {
         return next.run(request).await;
     }
-    let role = request.extensions().get::<Role>().copied().unwrap_or(Role::Technician);
-    let actor = request.extensions().get::<Actor>().map_or(role, |actor| actor.0);
+    let Some(caller) = request.extensions().get::<Caller>().cloned() else {
+        return next.run(request).await;
+    };
+    let needed = needed(request.method(), request.uri().path());
     let action = format!("{} /api{}", request.method(), request.uri().path());
     let recorder = Recorder::default();
     let mut response = RECORDER.scope(recorder.clone(), next.run(request)).await;
     let changes = recorder.take();
     // Also what a request wrote before it failed: the files changed all the same.
     if let Some(changes) = changes.as_deref().filter(|c| !c.is_empty()) {
-        crate::versions::remember(&state, actor, action, changes).await;
+        crate::versions::remember(&state, caller.label(), action, changes).await;
     }
     let undoable = response.status().is_success() && !recorder.skipped.load(Ordering::Relaxed);
     if let Some(changes) = changes.filter(|c| !c.is_empty() && undoable) {
-        let id = state.undo.push(role, changes);
+        let id = state.undo.push(caller, needed, changes);
         if let Some(id) = id.and_then(|id| HeaderValue::from_str(&id).ok()) {
             response.headers_mut().insert(HEADER, id);
         }
@@ -202,13 +213,13 @@ pub(crate) async fn middleware(State(state): State<AppState>, request: Request, 
 
 pub(crate) async fn undo(
     State(state): State<AppState>,
-    Extension(role): Extension<Role>,
+    Extension(caller): Extension<Caller>,
     UrlPath(id): UrlPath<String>,
 ) -> Result<StatusCode, ApiError> {
     let lock = state.writable().await?;
     let changes = state
         .undo
-        .find(&id, role)
+        .find(&id, &caller)
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "this change can no longer be undone"))?;
     let share = state.share.clone();
     blocking(move || {

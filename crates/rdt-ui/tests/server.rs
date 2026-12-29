@@ -75,8 +75,9 @@ fn an_env_file_supplies_the_tokens_and_further_shares_have_their_own_address() {
         "{state}"
     );
     assert!(call(&address, "GET", "/s/other/", "", "").starts_with("HTTP/1.1 404"));
-    // Each share has its own history, and the page about it says that it is on.
-    assert_eq!(std::fs::read_dir(kept.path()).unwrap().count(), 2);
+    // Each share has its own history, and the page about it says that it is on. The users belong to both.
+    assert_eq!(std::fs::read_dir(kept.path()).unwrap().count(), 3);
+    assert!(kept.path().join("users.db").is_file());
     let statistics = call(&address, "GET", "/s/lab/api/statistics", token, "");
     assert!(statistics.contains("\"enabled\":true"), "{statistics}");
 

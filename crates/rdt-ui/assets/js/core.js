@@ -13,11 +13,14 @@ const toastRoot = $('#toast');
 // `/` for the share the server was started with, `/s/<id>/` for each further one.
 const base = location.pathname.replace(/[^/]*$/, '');
 
+const allRights = ['view', 'settings:read', 'audit:read', 'secrets:read', 'machines:write', 'apps:write', 'drivers:write', 'images:write', 'sequences:write', 'jobs:write', 'settings:write', 'sites:write',
+  'server:write', 'delete', 'screen:use', 'wipe:write', 'users:write'];
 const state = {
   token: sessionStorage.getItem('rdt-token') || '',
-  // `technician` while an admin looks at the console the way a technician sees it.
+  // A profile while an admin looks at the console the way somebody with it sees it.
   view: sessionStorage.getItem('rdt-view') || '',
-  role: 'admin',
+  // What whoever is signed in may do, as the server says.
+  rights: [...allRights],
   ui: null,
   ops: null,
   live: [],
@@ -27,7 +30,9 @@ const state = {
   machines: [],
 };
 
-const isAdmin = () => state.role === 'admin';
+// A share that is read-only for everybody takes no changes.
+const can = (right) => state.rights.includes(right) && (!state.ui?.readOnly || right === 'view' || right === 'screen:use' || right.endsWith(':read'));
+const isAdmin = () => can('users:write') && can('settings:write');
 
 const icons = {
   grid: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
@@ -45,6 +50,7 @@ const icons = {
   sliders: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5',
   key: 'M8 11a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM11 12l9-9M16 7l3 3',
   eye: 'M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12zM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z',
+  user: 'M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4.5 20a7.5 7.5 0 0 1 15 0',
   plus: 'M12 5v14M5 12h14',
   lock: 'M6 11h12v9H6zM8.5 11V7.5a3.5 3.5 0 0 1 7 0V11',
   search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l4.5 4.5',
@@ -130,6 +136,7 @@ const lastUsedChips = [
 const ageInDays = (unixSeconds) => Math.max(0, Math.floor((Date.now() / 1000 - unixSeconds) / 86400));
 
 const authHeaders = () => ({
+  'X-RDT-Client': 'console',
   ...(state.token ? { Authorization: `Bearer ${state.token}` } : {}),
   ...(state.view ? { 'X-RDT-View': state.view } : {}),
 });
@@ -155,8 +162,8 @@ async function request(path, options = {}) {
   if (mark) ownMarks.add(mark);
   if (response.status === 401) {
     clearToken();
-    promptToken();
-    throw Object.assign(new Error('Authentication required. Enter the server token.'), { status: 401 });
+    askSignIn();
+    throw Object.assign(new Error('Sign in to go on.'), { status: 401 });
   }
   if (!response.ok) {
     let message = `${response.status} ${response.statusText}`;
@@ -166,6 +173,7 @@ async function request(path, options = {}) {
     } catch {
       /* body was not JSON */
     }
+    if (response.status === 403 && message.startsWith('choose your own password')) askNewPassword();
     throw Object.assign(new Error(message), { status: response.status });
   }
   return response;
@@ -260,8 +268,7 @@ function setPage(title, subtitle = '', actionsHtml = '') {
   document.title = title === 'Dashboard' && brand === 'RDT' ? 'RDT · Deployment Toolkit' : `${t(title)} · ${brand}`;
 }
 
-// A tool bar button. `need` is who may use it: `admin`, `read` for what only an admin may see, or `any` for
-// changes a technician may make.
+// A tool bar button. `need` is the right it takes, see users/rights.rs, or several with spaces between.
 const tool = (action, iconName, label, { main = false, need = '', href = '' } = {}) => {
   const attributes = `class="btn ${main ? 'btn-primary' : 'btn-tool'}" ${need ? `data-need="${need}"` : ''}`;
   return href
@@ -424,29 +431,6 @@ function showCommand(title, command, note) {
       <button class="btn btn-primary" type="button" id="copy-command">Copy command</button></div>`);
   $('#copy-command').onclick = () => copyText(command, 'Command copied');
   $('#copy-command').focus();
-}
-
-function promptToken() {
-  if (modalRoot.querySelector('#token-form')) return;
-  closeModal();
-  openModal(
-    'Authentication required',
-    `<form id="token-form">
-      <p>This server was started with <span class="mono">RDT_TOKEN</span>. Enter the same token to continue.</p>
-      <div class="field"><label for="token-input">Access token</label>
-        <input id="token-input" type="password" name="token" autocomplete="off" value="${escapeHtml(state.token)}" required>
-      </div>
-      <div class="modal-foot"><button class="btn btn-primary" type="submit">Unlock</button></div>
-    </form>`,
-  );
-  $('#token-form').addEventListener('submit', (event) => {
-    event.preventDefault();
-    state.token = $('#token-input').value.trim();
-    if (state.token) sessionStorage.setItem('rdt-token', state.token);
-    closeModal();
-    render();
-    refreshShell();
-  });
 }
 
 function decodeSegment(value) {

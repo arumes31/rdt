@@ -28,7 +28,7 @@ function workQueue({ live = [], checks = [], ops = null, apps = [], versions = [
   }
   repeated.forEach((failure) => add(...repeatedFailure(failure)));
   for (const check of checks) {
-    if (check.level !== 'ok') add(check.level, check.message, check.page ? 'Health check of the share' : 'Fix it on the server', check.page && (isAdmin() || check.page !== 'settings') && { label: 'Open', href: `#/${check.page}` });
+    if (check.level !== 'ok') add(check.level, check.message, check.page ? 'Health check of the share' : 'Fix it on the server', check.page && (can('settings:read') || check.page !== 'settings') && { label: 'Open', href: `#/${check.page}` });
   }
   for (const pack of ops?.driverPacks || []) {
     if (!pack.complete) add('warn', `${pack.make} ${pack.key}: driver pack incomplete`, pack.detail || 'The next sync downloads it again', { label: 'Sync', run: 'drivers' });
@@ -103,7 +103,7 @@ function imageRows(ops) {
   ];
 }
 
-const auditRow = (e) => `<tr><td class="mono" title="${escapeHtml(formatDate(e.time))}">${escapeHtml(formatTime(e.time))}</td><td>${escapeHtml(e.role)}</td>
+const auditRow = (e) => `<tr><td class="mono" title="${escapeHtml(formatDate(e.time))}">${escapeHtml(formatTime(e.time))}</td><td>${escapeHtml(e.user || roleNames[e.role] || e.role)}</td>
   <td class="wide"><span class="mono truncate" title="${escapeHtml(`${e.method} ${plainPath(e)}`)}">${escapeHtml(e.method)} ${escapeHtml(plainPath(e).replace('/api/', ''))}</span></td><td class="num ${e.status >= 400 ? 'error' : ''}">${e.status}</td></tr>`;
 
 async function viewDashboard() {
@@ -111,17 +111,17 @@ async function viewDashboard() {
   const [data, ops] = await Promise.all([api('/api/state'), part('/api/ops/status')]);
   updateShell(data);
   state.ops = ops.error ? null : ops;
-  const load = () => Promise.all([part('/api/applications'), part('/api/winget/versions'), isAdmin() ? part('/api/audit') : null]);
+  const load = () => Promise.all([part('/api/applications'), part('/api/winget/versions'), can('audit:read') ? part('/api/audit') : null]);
   let [apps, versions, audit] = await load();
   setPage('Dashboard', '', [
-    tool('', 'plus', 'New task sequence', { main: true, need: 'admin', href: '#/new-task-sequence' }),
-    tool('machine-new', 'laptop', 'New machine', { need: 'any' }),
-    tool('os-import', 'disc', 'Import ISO', { need: 'admin' }),
-    tool('model-queue', 'chip', 'Queue model', { need: 'any' }),
+    tool('', 'plus', 'New task sequence', { main: true, need: 'sequences:write', href: '#/new-task-sequence' }),
+    tool('machine-new', 'laptop', 'New machine', { need: 'machines:write' }),
+    tool('os-import', 'disc', 'Import ISO', { need: 'images:write' }),
+    tool('model-queue', 'chip', 'Queue model', { need: 'machines:write' }),
     tool('grid-export', 'download', 'Export grid'),
   ].join(''));
   const failed = (result) => banner('error', result.error);
-  const auditRows = () => (audit.error ? failed(audit) : table([['Time'], ['Role'], ['Call'], ['Status', 1]], audit.filter((e) => e.role !== 'agent').slice(0, 25).map(auditRow), 'No changes recorded yet.'));
+  const auditRows = () => (audit.error ? failed(audit) : table([['Time'], ['User'], ['Call'], ['Status', 1]], audit.filter((e) => e.role !== 'agent').slice(0, 25).map(auditRow), 'No changes recorded yet.'));
   setView(`<div class="dash">
     <div id="kpis"></div>
     <div id="monitor-error" role="status"></div>
@@ -130,7 +130,7 @@ async function viewDashboard() {
       ${pane('Work queue', '<span class="muted">most urgent first</span>', '<div id="work-queue"></div>')}
     </div>
     <div class="dash-low">
-      ${pane('Driver packs', '<button type="button" class="btn" data-need="any" data-action="model-queue">Queue model</button>', '<div id="pack-rows"></div>')}
+      ${pane('Driver packs', '<button type="button" class="btn" data-need="machines:write" data-action="model-queue">Queue model</button>', '<div id="pack-rows"></div>')}
       ${pane('Operating system images', '<span class="muted" id="image-backups"></span>', '<div id="image-rows"></div>')}
       ${pane('Runs per day', '<span class="muted">14 days</span>', '<div id="runs-chart"></div>', 'data-kind="chart"')}
       ${audit ? pane('Audit trail', '<a href="#/audit">audit.jsonl</a>', '<div id="audit-rows"></div>') : ''}
@@ -182,7 +182,8 @@ async function viewDashboard() {
 
 const auditColumns = [
   { key: 'time', label: 'Time', width: 150, filter: false, time: true, value: (e) => e.time },
-  { key: 'role', label: 'Role', width: 90, value: (e) => e.role },
+  { key: 'user', label: 'User', width: 170, value: (e) => e.user || '' },
+  { key: 'role', label: 'Profile', width: 140, value: (e) => roleNames[e.role] || (e.role.startsWith('own-') ? 'Own profile' : e.role) },
   { key: 'method', label: 'Method', width: 80, value: (e) => e.method, html: (e) => `<span class="mono">${escapeHtml(e.method)}</span>` },
   { key: 'path', label: 'Path', value: plainPath, html: (e) => `<span class="mono">${escapeHtml(plainPath(e))}</span>` },
   { key: 'status', label: 'Status', width: 150, value: (e) => e.status, html: (e) => badge(e.status === 403 ? '403 refused' : String(e.status), e.status >= 400 ? 'error' : 'ok') },

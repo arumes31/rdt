@@ -240,7 +240,7 @@ function serverRow(setting) {
   const changed = key in settingsDraft.changes;
   const now = changed ? settingsDraft.changes[key] : value;
   const id = `cfg-${key}`;
-  const control = !editable
+  const control = !editable || !can('server:write')
     ? `<span class="mono">${secret ? (setting.set ? '•'.repeat(8) + (value ? ` ${escapeHtml(value)}` : '') : '<span class="muted">not set</span>') : escapeHtml(value) || '<span class="muted">default</span>'}</span>`
     : isSwitch(key) ? valueCell({ id, attributes: `data-server="${key}"`, value: switchValue(key, now), pair: ['1', '0'] })
       : `<span class="value">${valueCell({ id, attributes: `data-server="${key}"`, value: secret ? settingsDraft.changes[key] ?? '' : now, secret, number: key === 'RDT_FINISH_RETENTION_DAYS' || key === 'RDT_STATISTICS_DAYS', placeholder: secret ? (setting.set ? (value ? `set: ${value}` : 'set, not shown') : 'not set') : 'default' })}
@@ -283,6 +283,8 @@ function drawSettings() {
   if (!host) return;
   const focus = host.contains(document.activeElement) && document.activeElement.id;
   host.innerHTML = propertyGrid();
+  // Whoever may only read the rules gets no fields that look as if they could be saved.
+  if (!can('settings:write')) $$('input, select, textarea, [data-set]', host).forEach((field) => { field.disabled = true; });
   if (focus) document.getElementById(focus)?.focus({ preventScroll: true });
   const { ini, server } = settingsDraft;
   const keys = Object.values(ini).reduce((sum, { text }) => sum + iniValues(text).size, server.settings.length);
@@ -451,11 +453,11 @@ async function viewSettings() {
   setView(`<div class="settings">
     <div class="settings-main">
       ${pane('Property grid', '<span class="muted" id="settings-count"></span>', '<div id="settings-grid"></div>')}
-      <div class="settings-side">${accessPane()}${integrationsPane(winget)}${branding ? brandingPane(branding) : ''}${alertsPane()}${simulatorPane()}</div>
+      <div class="settings-side">${integrationsPane(winget)}${branding ? brandingPane(branding) : ''}${alertsPane()}${simulatorPane()}</div>
     </div>
     <div id="save-bar" role="region" aria-label="Unsaved changes" hidden><b id="save-count" role="status"></b><span id="save-list" class="mono"></span>
       <button type="button" class="btn" data-action="sim-run">Simulate draft</button><button type="button" class="btn" data-action="settings-discard">Discard</button>
-      <button type="button" class="btn btn-primary" data-need="admin" data-action="settings-save" id="save-all"></button></div></div>`);
+      <button type="button" class="btn btn-primary" data-need="settings:write" data-action="settings-save" id="save-all"></button></div></div>`);
   drawSettings();
   const host = $('#settings-grid');
   host.onclick = settingsClick;

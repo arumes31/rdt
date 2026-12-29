@@ -34,7 +34,7 @@ function bootSettings({ settings, scratchChoices, driverFolders, base, image, is
   // A folder that is gone stays on the list, so that it can be taken off.
   const folders = [...new Set([...driverFolders, ...settings.drivers])];
   const check = (name, label, hint) => `<label class="check"><input type="checkbox" name="${name}" ${settings[name] ? 'checked' : ''}><span>${label}<small>${hint}</small></span></label>`;
-  return `<form id="boot-form" class="pad" data-edit="admin">
+  return `<form id="boot-form" class="pad" data-edit="images:write">
     <fieldset><legend>Drivers for WinPE</legend>
       ${folders.map((name) => `<label class="check"><input type="checkbox" name="driver" value="${escapeHtml(name)}" ${settings.drivers.includes(name) ? 'checked' : ''}><span class="mono">${escapeHtml(name.replaceAll('/', '\\'))}${driverFolders.includes(name) ? '' : ' (missing)'}</span></label>`).join('') || '<p class="muted">No driver folders. Put drivers into Boot\\Drivers\\&lt;name&gt; of the share.</p>'}
       <p class="hint">Only what PCs need to reach the network and their disk. Everything here is loaded by every PC at every start.</p>
@@ -47,7 +47,7 @@ function bootSettings({ settings, scratchChoices, driverFolders, base, image, is
       <div class="field"><label for="boot-ca">The ISO starts with the boot manager of</label><select id="boot-ca" name="mediaCa">${[['2011', 'Windows Production PCA 2011'], ['2023', 'Windows UEFI CA 2023']].map(([value, label]) => `<option value="${value}" ${value === settings.mediaCa ? 'selected' : ''}>${label}</option>`).join('')}</select></div>
       <div class="field"><label for="boot-scratch">Scratch space (MB)</label><select id="boot-scratch" name="scratch">${scratchChoices.map((size) => `<option ${size === settings.scratch ? 'selected' : ''}>${size}</option>`).join('')}</select></div>
     </div>
-    <button type="submit" class="btn btn-primary" data-need="admin">Save</button>
+    <button type="submit" class="btn btn-primary" data-need="images:write">Save</button>
     ${facts([
     ['Folder on the server', `<span class="mono">${escapeHtml(folder)}</span>`],
     ['WinPE with packages', bootFile(base)],
@@ -56,18 +56,18 @@ function bootSettings({ settings, scratchChoices, driverFolders, base, image, is
   ])}</form>`;
 }
 
-const bootLoader = ({ published }) => `<form id="boot-loader" class="pad" data-edit="admin">
+const bootLoader = ({ published }) => `<form id="boot-loader" class="pad" data-edit="images:write">
     <p>The firmware of a PC starts only a boot manager whose signer it trusts. New PCs may trust only CA 2023, old ones only PCA 2011. A PC does not tell before it starts.</p>
     <div class="field"><label for="loader-default">Boot manager for all PCs</label><select id="loader-default"><option value="2011" ${published.defaultCa === '2011' ? 'selected' : ''}>Windows Production PCA 2011</option><option value="2023" ${published.defaultCa === '2023' ? 'selected' : ''} ${published.has2023 || published.defaultCa === '2023' ? '' : 'disabled'}>Windows UEFI CA 2023</option></select></div>
     <div class="field"><label for="loader-macs">Exceptions, one PC per line</label><textarea id="loader-macs" class="code" rows="4" placeholder="52:54:00:12:34:56=2023">${escapeHtml(published.macs.map(([mac, ca]) => `${mac}=${ca}`).join('\n'))}</textarea>
       <span class="hint">MAC address of the network card, then 2011 or 2023. A site can have its own choice for all its PCs, see Sites.</span></div>
-    <button type="submit" class="btn" data-need="admin">Save</button></form>`;
+    <button type="submit" class="btn" data-need="images:write">Save</button></form>`;
 
-const bootTuning = ({ published }) => `<form id="boot-tuning" class="pad" data-edit="admin">
+const bootTuning = ({ published }) => `<form id="boot-tuning" class="pad" data-edit="images:write">
     <p>Without a rule, PCs load the image in blocks of 4096 bytes, 16 at a time. Change that for PCs that load slowly, and compare below.</p>
     <div class="field"><label for="tuning-text">Rules: who = block size, window size</label><textarea id="tuning-text" class="code" rows="6">${escapeHtml(published.tuning)}</textarea>
       <span class="hint">For example 52:54:00=1456,8 for all network cards that begin like this. adapt=yes halves the window of a PC that lost many blocks.</span></div>
-    <button type="submit" class="btn" data-need="admin">Save</button></form>`;
+    <button type="submit" class="btn" data-need="images:write">Save</button></form>`;
 
 function bootTransfers({ published }) {
   const rows = published.transfers.map((t) => {
@@ -86,8 +86,8 @@ async function viewBootImages() {
   bootData = await api('/api/boot');
   const { published, last, missing, steps } = bootData;
   setPage('Boot images', last ? `last build: ${last.text || last.outcome}` : 'WinPE with the engine, for network boot and ISO', [
-    tool('boot-build', 'play', 'Build', { main: true, need: 'admin' }),
-    ...(published?.previous ? [tool('boot-restore', 'clock', 'Go back to the version before', { need: 'admin' })] : []),
+    tool('boot-build', 'play', 'Build', { main: true, need: 'images:write' }),
+    ...(published?.previous ? [tool('boot-restore', 'clock', 'Go back to the version before', { need: 'images:write' })] : []),
     tool('', 'clock', 'Schedule and logs', { href: '#/jobs/boot-image' }),
   ].join(''));
   setView(`<div id="boot-run">${bootBar()}</div>

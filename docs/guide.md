@@ -281,7 +281,7 @@ the share stays compatible with the Workbench and the PS7 engine.
 - **Settings** — `CustomSettings.ini`, `Bootstrap.ini` and the server's tokens
   in one grid, with a rule simulator for the unsaved draft.
 
-Environment variables: `RDT_TOKEN` enables bearer-token auth, `RDT_READ_ONLY=1`
+People sign in with [an account of their own](users.md). Environment variables: `RDT_TOKEN` enables bearer-token auth, `RDT_READ_ONLY=1`
 mounts the share read-only. [The console](04-WEB-UI.md#the-console) describes the
 pages, shortcuts and undo. The UI is embedded HTML, JS, CSS and fonts —
 no Node build step, no CDN.
@@ -413,8 +413,8 @@ writers coordinate through a [share lock and recovery journal](share.md).
 `rdt_build` launches the CLI and rejects write operations under `RDT_READ_ONLY=1`.
 
 `rdt mcp <server address>` asks a running RDT server instead of the share. Only the server knows running deployments
-and [sites](sites.md). It needs the token in `RDT_TOKEN`, and the token decides what is allowed: a technician's token
-gives a client that can read and manage machine records. The address must be https, or http on this computer.
+and [sites](sites.md). It needs a token in `RDT_TOKEN`, and the token decides what is allowed: an
+[API token](users.md#api-tokens) of somebody who may only read gives a client that can only read. The address must be https, or http on this computer.
 
 ```json
 { "mcpServers": {

@@ -56,6 +56,7 @@ mod undo;
 pub mod update_catalog;
 pub mod update_products;
 mod uploads;
+pub mod users;
 mod versions;
 mod webhook;
 pub mod winget;
@@ -87,6 +88,8 @@ const SCRIPTS: &[(&str, &str)] = &[
     ("core.js", include_str!("../assets/js/core.js")),
     ("language.js", include_str!("../assets/js/language.js")),
     ("shell.js", include_str!("../assets/js/shell.js")),
+    ("signin.js", include_str!("../assets/js/signin.js")),
+    ("users.js", include_str!("../assets/js/users.js")),
     ("fields.js", include_str!("../assets/js/fields.js")),
     ("grid.js", include_str!("../assets/js/grid.js")),
     ("live.js", include_str!("../assets/js/live.js")),
@@ -165,6 +168,10 @@ pub struct AppState {
     pub monitor: Arc<monitor::Monitor>,
     token: Option<String>,
     tech_token: Option<String>,
+    /// The people who sign in, or why there are none. Every share of the server has the same.
+    accounts: Result<Arc<users::Accounts>, Arc<str>>,
+    /// The passwords that people without the right to see them got marks for.
+    masks: Arc<mcp::masks::Masks>,
     event_token: Option<String>,
     legacy_events: bool,
     finish_days: u64,
@@ -210,6 +217,8 @@ impl AppState {
             monitor: Arc::new(monitor::Monitor::default()),
             token,
             tech_token: None,
+            accounts: Err("only a running server has user accounts (rdt serve)".into()),
+            masks: Arc::new(mcp::masks::Masks::of_server()),
             event_token: None,
             legacy_events: true,
             finish_days: finish::MAX_RETENTION_DAYS,
@@ -441,6 +450,8 @@ pub fn router(state: AppState) -> Router<()> {
         .nest("/built-in-apps", builtinapps::routes())
         .nest("/domain-join", odj::routes())
         .nest("/wipes", wipes::routes())
+        .nest("/users", users::routes())
+        .nest("/account", users::account_routes())
         .route("/compliance", get(compliance::list))
         .route("/compliance.csv", get(compliance::csv))
         .route(
@@ -468,9 +479,9 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/server/webhook-test", axum::routing::post(webhook::test))
         .fallback(api_fallback)
         .layer(middleware::from_fn_with_state(state.clone(), undo::middleware))
-        // `audit::middleware` runs inside `require_token` so `Role` is set and 401/403 are blocked first.
+        // `audit::middleware` runs inside `guard` so the caller is known and 401/403 are blocked first.
         .layer(middleware::from_fn_with_state(state.clone(), audit::middleware))
-        .layer(middleware::from_fn_with_state(state.clone(), require_token));
+        .layer(middleware::from_fn_with_state(state.clone(), users::caller::guard));
 
     Router::new()
         .route("/", get(index))
@@ -483,6 +494,7 @@ pub fn router(state: AppState) -> Router<()> {
         .route("/branding.css", get(branding::css))
         .route("/branding.json", get(branding::public))
         .nest("/api", api)
+        .nest("/auth", users::sign_in_routes())
         // Event-only credentials never grant editor access.
         .route("/events", axum::routing::post(verified_monitor_event))
         .route("/events/token", axum::routing::post(diagnostics::tokens::exchange))
@@ -569,81 +581,6 @@ async fn delete_monitoring(State(state): State<AppState>, Path(id): Path<String>
     }
 }
 
-fn is_loopback_host(host: &str) -> bool {
-    let name = if let Some(rest) = host.strip_prefix('[') {
-        rest.split_once(']').map(|(ip, _)| ip).unwrap_or("")
-    } else {
-        host.rsplit_once(':').map_or(host, |(h, _)| h)
-    };
-    name.eq_ignore_ascii_case("localhost") || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
-}
-
-async fn require_token(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
-    let mut role = if state.token.is_some() || state.tech_token.is_some() {
-        let given = diagnostics::tokens::bearer(request.headers()).unwrap_or_default();
-        let is = |token: &Option<String>| token.as_deref().is_some_and(|token| same_secret(given, token));
-        if is(&state.token) {
-            audit::Role::Admin
-        } else if is(&state.tech_token) {
-            audit::Role::Technician
-        } else {
-            return ApiError::new(StatusCode::UNAUTHORIZED, "authentication required").into_response();
-        }
-    } else {
-        // Loopback mode has no bearer token: defend against DNS rebinding and cross-site requests.
-        if let Some(host) = request.headers().get(header::HOST).and_then(|v| v.to_str().ok()) {
-            if !is_loopback_host(host) {
-                return ApiError::new(StatusCode::FORBIDDEN, "forbidden host").into_response();
-            }
-        }
-        if request
-            .headers()
-            .get("sec-fetch-site")
-            .and_then(|v| v.to_str().ok())
-            .is_some_and(|s| s.eq_ignore_ascii_case("cross-site"))
-        {
-            return ApiError::new(StatusCode::FORBIDDEN, "cross-site request blocked").into_response();
-        }
-        if !matches!(*request.method(), axum::http::Method::GET | axum::http::Method::HEAD) {
-            if let Some(origin) = request.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-                let origin_host = origin
-                    .strip_prefix("http://")
-                    .or_else(|| origin.strip_prefix("https://"))
-                    .map(|rest| rest.split('/').next().unwrap_or(""));
-                if !origin_host.is_some_and(is_loopback_host) {
-                    return ApiError::new(StatusCode::FORBIDDEN, "cross-origin request blocked").into_response();
-                }
-            }
-        }
-        audit::Role::Admin
-    };
-    // An admin may look at the console the way a technician sees it. The header only ever lowers the role.
-    let viewing = role == audit::Role::Admin
-        && request
-            .headers()
-            .get("x-rdt-view")
-            .is_some_and(|view| view == "technician");
-    request.extensions_mut().insert(audit::Actor(role));
-    if viewing {
-        role = audit::Role::Technician;
-    }
-    if role == audit::Role::Technician && !audit::technician_allowed(request.method(), request.uri().path()) {
-        if !viewing {
-            audit::record(
-                &state,
-                role,
-                request.method(),
-                request.uri().path(),
-                StatusCode::FORBIDDEN,
-            )
-            .await;
-        }
-        return ApiError::new(StatusCode::FORBIDDEN, "admin token required").into_response();
-    }
-    request.extensions_mut().insert(role);
-    next.run(request).await
-}
-
 async fn security_headers(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
@@ -660,7 +597,7 @@ async fn security_headers(request: Request, next: Next) -> Response {
 
 async fn get_state(
     State(state): State<AppState>,
-    axum::Extension(role): axum::Extension<audit::Role>,
+    axum::Extension(caller): axum::Extension<users::caller::Caller>,
 ) -> Result<Json<StateDto>, ApiError> {
     tokio::task::spawn_blocking(move || {
         let share = &state.share;
@@ -684,7 +621,11 @@ async fn get_state(
             share: share.display_root(),
             ok,
             read_only: state.read_only,
-            role: role.as_str(),
+            role: caller.role.clone(),
+            role_name: users::profile_name(&state, &caller.role),
+            rights: caller.rights.keys(),
+            can_view: caller.own == users::rights::Rights::ALL,
+            user: caller.name.clone(),
             version: env!("CARGO_PKG_VERSION").to_string(),
             counts,
             checks,
@@ -799,9 +740,11 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
     let local = listener.local_addr().map_err(|e| e.to_string())?;
     // The API edits what runs as SYSTEM on every deployed PC and serves
     // settings files with passwords: never open it to the network unauthenticated.
-    if !local.ip().is_loopback() && state.token.is_none() {
+    users::start(&mut state)?;
+    let users = state.accounts.as_ref().is_ok_and(|accounts| accounts.has_admin());
+    if !local.ip().is_loopback() && state.token.is_none() && !users {
         return Err(format!(
-            "refusing to listen on {local} without RDT_TOKEN: set a token, or bind 127.0.0.1"
+            "refusing to listen on {local} without RDT_TOKEN: set a token, add an admin with 'rdt user admin <name>', or bind 127.0.0.1"
         ));
     }
     // Only for a server that may start: it creates its folder.
@@ -818,6 +761,7 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
     state.links = links.clone();
     state.diagnostics = Arc::new(diagnostics::Diagnostics::start(&state));
     install_times::spawn(state.clone());
+    let accounts = state.accounts.clone();
     let mut open = vec![state.clone()];
     diagnostics::alerts::spawn(state.clone());
     jobs::spawn(state.clone());
@@ -838,6 +782,7 @@ pub async fn serve(share: &FsPath, bind: &str) -> Result<(), String> {
     for (link, share) in links.iter().skip(1).zip(others) {
         let mut state = AppState::from_env(share);
         state.links = links.clone();
+        state.accounts = accounts.clone();
         versions::start(&mut state)?;
         state.link = link.id.clone();
         if !state.read_only {

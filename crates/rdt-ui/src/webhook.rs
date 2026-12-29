@@ -20,7 +20,7 @@ pub(crate) fn valid_url(url: &str) -> bool {
             .parse::<ureq::http::Uri>()
             .is_ok_and(|uri| match (uri.scheme_str(), uri.host()) {
                 (Some("https"), Some(host)) => !host.is_empty(),
-                (Some("http"), Some(host)) => crate::is_loopback_host(host),
+                (Some("http"), Some(host)) => crate::users::caller::is_loopback_host(host),
                 _ => false,
             })
 }

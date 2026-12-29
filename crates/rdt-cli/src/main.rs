@@ -27,6 +27,7 @@
 //!   rdt os hash <share>                Record the SHA-256 of every Windows image, which
 //!                                      PCs check before they erase their disk.
 //!   rdt serve <share>                  Run the web UI (default 127.0.0.1:8080).
+//!   rdt user admin <name>              Make an admin of the web UI, or let one in again.
 //!
 //! Options:
 //!   --templates <dir>    template directory (contains Distribution\)
@@ -271,6 +272,7 @@ fn main() -> ExitCode {
         ["service", "install", "agent"] => &["--state", "--print"],
         ["service", "install", "server", _] => &["--bind", "--env-file", "--print"],
         ["serve", _] => &["--bind", "--env-file"],
+        ["user", "admin", _] => &["--env-file"],
         ["mcp", _] => &[],
         _ => &[],
     };
@@ -380,6 +382,12 @@ fn main() -> ExitCode {
             }
             ui_serve(share, one("--bind"))
         }
+        ["user", "admin", name] => {
+            if let Some(file) = one("--env-file") {
+                std::env::set_var("RDT_ENV_FILE", file);
+            }
+            user_admin(name)
+        }
         ["mcp", share] => match rdt_ui::mcp::serve_stdio(Path::new(share)) {
             Ok(()) => ExitCode::SUCCESS,
             Err(e) => {
@@ -416,6 +424,7 @@ fn main() -> ExitCode {
             println!("  rdt pxe tftp <pxe-root> [--bind 0.0.0.0:69]   (read-only RFC 7440 TFTP server)");
             println!("  rdt pxe dhcp --server <ip> [--bind-dhcp 0.0.0.0:67] [--bind-proxy 0.0.0.0:4011] [--ipxe] [--root <pxe-root>] [--secure-boot-ca 2011|2023]   (native proxyDHCP responder)");
             println!("  rdt serve <share-dir> [--bind 127.0.0.1:8080] [--env-file <file>]");
+            println!("  rdt user admin <name> [--env-file <file>]");
             println!("  rdt service install server <share-dir> [--bind <addr>] [--env-file <file>] [--print]   (start with the computer)");
             println!("  rdt agent join --master <server> --code <code> [--dhcp on|proxy|off] [--dhcp-range <from>-<to>] [--interface <nic>] [--force]   (site agent, code from the page Sites)");
             println!("  rdt agent run [--state <dir>]");
@@ -624,6 +633,21 @@ fn ui_serve(share: &str, bind: Option<&str>) -> ExitCode {
         .unwrap_or_else(|| "127.0.0.1:8080".to_string());
     match rdt_ui::serve_blocking(Path::new(share), &bind) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("rdt: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// On the server itself, for the first admin and for one who cannot sign in any more.
+fn user_admin(name: &str) -> ExitCode {
+    match rdt_ui::users::rescue(name) {
+        Ok(password) => {
+            println!("{name} is an admin. Password for the first sign-in, good for 7 days:\n\n  {password}\n");
+            println!("The web UI then asks for a new one. An authenticator app has to be set up again.");
+            ExitCode::SUCCESS
+        }
         Err(e) => {
             eprintln!("rdt: {e}");
             ExitCode::FAILURE

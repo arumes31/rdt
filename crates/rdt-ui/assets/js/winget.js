@@ -18,7 +18,7 @@ const inCatalog = (hit) => state.apps.some((app) => isWinget(app) && app.comment
 
 async function viewWinget() {
   state.apps = await api('/api/applications');
-  setPage('winget catalog', '', `${tool('winget-refresh', 'refresh', 'Refresh catalog', { main: true, need: 'admin' })}${tool('', 'box', 'Applications', { href: '#/applications' })}`);
+  setPage('winget catalog', '', `${tool('winget-refresh', 'refresh', 'Refresh catalog', { main: true, need: 'apps:write' })}${tool('', 'box', 'Applications', { href: '#/applications' })}`);
   $('#page-filters').innerHTML = `<span id="winget-info" class="muted"></span>
     <form id="winget-search" role="search"><input type="search" name="q" value="${escapeHtml(wingetSearch.query)}" placeholder="ID, name, publisher or moniker" aria-label="Search the winget catalog"><button class="btn" type="submit">Search</button></form>`;
   setView('<div id="winget-error"></div><div id="winget-results" class="fill"></div>');
@@ -29,7 +29,7 @@ async function viewWinget() {
     key: (hit) => hit.id,
     cols: wingetColumns,
     select: true,
-    bulk: (hits) => tool('winget-add', 'plus', `Add ${plural(hits.filter((hit) => !inCatalog(hit)).length, 'application')}`, { main: true, need: 'admin' }),
+    bulk: (hits) => tool('winget-add', 'plus', `Add ${plural(hits.filter((hit) => !inCatalog(hit)).length, 'application')}`, { main: true, need: 'apps:write' }),
     empty: { title: 'Search the catalog', text: 'Find packages by ID, name, publisher or moniker, tick them and add them to the applications of this share.' },
   });
   $('#winget-search').onsubmit = (event) => {

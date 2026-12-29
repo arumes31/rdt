@@ -21,7 +21,8 @@ Get-RdtServerStatus
 ```
 
 - The token is a `SecureString`. For scripts, keep it in a vault, for example with the module
-  `Microsoft.PowerShell.SecretManagement`. `RDT_TOKEN` allows everything, `RDT_TECH_TOKEN` what a
+  `Microsoft.PowerShell.SecretManagement`. Best is an [API token of your own](users.md#api-tokens): it can do no more than
+  you, ends by itself, and the audit trail names you. `RDT_TOKEN` allows everything, `RDT_TECH_TOKEN` what a
   [technician](04-WEB-UI.md#technician-role-and-audit-trail) may do.
 - The address needs https, unless the server is on the same computer. `-AllowUnencrypted` sends the token over http anyway:
   everybody on the way can read it then.
