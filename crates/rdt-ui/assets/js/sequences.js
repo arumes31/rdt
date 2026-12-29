@@ -3,7 +3,7 @@
 // Task sequence pages.
 // Classic scripts loaded in order by index.html: they share one global scope.
 
-const sequenceMode = (ts) => (!ts.exists ? 'Missing body' : ts.editable ? 'Guided' : 'Raw XML');
+const sequenceMode = (ts) => (!ts.exists ? 'Missing body' : ts.editable ? 'Guided' : ts.parseable ? 'Step editor' : 'Raw XML');
 const machinesOf = (id) => state.machines.filter((m) => machineVar(m, 'TaskSequenceID').toLowerCase() === id.toLowerCase()).length;
 
 const sequenceColumns = [
@@ -32,7 +32,7 @@ async function viewSequences() {
     bulk: () => tool('ts-release', 'server', 'Available at', { main: true, need: 'admin' }),
     bar: $('#page-filters'),
     chips: [
-      { id: 'raw', label: 'Raw XML', test: (ts) => ts.exists && !ts.editable },
+      { id: 'raw', label: 'Raw XML', test: (ts) => ts.exists && !ts.parseable },
       { id: 'broken', label: 'Missing body', test: (ts) => !ts.exists },
       availableChip,
     ],
@@ -226,7 +226,8 @@ async function viewSequenceForm(id) {
   updateShell(data);
 
   if (id && !detail.request) {
-    return viewRawSequence(detail);
+    // The step editor knows groups, conditions and every step. XML is left for what it cannot read.
+    return detail.parseable ? viewStepEditor(id) : viewRawSequence(detail);
   }
 
   const isNew = !detail;
@@ -370,8 +371,14 @@ function xmlEditor(detail) {
   return pane('Raw XML', `${badge(detail.parseable ? 'Standard TS XML' : 'Custom expressions', detail.parseable ? 'ok' : 'warn')}
     <button class="btn" type="button" data-need="admin" data-action="conditions">Edit conditions</button>
     <button class="btn" type="button" data-need="admin" data-action="save-xml" data-id="${escapeHtml(detail.id)}">Save XML</button>`, `<div class="xml pad" data-edit="admin">
-      <p class="hint">Every sequence can be edited as XML. The guided builder is only offered for sequences it can fully represent; imported XML is never rewritten.</p>
+      <p class="hint">Every sequence can be edited as XML. RDT only changes in it what you edit.</p>
       <textarea id="ts-xml" data-revision="${escapeHtml(detail.revision)}" class="code" spellcheck="false" aria-label="Task sequence XML">${escapeHtml(detail.xml)}</textarea></div>`);
+}
+
+async function viewSequenceXml(id) {
+  const route = location.hash;
+  const [detail] = await Promise.all([api(`/api/task-sequences/${enc(id)}`), loadSiteContent()]);
+  if (route === location.hash) viewRawSequence(detail);
 }
 
 async function viewRawSequence(detail) {
@@ -385,7 +392,7 @@ async function viewRawSequence(detail) {
   );
   setView(`<div class="editor">
     ${pane('Overview', badge(detail.parseable ? 'Parsed' : 'Unparsed', detail.parseable ? 'ok' : 'warn'), `<div class="pad">
-      ${banner('info', 'This sequence was imported or has steps the guided builder does not offer. Edit steps changes its groups, steps and conditions. The XML below is for everything else.')}
+      ${banner('info', detail.parseable ? 'This is the sequence as XML. Edit steps shows the same sequence as groups and steps with fields.' : 'RDT cannot read the steps of this sequence. Correct the XML below.')}
       ${facts([['ID', `<span class="mono">${escapeHtml(detail.id)}</span>`], ['Operating system', escapeHtml(detail.osName)], ['Template', escapeHtml(detail.template)], ['Available at', escapeHtml(availableText(detail))], ['Description', escapeHtml(detail.description)]])}</div>`)}
     ${stepsPane(detail)}${xmlEditor(detail)}</div>`);
   lockForms();

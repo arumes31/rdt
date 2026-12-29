@@ -423,7 +423,7 @@ function addToSequences(apps) {
   openModal('Add to sequence', `<form id="sequence-add"><p><b>${escapeHtml(names)}</b> ${apps.length === 1 ? 'is' : 'are'} installed last, in the order of the catalog. Change the order in the sequence.</p>
     <fieldset><legend>Task sequences</legend>${state.sequences.map((ts) => {
       const missing = apps.filter((app) => !ts.applications.some((guid) => catalogKey(guid) === catalogKey(app.guid))).length;
-      const note = !ts.editable ? 'Raw XML: edit it on its page' : missing ? '' : 'Already installs it';
+      const note = !ts.editable ? 'Edit its steps on its page' : missing ? '' : 'Already installs it';
       return `<label class="check"><input type="checkbox" name="ts" value="${escapeHtml(ts.id)}" ${note ? 'disabled' : ''}><span>${escapeHtml(ts.name || ts.id)}<small>${escapeHtml(note || ts.id)}</small></span></label>`;
     }).join('') || '<span class="hint">No task sequences yet.</span>'}</fieldset>
     <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Cancel</button><button class="btn btn-primary" type="submit">Add</button></div></form>`);

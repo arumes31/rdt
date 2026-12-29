@@ -91,7 +91,7 @@ impl Share {
 fn collect(element: &Element, named: &mut HashSet<String>) {
     let holds = |variable: &str| {
         let variable = variable.trim().to_ascii_lowercase();
-        variable == "osguid" || variable.contains("application")
+        matches!(variable.as_str(), "osguid" | "imagechoices") || variable.contains("application")
     };
     let name = |e: &Element| e.attr("name").unwrap_or_default().to_ascii_lowercase();
     // A "Set Task Sequence Variable" step has the name and the value in two elements.

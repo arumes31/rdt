@@ -145,6 +145,10 @@ fn systems(catalog: &Catalog, sequences: &BTreeSet<String>) -> BTreeSet<String> 
                 named = true;
                 found.insert(key(&value));
             }
+            // What the wizard offers besides must be at the site as well.
+            if name.eq_ignore_ascii_case("ImageChoices") {
+                found.extend(list(&value).filter(|id| clear(id)).map(key));
+            }
             file |= is_file(&name) && clear(&value);
         }
         if steps(&doc).iter().any(|step| step.handler == "apply") {
@@ -812,6 +816,13 @@ mod tests {
         let body = "<sequence><step type=\"BDD_InstallOS\" name=\"Image\"/></sequence>";
         catalog.sequences[0].xml = Some(body.into());
         assert_eq!(Allowed::of(&catalog, A).systems, BTreeSet::from([key(IMAGE)]));
+        let two = "<sequence><step type=\"BDD_InstallOS\" name=\"Image\"><variable name=\"OSGUID\">{7}</variable><variable name=\"ImageChoices\">{8}; {6}</variable></step></sequence>";
+        catalog.sequences[0].xml = Some(two.into());
+        assert_eq!(
+            Allowed::of(&catalog, A).systems,
+            BTreeSet::from(["6".to_string(), "7".into(), "8".into()])
+        );
+        catalog.sequences[0].xml = Some(body.into());
         catalog.rules.push_str("OSGUID={9}\r\n");
         assert_eq!(Allowed::of(&catalog, A).systems, BTreeSet::from(["9".to_string()]));
         catalog.sequences[0].xml = Some("<sequence/>".into());

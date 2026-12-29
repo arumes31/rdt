@@ -6,7 +6,7 @@
 const routes = {
   dashboard: () => viewDashboard(),
   'new-task-sequence': () => viewSequenceForm(null),
-  'task-sequences': ([id, part]) => (part === 'steps' ? viewStepEditor(id) : id ? viewSequenceForm(id) : viewSequences()),
+  'task-sequences': ([id, part]) => (part === 'steps' ? viewStepEditor(id) : part === 'xml' ? viewSequenceXml(id) : id ? viewSequenceForm(id) : viewSequences()),
   machines: (rest) => viewMachines(rest),
   monitoring: (rest) => viewMonitoring(rest),
   history: () => viewHistory(),
@@ -147,10 +147,13 @@ const actions = {
     const sent = inputState(editor.parentElement);
     return withBusy(element, async () => {
       try {
-        await api(`/api/task-sequences/${enc(element.dataset.id)}/xml`, { method: 'PUT', body: { xml: editor.value, revision: editor.dataset.revision } });
+        const saved = await api(`/api/task-sequences/${enc(element.dataset.id)}/xml`, { method: 'PUT', body: { xml: editor.value, revision: editor.dataset.revision } });
         guardInput(editor.parentElement, sent);
         toast('Task sequence XML saved');
-        render();
+        // No longer one of the guided builder: its page would be the step editor now. Who edits XML stays there.
+        const xml = `#/task-sequences/${enc(element.dataset.id)}/xml`;
+        if (saved.editable || location.hash === xml) render();
+        else location.hash = xml;
       } catch (error) {
         toast(error.message, 'error');
       }
@@ -161,6 +164,8 @@ const actions = {
   'steps-save': (element) => saveSteps(element),
   'steps-undo': () => travelSteps(stepEdit.past, stepEdit.future),
   'steps-redo': () => travelSteps(stepEdit.future, stepEdit.past),
+  'steps-convert': (element) => convertSteps(element),
+  'steps-more': (element) => stepMoreMenu(element),
   'step-add': (element) => stepAddMenu(element),
   'step-add-group': () => addGroup(),
 

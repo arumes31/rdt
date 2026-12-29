@@ -533,6 +533,8 @@ fn sequences(shares: &Shares, entries: &mut Vec<Entry>) {
                     needs.extend(list(&value).map(|id| format!("application:{}", key(id))));
                 } else if matches!(lower.as_str(), "osguid" | "operatingsystemguid") {
                     needs.insert(format!("system:{}", key(&value)));
+                } else if lower == "imagechoices" {
+                    needs.extend(list(&value).map(|id| format!("system:{}", key(id))));
                 } else if lower.ends_with("selectionprofile") && shares.old.profile(&value).is_some() {
                     needs.insert(format!("profile:{value}"));
                 }

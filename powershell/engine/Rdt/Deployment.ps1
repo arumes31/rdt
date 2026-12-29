@@ -333,6 +333,8 @@ function Start-RdtDeployment {
         if ($onRequest -and -not $Simulate) { Initialize-RdtAnswerPasswords -Folder (Split-Path -Parent $TaskSequencePath) -Variables $vars -LogPath $LogPath }
     }
 
+    Initialize-RdtImageChoice -Variables $vars -DeployRoot $deployRoot -TaskSequencePath $TaskSequencePath -LogPath $LogPath
+
     # The setting stays in the machine record: a sequence that installs no Windows has no use for a join.
     if (-not $Simulate -and -not $script:RdtWipeApproval -and (Test-RdtYes $vars 'OfflineDomainJoin') -and
         (Test-RdtWindowsInstall -Sequence (New-RdtXmlDocument -Text ([IO.File]::ReadAllText((Convert-Path -LiteralPath $TaskSequencePath)))) -Variables $vars)) {

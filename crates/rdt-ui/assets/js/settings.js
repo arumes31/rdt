@@ -49,6 +49,8 @@ const effects = {
   SkipBDDWelcome: 'YES goes straight to the deployment wizard.',
   SkipWizard: 'YES hides the whole wizard.',
   SkipStartMenu: 'YES goes straight to the wizard. A secure wipe still asks first.',
+  WindowsEdition: 'For a task sequence that offers several images: the edition, such as Pro or Enterprise. The wizard starts with it.',
+  WindowsLanguage: 'For a task sequence that offers several images: the language of Windows, such as de-DE. The wizard starts with it.',
   StartMenuCommandPrompt: 'NO takes the command prompt off the start menu.',
   SLShare: 'Folder that receives a copy of the logs.',
   DoCapture: 'YES captures an image at the end.',

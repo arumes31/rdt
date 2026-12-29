@@ -245,6 +245,8 @@ legend { padding: 0 4px; }
 .sheet .switch .btn { padding: 0 10px; }
 .sheet .options { margin-top: 5px; }
 .sheet .app-order-list { max-height: none; }
+.sheet .offer { display: flex; flex-direction: column; align-items: flex-start; padding: 2px 0; }
+.sheet textarea.code { width: 100%; resize: vertical; }
 @container (max-width: 520px) {
   .sheet .row, .sheet .row.short { grid-template-columns: minmax(0, 1fr); padding: 3px 0; }
   .sheet .row > * { padding-block: 1px; }

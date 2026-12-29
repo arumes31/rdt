@@ -117,6 +117,7 @@ function Set-RdtPreflightDefaults {
         $name = $node.GetAttribute('name')
         if (-not $name) { $name = $node.GetAttribute('property') }
         if (-not $name) { continue }
+        if (Test-RdtImageChosen $name $Variables) { continue }
         if ($null -ne $Tainted) {
             if (Test-RdtTaintedText $node.InnerText $Variables $Tainted) { [void]$Tainted.Add($name) } else { [void]$Tainted.Remove($name) }
         }
@@ -220,6 +221,7 @@ function Get-RdtTaskSequenceTargetStatus {
     if (-not $minimum) { $minimum = $declared }
     $checks = [System.Collections.Generic.List[object]]::new()
     $reasons = [System.Collections.Generic.List[string]]::new()
+    foreach ($problem in Get-RdtOwnScriptProblems -Sequence $doc) { $reasons.Add($problem) }
 
     if ($minimum) {
         # The runner publishes MinimumTpmVersion as validated, so it must be the minimum checked here.

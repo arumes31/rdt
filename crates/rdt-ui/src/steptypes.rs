@@ -39,6 +39,16 @@ pub(crate) fn all() -> Vec<(&'static str, StepNode)> {
             ),
         ),
         (
+            "script",
+            plain(
+                Some("BDD_RunPowerShellAction"),
+                "Run your own script",
+                powershell,
+                None,
+                &[("ScriptText", ""), ("Parameters", "")],
+            ),
+        ),
+        (
             "variable",
             plain(
                 Some("SMS_TaskSequence_SetVariableAction"),
@@ -183,6 +193,40 @@ pub(crate) fn all() -> Vec<(&'static str, StepNode)> {
             script("Apply Windows PE (BCD)", "LTIApply.wsf /PE /BCD", full, &[]),
         ),
         ("capture", ts::capture_step()),
+        (
+            "roles-remove",
+            plain(
+                Some("BDD_UninstallRoles"),
+                "Remove roles and features",
+                r#"cscript.exe "%SCRIPTROOT%\ZTIOSRole.wsf" /uninstall"#,
+                full,
+                &[("OSRoles", ""), ("OSRoleServices", ""), ("OSFeatures", "")],
+            ),
+        ),
+        ("winpe-start", script("Start Windows PE", "LTIApply.wsf /PE", full, &[])),
+        ("oem", script("Copy OEM folders", "LTIOEM.wsf", pe, &[])),
+        ("bios-check", script("Check BIOS", "ZTIBIOSCheck.wsf", None, &[])),
+        // Only in sequences from MDT: the console names them, and does not offer them.
+        (
+            "reporting",
+            script("Opt in to CEIP and WER", "ZTIOptIn.wsf /CEIP:YES /WER:YES", full, &[]),
+        ),
+        (
+            "recovery",
+            script("Add Windows Recovery (WinRE)", "ZTIWinRE.wsf", None, &[]),
+        ),
+        ("copy-scripts", script("Copy scripts", "LTICopyScripts.wsf", None, &[])),
+        (
+            "migration-file",
+            script(
+                "Generate application migration file",
+                "ZTIAppXmlGen.wsf /capture",
+                None,
+                &[],
+            ),
+        ),
+        ("rollback", script("Setup rollback", "ZTISetupRollback.wsf", None, &[])),
+        ("vhd", script("Create virtual hard disk", "ZTIVHDCreate.wsf", None, &[])),
     ];
     let sequence = |node: Node| TaskSequence {
         version: "3.00".into(),
@@ -213,7 +257,7 @@ mod tests {
     fn every_kind_becomes_a_step_the_console_has_words_for() {
         let words = include_str!("../assets/js/stepeditor.js");
         let kinds = all();
-        assert_eq!(kinds.len(), 40);
+        assert_eq!(kinds.len(), 51);
         for (id, node) in &kinds {
             let quoted = [format!("\n  '{id}': {{"), format!("\n  {id}: {{")];
             assert!(

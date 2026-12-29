@@ -229,6 +229,10 @@ function Invoke-RdtWizard {
                 }
             }
             $Variables[$f.Name] = $answer
+            if ($f.Name -eq 'TaskSequenceID') {
+                $images = @(($f.Choices | Where-Object Value -EQ $answer | Select-Object -First 1).PSObject.Properties['Images']?.Value | Where-Object { $_ })
+                if ($images.Count -gt 1) { Read-RdtImageChoice -Images $images -Variables $Variables -Reader $Reader -Writer $Writer }
+            }
             if ($f.Name -eq 'BdeInstall' -and $answer) { $Variables['BdeInstallSuppress'] = 'NO' }
         }
     }
@@ -304,9 +308,12 @@ function Get-RdtWizardChoices {
                 $tsFile = Resolve-RdtSequenceFile -DeployRoot $DeployRoot -Id $id
                 $sequence = Import-RdtTaskSequence -Path $tsFile
                 $os = Get-RdtTaskSequenceOs -DeployRoot $DeployRoot -Id $id -Sequence $sequence -OsCatalog $osDoc
-                $label = if ($os.Name) { "$($os.Name)  -  $tsName ($id)" } else { "$id  $tsName" }
-                $about = [string]$node.SelectSingleNode('Comments')?.InnerText
-                $row = @{ Title = if ($tsName) { $tsName } else { $id }; Note = @($os.Name, ($about -replace '\s+', ' ').Trim() | Where-Object { $_ -and $_ -ne $tsName }) -join "  $([char]0x00B7)  "; Tag = $id }
+                $images = @(Get-RdtImageChoices -DeployRoot $DeployRoot -Sequence $sequence -OsCatalog $osDoc -Cache $editionCache)
+                # With several images its own one is only where the choice starts.
+                $about = if ($images.Count) { Get-RdtText '{0} Windows images' $images.Count } else { $os.Name }
+                $label = if ($images.Count) { "$tsName ($id)" } elseif ($os.Name) { "$($os.Name)  -  $tsName ($id)" } else { "$id  $tsName" }
+                $comment = [string]$node.SelectSingleNode('Comments')?.InnerText
+                $row = @{ Title = if ($tsName) { $tsName } else { $id }; Note = @($about, ($comment -replace '\s+', ' ').Trim() | Where-Object { $_ -and $_ -ne $tsName }) -join "  $([char]0x00B7)  "; Tag = $id }
                 $capture = $false
                 foreach ($step in $sequence.SelectNodes("//step$script:RdtEnabledStep")) {
                     if ((Get-RdtNativeHandler $step.GetAttribute('type') ([string]$step.SelectSingleNode('action')?.InnerText)) -eq 'capture') {
@@ -323,20 +330,20 @@ function Get-RdtWizardChoices {
                     $why = if ($isDisabled) { 'Disabled in TaskSequences.xml' } else { 'Hidden in TaskSequences.xml' }
                     $disabledTs.Add([pscustomobject]@{ Value = $id; Label = $label; Title = $row.Title; Note = $row.Note; Tag = $id; Capture = $capture; DisabledReason = $why
                             Languages = $os.Languages; Checks = $status.Checks; Details = $details
-                            ImageFile = $os.ImageFile; ImageIndex = $os.ImageIndex; Editions = $editions })
+                            ImageFile = $os.ImageFile; ImageIndex = $os.ImageIndex; Editions = $editions; Images = $images })
                 } elseif ($status.ArchitectureMismatch) {
                     $disabledTs.Add([pscustomobject]@{ Value = $id; Label = $label; Title = $row.Title; Note = $row.Note; Tag = $id; Capture = $capture; DisabledReason = ($status.Reasons -join ' ')
                             Languages = $os.Languages; Checks = $status.Checks; Details = $details
-                            ImageFile = $os.ImageFile; ImageIndex = $os.ImageIndex; Editions = $editions })
+                            ImageFile = $os.ImageFile; ImageIndex = $os.ImageIndex; Editions = $editions; Images = $images })
                 } else {
                     $ts.Add([pscustomobject]@{ Value = $id; Label = $label; Title = $row.Title; Note = $row.Note; Tag = $id; Capture = $capture; DisabledReason = ($status.Reasons -join ' ')
                             Languages = $os.Languages; Checks = $status.Checks; Details = $details
-                            ImageFile = $os.ImageFile; ImageIndex = $os.ImageIndex; Editions = $editions })
+                            ImageFile = $os.ImageFile; ImageIndex = $os.ImageIndex; Editions = $editions; Images = $images })
                 }
             } catch {
                 $label = "$id  $tsName"
                 $entry = [pscustomobject]@{ Value = $id; Label = $label; Capture = $false; DisabledReason = $_.Exception.Message
-                    Languages = @(); Checks = @(); Details = @($_.Exception.Message); ImageFile = ''; ImageIndex = '1'; Editions = @() }
+                    Languages = @(); Checks = @(); Details = @($_.Exception.Message); ImageFile = ''; ImageIndex = '1'; Editions = @(); Images = @() }
                 if ($isDisabled -or $isHidden) { $disabledTs.Add($entry) } else { $ts.Add($entry) }
             }
         }
@@ -425,13 +432,7 @@ function Get-RdtTaskSequenceOs {
         if (-not $guid) { return $none }
         $os = $OsCatalog.SelectNodes('//os') | Where-Object { $_.GetAttribute('guid') -ieq $guid.Trim() } | Select-Object -First 1
         if (-not $os) { return $none }
-        $rawImage = [string]$os.SelectSingleNode('ImageFile')?.InnerText
-        $imageFile = ''
-        if ($rawImage) {
-            if ($rawImage.StartsWith('.\')) { $imageFile = Join-Path $DeployRoot $rawImage.Substring(2) }
-            elseif (-not [IO.Path]::IsPathRooted($rawImage)) { $imageFile = Join-Path $DeployRoot $rawImage }
-            else { $imageFile = $rawImage }
-        }
+        $imageFile = Resolve-RdtCatalogImage -DeployRoot $DeployRoot -Entry $os
         $idx = [string]$os.SelectSingleNode('ImageIndex')?.InnerText
         if (-not $idx) { $idx = '1' }
         [pscustomobject]@{
@@ -577,6 +578,7 @@ function Set-RdtWizardAnswers {
         $Variables['ImageIndex'] = $imgIdx
         $Variables['RdtWizardImageIndex'] = $imgIdx
     }
+    if ([string]$Answers['OSGUID']) { Set-RdtImageChoice -Variables $Variables -Guid $Answers['OSGUID'] -ImageIndex $Answers['ImageIndex'] -Language $Answers['WindowsLanguage'] }
     return @()
 }
 

@@ -39,13 +39,16 @@ function Invoke-RdtStep {
         return
     }
 
+    # A script that is written in the step stays out of the variables: it is run as it is, and later steps do not inherit it.
+    $Context.StepScript = ''
     $defaultVars = $Step.SelectSingleNode('defaultVarList')
     if ($null -ne $defaultVars) {
         foreach ($variable in (Get-RdtChildElements $defaultVars)) {
             if ($variable.LocalName -ne 'variable') { continue }
             $varName = $variable.GetAttribute('name')
             if (-not $varName) { $varName = $variable.GetAttribute('property') }
-            if ($varName -eq 'ImageIndex' -and (Get-RdtVariable $variables 'RdtWizardImageIndex')) { continue }
+            if (Test-RdtImageChosen $varName $variables) { continue }
+            if ($varName -eq 'ScriptText') { $Context.StepScript = $variable.InnerText; continue }
             if ($varName) {
                 $variables[$varName] = Expand-RdtVariables -Text $variable.InnerText -Variables $variables
             }
@@ -337,7 +340,7 @@ function Invoke-RdtTaskSequence {
             # The disk the technician confirmed in the wizard wins over the sequence default (the wizard writes the identity key, even empty).
             if ($varName -eq 'TaskSequenceID' -and $vars['TaskSequenceID']) { continue }
             if ($varName -in 'OSDTargetDiskIndex', 'OSDTargetDiskIdentity' -and $vars.ContainsKey('OSDTargetDiskIdentity')) { continue }
-            if ($varName -eq 'ImageIndex' -and (Get-RdtVariable $vars 'RdtWizardImageIndex')) { continue }
+            if (Test-RdtImageChosen $varName $vars) { continue }
             if ($varName) {
                 $vars[$varName] = Expand-RdtVariables -Text $variable.InnerText -Variables $vars
             }
