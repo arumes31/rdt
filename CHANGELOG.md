@@ -7,6 +7,8 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The wizard takes several customer profiles. The rule `ApplicationProfile` preselects one or more of them, for example a baseline
+  for every PC, and the technician can clear it.
 - One task sequence can offer several Windows images. The wizard asks for **Windows edition** and **Windows language**, or the rules
   `WindowsEdition` and `WindowsLanguage` choose. See `docs/editor.md`.
 - **Convert** turns the steps of a sequence from MDT into steps of the step editor, and shows every change before it is saved.

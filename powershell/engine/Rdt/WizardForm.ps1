@@ -14,7 +14,7 @@ function Get-RdtWizardPageGroups {
     $pages = @(
         [pscustomobject]@{ Title = 'Windows'; Subtitle = 'Pick the operating system for this PC.'; Fields = @(& $of 'SelectTaskSequence') }
         [pscustomobject]@{ Title = 'This PC'; Subtitle = 'Name it, and choose what was not detected.'; Fields = @(& $of 'ComputerName', 'Drivers', 'DiskTarget', 'SelectLanguageUI') }
-        [pscustomobject]@{ Title = 'Customer'; Subtitle = 'The customer profile brings its applications.'; Fields = @($apps | Where-Object Name -EQ 'ApplicationProfile') }
+        [pscustomobject]@{ Title = 'Customer'; Subtitle = 'Select the customer profiles to install.'; Fields = @($apps | Where-Object Name -EQ 'ApplicationProfile') }
         [pscustomobject]@{ Title = 'Apps'; Subtitle = 'Add single applications from the catalog.'; Fields = @($apps | Where-Object Name -NE 'ApplicationProfile') }
         foreach ($p in $Model | Where-Object { $_.Id -notin $grouped }) { [pscustomobject]@{ Title = $p.Title; Subtitle = ''; Fields = @($p.Fields) } }
     )
@@ -40,6 +40,7 @@ function ConvertTo-RdtWizardProfileChoices {
     <# The customer list entries: value, label, the preview lines and the application IDs the profile brings (kept out of the catalog). #>
     param([object[]]$Choices)
     @($Choices | ForEach-Object { [pscustomobject]@{ Value = [string]$_.Value; Label = [string]$_.Label
+            Title = [string]$_.Label; Tag = Get-RdtText '{0} apps' @($_.PSObject.Properties['Members']?.Value | Where-Object { $_ }).Count
             Details = @($_.PSObject.Properties['Details']?.Value | Where-Object { $_ }); Members = @($_.PSObject.Properties['Members']?.Value | Where-Object { $_ }) } })
 }
 
@@ -119,26 +120,51 @@ function Show-RdtWizardForm {
         $wide = [Collections.Generic.List[object]]::new()  # controls that follow the page width
         foreach ($f in $page.Fields) {
             if ($f.Name -eq 'ApplicationProfile') {
-                # Customer: a filtering combo box and the profile it would bring.
-                $choices = @(ConvertTo-RdtWizardProfileChoices -Choices $f.Choices)
+                $choices = @(ConvertTo-RdtWizardProfileChoices -Choices $f.Choices | Where-Object Value)
+                # What the rules preselect comes first.
+                $before = Split-RdtApplicationProfiles ([string]$f.Current)
+                $choices = @($choices | Where-Object Value -In $before) + @($choices | Where-Object Value -NotIn $before)
                 $profileChoicesAll = $choices
-                $search = [Windows.Forms.TextBox]@{ PlaceholderText = Get-RdtText 'Search {0} customers' @($choices | Where-Object Value).Count; Name = 'search-ApplicationProfile'; Font = (& $font 11) }
-                $list = [Windows.Forms.ListBox]@{ DisplayMember = 'Label'; Font = (& $font 11) }
-                Set-RdtUiList -Control $list -RowHeight 36
+                $search = [Windows.Forms.TextBox]@{ PlaceholderText = Get-RdtText 'Search {0} customers' $choices.Count; Name = 'search-ApplicationProfile'; Font = (& $font 11) }
+                $list = [Windows.Forms.ListBox]@{ Name = 'select-ApplicationProfile'; DisplayMember = 'Label'; Font = (& $font 10.5) }
                 $about = New-RdtUiText -Size 10.5
                 $preview = $about.Label
-                $picked = @{ Value = [string]$f.Current }
-                $show = { $choice = $choices | Where-Object Value -EQ $picked.Value | Select-Object -First 1
-                    $preview.Text = if ($choice -and $choice.Value) { "$($choice.Label)`r`n$(& $say 'Profile with {0} applications:' $choice.Details.Count)`r`n`r`n  " + ($choice.Details -join "`r`n  ") } else { & $say 'No customer profile: only the applications chosen next are installed.' } }.GetNewClosure()
+                $picked = @{ Values = @(Split-RdtApplicationProfiles ([string]$f.Current) | Where-Object { $_ -in $choices.Value }) }
+                $list.Tag = $picked
+                Set-RdtUiChoiceList -List $list -RowHeight 40 -Checked { param($item) $item.Value -in $picked.Values }.GetNewClosure()
+                $selected = {
+                    foreach ($id in $picked.Values) { $choices | Where-Object Value -EQ $id | Select-Object -First 1 }
+                }.GetNewClosure()
+                $show = {
+                    $profiles = @(& $selected)
+                    if ($profiles.Count) {
+                        $details = @($profiles | ForEach-Object Details | Select-Object -Unique)
+                        $labels = $profiles.Label -join ', '
+                        $preview.Text = "$labels`r`n$(& $say 'Selected profiles include {0} applications:' $details.Count)`r`n`r`n  " + ($details -join "`r`n  ")
+                    } else { $preview.Text = & $say 'No customer profile: only the applications chosen next are installed.' }
+                }.GetNewClosure()
                 $fill = { param($text)
-                    $list.BeginUpdate(); $list.Items.Clear()
-                    foreach ($choice in $choices) { if (-not $text -or $choice.Label.IndexOf($text, [StringComparison]::CurrentCultureIgnoreCase) -ge 0) { [void]$list.Items.Add($choice) } }
-                    for ($i = 0; $i -lt $list.Items.Count; $i++) { if ($list.Items[$i].Value -eq $picked.Value) { $list.SelectedIndex = $i } }
-                    $list.EndUpdate() }.GetNewClosure()
-                $search.Add_TextChanged({ & $fill $search.Text; if ($list.Items.Count -eq 1) { $list.SelectedIndex = 0 } }.GetNewClosure())
-                $list.Add_SelectedIndexChanged({ if ($list.SelectedItem) { $picked.Value = $list.SelectedItem.Value; & $show } }.GetNewClosure())
+                    $list.BeginUpdate()
+                    try {
+                        $list.Items.Clear()
+                        foreach ($choice in $choices) {
+                            if (!$text -or $choice.Label.IndexOf($text, [StringComparison]::CurrentCultureIgnoreCase) -ge 0) { [void]$list.Items.Add($choice) }
+                        }
+                    } finally { $list.EndUpdate() }
+                }.GetNewClosure()
+                $toggle = { param([int]$index)
+                    if ($index -lt 0 -or $index -ge $list.Items.Count) { return }
+                    $id = $list.Items[$index].Value
+                    $picked.Values = @(if ($id -in $picked.Values) { $picked.Values | Where-Object { $_ -ne $id } } else { $picked.Values; $id })
+                    $list.Invalidate(); & $show
+                }.GetNewClosure()
+                $search.Add_TextChanged({ & $fill $search.Text }.GetNewClosure())
+                # A second click soon after the first one comes as a double click, but still is one: MouseDown gets both.
+                $list.Add_MouseDown({ param($s, $e)
+                        $index = $s.IndexFromPoint($e.Location)
+                        if ($e.Button -eq 'Left' -and $index -ge 0 -and $s.GetItemRectangle($index).Contains($e.Location)) { & $toggle $index } }.GetNewClosure())
+                $list.Add_KeyDown({ param($s, $e) if ($e.KeyCode -eq 'Space') { & $toggle $s.SelectedIndex; $e.Handled = $true; $e.SuppressKeyPress = $true } }.GetNewClosure())
                 & $fill ''; & $show
-                # The combo box on the left, the profile it brings on the right.
                 $grid = [Windows.Forms.TableLayoutPanel]@{ ColumnCount = 2; RowCount = 3; Height = 470; Margin = '0,0,0,0' }
                 foreach ($w in 55, 45) { [void]$grid.ColumnStyles.Add([Windows.Forms.ColumnStyle]::new('Percent', $w)) }
                 foreach ($h in 28, 48) { [void]$grid.RowStyles.Add([Windows.Forms.RowStyle]::new('Absolute', $h)) }
@@ -146,14 +172,14 @@ function Show-RdtWizardForm {
                 $searchFrame = New-RdtUiFrame -Inner $search -Icon ([string][char]0xE721); $searchFrame.Dock = 'Fill'; $searchFrame.Margin = '0,0,0,10'
                 $listFrame = New-RdtUiListScroll -List $list; $listFrame.Dock = 'Fill'
                 $about.Panel.Dock = 'Fill'; $about.Panel.Margin = '20,0,0,0'
-                $heads = (New-RdtUiCaption -Text (Get-RdtText 'Customer')), (New-RdtUiCaption -Text (Get-RdtText 'Profile'))
+                $heads = (New-RdtUiCaption -Text (Get-RdtText 'Customer profiles')), (New-RdtUiCaption -Text (Get-RdtText 'Applications'))
                 foreach ($h in $heads) { $h.Dock = 'Fill' }; $heads[1].Margin = '20,0,0,0'
                 $grid.Controls.Add($heads[0], 0, 0); $grid.Controls.Add($heads[1], 1, 0)
                 $grid.Controls.Add($searchFrame, 0, 1); $grid.Controls.Add($listFrame, 0, 2); $grid.Controls.Add($about.Panel, 1, 1); $grid.SetRowSpan($about.Panel, 2)
                 $flow.Controls.Add($grid); $wide.Add($grid)
-                $read[$f.Name] = { $picked.Value }.GetNewClosure()
-                $state.Profile = { ($choices | Where-Object Value -EQ $picked.Value | Select-Object -First 1)?.Details }.GetNewClosure()
-                $state.ProfileIds = { ($choices | Where-Object Value -EQ $picked.Value | Select-Object -First 1)?.Members }.GetNewClosure()
+                $read[$f.Name] = { $picked.Values -join ',' }.GetNewClosure()
+                $state.Profile = { & $selected | ForEach-Object Details | Select-Object -Unique }.GetNewClosure()
+                $state.ProfileIds = { & $selected | ForEach-Object Members | Select-Object -Unique }.GetNewClosure()
                 continue
             }
             if ($f.Kind -eq 'CheckList') {

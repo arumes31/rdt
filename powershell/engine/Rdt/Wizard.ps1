@@ -92,7 +92,7 @@ function Get-RdtWizardPanes {
             $choices += [pscustomobject]@{ Value = $id; Label = $id; Mandatory = $true }
         }
         & $add 'ApplicationSelection' 'Applications' @(
-            if ($Profiles.Count) { & $field 'ApplicationProfile' 'Customer profile' -Choices (@($none) + @($Profiles)) }
+            if ($Profiles.Count) { & $field 'ApplicationProfile' 'Customer profiles' -Choices (@($none) + @($Profiles)) }
             if ($choices.Count) { & $field 'Applications' $(if ($Profiles.Count) { 'Additional applications' } else { 'Applications to install' }) -Choices $choices -Multi })
     }
     if ($type -notin 'REPLACE', 'CUSTOM' -and -not (Test-RdtYes $v 'SkipWindowsUpdate')) {
@@ -189,11 +189,11 @@ function Invoke-RdtWizard {
             }
             if ($f.Multi) { $current = (Get-RdtListVariable $Variables $f.Name) -join ',' }
             do {
-                $prompt = if ($f.Name -eq 'ApplicationProfile') { Get-RdtText '{0} (number or /search)' $f.Prompt } else { $f.Prompt }
+                $prompt = if ($f.Name -eq 'ApplicationProfile') { Get-RdtText '{0} (numbers separated by commas, or /search)' $f.Prompt } else { $f.Prompt }
                 $answer = ([string](& $Reader $prompt $current $f.Secret)).Trim()
                 if ($f.Name -eq 'ApplicationProfile' -and $answer.StartsWith('/')) {
                     & $showChoices $answer.Substring(1).Trim()
-                    $problem = Get-RdtText 'Choose a profile by number.'
+                    $problem = Get-RdtText 'Choose profiles by number.'
                     continue
                 }
                 $picked = @(); $unknown = $false
@@ -208,18 +208,21 @@ function Invoke-RdtWizard {
                                 # A value may be typed too (de-DE), but a number that is not in the list is a slip. Several: 1-3.
                                 $n = 0; $to = 0
                                 if ($token -match '\A(\d+)(?:-(\d+))?\z' -and [int]::TryParse($Matches[1], [ref]$n) -and [int]::TryParse($Matches[2] ?? $Matches[1], [ref]$to) -and
-                                    $n -ge 1 -and $n -le $to -and $to -le $f.Choices.Count -and ($n -eq $to -or $f.Multi)) { $f.Choices[($n - 1)..($to - 1)].Value }
+                                    $n -ge 1 -and $n -le $to -and $to -le $f.Choices.Count -and ($n -eq $to -or $f.Multi -or $f.Name -eq 'ApplicationProfile')) { $f.Choices[($n - 1)..($to - 1)].Value }
                                 else { $unknown = $unknown -or ($token -match '\A\d+(-\d+)?\z' -and $token -notin $f.Choices.Value); $token }
                             }
                         })
-                    $problem = if ($unknown) { Get-RdtText 'Select an available option for {0}.' $f.Prompt } else { Get-RdtWizardChoiceProblem -Field $f -Value ([string]($picked | Select-Object -First 1)) }
+                    $problem = if ($unknown) { Get-RdtText 'Select an available option for {0}.' $f.Prompt }
+                        elseif ($f.Name -eq 'ApplicationProfile') { Get-RdtWizardChoiceProblem -Field $f -Value ($picked -join ',') }
+                        else { Get-RdtWizardChoiceProblem -Field $f -Value ([string]($picked | Select-Object -First 1)) }
                 } else { $problem = if ($answer) { Test-RdtWizardValue $f.Name $answer } else { '' } }
                 if ($problem) { & $Writer "  $problem" }
             } while ($problem)
             if (-not $answer -and -not $picked.Count) { continue }
             if ($f.Choices) {
                 if ($f.Multi) { Set-RdtListVariable -Variables $Variables -Name $f.Name -Values $picked; continue }
-                $answer = [string]$picked[0]
+                $answer = if ($f.Name -eq 'ApplicationProfile') { (Split-RdtApplicationProfiles ($picked -join ',')) -join ',' }
+                    else { [string]$picked[0] }
                 if ($f.Name -eq 'OSDTargetDiskIndex') {
                     $choice = $f.Choices | Where-Object Value -EQ $answer | Select-Object -First 1
                     foreach ($line in $choice.Details) { & $Writer $line }
@@ -513,6 +516,14 @@ function Get-RdtWizardChoiceText {
 function Get-RdtWizardChoiceProblem {
     param($Field, [string]$Value)
     if (-not $Field.Choices -or $Field.Name -notin @('TaskSequenceID', 'OSDTargetDiskIndex', 'ApplicationProfile')) { return '' }
+    if ($Field.Name -eq 'ApplicationProfile') {
+        foreach ($id in (Split-RdtApplicationProfiles $Value)) {
+            $choice = $Field.Choices | Where-Object Value -EQ $id | Select-Object -First 1
+            if (!$choice) { return Get-RdtText 'Select an available option for {0}.' $Field.Prompt }
+            if ($choice.PSObject.Properties['DisabledReason']?.Value) { return Get-RdtText ([string]$choice.DisabledReason) }
+        }
+        return ''
+    }
     $match = $Field.Choices | Where-Object Value -EQ $Value | Select-Object -First 1
     if (-not $match -and $Field.PSObject.Properties['DisabledChoices']) {
         $match = @($Field.DisabledChoices) | Where-Object Value -EQ $Value | Select-Object -First 1
@@ -565,6 +576,7 @@ function Set-RdtWizardAnswers {
         if ($f.Multi) { Set-RdtListVariable -Variables $Variables -Name $f.Name -Values @($Answers[$f.Name] | Where-Object { $_ }); continue }
         if ($null -eq $Answers[$f.Name]) { continue }
         $a = ([string]$Answers[$f.Name]).Trim()
+        if ($f.Name -eq 'ApplicationProfile') { $a = (Split-RdtApplicationProfiles $a) -join ',' }
         if ($f.Name -eq 'OSDTargetDiskIndex' -and $a) {
             $choice = $f.Choices | Where-Object Value -EQ $a | Select-Object -First 1
             $Variables['OSDTargetDiskIdentity'] = [string]$choice.PSObject.Properties['Identity']?.Value

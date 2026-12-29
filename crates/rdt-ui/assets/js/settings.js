@@ -39,7 +39,7 @@ const effects = {
   PeerCacheUploadMBps: 'Limit for what one PC sends, in MB per second. 0 for none.',
   RetryOptionalApplications: 'YES retries failed optional applications once by itself.',
   MinimumTpmVersion: 'A sequence can ask for another version.',
-  ApplicationProfile: 'Customer profile chosen without asking.',
+  ApplicationProfile: 'Preselected customer profiles, as one GUID or a comma-separated list.',
   WindowsUpdate: 'YES installs updates from Windows Update.',
   VendorUpdate: 'YES runs the driver and firmware tool of the vendor.',
   SecureBootCA: '2023 writes boot files signed with the 2023 certificate.',

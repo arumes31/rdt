@@ -141,8 +141,11 @@ function New-RdtUiScrollHost {
     [pscustomobject]@{ Box = $box; Clip = $clip; Sync = $sync }
 }
 function Set-RdtUiChoiceList {
-    <# A list box with one choice per row: a dot for the choice, its Title, a muted Note, and a Tag on the right. Disabled rows are grey. #>
-    param([Parameter(Mandatory)][Windows.Forms.ListBox]$List, [int]$RowHeight = 44)
+    <#
+        A list box with one choice per row: a dot for the choice, its Title, a muted Note, and a Tag on the right. Disabled rows are grey.
+        With -Checked (gets an item, tells whether it is on) every row has a check box instead, and several can be on.
+    #>
+    param([Parameter(Mandatory)][Windows.Forms.ListBox]$List, [int]$RowHeight = 44, [scriptblock]$Checked)
     $colors = @{}; foreach ($n in 'Field', 'Ink', 'Muted', 'Accent', 'Selected', 'Back', 'Line', 'Off') { $colors[$n] = Get-RdtUiColor $n }
     $bold = [Drawing.Font]::new('Segoe UI', 11, [Drawing.FontStyle]::Bold)
     $List.DrawMode = 'OwnerDrawFixed'; $List.ItemHeight = $RowHeight; $List.BorderStyle = 'None'; $List.IntegralHeight = $false
@@ -163,7 +166,13 @@ function Set-RdtUiChoiceList {
                 $g.DrawLine($pen, $r.X, $r.Bottom - 1, $r.Right, $r.Bottom - 1)
                 $g.SmoothingMode = 'AntiAlias'
                 $y = $r.Y + [int](($r.Height - 16) / 2)
-                if ($on -and -not $disabled) {
+                if ($Checked) {
+                    if (& $Checked $item) {
+                        $brush.Color = $colors.Accent; $g.FillRectangle($brush, $r.X + 14, $y, 16, 16)
+                        $pen.Color = $colors.Back; $pen.Width = 2
+                        $g.DrawLines($pen, [Drawing.Point[]]@([Drawing.Point]::new($r.X + 17, $y + 8), [Drawing.Point]::new($r.X + 21, $y + 12), [Drawing.Point]::new($r.X + 27, $y + 4)))
+                    } else { $pen.Color = $colors.Muted; $pen.Width = 1.6; $g.DrawRectangle($pen, $r.X + 14, $y, 16, 16) }
+                } elseif ($on -and -not $disabled) {
                     $brush.Color = $colors.Accent; $g.FillEllipse($brush, $r.X + 14, $y, 16, 16)
                     $brush.Color = $colors.Back; $g.FillEllipse($brush, $r.X + 19, $y + 5, 6, 6)
                 } else { $pen.Color = $(if ($disabled) { $colors.Line } else { $colors.Muted }); $pen.Width = 1.6; $g.DrawEllipse($pen, $r.X + 14, $y, 16, 16) }

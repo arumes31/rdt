@@ -993,7 +993,7 @@
   "An installer still running then is stopped. 0 turns it off.": "Ein Installationsprogramm, das dann noch läuft, wird beendet. 0 schaltet das Limit aus.",
   "YES retries failed optional applications once by itself.": "YES wiederholt fehlgeschlagene optionale Anwendungen einmal von selbst.",
   "A sequence can ask for another version.": "Eine Sequenz kann eine andere Version verlangen.",
-  "Customer profile chosen without asking.": "Kundenprofil, das ohne Frage gewählt wird.",
+  "Preselected customer profiles, as one GUID or a comma-separated list.": "Vorausgewählte Kundenprofile als einzelne GUID oder kommagetrennte Liste.",
   "YES installs updates from Windows Update.": "YES installiert Updates von Windows Update.",
   "YES runs the driver and firmware tool of the vendor.": "YES führt das Treiber- und Firmwarewerkzeug des Herstellers aus.",
   "YES allows Windows on a USB disk.": "YES erlaubt Windows auf einem USB-Datenträger.",

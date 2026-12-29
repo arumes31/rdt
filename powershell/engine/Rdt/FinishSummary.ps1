@@ -199,8 +199,10 @@ function Send-RdtFinishSummary {
         $root = Get-RdtVariable $v 'DEPLOYROOT'
         $os = if ($root) { Get-RdtCatalogName -Path (Get-RdtCatalogFile $v 'OperatingSystems.xml') -Guid (Get-RdtVariable $v 'OSGUID') }
         if (-not $os -and (Get-RdtCurrentPhase) -eq 'FullOS') { $os = [string](Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).Caption }
-        $bundle = Get-RdtVariable $v 'ApplicationProfile'
-        if ($bundle -and $root) { $bundle = Get-RdtCatalogName -Path (Get-RdtCatalogFile $v 'Applications.xml') -Guid $bundle -Default $bundle }
+        $bundle = @(foreach ($id in (Split-RdtApplicationProfiles (Get-RdtVariable $v 'ApplicationProfile'))) {
+            if ($root) { Get-RdtCatalogName -Path (Get-RdtCatalogFile $v 'Applications.xml') -Guid $id -Default $id }
+            else { $id }
+        }) -join ', '
         $steps = if ($Context.ContainsKey('ProgressSteps')) { @($Context.ProgressSteps) } else { @() }
         $summary = New-RdtFinishSummary -Variables $v -Steps $steps -Succeeded:$Succeeded -ExitCode $Context.ExitCode -Message $Message `
             -LogText $log -OperatingSystem $os -ProfileName $bundle -Network @(Get-RdtNetworkStatus)

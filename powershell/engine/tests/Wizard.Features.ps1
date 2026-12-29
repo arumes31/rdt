@@ -9,7 +9,7 @@ try {
     }
     Write-TestFile (Join-Path $share 'Control\TaskSequences.xml') '<tss><ts guid="{1}" enable="True"><Name>English</Name><ID>EN</ID></ts><ts guid="{2}" enable="True"><Name>Multi</Name><ID>DE</ID></ts><ts guid="{3}" enable="True"><Name>Unknown</Name><ID>ANY</ID></ts></tss>'
     Write-TestFile (Join-Path $share 'Control\OperatingSystems.xml') '<oss><os guid="{os-EN}"><Name>Windows 11 en</Name><Language>en-US</Language></os><os guid="{os-DE}"><Name>Windows 11 multi</Name><Language>en-US</Language><Language>de-DE</Language></os><os guid="{os-ANY}"><Name>Windows 11</Name></os></oss>'
-    Write-TestFile (Join-Path $share 'Control\Applications.xml') '<applications><application guid="{a}" enable="True"><Name>Office</Name><CommandLine>a.exe</CommandLine></application><application guid="{b}" enable="True"><Name>7-Zip</Name><CommandLine>b.exe</CommandLine></application><application guid="{p}" enable="True"><Name>Contoso</Name><Dependency>{a}</Dependency></application></applications>'
+    Write-TestFile (Join-Path $share 'Control\Applications.xml') '<applications><application guid="{a}" enable="True"><Name>Office</Name><CommandLine>a.exe</CommandLine></application><application guid="{b}" enable="True"><Name>7-Zip</Name><CommandLine>b.exe</CommandLine></application><application guid="{p}" enable="True"><Name>Default</Name><Dependency>{a}</Dependency></application><application guid="{q}" enable="True"><Name>Fabrikam</Name><Dependency>{a}</Dependency><Dependency>{b}</Dependency></application></applications>'
     $choices = & $wizardModule { param($r) Get-RdtWizardChoices -DeployRoot $r } $share
     $vars = @{ DeploymentType = 'NEWCOMPUTER'; DEPLOYROOT = $share; ApplicationProfile = '{p}' }
     $panes = @(Get-RdtWizardPanes -Variables $vars -TaskSequences $choices.TaskSequences -Applications $choices.Applications -Profiles $choices.Profiles)
@@ -25,6 +25,19 @@ try {
         @(Get-RdtWizardCatalog -Items $items -Checked ([Collections.Generic.HashSet[string]]::new()) -InProfile $inProfile -Search '').Value -join ','
     } ($fields | Where-Object Name -EQ 'Applications').Choices $members
     Assert-Equal '{b}' $offered 'an application of the chosen profile is not offered again in the catalog'
+    $availability = & $wizardModule {
+        param($v, $p, $share)
+        $catalog = [xml](Get-Content -LiteralPath (Join-Path $share 'Control\Applications.xml') -Raw)
+        $initial = (Get-RdtApplicationQueue -Variables $v -Catalog $catalog).Queue -join ','
+        $problems = @(Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ ApplicationProfile = '{p},{invalid}' })
+        if (!$problems.Count -or $v.ApplicationProfile -ne '{p}') { throw 'An invalid profile choice changed the selected profiles' }
+        [void](Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ ApplicationProfile = '{p}, {q}; {P}' })
+        $multiple = (Get-RdtApplicationQueue -Variables $v -Catalog $catalog).Queue -join ','
+        [void](Set-RdtWizardAnswers -Variables $v -Panes $p -Answers @{ ApplicationProfile = '' })
+        $empty = (Get-RdtApplicationQueue -Variables $v -Catalog $catalog).Queue -join ','
+        "$initial|$multiple|$empty"
+    } $vars.Clone() $panes $share
+    Assert-Equal '{a},{p}|{a},{p},{b},{q}|' $availability 'default, multiple and explicitly cleared customer profiles affect the ordered application queue'
 
     # Windows language: German only when the image lists it, else the image's first language, else the image default.
     $languagesOf = @{}; foreach ($t in $choices.TaskSequences) { $languagesOf[$t.Value] = @($t.Languages) -join ',' }
@@ -39,6 +52,28 @@ try {
     $onClick = [Windows.Forms.Control].GetMethod('OnClick', [Reflection.BindingFlags]'NonPublic, Instance')
     $onPaint = [Windows.Forms.Control].GetMethod('OnPaint', [Reflection.BindingFlags]'NonPublic, Instance')
     $all = { param($c) foreach ($child in $c.Controls) { $child; & $all $child } }
+    $profilePicker = & $wizardModule {
+        param($v, $p)
+        $form = Show-RdtWizardForm -Variables $v -Panes $p -PassThru
+        try {
+            $list = $form.Controls.Find('select-ApplicationProfile', $true)[0]
+            $search = $form.Controls.Find('search-ApplicationProfile', $true)[0]
+            $press = [Windows.Forms.Control].GetMethod('OnKeyDown', [Reflection.BindingFlags]'NonPublic, Instance')
+            $click = [Windows.Forms.Control].GetMethod('OnMouseDown', [Reflection.BindingFlags]'NonPublic, Instance')
+            $answer = { $list.Tag.Values -join ',' }
+            $first = $list.Items[0].Value
+            $initial = & $answer
+            $search.Text = 'Fabrikam'
+            $list.SelectedIndex = 0
+            [void]$press.Invoke($list, @([Windows.Forms.KeyEventArgs]::new([Windows.Forms.Keys]::Space)))
+            $search.Text = ''
+            $both = & $answer
+            $at = $list.GetItemRectangle(0)
+            [void]$click.Invoke($list, @([Windows.Forms.MouseEventArgs]::new('Left', 1, $at.X + 60, $at.Y + 10, 0)))
+            "$first|$initial|$both|$(& $answer)"
+        } finally { $form.Dispose() }
+    } $vars $panes
+    Assert-Equal '{p}|{p}|{p},{q}|{q}' $profilePicker 'the customer checkboxes preserve the default through search and let the technician clear it'
     foreach ($case in @(@('EN', 'en-US'), @('DE', 'de-DE'), @('ANY', 'Image default'))) {
         $vars['TaskSequenceID'] = $case[0]
         $casePanes = @(Get-RdtWizardPanes -Variables $vars -TaskSequences $choices.TaskSequences -Applications $choices.Applications -Profiles $choices.Profiles)

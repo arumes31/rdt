@@ -45,6 +45,16 @@ function Resolve-RdtWingetPath {
     return Join-Path $candidates[0].FullName 'winget.exe'
 }
 
+function Split-RdtApplicationProfiles {
+    param([string]$Selection)
+
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($item in ($Selection -split '[,;]')) {
+        $id = $item.Trim()
+        if ($id -and $seen.Add($id)) { $id }
+    }
+}
+
 function Get-RdtApplicationQueue {
     <#
         ZTIApplications: the step's ApplicationGUID, or else MandatoryApplications
@@ -56,8 +66,8 @@ function Get-RdtApplicationQueue {
 
     $single = Get-RdtVariable $Variables 'ApplicationGUID'
     $wanted = if ($single) { @($single) } else {
-        # ApplicationProfile is the customer profile (a bundle) picked in the wizard or set by a rule.
-        @(Get-RdtMandatoryApplicationIds $Variables) + @(Get-RdtVariable $Variables 'ApplicationProfile') + @(Get-RdtListVariable $Variables 'Applications')
+        # ApplicationProfile accepts a single profile or an ordered list of customer profiles.
+        @(Get-RdtMandatoryApplicationIds $Variables) + @(Split-RdtApplicationProfiles (Get-RdtVariable $Variables 'ApplicationProfile')) + @(Get-RdtListVariable $Variables 'Applications')
     }
     $byGuid = @{}
     foreach ($node in $Catalog.SelectNodes('//application')) {
