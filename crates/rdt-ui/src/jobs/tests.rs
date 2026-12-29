@@ -499,7 +499,11 @@ async fn the_driver_page_updates_only_models_it_can_download() {
     let remove = |make: &str, key: &str| json!({"make": make, "key": key});
     let path = "/api/driver-packs/remove";
     // A folder that somebody added by hand goes too, but nothing that the page does not list.
-    for bad in [remove("Example", "..\\..\\Control"), remove("..", "Control"), remove("Example", "Other")] {
+    for bad in [
+        remove("Example", "..\\..\\Control"),
+        remove("..", "Control"),
+        remove("Example", "Other"),
+    ] {
         assert_eq!(call(&state, "POST", path, bad).await.0, 404);
     }
     assert_eq!(call(&state, "POST", path, remove("Example", "Tablet")).await.0, 200);
