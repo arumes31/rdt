@@ -232,6 +232,14 @@ when it was given to Windows. The dates come from the finish summaries and stay 
 `.rdt-state\driver-use.json`. An entry without a date was not used since RDT began to record this. That alone does not
 mean that no PC needs it.
 
+**A pack that is missing.** When a Lenovo, Dell or HP PC without a driver pack starts to install Windows, the server begins to
+download its pack. The driver step waits for it: at most `DriverPackWaitMinutes` (20), and no longer than 5 minutes without
+any progress. Then it goes on with the other drivers that match and writes a warning. `DriverPackWaitMinutes=0` turns this
+off. It needs `EventService` and `EventToken` in the rules, and works on the main share.
+
+**Remove what nobody needs.** Select drivers or packs and choose **Remove**. For drivers you can delete the folders on the share
+as well. A folder that another driver of the catalog uses stays.
+
 **Vendor updates after setup.** Driver packs lag behind the vendor's latest
 drivers, BIOS and firmware. The step *Vendor driver and firmware updates*
 (type `RDTVendorUpdate`), which the task-sequence builder adds after the

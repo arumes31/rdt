@@ -713,6 +713,28 @@ pub(crate) async fn delete_driver(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+pub(crate) struct RemoveDrivers {
+    guids: Vec<String>,
+    /// Also delete their folders on the share.
+    #[serde(default)]
+    files: bool,
+}
+
+pub(crate) async fn remove_drivers(
+    State(state): State<AppState>,
+    Json(input): Json<RemoveDrivers>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let lock = state.writable().await?;
+    let share = state.share.clone();
+    let (deleted, problems) = blocking(move || {
+        let _lock = lock;
+        Ok(share.remove_drivers(&input.guids, input.files)?)
+    })
+    .await?;
+    Ok(Json(json!({ "deleted": deleted, "problems": problems })))
+}
+
 pub(crate) async fn list_packages(State(state): State<AppState>) -> Result<Json<Vec<PackageDto>>, ApiError> {
     let share = state.share.clone();
     Ok(Json(blocking(move || Ok(share.packages()?)).await?))

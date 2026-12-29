@@ -7,6 +7,9 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A PC without a driver pack asks the server for it when its deployment starts. The server downloads it while Windows is installed, and
+  the driver step waits for it, for `DriverPackWaitMinutes` at most.
+- Drivers and driver packs can be removed in the console, several at once, drivers with their folders.
 - The pages **Drivers** and **Driver packs** show how many days ago a PC last needed each entry, and filter what was not used for a long
   time.
 - The step **Recover from domain** has fields for the domain and the organizational unit. Without a domain it is skipped. A domain in the
@@ -139,6 +142,8 @@ and uses [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The index for other sites kept the share locked while it wrote its list, for minutes on a large share. Saving in the console answered
+  "share busy", and driver packs waited.
 - Drivers of the share that name an INF file, as those from MDT do, are added to the new Windows again. DISM refused each one with error 87.
 - A driver pack from the console or `rdt drivers` is found by sequences with `DriverModelGroupRoot`, when it is for the same Windows.
 - Fewer false warnings: updates that wait for the restart of another one, a report that gets no answer once, a missing driver pack when

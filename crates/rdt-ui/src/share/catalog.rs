@@ -199,6 +199,89 @@ impl Share {
         self.save_doc("Drivers.xml", &doc)
     }
 
+    /// Take drivers out of the catalog and its groups. With `files` their folders go too, except for those that another
+    /// driver still uses. Returns how many folders were deleted and what could not be.
+    pub fn remove_drivers(&self, guids: &[String], files: bool) -> Result<(usize, Vec<String>)> {
+        let gone: std::collections::BTreeSet<String> = guids.iter().map(|guid| guid_key(guid)).collect();
+        let mut doc = self.load_doc("Drivers.xml", "drivers")?;
+        let mut sources = Vec::new();
+        doc.children.retain(|node| {
+            let hit = matches!(node, Node::Element(e)
+                if e.name == "driver" && gone.contains(&guid_key(e.attr("guid").unwrap_or_default())));
+            if let (true, Node::Element(element)) = (hit, node) {
+                sources.push(element.child_text("Source"));
+            }
+            !hit
+        });
+        if sources.is_empty() {
+            return Err(Error::NotFound("these drivers are not in the catalog any more".into()));
+        }
+        let mut groups = self.load_doc("DriverGroups.xml", "groups")?;
+        let mut left = false;
+        for group in groups.children.iter_mut() {
+            let Node::Element(group) = group else { continue };
+            let before = group.children.len();
+            group.children.retain(
+                |node| !matches!(node, Node::Element(e) if e.name == "Member" && gone.contains(&guid_key(&e.text()))),
+            );
+            left |= group.children.len() != before;
+        }
+        let (drivers, groups) = (doc.write(), groups.write());
+        let (path, group_path) = (self.control_path("Drivers.xml"), self.control_path("DriverGroups.xml"));
+        let mut writes = vec![(path.as_path(), Some(drivers.as_bytes()))];
+        if left {
+            writes.push((group_path.as_path(), Some(groups.as_bytes())));
+        }
+        self.write_control(&writes)?;
+        if !files {
+            return Ok((0, Vec::new()));
+        }
+
+        // The folder of a driver: an entry from MDT names an INF file in it.
+        let folder = |source: &str| -> Option<String> {
+            let source = source.trim().trim_start_matches(".\\").replace('/', "\\");
+            let source = source.trim_end_matches('\\');
+            let folder = match source.rsplit_once('\\') {
+                Some((folder, file)) if file.to_ascii_lowercase().ends_with(".inf") => folder,
+                _ => source,
+            };
+            // Nothing above the folders of single drivers.
+            let inside = folder.to_ascii_lowercase();
+            (inside.starts_with("out-of-box drivers\\") && inside.matches('\\').count() >= 2)
+                .then(|| folder.to_string())
+        };
+        let inside = |inner: &str, outer: &str| {
+            format!("{inner}\\")
+                .to_lowercase()
+                .starts_with(&format!("{outer}\\").to_lowercase())
+        };
+        let kept: Vec<String> = doc
+            .children_named("driver")
+            .filter_map(|element| folder(&element.child_text("Source")))
+            .collect();
+        let mut wanted: Vec<String> = sources.iter().filter_map(|source| folder(source)).collect();
+        wanted.sort_by_key(|path| path.to_lowercase());
+        wanted.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        let (mut deleted, mut problems) = (0, Vec::new());
+        for folder in wanted {
+            if kept
+                .iter()
+                .any(|other| inside(other, &folder) || inside(&folder, other))
+            {
+                continue;
+            }
+            match self.resolve(&folder) {
+                Ok(path) if path.is_dir() => match rdt_share::drivers::remove_tree(self.root(), &path) {
+                    Ok(()) => deleted += 1,
+                    Err(error) => problems.push(format!("{folder}: {error}")),
+                },
+                Ok(_) => {}
+                Err(error) => problems.push(format!("{folder}: {error}")),
+            }
+        }
+        Ok((deleted, problems))
+    }
+
     fn package_dto(&self, element: &Element) -> PackageDto {
         let source = element.child_text("Source");
         PackageDto {
@@ -279,5 +362,74 @@ impl Share {
             return Err(Error::NotFound(format!("package {guid} not found")));
         }
         self.save_doc("Packages.xml", &doc)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drivers_go_with_the_folders_that_nobody_else_uses() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let write = |path: &str, text: &str| {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        };
+        let entries = [
+            ("a", r".\Out-of-Box Drivers\Net\one\one.inf"),
+            ("b", r".\Out-of-Box Drivers\Net\two\first.inf"),
+            ("c", r".\Out-of-Box Drivers\Net\two\second.INF"),
+            ("d", r".\Out-of-Box Drivers\Net"),
+            ("e", r".\Applications\Tool"),
+            ("f", r"Out-of-Box Drivers\Video\card"),
+        ];
+        let text: String = entries
+            .iter()
+            .map(|(guid, source)| {
+                format!("<driver guid=\"{{{guid}}}\"><Name>{guid}</Name><Source>{source}</Source></driver>")
+            })
+            .collect();
+        write("Control/Drivers.xml", &format!("<drivers>{text}</drivers>"));
+        write(
+            "Control/DriverGroups.xml",
+            "<groups><group guid=\"{g}\"><Name>Net</Name><Member>{A}</Member><Member>{b}</Member></group></groups>",
+        );
+        for file in [
+            "Net/one/one.inf",
+            "Net/two/first.inf",
+            "Net/two/second.INF",
+            "Video/card/x.inf",
+        ] {
+            write(&format!("Out-of-Box Drivers/{file}"), "x");
+        }
+        write("Applications/Tool/x", "x");
+        let share = Share::new(root).unwrap();
+        let there = |path: &str| root.join(path).exists();
+        let guids = |list: &[&str]| list.iter().map(|guid| format!("{{{guid}}}")).collect::<Vec<_>>();
+
+        // Without the choice every file stays.
+        assert_eq!(share.remove_drivers(&guids(&["d", "e"]), false).unwrap().0, 0);
+        assert!(there("Out-of-Box Drivers/Net/one") && there("Applications/Tool"));
+        let groups = std::fs::read_to_string(root.join("Control/DriverGroups.xml")).unwrap();
+        // The folder `two` is still used by the driver c.
+        let (deleted, problems) = share.remove_drivers(&guids(&["A", "b", "gone"]), true).unwrap();
+        assert_eq!((deleted, problems.len()), (1, 0));
+        assert!(!there("Out-of-Box Drivers/Net/one") && there("Out-of-Box Drivers/Net/two/first.inf"));
+        let after = std::fs::read_to_string(root.join("Control/DriverGroups.xml")).unwrap();
+        assert!(groups.contains("<Member>") && !after.contains("<Member>") && after.contains("<Name>Net</Name>"));
+        assert_eq!(share.remove_drivers(&guids(&["c", "f"]), true).unwrap().0, 2);
+        assert!(
+            there("Out-of-Box Drivers/Net")
+                && !there("Out-of-Box Drivers/Net/two")
+                && !there("Out-of-Box Drivers/Video/card")
+        );
+        assert!(share.drivers().unwrap().is_empty());
+        assert!(
+            share.remove_drivers(&guids(&["c"]), true).is_err(),
+            "nothing of it is there"
+        );
     }
 }

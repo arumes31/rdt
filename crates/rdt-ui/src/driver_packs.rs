@@ -78,7 +78,7 @@ fn work_folder() -> Result<tempfile::TempDir, String> {
 }
 
 /// `Lenovo 21CB` as the queue and the runs write it.
-fn model(text: &str) -> Option<(Vendor, String)> {
+pub(crate) fn model(text: &str) -> Option<(Vendor, String)> {
     let (make, key) = text.trim().split_once(' ')?;
     let key = key.trim().to_ascii_uppercase();
     Some((Vendor::of_make(make)?, key)).filter(|(_, key)| drivers::valid_model_key(key))
@@ -298,12 +298,9 @@ async fn remove(
     Json(input): Json<ops::ModelQueueInput>,
 ) -> Result<Json<Value>, ApiError> {
     let name = format!("{} {}", input.make, input.key);
-    let (vendor, key) = model(&name).ok_or_else(|| {
-        ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "only downloaded packs of Lenovo, Dell and HP can be removed here; remove this folder on the server",
-        )
-    })?;
+    let vendor = model(&name);
+    let (make, key) = (input.make.clone(), input.key.clone());
+    let queued = vendor.is_some();
     let lock = state.writable().await?;
     let own = state.clone();
     blocking(move || {
@@ -319,7 +316,22 @@ async fn remove(
                 "this pack is being updated: wait for it or cancel the run first",
             ));
         }
-        drivers::remove(share, vendor, &key).map_err(|error| {
+        let removed = match vendor {
+            Some((vendor, key)) => drivers::remove(share, vendor, &key),
+            // Only a folder that the page lists: the names come from outside.
+            None => ops::scan_driver_packs(share)
+                .iter()
+                .find(|pack| pack.make == make && pack.key == key)
+                .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("there is no pack {name}")))
+                .and_then(|pack| {
+                    let base = pack
+                        .make
+                        .split('\\')
+                        .fold(share.join("DriverPacks"), |path, part| path.join(part));
+                    drivers::remove_folder(share, &base.join(&pack.key))
+                }),
+        };
+        removed.map_err(|error| {
             let status = match error.kind() {
                 std::io::ErrorKind::NotFound => StatusCode::NOT_FOUND,
                 std::io::ErrorKind::ResourceBusy => StatusCode::CONFLICT,
@@ -329,6 +341,9 @@ async fn remove(
         })
     })
     .await?;
+    if !queued {
+        return Ok(Json(json!({ "changed": false })));
+    }
     ops::update_models(state, input, false).await
 }
 

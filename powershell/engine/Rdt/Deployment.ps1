@@ -340,6 +340,10 @@ function Start-RdtDeployment {
         (Test-RdtWindowsInstall -Sequence (New-RdtXmlDocument -Text ([IO.File]::ReadAllText((Convert-Path -LiteralPath $TaskSequencePath)))) -Variables $vars)) {
         Initialize-RdtOfflineJoin -Variables $vars -LogPath $LogPath
     }
+    if (-not $Simulate -and -not $script:RdtWipeApproval -and $Phase -eq 'WinPE' -and
+        (Test-RdtWindowsInstall -Sequence (New-RdtXmlDocument -Text ([IO.File]::ReadAllText((Convert-Path -LiteralPath $TaskSequencePath)))) -Variables $vars)) {
+        Start-RdtDriverPackLoad -Variables $vars -LogPath $LogPath
+    }
     $statePath = Join-Path $stateDir 'RDT-state.json'
     $runSequence = $TaskSequencePath
     if (-not $Simulate) {

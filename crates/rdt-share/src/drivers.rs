@@ -286,6 +286,20 @@ pub fn remove(share: &Path, vendor: Vendor, key: &str) -> io::Result<()> {
     install::remove(share, vendor, key)
 }
 
+/// The same for a pack in any folder below `DriverPacks`, for example one for a single Windows.
+pub fn remove_folder(share: &Path, folder: &Path) -> io::Result<()> {
+    install::remove_folder(share, folder)
+}
+
+/// Delete a folder of the share, read-only files as well. It never follows a link.
+pub fn remove_tree(share: &Path, folder: &Path) -> io::Result<()> {
+    let relative = folder
+        .strip_prefix(share)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "the folder is not in the share"))?;
+    crate::mutation::ensure_plain(share, relative)?;
+    install::remove_tree(folder)
+}
+
 /// Download the catalogs of `vendors` into the folder [`Options::keep_catalogs`] names.
 pub fn refresh_catalogs(
     vendors: &[Vendor],

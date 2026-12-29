@@ -365,11 +365,17 @@ impl Index {
         let boot = self.look(Area::Boot, quick, &mut links)?;
         self.hash_new(Area::Share, &content, u64::MAX, !quick, &mut scan, stop)?;
         self.hash_new(Area::Boot, &boot, u64::MAX, !quick, &mut scan, stop)?;
-        let lock = rdt_share::mutation::ShareLock::acquire_source(&self.share)?;
-        // Under the lock only rules and catalogs are looked at again: walking the whole share would keep
-        // others from saving. Content that changed since is found by its time when somebody asks for it.
+        // Rules and catalogs have to fit together, so they are read again under the lock. Nothing else is: the list of a
+        // large share takes minutes to write, and nobody could save anything meanwhile. Content that changed since is
+        // found by its time when somebody asks for it.
+        let rules = {
+            let _lock = rdt_share::mutation::ShareLock::acquire_source(&self.share)?;
+            let rules = self.look(Area::Share, true, &mut Vec::new())?;
+            self.hash_new(Area::Share, &rules, SMALL, false, &mut scan, stop)?;
+            rules
+        };
         let mut seen: Vec<Seen> = content.into_iter().filter(|f| !content::is_current(&f.path)).collect();
-        seen.extend(self.look(Area::Share, true, &mut Vec::new())?);
+        seen.extend(rules);
         let mut current = Vec::new();
         for (area, seen) in [
             (Area::Share, seen),
@@ -384,7 +390,6 @@ impl Index {
             .map(|path| format!("{path}: links and deduplicated files are not sent"));
         scan.problems = scan.unreadable.values().cloned().chain(skipped).collect();
         scan.generation = self.publish(current, quick, &mut scan)?;
-        drop(lock);
         Ok(scan)
     }
 

@@ -360,10 +360,12 @@ function closeModal() {
 }
 
 // The one dialog for everything that is removed. With `also` the button waits for that tick.
-function confirmRemove({ title, body, also = '', run }) {
+// `also` has to be ticked before it goes on. `choice` is up to the user: `run` gets whether it is ticked.
+function confirmRemove({ title, body, also = '', choice = '', run }) {
   openModal(title, `<form id="confirm-form">
       <div class="confirm">${icon('warn', 26)}<div>${body}
-        ${also ? `<label class="check"><input type="checkbox" id="confirm-also"><span>${escapeHtml(also)}</span></label>` : ''}</div></div>
+        ${also ? `<label class="check"><input type="checkbox" id="confirm-also"><span>${escapeHtml(also)}</span></label>` : ''}
+        ${choice ? `<label class="check"><input type="checkbox" id="confirm-choice"><span>${escapeHtml(choice)}</span></label>` : ''}</div></div>
       <div class="modal-foot"><button class="btn" type="button" data-action="close-modal">Cancel</button>
         <button class="btn btn-err" type="submit" ${also ? 'disabled' : ''}>${escapeHtml(title)}</button></div>
     </form>`, false, true);
@@ -375,7 +377,7 @@ function confirmRemove({ title, body, also = '', run }) {
     event.preventDefault();
     withBusy(submit, async () => {
       try {
-        await run();
+        await run(Boolean($('#confirm-choice')?.checked));
         if (form.isConnected) closeModal();
       } catch (error) {
         toast(error.message, 'error');

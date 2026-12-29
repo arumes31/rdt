@@ -314,6 +314,26 @@ function Select-RdtDriverSources {
     }
 }
 
+function Find-RdtDriverPack {
+    <# The vendor pack of this hardware: Pack (Make and Key), its folder PackDir, and whether it is there (HasPack). #>
+    param($Variables)
+    $root = [string](Get-RdtVariable $Variables 'DEPLOYROOT')
+    $modelRoot = [string](Get-RdtVariable $Variables 'DriverModelGroupRoot')
+    $pack = Get-RdtDriverPackKey $Variables
+    $packRoot = if ($modelRoot -and !(Get-RdtVariable $Variables 'DriverPack')) { "DriverPacks\$modelRoot" } else { 'DriverPacks' }
+    $packDir = if ($pack) { Join-Path $root "$packRoot\$($pack.Make)\$($pack.Key)" } else { '' }
+    $hasPack = $packDir -and (Test-Path -LiteralPath (Join-Path $packDir 'DriverPack.txt') -PathType Leaf)
+    if ($modelRoot -and $pack -and !$hasPack) {
+        # The console and rdt drivers know no model folders. Their pack fits when it is for the same Windows.
+        $general = Join-Path $root "DriverPacks\$($pack.Make)\$($pack.Key)"
+        $marker = Join-Path $general 'DriverPack.txt'
+        if ((Test-Path -LiteralPath $marker -PathType Leaf) -and ((Get-Content -LiteralPath $marker -Raw) -match '(?m)^OS=win(\d+)\s*$') -and $modelRoot -match "(?i)\bwindows $($Matches[1])\b") {
+            $packDir = $general; $hasPack = $true
+        }
+    }
+    [pscustomobject]@{ Pack = $pack; PackDir = $packDir; HasPack = [bool]$hasPack }
+}
+
 function Get-RdtDriverPlan {
     <#
         ZTIDrivers replacement. Sources: the Out-of-Box driver folders of the
@@ -332,18 +352,8 @@ function Get-RdtDriverPlan {
     $notes = [System.Collections.Generic.List[string]]::new()
     $used = [System.Collections.Generic.List[string]]::new()
     $modelRoot = [string](Get-RdtVariable $Variables 'DriverModelGroupRoot')
-    $pack = Get-RdtDriverPackKey $Variables
-    $packRoot = if ($modelRoot -and !(Get-RdtVariable $Variables 'DriverPack')) { "DriverPacks\$modelRoot" } else { 'DriverPacks' }
-    $packDir = if ($pack) { Join-Path $root "$packRoot\$($pack.Make)\$($pack.Key)" } else { '' }
-    $hasPack = $packDir -and (Test-Path -LiteralPath (Join-Path $packDir 'DriverPack.txt') -PathType Leaf)
-    if ($modelRoot -and $pack -and !$hasPack) {
-        # The console and rdt drivers know no model folders. Their pack fits when it is for the same Windows.
-        $general = Join-Path $root "DriverPacks\$($pack.Make)\$($pack.Key)"
-        $marker = Join-Path $general 'DriverPack.txt'
-        if ((Test-Path -LiteralPath $marker -PathType Leaf) -and ((Get-Content -LiteralPath $marker -Raw) -match '(?m)^OS=win(\d+)\s*$') -and $modelRoot -match "(?i)\bwindows $($Matches[1])\b") {
-            $packDir = $general; $hasPack = $true
-        }
-    }
+    $found = Find-RdtDriverPack $Variables
+    $pack = $found.Pack; $packDir = $found.PackDir; $hasPack = $found.HasPack
     $sources = @()
     $driversPath = Join-Path $root 'Control\Drivers.xml'
     if ($modelRoot -and $hasPack) {
@@ -458,6 +468,7 @@ function Invoke-RdtInjectDrivers {
         Write-RdtLog -Message "inject drivers: no applied OS on '$target' yet, skipped" -Path $Context.LogPath
         return 0
     }
+    Wait-RdtDriverPack -Context $Context
     $plan = Get-RdtDriverPlan $Context.Variables
     foreach ($n in $plan.Notes) { Write-RdtLog -Message "inject drivers: $n" -Path $Context.LogPath }
     if ($plan.Pack) {

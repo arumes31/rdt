@@ -435,19 +435,27 @@ pub(super) fn install(
 
 /// Remove a model's pack. The caller holds the share lock.
 pub(super) fn remove(share: &Path, vendor: Vendor, key: &str) -> io::Result<()> {
-    let dest = pack_dir(share, vendor.make(), key)?;
-    crate::mutation::ensure_plain(share, dest.strip_prefix(share).unwrap())?;
+    remove_folder(share, &pack_dir(share, vendor.make(), key)?)
+}
+
+pub(super) fn remove_folder(share: &Path, dest: &Path) -> io::Result<()> {
+    let relative = dest
+        .strip_prefix(share)
+        .ok()
+        .filter(|path| path.starts_with("DriverPacks") && path.components().count() >= 3)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "this is no folder of a driver pack"))?;
+    crate::mutation::ensure_plain(share, relative)?;
     if !dest.is_dir() {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
-            format!("there is no pack for {} {key}", vendor.make()),
+            format!("there is no driver pack in {}", relative.display()),
         ));
     }
     // Away in one step: a deployment sees the whole pack or none.
     let aside = tempfile::Builder::new()
         .prefix(STAGE)
         .tempdir_in(dest.parent().unwrap())?;
-    fs::rename(&dest, aside.path().join("pack")).map_err(in_use)?;
+    fs::rename(dest, aside.path().join("pack")).map_err(in_use)?;
     remove_tree(aside.path())?;
     let _ = aside.keep();
     prune_payloads(share);
@@ -489,6 +497,31 @@ pub(super) fn remove_tree(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_folder_of_a_pack_can_be_removed() {
+        let share = tempfile::tempdir().unwrap();
+        let root = share.path();
+        let pack = root
+            .join("DriverPacks")
+            .join("Windows 11 x64")
+            .join("Lenovo")
+            .join("21CB");
+        fs::create_dir_all(&pack).unwrap();
+        fs::write(pack.join("DriverPack.txt"), "x").unwrap();
+        fs::create_dir_all(root.join("Control")).unwrap();
+        for wrong in [
+            "Control",
+            "DriverPacks",
+            "DriverPacks/Lenovo",
+            "DriverPacks/../Control/x",
+            "DriverPacks/Lenovo/21CC",
+        ] {
+            assert!(remove_folder(root, &root.join(wrong)).is_err(), "{wrong}");
+        }
+        remove_folder(root, &pack).unwrap();
+        assert!(!pack.exists() && root.join("Control").is_dir());
+    }
 
     fn files(paths: &[String]) -> Vec<Copied> {
         paths

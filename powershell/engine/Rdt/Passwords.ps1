@@ -44,7 +44,7 @@ function Invoke-RdtServerRequest {
         about half a minute. Throws with what happened and what to do; $What names the thing, such as 'The passwords of this deployment'.
     #>
     param([Parameter(Mandatory)]$Variables, [Parameter(Mandatory)][string]$Purpose, [Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][hashtable]$Body,
-        [Parameter(Mandatory)][string]$What, [string]$LogPath, [int]$Attempts = 6, [int]$DelaySeconds = 5)
+        [Parameter(Mandatory)][string]$What, [string]$LogPath, [int]$Attempts = 6, [int]$DelaySeconds = 5, [switch]$Quiet)
     $key = Get-RdtVariable $Variables 'EventToken'
     $service = Get-RdtVariable $Variables 'EventService'
     if (-not $key -or -not $service) { throw "$What are on the server, but the rules have no EventService and EventToken to ask it with. Set both in CustomSettings.ini." }
@@ -68,7 +68,7 @@ function Invoke-RdtServerRequest {
             continue
         }
         if ($answer.Status -ne 0 -and $answer.Status -lt 500) { break }
-        Write-RdtLog -Level WARN -Path $LogPath -Message "server: $service does not answer ($try of $Attempts): $(if ($answer.Error) { $answer.Error } else { "HTTP $($answer.Status)" })"
+        Write-RdtLog -Level $(if ($Quiet) { 'INFO' } else { 'WARN' }) -Path $LogPath -Message "server: $service does not answer ($try of $Attempts): $(if ($answer.Error) { $answer.Error } else { "HTTP $($answer.Status)" })"
         if ($try -lt $Attempts) { Start-Sleep -Seconds $DelaySeconds }
     }
     $why = switch ($answer.Status) {
