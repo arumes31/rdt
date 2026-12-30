@@ -71,7 +71,7 @@ type Service = fn(&Arc<Agent>) -> io::Result<()>;
 
 /// Start all services in the background.
 pub fn start(agent: &Arc<Agent>) {
-    let jobs: [(&'static str, Service); 3] = [("TFTP", tftp), ("DHCP", assign), ("Samba", share)];
+    let jobs: [(&'static str, Service); 4] = [("TFTP", tftp), ("HTTP boot", http), ("DHCP", assign), ("Samba", share)];
     for (name, job) in jobs {
         if name == "Samba" && !agent.settings.samba {
             continue;
@@ -117,6 +117,30 @@ fn tftp(agent: &Arc<Agent>) -> io::Result<()> {
         .unwrap_or_else(|_| Err(io::Error::other("the server failed")))
 }
 
+fn http(agent: &Arc<Agent>) -> io::Result<()> {
+    let Some(network) = ready(agent, true) else {
+        return Ok(());
+    };
+    let root = agent.boot_folder();
+    while_same(agent, &network, || Ok(!super::boot_http::complete(&root)))?;
+    if agent.stopping() || agent.network().as_ref() != Some(&network) {
+        return Ok(());
+    }
+    let listener = std::net::TcpListener::bind((network.address, 8081))?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopping = stop.clone();
+    let handler = super::boot_http::handler(root, network.clone());
+    let server = std::thread::spawn(move || crate::https::serve_boot(listener, handler, stopping));
+    *super::lock(&agent.boot_http_network) = Some(network.clone());
+    agent.problem("HTTP boot", None);
+    while_same(agent, &network, || Ok(!server.is_finished()))?;
+    *super::lock(&agent.boot_http_network) = None;
+    stop.store(true, Ordering::Relaxed);
+    server
+        .join()
+        .unwrap_or_else(|_| Err(io::Error::other("HTTP boot server failed")))
+}
+
 fn share(agent: &Arc<Agent>) -> io::Result<()> {
     let Some(network) = ready(agent, false) else {
         return Ok(());
@@ -154,6 +178,11 @@ fn assign(agent: &Arc<Agent>) -> io::Result<()> {
         return Ok(());
     };
     let mut decision = dhcp::decide(&agent.settings, &network, || dhcp::other_server(&network));
+    let available = || {
+        super::lock(&agent.boot_http_network).as_ref() == Some(&network)
+            && super::boot_http::complete(&agent.boot_folder())
+    };
+    let site_http = available();
     if decision == Decision::Assign {
         let dns = if agent.settings.dns.is_empty() {
             super::network::own_dns()
@@ -162,7 +191,10 @@ fn assign(agent: &Arc<Agent>) -> io::Result<()> {
         };
         let (choice, problem) = loaders(agent).read();
         agent.problem("boot manager", problem);
-        let config = dhcp::kea_config(&agent.settings, &network, &dns, &choice);
+        let mut config = dhcp::kea_config(&agent.settings, &network, &dns, &choice);
+        if site_http {
+            config["Dhcp4"]["client-classes"] = super::boot_http::classes(network.address, &choice);
+        }
         let mut kea = Running(dhcp::start_kea(&config)?);
         let started = Instant::now();
         let mut asked = Instant::now();
@@ -185,7 +217,7 @@ fn assign(agent: &Arc<Agent>) -> io::Result<()> {
                 rival = dhcp::other_server(&network)?;
             }
             // Kea reads its settings at the start only.
-            again = loaders(agent).read().0 != choice;
+            again = loaders(agent).read().0 != choice || site_http != available();
             Ok(rival.is_none() && !again)
         })?;
         let Some(server) = rival else { return Ok(()) };
@@ -201,6 +233,7 @@ fn assign(agent: &Arc<Agent>) -> io::Result<()> {
             let config = rdt_share::pxe_dhcp::ProxyDhcpConfig {
                 server_ip: network.address,
                 ipxe: false,
+                site_http,
                 loaders: chosen.clone(),
             };
             let stopping = stop.clone();
@@ -221,7 +254,7 @@ fn assign(agent: &Arc<Agent>) -> io::Result<()> {
                         return Ok(false);
                     }
                 }
-                Ok(!server.is_finished() && loaders(agent) == chosen)
+                Ok(!server.is_finished() && loaders(agent) == chosen && site_http == available())
             })?;
             stop.store(true, Ordering::Relaxed);
             server

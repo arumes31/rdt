@@ -37,6 +37,22 @@ applications, images and driver packs make it look at everything within a few mi
 `rdt service install server <share-dir> --bind <addr> --env-file <file>` keeps the server running: a systemd service on
 Linux, a scheduled task that starts with Windows and restarts after a failure on Windows.
 
+## HTTP boot at a site
+
+For x64 UEFI, place the [signed iPXE release](https://ipxe.org/secboot) files
+`x86_64-sb/snponly-shim.efi` and `x86_64-sb/snponly.efi` under `uefi/` in
+`RDT_SITES_BOOT`. Copy the shim as a regular file, resolving the archive symlink.
+Put [wimboot](https://ipxe.org/wimboot) in the root of that folder.
+Allow TCP 8081 from the deployment LAN to the agent.
+
+After sync, the agent serves the site's customized Windows PE image over HTTP.
+Both Kea and proxyDHCP advertise the signed shim to PXE clients and a local
+HTTP URL to native HTTP Boot clients. iPXE shows download progress.
+The firmware must trust the shim's signing authority. For PCs that require a
+Windows boot manager directly, specify their MAC and CA in `loader.conf`.
+When the boot set is incomplete or the HTTP listener cannot start, the agent
+uses the Windows TFTP path.
+
 ## Install an rdt-anywhere agent
 
 1. Open **Sites** in the browser and select **Install new rdt-anywhere agent**. Enter a name and choose whether the site has a DHCP

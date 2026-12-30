@@ -53,6 +53,7 @@ const OPT_END: u8 = 255;
 pub const ARCH_EFI_BC: u16 = 7;
 /// EFI x86-64 (arch 9).
 pub const ARCH_EFI_X86_64: u16 = 9;
+const ARCH_HTTP_X64: u16 = 16;
 
 /// PXE discovery control bit: use boot file directly (skip boot menu / multicast).
 const PXE_DISCOVERY_CONTROL: u8 = 6;
@@ -63,6 +64,8 @@ const PXE_USE_BOOTFILE: u8 = 0x08;
 pub struct ProxyDhcpConfig {
     pub server_ip: Ipv4Addr,
     pub ipxe: bool,
+    /// Signed iPXE shim and site-local HTTP downloads.
+    pub site_http: bool,
     /// Which signed boot manager a PC gets.
     pub loaders: Loaders,
 }
@@ -106,6 +109,7 @@ pub fn parse_request(packet: &[u8]) -> Option<DhcpRequest> {
 
     let mut msg_type = None;
     let mut is_pxe = false;
+    let mut http = false;
     let mut is_ipxe = false;
     let mut client_arch = None;
     let mut client_ndi = [1u8, 2, 1];
@@ -126,8 +130,12 @@ pub fn parse_request(packet: &[u8]) -> Option<DhcpRequest> {
                 let data = &packet[start..end];
                 match code {
                     OPT_MSG_TYPE if len == 1 => msg_type = Some(data[0]),
-                    OPT_VENDOR_CLASS => is_pxe = data.starts_with(b"PXEClient"),
-                    OPT_USER_CLASS => is_ipxe = contains_ipxe_user_class(data),
+                    OPT_VENDOR_CLASS => {
+                        is_pxe = data.starts_with(b"PXEClient");
+                        http = data.starts_with(b"HTTPClient");
+                    }
+                    OPT_USER_CLASS => is_ipxe |= contains_ipxe_user_class(data),
+                    175 => is_ipxe = true,
                     OPT_CLIENT_ARCH => {
                         if len == 0 || !len.is_multiple_of(2) {
                             return None;
@@ -135,7 +143,7 @@ pub fn parse_request(packet: &[u8]) -> Option<DhcpRequest> {
                         // RFC 4578 allows multiple architecture values; pick the first supported UEFI x64 entry.
                         for pair in data.as_chunks::<2>().0 {
                             let arch = u16::from_be_bytes(*pair);
-                            if matches!(arch, ARCH_EFI_BC | ARCH_EFI_X86_64) {
+                            if matches!(arch, ARCH_EFI_BC | ARCH_EFI_X86_64 | ARCH_HTTP_X64) {
                                 client_arch = Some(arch);
                                 break;
                             }
@@ -152,7 +160,7 @@ pub fn parse_request(packet: &[u8]) -> Option<DhcpRequest> {
 
     let msg_type = msg_type?;
     let client_arch = client_arch?;
-    if !is_pxe || !matches!(client_arch, ARCH_EFI_BC | ARCH_EFI_X86_64) {
+    if !(http && client_arch == ARCH_HTTP_X64 || is_pxe && matches!(client_arch, ARCH_EFI_BC | ARCH_EFI_X86_64)) {
         return None;
     }
 
@@ -200,7 +208,13 @@ fn contains_ipxe_user_class(data: &[u8]) -> bool {
 
 /// Choose the boot filename for a parsed request.
 pub fn boot_filename(req: &DhcpRequest, cfg: &ProxyDhcpConfig) -> String {
-    if !cfg.ipxe {
+    if cfg.site_http && req.is_ipxe {
+        format!("http://{}:8081/boot.ipxe", cfg.server_ip)
+    } else if cfg.site_http && req.client_arch == ARCH_HTTP_X64 {
+        format!("http://{}:8081/uefi/snponly-shim.efi", cfg.server_ip)
+    } else if cfg.site_http && !cfg.loaders.choice().macs.contains_key(&format_mac(req)) {
+        "uefi/snponly-shim.efi".into()
+    } else if !cfg.ipxe {
         file_name(cfg.loaders.choice().for_mac(&format_mac(req))).to_string()
     } else if req.is_ipxe {
         format!("http://{}/boot.ipxe", cfg.server_ip)
@@ -211,6 +225,10 @@ pub fn boot_filename(req: &DhcpRequest, cfg: &ProxyDhcpConfig) -> String {
 
 /// Build a proxyDHCP `DHCPOFFER` (port 67) or `DHCPACK` (port 4011), or `None` when ignored.
 pub fn build_reply(req: &DhcpRequest, cfg: &ProxyDhcpConfig, is_proxy_port: bool) -> Option<Vec<u8>> {
+    let http = req.client_arch == ARCH_HTTP_X64;
+    if http && !cfg.site_http {
+        return None;
+    }
     let reply_type = if is_proxy_port {
         match req.msg_type {
             MSG_DISCOVER | MSG_REQUEST => MSG_ACK,
@@ -249,8 +267,9 @@ pub fn build_reply(req: &DhcpRequest, cfg: &ProxyDhcpConfig, is_proxy_port: bool
     pkt.push(4);
     pkt.extend_from_slice(&cfg.server_ip.octets());
     pkt.push(OPT_VENDOR_CLASS);
-    pkt.push(9);
-    pkt.extend_from_slice(b"PXEClient");
+    let vendor: &[u8] = if http { b"HTTPClient" } else { b"PXEClient" };
+    pkt.push(vendor.len() as u8);
+    pkt.extend_from_slice(vendor);
     if !req.client_id.is_empty() && req.client_id.len() <= u8::MAX as usize {
         pkt.push(OPT_CLIENT_ID);
         pkt.push(req.client_id.len() as u8);
@@ -491,6 +510,7 @@ mod tests {
         let cfg = ProxyDhcpConfig {
             server_ip: Ipv4Addr::new(10, 77, 0, 10),
             ipxe: false,
+            site_http: false,
             loaders: Loaders::default(),
         };
         let uuid = [0u8; 17];
@@ -552,6 +572,7 @@ mod tests {
         let cfg = ProxyDhcpConfig {
             server_ip: Ipv4Addr::new(10, 77, 0, 10),
             ipxe: false,
+            site_http: false,
             loaders: Loaders {
                 root: Some(dir.path().to_path_buf()),
                 default: None,
@@ -570,6 +591,31 @@ mod tests {
     }
 
     #[test]
+    fn site_boot_chain_uses_the_local_http_server() {
+        let cfg = ProxyDhcpConfig {
+            server_ip: Ipv4Addr::new(10, 0, 0, 5),
+            ipxe: false,
+            site_http: true,
+            loaders: Loaders::default(),
+        };
+        let request = |vendor: &[u8], arch, user: Option<&[u8]>| {
+            parse_request(&make_packet(MSG_DISCOVER, vendor, Some(arch), user, &[])).unwrap()
+        };
+        let http = request(b"HTTPClient", ARCH_HTTP_X64, None);
+        let offer = build_reply(&http, &cfg, false).unwrap();
+        assert_eq!(read_option(&offer, OPT_VENDOR_CLASS), Some(b"HTTPClient".as_slice()));
+        assert_eq!(read_file(&offer), "http://10.0.0.5:8081/uefi/snponly-shim.efi");
+        assert_eq!(
+            boot_filename(&request(b"PXEClient", ARCH_EFI_BC, None), &cfg),
+            "uefi/snponly-shim.efi"
+        );
+        assert_eq!(
+            boot_filename(&request(b"PXEClient", ARCH_EFI_BC, Some(b"iPXE")), &cfg),
+            "http://10.0.0.5:8081/boot.ipxe"
+        );
+    }
+
+    #[test]
     fn ignores_non_pxe_and_bios_clients() {
         let non_pxe = make_packet(MSG_DISCOVER, b"MSFT 5.0", Some(ARCH_EFI_BC), None, &[]);
         assert!(parse_request(&non_pxe).is_none());
@@ -583,6 +629,7 @@ mod tests {
         let cfg = ProxyDhcpConfig {
             server_ip: Ipv4Addr::new(10, 0, 0, 5),
             ipxe: true,
+            site_http: false,
             loaders: Loaders::default(),
         };
         let stage1 = parse_request(&make_packet(MSG_DISCOVER, b"PXEClient", Some(ARCH_EFI_BC), None, &[])).unwrap();
@@ -620,6 +667,7 @@ mod tests {
         let cfg = ProxyDhcpConfig {
             server_ip: Ipv4Addr::new(127, 0, 0, 1),
             ipxe: false,
+            site_http: false,
             loaders: Loaders::default(),
         };
         let dhcp_sock = UdpSocket::bind("127.0.0.1:0").unwrap();

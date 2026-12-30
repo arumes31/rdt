@@ -323,7 +323,7 @@ fn write_response(stream: &mut impl Write, response: Response, close: bool, head
 
 fn serve_connection(
     mut tcp: TcpStream,
-    config: Arc<ServerConfig>,
+    config: Option<Arc<ServerConfig>>,
     handler: &Handler,
     limits: &Limits,
     stop: &AtomicBool,
@@ -332,6 +332,14 @@ fn serve_connection(
     let _ = tcp.set_nodelay(true);
     let _ = tcp.set_read_timeout(Some(CONNECT));
     let _ = tcp.set_write_timeout(Some(TRANSFER));
+    let Some(config) = config else {
+        // A boot download is a single, read-only request. The API always uses TLS.
+        if let Ok(Parsed::Request(request, _)) = read_request(&mut tcp, Vec::new(), peer.ip(), limits) {
+            let head = request.method == "HEAD";
+            let _ = write_response(&mut tcp, handler(*request), true, head);
+        }
+        return;
+    };
     let Ok(mut connection) = ServerConnection::new(config) else {
         return;
     };
@@ -368,6 +376,26 @@ fn serve_connection(
 pub fn serve(
     listener: TcpListener,
     config: Arc<ServerConfig>,
+    handler: Arc<Handler>,
+    limits: Limits,
+    stop: Arc<AtomicBool>,
+) -> io::Result<()> {
+    listen(listener, Some(config), handler, limits, stop)
+}
+
+pub(crate) static BOOT_CONNECTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub(crate) fn serve_boot(listener: TcpListener, handler: Arc<Handler>, stop: Arc<AtomicBool>) -> io::Result<()> {
+    let limits = Limits {
+        body: 0,
+        admit: Box::new(|_| false),
+    };
+    listen(listener, None, handler, limits, stop)
+}
+
+fn listen(
+    listener: TcpListener,
+    config: Option<Arc<ServerConfig>>,
     handler: Arc<Handler>,
     limits: Limits,
     stop: Arc<AtomicBool>,
@@ -409,8 +437,15 @@ pub fn serve(
         }
         let (config, handler, limits) = (config.clone(), handler.clone(), limits.clone());
         let (done, stopping) = (active.clone(), stop.clone());
+        let boot = config.is_none();
+        if boot {
+            BOOT_CONNECTIONS.fetch_add(1, Ordering::Relaxed);
+        }
         std::thread::spawn(move || {
             serve_connection(tcp, config, handler.as_ref(), &limits, &stopping);
+            if boot {
+                BOOT_CONNECTIONS.fetch_sub(1, Ordering::Relaxed);
+            }
             let mut open = done.lock().unwrap_or_else(PoisonError::into_inner);
             match open.get_mut(&peer) {
                 Some(count) if *count > 1 => *count -= 1,
