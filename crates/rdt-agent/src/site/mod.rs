@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod boot;
+mod boot_http;
 pub mod config;
 pub mod dhcp;
 mod expiry;
@@ -87,6 +88,7 @@ pub struct Agent {
     /// Port of the local API.
     port: AtomicU16,
     network: Mutex<Option<Network>>,
+    boot_http_network: Mutex<Option<Network>>,
     /// The version of the boot files that could not be made, when, and why.
     boot_failed: Mutex<Option<(String, Instant, String)>>,
     stop: Arc<AtomicBool>,
@@ -161,6 +163,7 @@ impl Agent {
             pending: AtomicBool::new(false),
             port: AtomicU16::new(settings.port),
             network: Mutex::default(),
+            boot_http_network: Mutex::default(),
             boot_failed: Mutex::default(),
             membership,
             settings,

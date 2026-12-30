@@ -271,7 +271,10 @@ pub fn step(agent: &Agent) -> io::Result<()> {
     }
     check(agent, &offer, allowed)?;
     let file = download(agent, &offer)?;
-    if !agent.store.running(agent.time())?.is_empty() || rdt_share::pxe_tftp::transfers() > 0 || update.host.busy(state)
+    if !agent.store.running(agent.time())?.is_empty()
+        || rdt_share::pxe_tftp::transfers() > 0
+        || super::boot_http::busy()
+        || update.host.busy(state)
     {
         update.say("waits until no PC is connected");
         agent.problem("update", None);

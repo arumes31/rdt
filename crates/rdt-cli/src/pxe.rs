@@ -100,6 +100,7 @@ pub(super) fn pxe_dhcp(
     let cfg = rdt_share::pxe_dhcp::ProxyDhcpConfig {
         server_ip,
         ipxe,
+        site_http: false,
         loaders,
     };
     let (stop, watcher) = spawn_stop_watcher();
@@ -289,6 +290,7 @@ pub(super) fn pxe_serve(
         let cfg = rdt_share::pxe_dhcp::ProxyDhcpConfig {
             server_ip,
             ipxe: false,
+            site_http: false,
             loaders: rdt_share::pxe_loader::Loaders {
                 root: Some(root_path.to_path_buf()),
                 default: None,
