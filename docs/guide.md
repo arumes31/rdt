@@ -74,7 +74,8 @@ in pure Rust** — no Docker or `dnsmasq` required on either Linux or Windows:
 
 ```sh
 rdt pxe serve /srv/media /srv/pxe --boot-wim /srv/media/LiteTouchPE_x64.wim \
-    --server 10.0.0.5                              # signed path, native Rust proxyDHCP + TFTP (Secure Boot on)
+    --server 10.0.0.5                              # prefer signed iPXE and HTTP, fall back to Windows TFTP
+rdt pxe serve ... --tftp-only                     # force the native Windows boot manager
 rdt pxe serve ... --docker                        # legacy dnsmasq proxyDHCP in Docker (Linux host only)
 rdt pxe serve ... --ipxe                          # iPXE + wimboot over HTTP in Docker (Secure Boot off)
 rdt pxe serve ... --no-run                        # stage only; print TFTP and proxyDHCP/docker commands
@@ -82,7 +83,23 @@ rdt pxe tftp /srv/pxe --bind 10.0.0.5:69          # standalone read-only RFC 744
 rdt pxe dhcp --server 10.0.0.5                    # standalone pure-Rust proxyDHCP responder (UDP 67 + 4011)
 ```
 
-- **Native signed path (default, Linux and Windows, Secure Boot on).** `rdt pxe serve`
+- **Native HTTP boot (default on Linux and Windows).** Before starting, put the
+  [signed iPXE pair and wimboot](sites.md#http-boot-at-a-site) in the PXE root
+  as regular files named `uefi/snponly-shim.efi`, `uefi/snponly.efi` and `wimboot`.
+  Supply trusted binaries yourself. RDT does not download them or verify signatures.
+  Allow TCP 8081 on the deployment LAN. RDT finds the subnet of `--server` using
+  `ip` on Linux or `Get-NetIPAddress` on Windows and limits HTTP to that subnet
+  and the boot files. UEFI x64 HTTP Boot clients (architecture 16) get a shim URL.
+  Ordinary x64 PXE clients fetch the shim over TFTP. iPXE then fetches the boot
+  script over HTTP and shows download progress. Each payload download retries
+  over TFTP if HTTP fails.
+- **Fallback.** When the files are incomplete, subnet detection fails or the
+  listener is unavailable, ordinary PXE clients get the Windows boot manager.
+  Restart after fixing startup errors. Use `--tftp-only` or per-MAC Windows
+  loader rules for firmware that does not trust the shim or clients that cannot
+  reach the HTTP script. Select PXE in firmware if native HTTP Boot cannot start.
+  The separate `pxe dhcp` and `pxe tftp` commands remain TFTP-only by default.
+- **Native network services.** `rdt pxe serve`
   binds a zero-dependency Rust proxyDHCP responder (`UDP 67` + `UDP 4011`) alongside the
   native read-only RFC 7440 TFTP server (`UDP 69`). No IP leases are handed out (`yiaddr`
   is always `0.0.0.0`), the boot filename is written directly into the BOOTP `file` field
@@ -93,7 +110,7 @@ rdt pxe dhcp --server 10.0.0.5                    # standalone pure-Rust proxyDH
   on Windows/macOS runs containers in a VM that never sees those broadcasts; use the native
   mode above on Windows, or stage with `--no-run` and run on a Linux host bridged to the
   client network.
-- **Signed path (default, Secure Boot on).** The firmware TFTP-loads the signed
+- **Windows TFTP path (Secure Boot on).** The firmware TFTP-loads the signed
   `bootmgfw.efi` (the media's `EFI\Boot\bootx64.efi`), which reads `\Boot\BCD` (staged from
   `EFI\Microsoft\Boot\BCD` for `winload.efi`), `boot.sdi`
   and `\sources\boot.wim` over TFTP. `dnsmasq.conf` sets `dhcp-no-override` so the boot

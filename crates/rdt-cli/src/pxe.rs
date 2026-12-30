@@ -127,6 +127,7 @@ pub(super) fn pxe_dhcp(
 /// Which boot manager and TFTP sizes to write into the PXE root. Without them it keeps what it has.
 #[derive(Default)]
 pub(super) struct PxeOptions<'a> {
+    pub tftp_only: bool,
     pub secure_boot_ca: Option<&'a str>,
     pub block_size: Option<&'a str>,
     pub window_size: Option<&'a str>,
@@ -189,6 +190,12 @@ pub(super) fn pxe_serve(
     use_docker: bool,
     options: PxeOptions,
 ) -> ExitCode {
+    use rdt_agent::site::standalone;
+    use std::sync::Arc;
+    if options.tftp_only && (ipxe || use_docker) {
+        eprintln!("rdt: --tftp-only is for native PXE and conflicts with --ipxe and --docker");
+        return ExitCode::FAILURE;
+    }
     let (Some(boot_wim), Some(server)) = (boot_wim, server) else {
         eprintln!("rdt: pxe serve needs --boot-wim <wim> and --server <this host's IP on the client network>");
         return ExitCode::FAILURE;
@@ -222,7 +229,13 @@ pub(super) fn pxe_serve(
             progress::checkpoint(root_path);
             println!(
                 "pxe root staged: {root} ({n} file(s), {} path)",
-                if ipxe { "iPXE" } else { "signed bootmgr" }
+                if ipxe {
+                    "iPXE"
+                } else if !use_docker && !options.tftp_only && standalone::complete(root_path) {
+                    "signed iPXE with TFTP fallback"
+                } else {
+                    "signed bootmgr"
+                }
             );
         }
         Err(e) => {
@@ -234,6 +247,9 @@ pub(super) fn pxe_serve(
     let native = !ipxe && !use_docker;
     if native {
         if no_run {
+            if !options.tftp_only && standalone::complete(root_path) {
+                println!("Run this command without --no-run for HTTP boot on TCP 8081. TFTP-only commands follow.");
+            }
             let quoted_root = root.replace('\'', "'\\''");
             println!("rdt pxe tftp '{quoted_root}' --bind {tftp_bind} &");
             println!("rdt pxe dhcp --server {server_ip} --root '{quoted_root}'");
@@ -286,18 +302,41 @@ pub(super) fn pxe_serve(
             }
         });
         eprintln!("rdt: serving TFTP (RFC 7440) from {root} on {tftp_bind}");
-        eprintln!("rdt: serving native proxyDHCP (signed bootmgr) for {server_ip} on {dhcp_bind} and {proxy_bind}");
+        let http = if options.tftp_only {
+            None
+        } else {
+            match standalone::start(root_path, server_ip, interface, stop.clone()) {
+                Ok(worker) => {
+                    eprintln!("rdt: serving signed iPXE and HTTP boot on {server_ip}:8081 with TFTP fallback");
+                    Some(Arc::new(worker))
+                }
+                Err(error) => {
+                    eprintln!("rdt: HTTP boot unavailable ({error}), using Windows TFTP boot");
+                    None
+                }
+            }
+        };
+        eprintln!("rdt: serving native proxyDHCP for {server_ip} on {dhcp_bind} and {proxy_bind}");
         let cfg = rdt_share::pxe_dhcp::ProxyDhcpConfig {
             server_ip,
             ipxe: false,
-            site_http: false,
+            site_http: http.is_some(),
             loaders: rdt_share::pxe_loader::Loaders {
                 root: Some(root_path.to_path_buf()),
                 default: None,
             },
         };
-        let dhcp_res = rdt_share::pxe_dhcp::serve_sockets(cfg, dhcp_sock, proxy_sock, std::sync::Arc::clone(&stop));
+        let boot_root = root_path.to_owned();
+        let monitor = http.clone();
+        let dhcp_res = rdt_share::pxe_dhcp::serve_checked(cfg, dhcp_sock, proxy_sock, stop.clone(), move || {
+            monitor.as_ref().is_some_and(|worker| !worker.is_finished()) && standalone::complete(&boot_root)
+        });
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(worker) = http.and_then(Arc::into_inner) {
+            if !matches!(worker.join(), Ok(Ok(()))) {
+                eprintln!("rdt: HTTP boot worker exited unexpectedly");
+            }
+        }
         let tftp_res = tftp_thread
             .join()
             .unwrap_or_else(|_| Err(std::io::Error::other("TFTP thread panicked")));

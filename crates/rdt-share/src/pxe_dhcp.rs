@@ -364,7 +364,14 @@ pub fn bind_to_interface(sock: &UdpSocket, interface: &str) -> io::Result<()> {
     }
 }
 
-fn serve_loop(cfg: ProxyDhcpConfig, sock: UdpSocket, is_proxy_port: bool, stop: Arc<AtomicBool>) -> io::Result<()> {
+fn serve_loop(
+    mut cfg: ProxyDhcpConfig,
+    sock: UdpSocket,
+    is_proxy_port: bool,
+    stop: Arc<AtomicBool>,
+    available: impl Fn() -> bool,
+) -> io::Result<()> {
+    let prefer_http = cfg.site_http;
     sock.set_broadcast(true)?;
     sock.set_read_timeout(Some(Duration::from_millis(200)))?;
     let mut buf = [0u8; 4096];
@@ -383,6 +390,7 @@ fn serve_loop(cfg: ProxyDhcpConfig, sock: UdpSocket, is_proxy_port: bool, stop: 
         let Some(req) = parse_request(&buf[..len]) else {
             continue;
         };
+        cfg.site_http = prefer_http && available();
         let Some(reply) = build_reply(&req, &cfg, is_proxy_port) else {
             continue;
         };
@@ -409,11 +417,23 @@ pub fn serve_sockets(
     proxy_sock: UdpSocket,
     stop: Arc<AtomicBool>,
 ) -> io::Result<()> {
+    serve_checked(cfg, dhcp_sock, proxy_sock, stop, || true)
+}
+
+/// Check the HTTP listener and boot set before each offer, including port 4011.
+pub fn serve_checked(
+    cfg: ProxyDhcpConfig,
+    dhcp_sock: UdpSocket,
+    proxy_sock: UdpSocket,
+    stop: Arc<AtomicBool>,
+    available: impl Fn() -> bool + Clone + Send + 'static,
+) -> io::Result<()> {
+    let proxy_available = available.clone();
     let proxy_stop = Arc::clone(&stop);
     let proxy_cfg = cfg.clone();
     let proxy_handle = thread::spawn(move || {
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            serve_loop(proxy_cfg, proxy_sock, true, Arc::clone(&proxy_stop))
+            serve_loop(proxy_cfg, proxy_sock, true, Arc::clone(&proxy_stop), proxy_available)
         }));
         // Always wake the port-67 loop when the port-4011 worker stops.
         proxy_stop.store(true, Ordering::Relaxed);
@@ -422,7 +442,7 @@ pub fn serve_sockets(
             Err(_) => Err(io::Error::other("proxyDHCP port 4011 thread panicked")),
         }
     });
-    let dhcp_res = serve_loop(cfg, dhcp_sock, false, Arc::clone(&stop));
+    let dhcp_res = serve_loop(cfg, dhcp_sock, false, Arc::clone(&stop), available);
     stop.store(true, Ordering::Relaxed);
     let proxy_res = proxy_handle
         .join()
@@ -660,6 +680,42 @@ mod tests {
             read_file(&build_reply(&rfc, &cfg, false).unwrap()),
             "http://10.0.0.5/boot.ipxe"
         );
+    }
+
+    #[test]
+    fn proxy_falls_back_when_http_goes_away_and_recovers() {
+        let cfg = ProxyDhcpConfig {
+            server_ip: Ipv4Addr::LOCALHOST,
+            ipxe: false,
+            site_http: true,
+            loaders: Loaders::default(),
+        };
+        let socket = || UdpSocket::bind("127.0.0.1:0").unwrap();
+        let proxy = socket();
+        let addr = proxy.local_addr().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let ready = Arc::new(AtomicBool::new(true));
+        let monitor = ready.clone();
+        let worker = thread::spawn(move || {
+            serve_checked(cfg, socket(), proxy, stopping, move || monitor.load(Ordering::SeqCst))
+        });
+        let client = socket();
+        client.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let packet = make_packet(MSG_REQUEST, b"PXEClient", Some(ARCH_EFI_BC), None, &[]);
+        let mut buf = [0; 1024];
+        for (up, file) in [
+            (true, "uefi/snponly-shim.efi"),
+            (false, "bootmgfw.efi"),
+            (true, "uefi/snponly-shim.efi"),
+        ] {
+            ready.store(up, Ordering::SeqCst);
+            client.send_to(&packet, addr).unwrap();
+            let n = client.recv(&mut buf).unwrap();
+            assert_eq!(read_file(&buf[..n]), file);
+        }
+        stop.store(true, Ordering::Relaxed);
+        worker.join().unwrap().unwrap();
     }
 
     #[test]

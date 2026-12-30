@@ -33,17 +33,17 @@ pub fn complete(root: &Path) -> bool {
 fn script(address: Ipv4Addr) -> Vec<u8> {
     format!(
         r#"#!ipxe
-echo RDT - loading Windows PE from this site
+echo RDT - loading Windows PE over HTTP
 set base http://{address}:8081
-kernel ${{base}}/wimboot || goto failed
-initrd ${{base}}/boot/bcd BCD || goto failed
-initrd ${{base}}/boot/boot.sdi boot.sdi || goto failed
+kernel ${{base}}/wimboot || kernel tftp://{address}/wimboot || goto failed
+initrd ${{base}}/boot/bcd BCD || initrd tftp://{address}/boot/bcd BCD || goto failed
+initrd ${{base}}/boot/boot.sdi boot.sdi || initrd tftp://{address}/boot/boot.sdi boot.sdi || goto failed
 echo Downloading boot.wim
-initrd ${{base}}/sources/boot.wim boot.wim || goto failed
+initrd ${{base}}/sources/boot.wim boot.wim || initrd tftp://{address}/sources/boot.wim boot.wim || goto failed
 echo Download complete - starting Windows PE
 boot || goto failed
 :failed
-echo Windows PE HTTP boot failed
+echo Windows PE boot failed
 prompt Press a key to return to firmware
 exit
 "#
