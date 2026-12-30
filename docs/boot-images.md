@@ -128,6 +128,16 @@ adapt=yes             # for a day, halve the window of a PC that lost more than 
 - Without `tftp.conf` nothing changes.
 - Up to 256 files go out at a time, at most 8 to one address. More requests get `server busy`.
 
+**Windows variable windows.** For a Windows boot manager that supports the WDS TFTP extension, enable
+`ramdisktftpvarwindow` on the ramdisk options in the staged `boot/bcd`:
+
+```powershell
+bcdedit /store C:\staging\boot\bcd /set "{7619dcc8-fafe-11d9-b411-000476eba25f}" ramdisktftpvarwindow yes
+```
+
+The client can then ask for a different window in each acknowledgement. RDT uses fixed windows for clients that
+do not request the extension and for clients with a configured or learned window limit in `tftp.conf`.
+
 **Measure.** The server notes each transfer from 1 MB on in `.transfers.jsonl` of the PXE folder, with speed and
 blocks sent again; the page lists them. Change one value, start the PC again, and compare. No value is best for
 all firmware, so RDT does not guess one.
