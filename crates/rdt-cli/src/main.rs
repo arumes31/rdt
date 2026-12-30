@@ -120,6 +120,7 @@ fn parse_args<'a>(args: &'a [String]) -> Result<ParsedArgs<'a>, String> {
     const SWITCHES: &[&str] = &[
         "--no-prompt",
         "--ipxe",
+        "--tftp-only",
         "--no-run",
         "--docker",
         "--force",
@@ -242,6 +243,7 @@ fn main() -> ExitCode {
             "--server",
             "--interface",
             "--ipxe",
+            "--tftp-only",
             "--no-run",
             "--docker",
             "--secure-boot-ca",
@@ -344,6 +346,7 @@ fn main() -> ExitCode {
             has("--no-run"),
             has("--docker"),
             PxeOptions {
+                tftp_only: has("--tftp-only"),
                 secure_boot_ca: one("--secure-boot-ca"),
                 block_size: one("--block-size"),
                 window_size: one("--window-size"),
@@ -420,7 +423,7 @@ fn main() -> ExitCode {
             println!("      all of them: [--unpack auto|docker|local]   (what unpacks a pack, default auto)");
             println!("  rdt os update <share-dir> [--work <dir>] [--image <name|file>]... [--dotnet]   (elevated: newest cumulative update into every Windows 11 and Server image)");
             println!("  rdt os hash <share-dir>   (record the SHA-256 of every Windows image: PCs check it before they erase their disk)");
-            println!("  rdt pxe serve <media-dir> <pxe-root> --boot-wim <wim> --server <ip> [--interface <nic>] [--ipxe] [--docker] [--no-run] [--secure-boot-ca 2011|2023] [--block-size <bytes>] [--window-size <blocks>]");
+            println!("  rdt pxe serve <media-dir> <pxe-root> --boot-wim <wim> --server <ip> [--interface <nic>] [--tftp-only | --ipxe | --docker] [--no-run] [--secure-boot-ca 2011|2023] [--block-size <bytes>] [--window-size <blocks>]");
             println!("  rdt pxe tftp <pxe-root> [--bind 0.0.0.0:69]   (read-only RFC 7440 TFTP server)");
             println!("  rdt pxe dhcp --server <ip> [--bind-dhcp 0.0.0.0:67] [--bind-proxy 0.0.0.0:4011] [--ipxe] [--root <pxe-root>] [--secure-boot-ca 2011|2023]   (native proxyDHCP responder)");
             println!("  rdt serve <share-dir> [--bind 127.0.0.1:8080] [--env-file <file>]");

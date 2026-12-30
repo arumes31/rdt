@@ -16,6 +16,7 @@ pub mod screens;
 pub mod secrets;
 pub mod service;
 pub mod smb;
+pub mod standalone;
 pub mod store;
 pub mod update;
 

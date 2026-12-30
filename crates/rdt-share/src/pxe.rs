@@ -5,12 +5,13 @@
 //! container on a Linux host with host networking, while [`crate::pxe_tftp`]
 //! serves TFTP natively with RFC 7440 `windowsize` support.
 //!
-//! Two boot paths:
-//! - signed (default): the firmware loads Microsoft's signed `bootmgfw.efi`
+//! Native serve prefers signed iPXE over HTTP when its boot files are present.
+//! This module stages the Windows fallback and generates Docker configurations:
+//! - Windows TFTP: the firmware loads Microsoft's signed `bootmgfw.efi`
 //!   over TFTP, which reads `\Boot\BCD`, `boot.sdi` and the boot WIM over TFTP
 //!   itself. Works with Secure Boot on; the staged BCD tunes
 //!   `ramdisktftpblocksize` and `ramdisktftpwindowsize` via [`crate::pxe_bcd`].
-//! - iPXE: the firmware loads `snponly.efi`, which fetches `wimboot` and the
+//! - Docker `--ipxe`: the firmware loads `snponly.efi`, which fetches `wimboot` and the
 //!   boot files over HTTP. Fast, but iPXE/wimboot are not Microsoft-signed,
 //!   so Secure Boot must be off.
 
