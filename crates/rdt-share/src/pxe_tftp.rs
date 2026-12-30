@@ -1,6 +1,7 @@
 //! Read-only TFTP server implementing RFC 1350, RFC 2347/2348/2349 options
 //! (`blksize`, `tsize`, `timeout`), and RFC 7440 (`windowsize`) so signed
 //! `bootmgfw.efi` streams `boot.wim` over UDP without dnsmasq's lock-step limit.
+//! Also supports the optional WDS variable-window extension (`msftwindow`).
 
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -34,6 +35,7 @@ pub const MAX_BLKSIZE: u32 = 16384;
 pub const DEFAULT_BLKSIZE: u32 = 512;
 /// Maximum RFC 7440 window size accepted per transfer.
 pub const MAX_WINDOWSIZE: u16 = 64;
+const DEFAULT_VARIABLE_WINDOW: u16 = 4;
 const DEFAULT_TIMEOUT_SECS: u64 = 3;
 /// A PC may ask for up to 255 seconds. Sending again earlier does no harm, and a silent PC gives its place back
 /// after seven times this.
@@ -59,6 +61,7 @@ pub struct Rrq {
     pub tsize: bool,
     pub timeout: Option<u64>,
     pub windowsize: Option<u16>,
+    pub variable_window: bool,
 }
 
 /// TFTP protocol error mapped to an RFC 1350 error packet.
@@ -182,6 +185,7 @@ pub fn parse_rrq(pkt: &[u8]) -> Result<Rrq, TftpError> {
         tsize: false,
         timeout: None,
         windowsize: None,
+        variable_window: false,
     };
     while let (Some(k), Some(v)) = (fields.next(), fields.next()) {
         if k.is_empty() {
@@ -205,6 +209,8 @@ pub fn parse_rrq(pkt: &[u8]) -> Result<Rrq, TftpError> {
             if let Ok(n) = val.parse::<u16>() {
                 rrq.windowsize = Some(n.clamp(1, MAX_WINDOWSIZE));
             }
+        } else if key.eq_ignore_ascii_case("msftwindow") && val == "31416" {
+            rrq.variable_window = true;
         }
     }
     Ok(rrq)
@@ -220,7 +226,8 @@ fn encode_error(code: u16, msg: &str) -> Vec<u8> {
 }
 
 fn encode_oack(rrq: &Rrq, file_len: u64) -> Option<Vec<u8>> {
-    if rrq.blksize.is_none() && !rrq.tsize && rrq.timeout.is_none() && rrq.windowsize.is_none() {
+    if rrq.blksize.is_none() && !rrq.tsize && rrq.timeout.is_none() && rrq.windowsize.is_none() && !rrq.variable_window
+    {
         return None;
     }
     let mut out = Vec::with_capacity(64);
@@ -244,6 +251,9 @@ fn encode_oack(rrq: &Rrq, file_len: u64) -> Option<Vec<u8>> {
         out.extend_from_slice(b"windowsize\0");
         out.extend_from_slice(ws.to_string().as_bytes());
         out.push(0);
+    }
+    if rrq.variable_window {
+        out.extend_from_slice(b"msftwindow\x0027182\0");
     }
     Some(out)
 }
@@ -404,11 +414,26 @@ fn match_window_block(ack_u16: u16, base_block: u64, win_end: u64) -> Option<u64
     (base_block..=win_end).find(|&b| (b & 0xFFFF) as u16 == ack_u16)
 }
 
-fn wait_oack_ack(sock: &UdpSocket, oack: &[u8], timeout: Duration, stop: &AtomicBool) -> bool {
+/// The byte after the block number is the next window, only after negotiation.
+fn ack_window(packet: &[u8], variable_window: bool, current: u16) -> u16 {
+    match packet {
+        [_, _, _, _, next] if variable_window && *next != 0 => u16::from(*next),
+        _ => current,
+    }
+}
+
+fn wait_oack_ack(
+    sock: &UdpSocket,
+    oack: &[u8],
+    timeout: Duration,
+    stop: &AtomicBool,
+    variable_window: bool,
+    initial_window: u16,
+) -> Option<u16> {
     let mut pkt = [0u8; 512];
     for _ in 0..=MAX_RETRIES {
         if stop.load(Ordering::Relaxed) || sock.send(oack).is_err() {
-            return false;
+            return None;
         }
         let deadline = Instant::now() + timeout;
         loop {
@@ -421,20 +446,20 @@ fn wait_oack_ack(sock: &UdpSocket, oack: &[u8], timeout: Duration, stop: &Atomic
                 Ok(n) if n >= 4 => {
                     let op = u16::from_be_bytes([pkt[0], pkt[1]]);
                     if op == OP_ERROR {
-                        return false;
+                        return None;
                     }
                     if op == OP_ACK && u16::from_be_bytes([pkt[2], pkt[3]]) == 0 {
-                        return true;
+                        return Some(ack_window(&pkt[..n], variable_window, initial_window));
                     }
                 }
                 Ok(_) => {}
                 Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => break,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => return false,
+                Err(_) => return None,
             }
         }
     }
-    false
+    None
 }
 
 /// What is sent: a file, or the boot settings made for one PC.
@@ -504,19 +529,31 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
     if let Some(most) = tuning.sizes(peer.ip()) {
         rrq.blksize = rrq.blksize.map(|asked| asked.min(most.block));
         rrq.windowsize = rrq.windowsize.map(|asked| asked.min(most.window));
+        // The extension lets the receiver choose subsequent windows. An explicit
+        // limit can only be enforced by keeping the transfer in fixed-window mode.
+        rrq.variable_window = false;
     }
     let blksize = rrq.blksize.unwrap_or(DEFAULT_BLKSIZE);
-    let windowsize = rrq.windowsize.unwrap_or(1);
+    let initial_window = rrq.windowsize.unwrap_or(if rrq.variable_window {
+        DEFAULT_VARIABLE_WINDOW
+    } else {
+        1
+    });
+    let mut windowsize = initial_window;
+    let windowed = rrq.variable_window || initial_window > 1;
     let timeout = wait_for(&rrq);
 
     if let Some(oack) = encode_oack(&rrq, file_len) {
-        if !wait_oack_ack(&sock, &oack, timeout, stop) {
+        let Some(window) = wait_oack_ack(&sock, &oack, timeout, stop, rrq.variable_window, initial_window) else {
             return;
-        }
+        };
+        windowsize = window;
     }
+    let first_window = windowsize;
+    let mode = if rrq.variable_window { "variable" } else { "fixed" };
     if file_len >= 1024 * 1024 {
         eprintln!(
-            "rdt: tftp sending {} ({file_len} B, blksize={blksize}, windowsize={windowsize}) to {peer}",
+            "rdt: tftp sending {} ({file_len} B, blksize={blksize}, windowsize={windowsize}, window-mode={mode}) to {peer}",
             rrq.filename
         );
     }
@@ -535,7 +572,7 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
 
     while base_block <= total_blocks && !stop.load(Ordering::Relaxed) {
         let win_end = (base_block + u64::from(windowsize) - 1).min(total_blocks);
-        if windowsize > 1 && !drain_stale_acks(&sock) {
+        if windowed && !drain_stale_acks(&sock) {
             return;
         }
         for block in base_block..=win_end {
@@ -561,7 +598,7 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
         let sent_at = Instant::now();
 
         let prev_u16 = ((base_block - 1) & 0xFFFF) as u16;
-        let wait = if windowsize > 1 {
+        let wait = if windowed {
             pacer.retransmit_after(timeout, retries)
         } else {
             timeout
@@ -600,8 +637,10 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
             }
             let ack_u16 = u16::from_be_bytes([ack_buf[2], ack_buf[3]]);
             if let Some(matched) = match_window_block(ack_u16, base_block, win_end) {
-                furthest = Some(furthest.map_or(matched, |cur| cur.max(matched)));
+                furthest = Some(matched);
+                let mut next_window = ack_window(&ack_buf[..n], rrq.variable_window, windowsize);
                 if matched == win_end {
+                    windowsize = next_window;
                     break;
                 }
                 // Drain any already-queued ACKs without waiting out the full timeout.
@@ -610,7 +649,10 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
                     if m >= 4 && u16::from_be_bytes([ack_buf[0], ack_buf[1]]) == OP_ACK {
                         let extra = u16::from_be_bytes([ack_buf[2], ack_buf[3]]);
                         if let Some(k) = match_window_block(extra, base_block, win_end) {
-                            furthest = Some(furthest.map_or(k, |cur| cur.max(k)));
+                            if furthest.is_some_and(|block| k >= block) {
+                                furthest = Some(k);
+                                next_window = ack_window(&ack_buf[..m], rrq.variable_window, next_window);
+                            }
                         }
                     } else if m >= 4 && u16::from_be_bytes([ack_buf[0], ack_buf[1]]) == OP_ERROR {
                         got_error = true;
@@ -618,12 +660,14 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
                     }
                 }
                 let _ = sock.set_nonblocking(false);
+                windowsize = next_window;
                 break;
-            } else if windowsize > 1 && ack_u16 == prev_u16 && !fast_resend {
+            } else if windowed && ack_u16 == prev_u16 && !fast_resend {
                 // The client missed the first block and asks for the window
                 // again (RFC 7440). Answer once per window, so that duplicate
                 // ACKs cannot multiply the traffic.
                 fast_resend = true;
+                windowsize = ack_window(&ack_buf[..n], rrq.variable_window, windowsize);
                 break;
             }
         }
@@ -660,7 +704,7 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
         file: name,
         bytes: file_len,
         block: blksize,
-        window: windowsize,
+        window: first_window,
         seconds: started.elapsed().as_secs_f64(),
         resent,
         ..Transfer::default()
@@ -669,7 +713,7 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
         let secs = started.elapsed().as_secs_f64().max(0.001);
         let mb_s = (file_len as f64 / (1024.0 * 1024.0)) / secs;
         eprintln!(
-            "rdt: tftp sent {} ({file_len} B, blksize={blksize}, windowsize={windowsize}) to {peer} in {secs:.2}s ({mb_s:.1} MB/s, {resent} blocks resent)",
+            "rdt: tftp sent {} ({file_len} B, blksize={blksize}, windowsize={windowsize}, window-mode={mode}) to {peer} in {secs:.2}s ({mb_s:.1} MB/s, {resent} blocks resent)",
             rrq.filename
         );
     }
@@ -677,319 +721,4 @@ fn handle_request(root: &Path, bind_ip: IpAddr, peer: SocketAddr, req: &[u8], st
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn build_rrq(filename: &str, opts: &[(&str, &str)]) -> Vec<u8> {
-        let mut p = Vec::new();
-        p.extend_from_slice(&OP_RRQ.to_be_bytes());
-        p.extend_from_slice(filename.as_bytes());
-        p.push(0);
-        p.extend_from_slice(b"octet\0");
-        for (k, v) in opts {
-            p.extend_from_slice(k.as_bytes());
-            p.push(0);
-            p.extend_from_slice(v.as_bytes());
-            p.push(0);
-        }
-        p
-    }
-
-    fn parse_oack(pkt: &[u8]) -> Vec<(String, String)> {
-        assert_eq!(u16::from_be_bytes([pkt[0], pkt[1]]), OP_OACK);
-        let mut fields = pkt[2..].split(|&b| b == 0);
-        let mut out = Vec::new();
-        while let (Some(k), Some(v)) = (fields.next(), fields.next()) {
-            if k.is_empty() {
-                break;
-            }
-            out.push((
-                String::from_utf8_lossy(k).into_owned(),
-                String::from_utf8_lossy(v).into_owned(),
-            ));
-        }
-        out
-    }
-
-    fn send_ack(sock: &UdpSocket, peer: SocketAddr, block: u16) {
-        let mut pkt = [0u8; 4];
-        pkt[0..2].copy_from_slice(&OP_ACK.to_be_bytes());
-        pkt[2..4].copy_from_slice(&block.to_be_bytes());
-        sock.send_to(&pkt, peer).unwrap();
-    }
-
-    fn spawn_server(root: &Path) -> (SocketAddr, Arc<AtomicBool>, thread::JoinHandle<()>) {
-        // Bound before anybody sends: a request that finds no port comes back as an error on Windows.
-        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
-        let addr = sock.local_addr().unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_c = Arc::clone(&stop);
-        let root_c = root.to_path_buf();
-        let handle = thread::spawn(move || {
-            serve_socket(&root_c, sock, stop_c).unwrap();
-        });
-        (addr, stop, handle)
-    }
-
-    #[test]
-    fn resolve_path_folds_case_and_rejects_traversal() {
-        let tmp = tempfile::tempdir().unwrap();
-        let dir = tmp.path().join("boot");
-        fs::create_dir_all(&dir).unwrap();
-        let bcd = dir.join("bcd");
-        fs::write(&bcd, b"ok").unwrap();
-        assert_eq!(resolve_path(tmp.path(), r"\Boot\BCD").unwrap(), bcd);
-        assert!(resolve_path(tmp.path(), "../secret").is_err());
-        assert!(resolve_path(tmp.path(), "boot/../boot/bcd").is_err());
-        assert!(resolve_path(tmp.path(), "boot/bcd\0").is_err());
-        assert!(resolve_path(tmp.path(), "missing").is_err());
-    }
-
-    #[test]
-    fn parse_rrq_clamps_options_and_rejects_wrq() {
-        let pkt = build_rrq(
-            r"\sources\boot.wim",
-            &[("blksize", "65535"), ("tsize", "0"), ("windowsize", "999")],
-        );
-        let r = parse_rrq(&pkt).unwrap();
-        assert_eq!(r.filename, r"\sources\boot.wim");
-        assert_eq!(r.blksize, Some(MAX_BLKSIZE));
-        assert!(r.tsize);
-        assert_eq!(r.windowsize, Some(MAX_WINDOWSIZE));
-
-        let small = build_rrq("a", &[("blksize", "256")]);
-        assert_eq!(parse_rrq(&small).unwrap().blksize, Some(256));
-        let tiny = build_rrq("a", &[("blksize", "4")]);
-        assert_eq!(parse_rrq(&tiny).unwrap().blksize, None);
-
-        let wrq = [0, 2, b'a', 0, b'o', b'c', b't', b'e', b't', 0];
-        assert_eq!(parse_rrq(&wrq).unwrap_err().code, ERR_ACCESS_VIOLATION);
-    }
-
-    #[test]
-    fn loopback_plain_windowed_probe_and_partial_ack() {
-        let tmp = tempfile::tempdir().unwrap();
-        let exact: Vec<u8> = (0..1024).map(|i| (i % 251) as u8).collect();
-        let big: Vec<u8> = (0..22_000).map(|i| (i % 253) as u8).collect();
-        fs::write(tmp.path().join("exact.bin"), &exact).unwrap();
-        fs::write(tmp.path().join("big.bin"), &big).unwrap();
-
-        let (addr, stop, handle) = spawn_server(tmp.path());
-        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-        let mut buf = [0u8; 4096];
-
-        // 1. Plain 512 B transfer of an exact multiple (2 full + 1 empty block).
-        client.send_to(&build_rrq("exact.bin", &[]), addr).unwrap();
-        let mut got = Vec::new();
-        let mut tid = None;
-        for expected in 1u16..=3 {
-            let (n, peer) = client.recv_from(&mut buf).unwrap();
-            tid.get_or_insert(peer);
-            assert_eq!(u16::from_be_bytes([buf[0], buf[1]]), OP_DATA);
-            assert_eq!(u16::from_be_bytes([buf[2], buf[3]]), expected);
-            got.extend_from_slice(&buf[4..n]);
-            send_ack(&client, peer, expected);
-        }
-        assert_eq!(got, exact);
-
-        // 2. tsize probe aborted with ERROR 0 (bootmgfw.efi pattern).
-        client.send_to(&build_rrq("big.bin", &[("tsize", "0")]), addr).unwrap();
-        let (n, peer) = client.recv_from(&mut buf).unwrap();
-        assert_eq!(parse_oack(&buf[..n]), vec![("tsize".into(), "22000".into())]);
-        client.send_to(&encode_error(0, "aborted"), peer).unwrap();
-
-        // 3. RFC 7440 windowed transfer (blksize=1024, windowsize=8) with intentional partial ACK at block 3.
-        client
-            .send_to(&build_rrq("big.bin", &[("blksize", "1024"), ("windowsize", "8")]), addr)
-            .unwrap();
-        let (n, peer) = client.recv_from(&mut buf).unwrap();
-        assert_eq!(
-            parse_oack(&buf[..n]),
-            vec![("blksize".into(), "1024".into()), ("windowsize".into(), "8".into())]
-        );
-        send_ack(&client, peer, 0);
-
-        let mut received = Vec::new();
-        let mut expected = 1u16;
-        let mut forced_partial = false;
-        loop {
-            let mut win = 0u16;
-            let mut last = expected - 1;
-            let mut done = false;
-            while win < 8 {
-                let (n, _) = client.recv_from(&mut buf).unwrap();
-                assert_eq!(u16::from_be_bytes([buf[0], buf[1]]), OP_DATA);
-                let blk = u16::from_be_bytes([buf[2], buf[3]]);
-                assert_eq!(blk, expected);
-                received.extend_from_slice(&buf[4..n]);
-                last = blk;
-                expected += 1;
-                win += 1;
-                if n < 1028 {
-                    done = true;
-                    break;
-                }
-                if !forced_partial && blk == 3 {
-                    // Drain the rest of the first window and only ACK block 3.
-                    for _ in 0..5 {
-                        let _ = client.recv_from(&mut buf).unwrap();
-                    }
-                    forced_partial = true;
-                    break;
-                }
-            }
-            send_ack(&client, peer, last);
-            if done {
-                break;
-            }
-        }
-        assert!(forced_partial);
-        assert_eq!(received, big);
-
-        stop.store(true, Ordering::Relaxed);
-        handle.join().unwrap();
-    }
-
-    #[test]
-    fn one_pc_cannot_take_the_places_of_all() {
-        let tmp = tempfile::tempdir().unwrap();
-        fs::write(tmp.path().join("a.bin"), b"short").unwrap();
-        let (addr, stop, handle) = spawn_server(tmp.path());
-        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut buf = [0u8; 2048];
-        // Larger than any request: on Windows the receive reports an error, and the server goes on.
-        client.send_to(&[0; 4000], addr).unwrap();
-        thread::sleep(Duration::from_millis(100));
-        while client.set_nonblocking(true).is_ok() && client.recv_from(&mut buf).is_ok() {}
-        client.set_nonblocking(false).unwrap();
-
-        let ask = build_rrq("a.bin", &[("timeout", "255")]);
-        assert_eq!(
-            wait_for(&parse_rrq(&ask).unwrap()),
-            Duration::from_secs(MAX_TIMEOUT_SECS)
-        );
-        let mut answers = Vec::new();
-        for _ in 0..=MAX_PER_PC {
-            client.send_to(&ask, addr).unwrap();
-            let (_, peer) = client.recv_from(&mut buf).unwrap();
-            answers.push((u16::from_be_bytes([buf[0], buf[1]]), peer));
-        }
-        let (busy, open) = answers.split_last().unwrap();
-        assert!(
-            busy.0 == OP_ERROR && open.iter().all(|(op, _)| *op == OP_OACK),
-            "{answers:?}"
-        );
-        // A PC that gives up gets its place back.
-        for (_, peer) in open {
-            client.send_to(&encode_error(0, "enough"), *peer).unwrap();
-        }
-        thread::sleep(Duration::from_millis(300));
-        client.send_to(&ask, addr).unwrap();
-        client.recv_from(&mut buf).unwrap();
-        assert_eq!(u16::from_be_bytes([buf[0], buf[1]]), OP_OACK);
-        stop.store(true, Ordering::Relaxed);
-        handle.join().unwrap();
-
-        // Many PCs fit, but not any number.
-        let places = Places::default();
-        let pc = |i: usize| IpAddr::from([10, 20, (i / 250) as u8, (i % 250) as u8]);
-        let taken: Vec<_> = (0..MAX_CONCURRENT)
-            .map(|i| Place::take(&places, pc(i)).unwrap())
-            .collect();
-        assert!(Place::take(&places, pc(MAX_CONCURRENT)).is_none());
-        drop(taken);
-        assert!(places.lock().unwrap().is_empty());
-    }
-
-    #[test]
-    fn a_rule_lowers_what_a_pc_asks_for() {
-        let tmp = tempfile::tempdir().unwrap();
-        fs::write(tmp.path().join("a.bin"), b"short").unwrap();
-        fs::write(tmp.path().join("tftp.conf"), "127.0.0.1=1024,2").unwrap();
-        fs::write(tmp.path().join(".transfers.jsonl"), b"{}").unwrap();
-        let (addr, stop, handle) = spawn_server(tmp.path());
-        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-        let mut buf = [0u8; 2048];
-        for (asked, answered) in [(("4096", "16"), ("1024", "2")), (("512", "1"), ("512", "1"))] {
-            let options = [("blksize", asked.0), ("windowsize", asked.1)];
-            client.send_to(&build_rrq("a.bin", &options), addr).unwrap();
-            let (n, peer) = client.recv_from(&mut buf).unwrap();
-            let oack = parse_oack(&buf[..n]);
-            assert_eq!((oack[0].1.as_str(), oack[1].1.as_str()), answered);
-            client.send_to(&encode_error(0, "enough"), peer).unwrap();
-        }
-        client.send_to(&build_rrq(".transfers.jsonl", &[]), addr).unwrap();
-        client.recv_from(&mut buf).unwrap();
-        assert_eq!(u16::from_be_bytes([buf[0], buf[1]]), OP_ERROR);
-        stop.store(true, Ordering::Relaxed);
-        handle.join().unwrap();
-    }
-
-    #[test]
-    fn a_lost_first_block_is_resent_without_waiting_for_the_timeout() {
-        let tmp = tempfile::tempdir().unwrap();
-        let data: Vec<u8> = (0..40_000).map(|i| (i % 249) as u8).collect();
-        fs::write(tmp.path().join("boot.bin"), &data).unwrap();
-        let (addr, stop, handle) = spawn_server(tmp.path());
-        let client = UdpSocket::bind("127.0.0.1:0").unwrap();
-        client.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        let options = [("blksize", "1024"), ("windowsize", "4"), ("timeout", "5")];
-        client.send_to(&build_rrq("boot.bin", &options), addr).unwrap();
-        let mut buf = [0u8; 2048];
-        let (_, peer) = client.recv_from(&mut buf).unwrap();
-        send_ack(&client, peer, 0);
-
-        // Drop block 1 of three windows and acknowledge the block before it.
-        let started = Instant::now();
-        let mut drop_blocks = vec![17u16, 9, 1];
-        let mut received = Vec::new();
-        let mut expected = 1u16;
-        loop {
-            let (n, _) = client.recv_from(&mut buf).unwrap();
-            let block = u16::from_be_bytes([buf[2], buf[3]]);
-            if drop_blocks.last() == Some(&block) {
-                drop_blocks.pop();
-                for _ in 0..3 {
-                    client.recv_from(&mut buf).unwrap();
-                }
-                send_ack(&client, peer, expected - 1);
-                continue;
-            }
-            assert_eq!(block, expected);
-            received.extend_from_slice(&buf[4..n]);
-            expected += 1;
-            if n < 1028 || block % 4 == 0 {
-                send_ack(&client, peer, block);
-            }
-            if n < 1028 {
-                break;
-            }
-        }
-        assert!(drop_blocks.is_empty());
-        assert_eq!(received, data);
-        assert!(started.elapsed() < Duration::from_secs(4), "waited for the timeout");
-        stop.store(true, Ordering::Relaxed);
-        handle.join().unwrap();
-    }
-
-    #[test]
-    fn pacing_starts_after_a_loss_and_ends_when_the_transfer_is_clean() {
-        let mut pacer = Pacer::default();
-        let timeout = Duration::from_secs(3);
-        assert_eq!(pacer.gap, Duration::ZERO);
-        assert_eq!(pacer.retransmit_after(timeout, 0), timeout);
-        for _ in 0..20 {
-            pacer.lost();
-        }
-        assert_eq!(pacer.gap, MAX_BLOCK_GAP);
-        for _ in 0..CLEAN_WINDOWS * 20 {
-            pacer.acked(Duration::from_millis(1));
-        }
-        assert_eq!(pacer.gap, Duration::ZERO);
-        assert_eq!(pacer.retransmit_after(timeout, 0), MIN_RETRANSMIT);
-        assert_eq!(pacer.retransmit_after(timeout, 9), timeout);
-    }
-}
+mod tests;
